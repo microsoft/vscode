@@ -10,14 +10,14 @@ import { constants, promises } from 'fs';
 import { tmpdir } from 'os';
 import { promisify } from 'util';
 import { stub } from 'sinon';
-import { timeout } from '../../../../base/common/async.js';
+import { Barrier, DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { FileAccess, Schemas } from '../../../../base/common/network.js';
 import { join } from '../../../../base/common/path.js';
 import { isLinux, isWindows } from '../../../../base/common/platform.js';
-import { consumeStream } from '../../../../base/common/stream.js';
+import { consumeStream, newWriteableStream, WriteableStream } from '../../../../base/common/stream.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { BufferReader, BufferWriter, deserialize, serialize } from '../../../../base/parts/ipc/common/ipc.js';
 import { getRandomTestPath } from '../../../../base/test/node/testUtils.js';
@@ -25,7 +25,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { FileSystemProviderErrorCode, FileType, toFileSystemProviderErrorCode } from '../../common/files.js';
 import { Event } from '../../../../base/common/event.js';
 import { DefaultURITransformer, IURITransformer } from '../../../../base/common/uriIpc.js';
-import { DiskFileSystemProviderClient } from '../../common/diskFileSystemProviderClient.js';
+import { DiskFileSystemProviderClient, READ_FILE_STREAM_ACK_BATCH_SIZE } from '../../common/diskFileSystemProviderClient.js';
 import { FileService } from '../../common/fileService.js';
 import { AbstractDiskFileSystemProviderChannel } from '../../node/diskFileSystemProviderServer.js';
 import { DiskFileSystemProvider } from '../../node/diskFileSystemProvider.js';
@@ -67,18 +67,21 @@ suite('DiskFileSystemProvider', function () {
 			consumeStream(provider.readFileStream(resource, {}, token), chunks => VSBuffer.concat(chunks.map(chunk => VSBuffer.wrap(chunk))).buffer);
 	}
 
-	function createIpcClient(): DiskFileSystemProviderClient {
-		const server = store.add(new TestDiskFileSystemProviderChannel(provider, new NullLogService()));
-
+	function createIpcClient(beforeAck?: () => Promise<void>, server = store.add(new TestDiskFileSystemProviderChannel(provider, new NullLogService()))): DiskFileSystemProviderClient {
 		return store.add(new DiskFileSystemProviderClient({
-			call: (command, args, token) => server.call(undefined, command, args, token),
+			call: async (command, args, token) => {
+				if (command === 'ackReadFileStream') {
+					await beforeAck?.();
+				}
+				return server.call(undefined, command, args, token);
+			},
 			// Events go through the same serialization as over real IPC
 			listen: <T>(event: string, args?: unknown[]) => event !== 'readFileStream' ? Event.None : Event.map(server.listen<unknown>(undefined, event, args ?? []), payload => {
 				const writer = new BufferWriter();
 				serialize(writer, payload);
 				return deserialize(new BufferReader(writer.buffer)) as T;
 			}),
-		}, {}));
+		}, { readFileStreamBackpressure: !!beforeAck }));
 	}
 
 	test('readdir through IPC allows the exact limit and rejects larger folders without partial results', async () => {
@@ -349,6 +352,125 @@ suite('DiskFileSystemProvider', function () {
 			await idleReader.close();
 		}
 	});
+
+	test('readFileStream limits concurrent IPC windows and skips cancelled queued reads', async () => {
+		const streams = new Map<string, WriteableStream<Uint8Array>>();
+		const read = stub(provider, 'readFileStream').callsFake(resource => {
+			const stream = newWriteableStream<Uint8Array>(null, { highWaterMark: 0 });
+			streams.set(resource.path, stream);
+			return stream;
+		});
+		const client = createIpcClient(async () => { });
+		const cancelled = new CancellationTokenSource();
+		try {
+			const resources = Array.from({ length: 32 }, (_, i) => URI.file(join(testDir, `${i}`)));
+			const reads = resources.map((resource, i) => consumeStream(client.readFileStream(resource, {}, i === 30 ? cancelled.token : CancellationToken.None), chunks => chunks.length));
+			const initial = streams.size;
+			assert.ok(initial > 1 && initial * 2 * READ_FILE_STREAM_ACK_BATCH_SIZE <= 256);
+			cancelled.cancel();
+			await assert.rejects(reads[30], isCancellationError);
+			for (const stream of streams.values()) {
+				stream.end(Uint8Array.of(1));
+			}
+			assert.deepStrictEqual(await Promise.all(reads.filter((_, i) => i !== 30)), Array(31).fill(1));
+			assert.ok(!streams.has(resources[30].path));
+		} finally {
+			cancelled.dispose();
+			read.restore();
+		}
+	});
+
+	test('disposing a client cancels active reads without starting queued ones', async () => {
+		const client = createIpcClient(async () => { });
+		const read = stub(provider, 'readFileStream').callsFake((_resource, _opts, token) => {
+			const stream = newWriteableStream<Uint8Array>(null);
+			store.add(token.onCancellationRequested(() => stream.end()));
+			return stream;
+		});
+		try {
+			const reads = Array.from({ length: 32 }, () => {
+				const stream = client.readFileStream(URI.file(join(testDir, 'file')), {}, CancellationToken.None);
+				return assert.rejects(consumeStream(stream, chunks => chunks.length), isCancellationError);
+			});
+			const started = read.callCount;
+			client.dispose();
+			await Promise.all(reads);
+			assert.deepStrictEqual({ queued: started < reads.length, extra: read.callCount - started }, { queued: true, extra: 0 });
+		} finally {
+			read.restore();
+		}
+	});
+
+	test('readFileStream rejects rather than returning a truncated file on channel disposal', async () => {
+		const server = store.add(new TestDiskFileSystemProviderChannel(provider, new NullLogService()));
+		const release = new Barrier();
+		const client = createIpcClient(async () => { await release.wait(); }, server);
+		const source = newWriteableStream<Uint8Array>(null, { highWaterMark: 0 });
+		const read = stub(provider, 'readFileStream').returns(source);
+		try {
+			const result = consumeStream(client.readFileStream(URI.file(join(testDir, 'file')), {}, CancellationToken.None), chunks => chunks.length);
+			for (let i = 0; i < 2 * READ_FILE_STREAM_ACK_BATCH_SIZE; i++) {
+				source.write(Uint8Array.of(i));
+			}
+			source.end(Uint8Array.of(42));
+			server.dispose();
+			await assert.rejects(result, isCancellationError);
+		} finally {
+			release.open();
+			read.restore();
+		}
+	});
+
+	for (const cancel of [false, true]) {
+		test(`readFileStream bounds pending IPC chunks and ${cancel ? 'closes on cancellation' : 'resumes in order'}`, async () => {
+			const windowSize = 2 * READ_FILE_STREAM_ACK_BATCH_SIZE;
+			const blocked = new Barrier();
+			const release = new Barrier();
+			const closed = new DeferredPromise<void>();
+			let batches = 0;
+			const client = createIpcClient(async () => {
+				if (++batches === 2) {
+					blocked.open();
+				}
+				await release.wait();
+			});
+
+			const open = stub(provider, 'open').resolves(1);
+			const read = stub(provider, 'read').callsFake(async (_fd, pos, data) => {
+				const index = pos / data.length;
+				if (index === windowSize + 3) {
+					return 0;
+				}
+				data.fill(index);
+				return data.length;
+			});
+			const close = stub(provider, 'close').callsFake(() => closed.complete());
+			const cts = new CancellationTokenSource();
+			try {
+				const stream = client.readFileStream(URI.file(join(testDir, 'file')), {}, cts.token);
+				const result = consumeStream(stream, chunks => chunks.map(chunk => chunk[0]));
+				await blocked.wait();
+				// Let the immediately resolved reads drain, including the one buffered while paused.
+				await timeout(0);
+				assert.strictEqual(read.callCount, windowSize + 1);
+				if (cancel) {
+					cts.cancel();
+					await assert.rejects(result, isCancellationError);
+				} else {
+					release.open();
+					assert.deepStrictEqual(await result, Array.from({ length: windowSize + 3 }, (_, i) => i));
+				}
+				await closed.p;
+				assert.strictEqual(close.callCount, 1);
+			} finally {
+				cts.dispose(true);
+				release.open();
+				close.restore();
+				read.restore();
+				open.restore();
+			}
+		});
+	}
 
 	(isWindows ? test.skip : test)('readFileStream errors keep their message across IPC', async () => {
 		const client = createIpcClient();

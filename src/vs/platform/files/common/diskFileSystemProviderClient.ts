@@ -6,9 +6,9 @@
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
-import { canceled } from '../../../base/common/errors.js';
+import { canceled, canceledName } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
-import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { newWriteableStream, ReadableStreamEventPayload, ReadableStreamEvents } from '../../../base/common/stream.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
@@ -17,6 +17,9 @@ import { createFileSystemProviderError, FileSystemProviderCapabilities, FileSyst
 import { reviveFileChanges } from './watcher.js';
 
 export const LOCAL_FILE_SYSTEM_CHANNEL_NAME = 'localFilesystem';
+export const READ_FILE_STREAM_ACK_BATCH_SIZE = 16;
+// Eight two-batch windows leave room for other descriptors even with two handles per IPC buffer.
+const MAX_CONCURRENT_READ_STREAMS = 8;
 
 /**
  * An implementation of a local disk file system provider
@@ -34,7 +37,7 @@ export class DiskFileSystemProviderClient extends Disposable implements
 
 	constructor(
 		private readonly channel: IChannel,
-		private readonly extraCapabilities: { trash?: boolean; pathCaseSensitive?: boolean }
+		private readonly extraCapabilities: { trash?: boolean; pathCaseSensitive?: boolean; readFileStreamBackpressure?: boolean }
 	) {
 		super();
 
@@ -100,63 +103,87 @@ export class DiskFileSystemProviderClient extends Disposable implements
 		return buffer;
 	}
 
+	private readonly activeReadStreams = new Set<() => void>();
+	private readonly pendingReadStreams = new Map<() => void, () => void>();
+
 	readFileStream(resource: URI, opts: IFileReadStreamOptions, token: CancellationToken): ReadableStreamEvents<Uint8Array> {
 		const stream = newWriteableStream<Uint8Array>(data => VSBuffer.concat(data.map(data => VSBuffer.wrap(data))).buffer);
+		const bounded = this.extraCapabilities.readFileStreamBackpressure;
 		const disposables = new DisposableStore();
-
-		// Reading as file stream goes through an event to the remote side
-		disposables.add(this.channel.listen<ReadableStreamEventPayload<VSBuffer>>('readFileStream', [resource, opts])(dataOrErrorOrEnd => {
-
-			// data
-			if (dataOrErrorOrEnd instanceof VSBuffer) {
-				stream.write(dataOrErrorOrEnd.buffer);
+		const subscription = disposables.add(new MutableDisposable());
+		const cancel = () => finish(canceled());
+		const finish = (error?: Error) => {
+			if (disposables.isDisposed) {
+				return;
 			}
-
-			// end or error
-			else {
-				if (dataOrErrorOrEnd === 'end') {
-					stream.end();
-				} else {
-					let error: Error;
-
-					// Take Error as is if type matches
-					if (dataOrErrorOrEnd instanceof Error) {
-						error = dataOrErrorOrEnd;
-					}
-
-					// Otherwise, try to deserialize into an error.
-					// Since we communicate via IPC, we cannot be sure
-					// that Error objects are properly serialized.
-					else {
-						const errorCandidate = dataOrErrorOrEnd as IFileSystemProviderError;
-
-						error = createFileSystemProviderError(errorCandidate.message ?? toErrorMessage(errorCandidate), errorCandidate.code ?? FileSystemProviderErrorCode.Unknown);
-					}
-
-					stream.error(error);
-					stream.end();
-				}
-
-				// Signal to the remote side that we no longer listen
-				disposables.dispose();
-			}
-		}));
-
-		// Support cancellation
-		disposables.add(token.onCancellationRequested(() => {
-
-			// Ensure to end the stream properly with an error
-			// to indicate the cancellation.
-			stream.error(canceled());
-			stream.end();
-
-			// Ensure to dispose the listener upon cancellation. This will
-			// bubble through the remote side as event and allows to stop
-			// reading the file.
 			disposables.dispose();
-		}));
+			if (bounded) {
+				this.pendingReadStreams.delete(cancel);
+				if (this.activeReadStreams.delete(cancel) && !this._store.isDisposed) {
+					this.pendingReadStreams.values().next().value?.();
+				}
+			}
+			if (error) {
+				stream.error(error);
+			}
+			stream.end();
+		};
+
+		disposables.add(token.onCancellationRequested(cancel));
+		const subscribe = (streamId?: string) => {
+			let received = 0;
+			return this.channel.listen<ReadableStreamEventPayload<VSBuffer>>('readFileStream', streamId ? [resource, opts, streamId] : [resource, opts])(data => {
+				if (data instanceof VSBuffer) {
+					stream.write(data.buffer);
+					if (streamId && ++received === READ_FILE_STREAM_ACK_BATCH_SIZE && !disposables.isDisposed) {
+						received = 0;
+						this.channel.call('ackReadFileStream', [streamId]).catch(finish);
+					}
+				} else if (data === 'end') {
+					finish();
+				} else if (data instanceof Error) {
+					finish(data);
+				} else {
+					// Error events are serialized as JSON across IPC.
+					const error = data as IFileSystemProviderError;
+					finish(error.name === canceledName ? canceled() : createFileSystemProviderError(error.message ?? toErrorMessage(error), error.code ?? FileSystemProviderErrorCode.Unknown));
+				}
+			});
+		};
+
+		const start = () => {
+			if (bounded) {
+				this.pendingReadStreams.delete(cancel);
+				this.activeReadStreams.add(cancel);
+			}
+			if (token.isCancellationRequested || this._store.isDisposed) {
+				cancel();
+				return;
+			}
+			try {
+				subscription.value = subscribe(bounded ? generateUuid() : undefined);
+			} catch (error) {
+				finish(error instanceof Error ? error : new Error(toErrorMessage(error)));
+			}
+		};
+
+		if (bounded && this.activeReadStreams.size >= MAX_CONCURRENT_READ_STREAMS) {
+			this.pendingReadStreams.set(cancel, start);
+		} else {
+			start();
+		}
 
 		return stream;
+	}
+
+	override dispose(): void {
+		super.dispose();
+		for (const cancel of this.pendingReadStreams.keys()) {
+			cancel();
+		}
+		for (const cancel of this.activeReadStreams) {
+			cancel();
+		}
 	}
 
 	writeFile(resource: URI, content: Uint8Array, opts: IFileWriteOptions): Promise<void> {

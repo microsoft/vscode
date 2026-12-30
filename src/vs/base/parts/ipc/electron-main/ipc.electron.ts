@@ -7,7 +7,7 @@ import { WebContents } from 'electron';
 import { validatedIpcMain } from './ipcMain.js';
 import { VSBuffer } from '../../../common/buffer.js';
 import { Emitter, Event } from '../../../common/event.js';
-import { IDisposable, toDisposable } from '../../../common/lifecycle.js';
+import { combinedDisposable, DisposableMap, toDisposable } from '../../../common/lifecycle.js';
 import { ClientConnectionEvent, IPCServer } from '../common/ipc.js';
 import { Protocol as ElectronProtocol } from '../common/ipc.electron.js';
 
@@ -16,8 +16,8 @@ interface IIPCEvent {
 	message: Buffer | null;
 }
 
-function createScopedOnMessageEvent(senderId: number, eventName: string): Event<VSBuffer | null> {
-	const onMessage = Event.fromNodeEventEmitter<IIPCEvent>(validatedIpcMain, eventName, (event, message) => ({ event, message }));
+function createScopedOnMessageEvent(messageSource: Event.NodeEventEmitter, senderId: number, eventName: string): Event<VSBuffer | null> {
+	const onMessage = Event.fromNodeEventEmitter<IIPCEvent>(messageSource, eventName, (event, message) => ({ event, message }));
 	const onMessageFromSender = Event.filter(onMessage, ({ event }) => event.sender.id === senderId);
 
 	return Event.map(onMessageFromSender, ({ message }) => message ? VSBuffer.wrap(message) : message);
@@ -28,39 +28,37 @@ function createScopedOnMessageEvent(senderId: number, eventName: string): Event<
  */
 export class Server extends IPCServer {
 
-	private static readonly Clients = new Map<number, IDisposable>();
+	private readonly clients: DisposableMap<number>;
 
-	private static getOnDidClientConnect(): Event<ClientConnectionEvent> {
-		const onHello = Event.fromNodeEventEmitter<WebContents>(validatedIpcMain, 'vscode:hello', ({ sender }) => sender);
+	constructor(messageSource: Event.NodeEventEmitter = validatedIpcMain) {
+		const clients = new DisposableMap<number>();
+		const onHello = Event.fromNodeEventEmitter<WebContents>(messageSource, 'vscode:hello', ({ sender }) => sender);
 
-		return Event.map(onHello, webContents => {
+		super(Event.map<WebContents, ClientConnectionEvent>(onHello, webContents => {
 			const id = webContents.id;
-			const client = Server.Clients.get(id);
+			const disconnected = new Emitter<void>();
+			const onDisconnect = Event.any(
+				createScopedOnMessageEvent(messageSource, id, 'vscode:disconnect'),
+				Event.fromNodeEventEmitter(webContents, 'render-process-gone'),
+				Event.fromNodeEventEmitter(webContents, 'destroyed')
+			);
+			// A new hello replaces the old connection even when its renderer could not send a disconnect.
+			clients.set(id, combinedDisposable(
+				onDisconnect(() => clients.deleteAndDispose(id)),
+				toDisposable(() => disconnected.fire()),
+				disconnected
+			));
 
-			client?.dispose();
-
-			const onDidClientReconnect = new Emitter<void>();
-			const reconnectDisposable = toDisposable(() => {
-				onDidClientReconnect.fire();
-			});
-			Server.Clients.set(id, reconnectDisposable);
-
-			const onMessage = createScopedOnMessageEvent(id, 'vscode:message') as Event<VSBuffer>;
-			const onDidClientDisconnect = Event.any(Event.signal(createScopedOnMessageEvent(id, 'vscode:disconnect')), onDidClientReconnect.event);
-			Event.once(onDidClientDisconnect)(() => {
-				if (Server.Clients.get(id) === reconnectDisposable) {
-					Server.Clients.delete(id);
-				}
-
-				onDidClientReconnect.dispose();
-			});
+			const onMessage = createScopedOnMessageEvent(messageSource, id, 'vscode:message') as Event<VSBuffer>;
 			const protocol = new ElectronProtocol(webContents, onMessage);
 
-			return { protocol, onDidClientDisconnect };
-		});
+			return { protocol, onDidClientDisconnect: disconnected.event };
+		}));
+		this.clients = clients;
 	}
 
-	constructor() {
-		super(Server.getOnDidClientConnect());
+	override dispose(): void {
+		this.clients.dispose();
+		super.dispose();
 	}
 }

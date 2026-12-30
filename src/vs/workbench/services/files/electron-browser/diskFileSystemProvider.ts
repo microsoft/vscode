@@ -43,7 +43,12 @@ export class DiskFileSystemProvider extends AbstractDiskFileSystemProvider imple
 	) {
 		super(logService, { watcher: { forceUniversal: true /* send all requests to universal watcher process */ } });
 
-		this.provider = this._register(new DiskFileSystemProviderClient(mainProcessService.getChannel(LOCAL_FILE_SYSTEM_CHANNEL_NAME), { pathCaseSensitive: isLinux, trash: true }));
+		this.provider = this._register(new DiskFileSystemProviderClient(mainProcessService.getChannel(LOCAL_FILE_SYSTEM_CHANNEL_NAME), {
+			pathCaseSensitive: isLinux,
+			trash: true,
+			// On Linux, queued Electron IPC buffers hold shared-memory file descriptors in the renderer.
+			readFileStreamBackpressure: isLinux
+		}));
 
 		this.registerListeners();
 	}

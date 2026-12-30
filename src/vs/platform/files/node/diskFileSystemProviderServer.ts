@@ -14,9 +14,10 @@ import { VSBuffer } from '../../../base/common/buffer.js';
 import { ReadableStreamEventPayload, listenStream } from '../../../base/common/stream.js';
 import { IStat, IFileReadStreamOptions, IFileWriteOptions, IFileOpenOptions, IFileDeleteOptions, IFileOverwriteOptions, IFileChange, IWatchOptions, FileType, IFileAtomicReadOptions, IFileRealpathOptions } from '../common/files.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
-import { transformErrorForSerialization } from '../../../base/common/errors.js';
+import { canceled, transformErrorForSerialization } from '../../../base/common/errors.js';
 import { IEnvironmentService } from '../../environment/common/environment.js';
 import { IRecursiveWatcherOptions } from '../common/watcher.js';
+import { READ_FILE_STREAM_ACK_BATCH_SIZE } from '../common/diskFileSystemProviderClient.js';
 
 export interface ISessionFileWatcher extends IDisposable {
 	watch(req: number, resource: URI, opts: IWatchOptions): IDisposable;
@@ -45,6 +46,7 @@ export abstract class AbstractDiskFileSystemProviderChannel<T> extends Disposabl
 			case 'close': return this.close(args[0] as number) as Promise<TResult>;
 			case 'read': return this.read(args[0] as number, args[1] as number, args[2] as number) as Promise<TResult>;
 			case 'readFile': return this.readFile(uriTransformer, args[0] as UriComponents, args[1] as IFileAtomicReadOptions, cancellationToken) as Promise<TResult>;
+			case 'ackReadFileStream': return this.ackReadFileStream(args[0] as string) as Promise<TResult>;
 			case 'write': return this.write(args[0] as number, args[1] as number, args[2] as VSBuffer, args[3] as number, args[4] as number) as Promise<TResult>;
 			case 'writeFile': return this.writeFile(uriTransformer, args[0] as UriComponents, args[1] as VSBuffer, args[2] as IFileWriteOptions) as Promise<TResult>;
 			case 'rename': return this.rename(uriTransformer, args[0] as UriComponents, args[1] as UriComponents, args[2] as IFileOverwriteOptions) as Promise<TResult>;
@@ -65,7 +67,7 @@ export abstract class AbstractDiskFileSystemProviderChannel<T> extends Disposabl
 
 		switch (event) {
 			case 'fileChange': return this.onFileChange(uriTransformer, args[0] as string) as Event<TResult>;
-			case 'readFileStream': return this.onReadFileStream(uriTransformer, args[0] as URI, args[1] as IFileReadStreamOptions) as Event<TResult>;
+			case 'readFileStream': return this.onReadFileStream(uriTransformer, args[0] as URI, args[1] as IFileReadStreamOptions, args[2] as string | undefined) as Event<TResult>;
 		}
 
 		throw new Error(`Unknown event ${event}`);
@@ -108,22 +110,57 @@ export abstract class AbstractDiskFileSystemProviderChannel<T> extends Disposabl
 		return VSBuffer.wrap(buffer);
 	}
 
-	private onReadFileStream(uriTransformer: IURITransformer, _resource: URI, opts: IFileReadStreamOptions): Event<ReadableStreamEventPayload<VSBuffer>> {
+	private readonly readFileStreams = new Map<string, { acknowledge(): void; cancel(): void }>();
+
+	private async ackReadFileStream(streamId: string): Promise<void> {
+		// The last acknowledgement can arrive after EOF or cancellation.
+		this.readFileStreams.get(streamId)?.acknowledge();
+	}
+
+	private onReadFileStream(uriTransformer: IURITransformer, _resource: URI, opts: IFileReadStreamOptions, streamId?: string): Event<ReadableStreamEventPayload<VSBuffer>> {
 		const resource = this.transformIncoming(uriTransformer, _resource, true);
 		const cts = new CancellationTokenSource();
+		const fileStream = this.provider.readFileStream(resource, opts, cts.token, streamId ? 0 : undefined);
+		let unacknowledged = 0;
 
 		const emitter = new Emitter<ReadableStreamEventPayload<VSBuffer>>({
 			onDidRemoveLastListener: () => {
-
-				// Ensure to cancel the read operation when there is no more
-				// listener on the other side to prevent unneeded work.
 				cts.cancel();
+				if (streamId && this.readFileStreams.delete(streamId)) {
+					// Release a blocked write so the read loop can observe cancellation and close the file.
+					fileStream.resume();
+				}
 			}
 		});
 
-		const fileStream = this.provider.readFileStream(resource, opts, cts.token);
+		if (streamId) {
+			this.readFileStreams.set(streamId, {
+				acknowledge: () => {
+					if (unacknowledged >= READ_FILE_STREAM_ACK_BATCH_SIZE) {
+						unacknowledged -= READ_FILE_STREAM_ACK_BATCH_SIZE;
+						fileStream.resume();
+					}
+				},
+				cancel: () => {
+					// A paused stream may already have reached EOF with a final chunk still buffered.
+					emitter.fire(transformErrorForSerialization(canceled()));
+					emitter.dispose();
+				}
+			});
+		}
+
 		listenStream(fileStream, {
-			onData: chunk => emitter.fire(VSBuffer.wrap(chunk)),
+			onData: chunk => {
+				if (cts.token.isCancellationRequested) {
+					return;
+				}
+
+				// Keep one batch in flight while the previous batch is acknowledged.
+				if (streamId && ++unacknowledged === 2 * READ_FILE_STREAM_ACK_BATCH_SIZE) {
+					fileStream.pause();
+				}
+				emitter.fire(VSBuffer.wrap(chunk));
+			},
 			// Events are serialized as JSON, which would drop the message of an `Error`
 			onError: error => emitter.fire(transformErrorForSerialization(error)),
 			onEnd: () => {
@@ -266,6 +303,10 @@ export abstract class AbstractDiskFileSystemProviderChannel<T> extends Disposabl
 
 	override dispose(): void {
 		super.dispose();
+
+		for (const stream of this.readFileStreams.values()) {
+			stream.cancel();
+		}
 
 		for (const [, disposable] of this.watchRequests) {
 			disposable.dispose();

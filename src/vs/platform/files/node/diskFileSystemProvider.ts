@@ -15,7 +15,7 @@ import { DisposableMap, DisposableStore, IDisposable, toDisposable } from '../..
 import { basename, dirname, join } from '../../../base/common/path.js';
 import { isLinux, isWindows } from '../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase, joinPath, basename as resourcesBasename, dirname as resourcesDirname } from '../../../base/common/resources.js';
-import { newWriteableStream, ReadableStreamEvents } from '../../../base/common/stream.js';
+import { newWriteableStream, ReadableStream } from '../../../base/common/stream.js';
 import { URI } from '../../../base/common/uri.js';
 import { IDirent, Promises, RimRafMode, SymlinkSupport } from '../../../base/node/pfs.js';
 import { localize } from '../../../nls.js';
@@ -261,8 +261,8 @@ export class DiskFileSystemProvider extends AbstractDiskFileSystemProvider imple
 		}
 	}
 
-	readFileStream(resource: URI, opts: IFileReadStreamOptions, token: CancellationToken): ReadableStreamEvents<Uint8Array> {
-		const stream = newWriteableStream<Uint8Array>(data => VSBuffer.concat(data.map(data => VSBuffer.wrap(data))).buffer);
+	readFileStream(resource: URI, opts: IFileReadStreamOptions, token: CancellationToken, highWaterMark?: number): ReadableStream<Uint8Array> {
+		const stream = newWriteableStream<Uint8Array>(highWaterMark === 0 ? null : data => VSBuffer.concat(data.map(data => VSBuffer.wrap(data))).buffer, { highWaterMark });
 
 		// Reads get the token so that waiting for a named pipe stops on cancellation
 		readFileIntoStream({

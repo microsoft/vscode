@@ -861,11 +861,20 @@ export class IPCServer<TContext = string> implements IChannelServer<TContext>, I
 
 	constructor(onDidClientConnect: Event<ClientConnectionEvent>, ipcLogger?: IIPCLogger | null, timeoutDelay?: number) {
 		this.disposables.add(onDidClientConnect(({ protocol, onDidClientDisconnect }) => {
-			const onFirstMessage = Event.once(protocol.onMessage);
-
 			const connectionDisposables = new DisposableStore();
+			this.disposables.add(connectionDisposables);
+			let connection: Connection<TContext> | undefined;
+			connectionDisposables.add(onDidClientDisconnect(() => {
+				this.disposables.delete(connectionDisposables);
+				if (connection) {
+					connection.channelServer.dispose();
+					connection.channelClient.dispose();
+					this._connections.delete(connection);
+					this._onDidRemoveConnection.fire(connection);
+				}
+			}));
 
-			const onFirstMessageDisposable = onFirstMessage(msg => {
+			connectionDisposables.add(Event.once(protocol.onMessage)(msg => {
 				const reader = new BufferReader(msg);
 				const ctx = deserialize(reader) as TContext;
 
@@ -874,22 +883,10 @@ export class IPCServer<TContext = string> implements IChannelServer<TContext>, I
 
 				this.channels.forEach((channel, name) => channelServer.registerChannel(name, channel));
 
-				const connection: Connection<TContext> = { channelServer, channelClient, ctx };
+				connection = { channelServer, channelClient, ctx };
 				this._connections.add(connection);
 				this._onDidAddConnection.fire(connection);
-
-				connectionDisposables.add(onDidClientDisconnect(() => {
-					channelServer.dispose();
-					channelClient.dispose();
-					this._connections.delete(connection);
-					this._onDidRemoveConnection.fire(connection);
-					this.disposables.delete(connectionDisposables);
-					connectionDisposables.dispose();
-				}));
-			});
-
-			connectionDisposables.add(onFirstMessageDisposable);
-			this.disposables.add(connectionDisposables);
+			}));
 		}));
 	}
 
