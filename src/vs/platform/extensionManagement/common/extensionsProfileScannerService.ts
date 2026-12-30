@@ -384,6 +384,7 @@ export abstract class AbstractExtensionsProfileScannerService extends Disposable
 		let resourceQueue = this.resourcesAccessQueueMap.get(file);
 		if (!resourceQueue) {
 			resourceQueue = new Queue<IScannedProfileExtension[]>();
+			Event.once(resourceQueue.onDrained)(() => this.resourcesAccessQueueMap.delete(file));
 			this.resourcesAccessQueueMap.set(file, resourceQueue);
 		}
 		return resourceQueue;

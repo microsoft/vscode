@@ -486,4 +486,12 @@ suite('McpResourceScannerService', () => {
 			sandbox: { network: { allowedDomains: ['example.com'] } },
 		});
 	});
+
+	test('should not keep the queue of a file after all operations are done', async () => {
+		await Promise.all([scanner.addMcpServers([server('one')], resource, target), scanner.addMcpServers([server('two')], resource, target)]);
+		await scanner.addMcpServers([server('three')], resource, target);
+
+		assert.deepStrictEqual(Object.keys(JSON.parse(await read()).servers), ['one', 'two', 'three']);
+		assert.strictEqual((scanner as unknown as { resourcesAccessQueueMap: { size: number } }).resourcesAccessQueueMap.size, 0);
+	});
 });

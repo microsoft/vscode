@@ -596,6 +596,18 @@ suite('ExtensionsProfileScannerService', () => {
 		assert.deepStrictEqual(actual[0].identifier.uuid, 'uuid');
 	});
 
+	test('should not keep the queue of a file after all operations are done', async () => {
+		const testObject = disposables.add(instantiationService.createInstance(TestObject, extensionsLocation));
+		const extensionsManifest = joinPath(extensionsLocation, 'extensions.json');
+		const add = (id: string) => testObject.addExtensionsToProfile([[aExtension(id, joinPath(extensionsLocation, `${id}-1.0.0`)), undefined]], extensionsManifest);
+
+		await Promise.all([add('pub.a'), add('pub.b')]);
+		await add('pub.c');
+
+		assert.deepStrictEqual((await testObject.scanProfileExtensions(extensionsManifest)).map(e => e.identifier.id), ['pub.a', 'pub.b', 'pub.c']);
+		assert.strictEqual((testObject as unknown as { resourcesAccessQueueMap: { size: number } }).resourcesAccessQueueMap.size, 0);
+	});
+
 	function aExtension(id: string, location: URI, e?: Partial<IExtension>, manifest?: Partial<IExtensionManifest>): IExtension {
 		return {
 			identifier: { id },

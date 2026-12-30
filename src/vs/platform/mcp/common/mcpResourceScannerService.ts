@@ -7,6 +7,7 @@ import { assertNever } from '../../../base/common/assert.js';
 import { Queue } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { IStringDictionary } from '../../../base/common/collections.js';
+import { Event } from '../../../base/common/event.js';
 import { parse, ParseError } from '../../../base/common/json.js';
 import { getParseErrorMessage } from '../../../base/common/jsonErrorMessages.js';
 import { applyEdits, setProperty } from '../../../base/common/jsonEdit.js';
@@ -443,6 +444,7 @@ export class McpResourceScannerService extends Disposable implements IMcpResourc
 		let resourceQueue = this.resourcesAccessQueueMap.get(file);
 		if (!resourceQueue) {
 			resourceQueue = new Queue<IScannedMcpServers>();
+			Event.once(resourceQueue.onDrained)(() => this.resourcesAccessQueueMap.delete(file));
 			this.resourcesAccessQueueMap.set(file, resourceQueue);
 		}
 		return resourceQueue;
