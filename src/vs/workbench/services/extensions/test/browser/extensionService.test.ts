@@ -8,6 +8,7 @@ import { Event } from '../../../../../base/common/event.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import Severity from '../../../../../base/common/severity.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -38,7 +39,7 @@ import { IWorkbenchEnvironmentService } from '../../../environment/common/enviro
 import { EnablementState, IWebExtensionsScannerService, IWorkbenchExtensionEnablementService, IWorkbenchExtensionManagementService } from '../../../extensionManagement/common/extensionManagement.js';
 import { BrowserExtensionHostFactory, BrowserExtensionHostKindPicker } from '../../browser/extensionService.js';
 import { IWebWorkerExtensionHostDataProvider } from '../../browser/webWorkerExtensionHost.js';
-import { AbstractExtensionService, IExtensionHostFactory, ResolvedExtensions } from '../../common/abstractExtensionService.js';
+import { AbstractExtensionService, ExtensionStatus, IExtensionHostFactory, ResolvedExtensions } from '../../common/abstractExtensionService.js';
 import { IReadOnlyExtensionDescriptionRegistry } from '../../common/extensionDescriptionRegistry.js';
 import { ExtensionHostKind, ExtensionRunningPreference } from '../../common/extensionHostKind.js';
 import { IExtensionHostManager } from '../../common/extensionHostManagers.js';
@@ -203,6 +204,31 @@ suite('BrowserExtensionService', () => {
 			withRemoteExtensions: ['pub.ui'],
 			withoutRemoteExtensions: ['pub.uiAndWorkspace', 'pub.ui'],
 		});
+	});
+});
+
+suite('ExtensionStatus', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('keeps a message that is reported again only once', () => {
+		const extensionId = new ExtensionIdentifier('test.extension');
+		const status = new ExtensionStatus(extensionId);
+		const report = (extensionPointId: string, message: string, type = Severity.Error) => status.addMessage({ type, message, extensionId, extensionPointId });
+
+		for (let i = 0; i < 3; i++) {
+			report('menus', 'first');
+			report('menus', 'second');
+			report('commands', 'first');
+			report('menus', 'first', Severity.Warning);
+		}
+
+		assert.deepStrictEqual(status.messages.map(({ type, extensionPointId, message }) => [type, extensionPointId, message]), [
+			[Severity.Error, 'menus', 'first'],
+			[Severity.Error, 'menus', 'second'],
+			[Severity.Error, 'commands', 'first'],
+			[Severity.Warning, 'menus', 'first'],
+		]);
 	});
 });
 

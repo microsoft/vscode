@@ -1548,6 +1548,10 @@ export class ExtensionStatus {
 	}
 
 	public addMessage(msg: IMessage): void {
+		// An extension point is handled again for all its extensions when one of them changes, which reports the same messages again
+		if (this._messages.some(other => other.type === msg.type && other.extensionPointId === msg.extensionPointId && other.message === msg.message)) {
+			return;
+		}
 		this._messages.push(msg);
 	}
 
