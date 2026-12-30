@@ -165,7 +165,8 @@ class SidePanelData implements Disposable {
 					this.aliasChecks[key] = check;
 				} else {
 					this.signInChecks[provider] = check;
-					this.host.onCloudConnectionsChanged?.(provider);
+					// Only a different account invalidates live lists. A successful check of the linked account must not.
+					if (check.status === 'mismatch') { this.host.onCloudConnectionsChanged?.(provider); }
 					this.host.onSignInChecked?.(provider, check);
 				}
 			}

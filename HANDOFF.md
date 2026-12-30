@@ -1,5 +1,15 @@
 # CloudForge Code OSS handoff
 
+## VM size variable and size list, 30 December 2026
+
+Branch `fXrazor/fix-cloudforge-studio-canvas`. Not merged. No installer.
+
+- A size bound to `vm_size` stays the variable. The form no longer says "Required input · value not set". If terraform.tfvars (or a stored secret, or a project binding) assigns that name, the chip says "Set in a .tfvars file". Otherwise it says the value is read at plan. The SKU is not copied into the size box.
+- That binding counts toward Required. Generated Terraform stays `size = var.vm_size` even if the settings still hold a SKU such as `Standard_B2s_v2`.
+- While size is a variable, reference, or Terraform expression, the Choose a VM size list is not shown, so picking a SKU cannot replace the variable.
+- The size list loads once per region. Clearing the cache, removing a NIC, or a sign-in check that still matches the linked account does not fetch Azure again. The refresh button does. A sign-in that is a different account still clears the list.
+- Checked: `node --test` on studio `formTiers.test.ts`, `azureVmOfferings.test.ts`, `model.test.ts` (93 passed) and extension `azureVmOfferings.test.ts`, `sidePanel.test.ts` (22 passed). Not checked in the running Studio window.
+
 ## Everything merged, 23 December 2026, 20:15
 
 Merged together on Dale's word: code #111, #112, #113, backend #47, #49, agent #10, #12. Merge order was backend, agent, code. An installer needs all three at these versions plus the Agents bundle from fXrazor/orca. Nothing of this has run in the Windows app yet; the test checklists are named in the entries below.

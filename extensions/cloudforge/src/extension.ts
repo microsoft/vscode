@@ -8859,7 +8859,8 @@ export function activate(context: ExtensionContext): void {
 				if (revision !== accountRevision[targetProvider]) { return; }
 				const parsed = res.ok ? parseSignInCheck(res.value) : undefined;
 				if (parsed) {
-					clearLiveOfferingsCaches(targetProvider);
+					// A matching sign-in is not a new account. Wiping the size list here made the open picker fetch Azure again.
+					if (parsed.status === 'mismatch') { clearLiveOfferingsCaches(targetProvider); }
 					cloudOpsChecks[targetProvider] = parsed;
 				}
 			} else {

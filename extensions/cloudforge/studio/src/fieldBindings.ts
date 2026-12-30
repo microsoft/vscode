@@ -285,10 +285,12 @@ export function resourceRefBindingIssue(binding: ResourceRefBinding | undefined,
 	return undefined;
 }
 
-export function variablePreview(variable: VariableDefinition, sensitiveField = false, path?: readonly string[]): string {
+export function variablePreview(variable: VariableDefinition, sensitiveField = false, path?: readonly string[], assigned = false): string {
 	if (sensitiveField || variable.sensitive) { return 'Sensitive value'; }
 	const value = path?.length ? variableValueAt(variable, path) : variable.value !== undefined ? variable.value : variable.defaultValue;
-	return value === undefined ? 'Required input · value not set' : typeof value === 'string' ? value || 'Empty string' : JSON.stringify(value);
+	// A variable with no stored value is still a valid argument. Terraform reads terraform.tfvars, TF_VAR_ or -var when it plans.
+	if (value === undefined) { return assigned ? 'Set in a .tfvars file' : 'No default · read at plan'; }
+	return typeof value === 'string' ? value || 'Empty string' : JSON.stringify(value);
 }
 
 /**

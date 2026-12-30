@@ -65,6 +65,14 @@ test('requiredProgress counts only required fields with values', () => {
 	assert.deepEqual(requiredProgress([]), { done: 0, total: 0 });
 });
 
+test('requiredProgress counts a variable or reference binding as filled', () => {
+	assert.deepEqual(requiredProgress([
+		{ required: true, value: '', satisfied: true },
+		{ required: true, value: 'Standard_B2s_v2' },
+		{ required: true, value: '' },
+	]), { done: 2, total: 3 });
+});
+
 test('isConnectionField follows refTypes', () => {
 	assert.equal(isConnectionField({ refTypes: ['azurerm_subnet'] }), true);
 	assert.equal(isConnectionField({ refTypes: [] }), false);

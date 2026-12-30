@@ -36,6 +36,11 @@ export function normalizeAzureLocation(region: string | undefined): string {
 	return (region ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
+/** The size list loads by itself once per location. A cleared cache must not fetch again; the refresh button does that. */
+export function shouldAutoLoadVmSizes(location: string, requested: ReadonlySet<string>, hasEntry: boolean): boolean {
+	return location.length > 0 && !hasEntry && !requested.has(location);
+}
+
 /** Formats concise hardware specs for a VM SKU (`2 vCPU · 8 GB · Zones 1,2,3`). */
 export function formatSkuSpecs(sku: HostAzureVmSkuInfo): string {
 	const parts: string[] = [];

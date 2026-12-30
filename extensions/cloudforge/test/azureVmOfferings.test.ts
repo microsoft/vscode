@@ -4,8 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseWebviewMessage } from '../src/canvas/protocol.ts';
+import { parseWebviewMessage, vmSizeListStillCurrent } from '../src/canvas/protocol.ts';
 import { parseLiveRegions, parseAwsAvailabilityZonesPayload, parseAwsEksVersionsPayload, parseAwsInstanceTypesPayload, parseAwsRdsOfferingsPayload, parseAzureAksVersionsPayload, parseAzureDiskSkusPayload, parseAzurePostgresSkusPayload, parseAzureStorageSkusPayload, parseAzureVmImagesPayload, parseAzureVmSizesPayload, parseGcpGkeVersionsPayload, parseGcpMachineTypesPayload, parseGcpSqlTiersPayload, parseGcpZonesPayload } from '../src/canvas/serviceAdapters.ts';
+
+test('a VM size list stays current when the architecture files change and is dropped when the account cache is cleared', () => {
+	const requested = { workspaceId: 'w', architectureId: 'a', generation: 1 };
+	assert.equal(vmSizeListStillCurrent(requested, { workspaceId: 'w', architectureId: 'a', generation: 1 }), true);
+	assert.equal(vmSizeListStillCurrent(requested, { workspaceId: 'w', architectureId: 'a', generation: 2 }), false);
+	assert.equal(vmSizeListStillCurrent(requested, { workspaceId: 'other', architectureId: 'a', generation: 1 }), false);
+});
 
 test('requestAzureVmSizes validates location strictly and rejects shell/batch metacharacters', () => {
 	assert.deepEqual(parseWebviewMessage({ type: 'requestAzureVmSizes', location: 'UKSouth' }), {

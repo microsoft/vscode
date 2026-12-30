@@ -20,6 +20,7 @@ import {
 	vmImagesStatusNotice,
 	vmSizesStatusNotice,
 	vmSkuRestrictionWarning,
+	shouldAutoLoadVmSizes,
 } from './azureVmOfferings.ts';
 
 const sampleSkus: HostAzureVmSkuInfo[] = [
@@ -35,6 +36,16 @@ const okPayload: HostAzureVmSizesPayload = {
 	skus: sampleSkus,
 	truncated: false,
 };
+
+test('VM sizes load once per location unless the refresh button asks again', () => {
+	const requested = new Set<string>();
+	assert.equal(shouldAutoLoadVmSizes('australiaeast', requested, false), true);
+	requested.add('australiaeast');
+	assert.equal(shouldAutoLoadVmSizes('australiaeast', requested, false), false, 'a cleared cache must not fetch again');
+	assert.equal(shouldAutoLoadVmSizes('australiaeast', requested, true), false);
+	assert.equal(shouldAutoLoadVmSizes('', requested, false), false);
+	assert.equal(shouldAutoLoadVmSizes('uksouth', requested, false), true);
+});
 
 test('normalizeAzureLocation, isAzureVmType, and formatSkuSpecs work cleanly', () => {
 	assert.equal(normalizeAzureLocation('UK South'), 'uksouth');

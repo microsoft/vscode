@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useContext, useId, useState } from 'react';
 import { LiteralFields } from './LiteralFields.tsx';
 import { ListEntries } from './ListEntries.tsx';
 import type { AttrDef } from './cloudlab-core/catalog/index.ts';
@@ -17,6 +17,7 @@ import { resourceDefinition } from './fixture.ts';
 import type { Architecture, Resource } from './model.ts';
 import { fieldHelpLinks } from './fieldHelp.ts';
 import { FieldIssueMarker } from './FieldIssueMarker.tsx';
+import { InputContext } from './StudioInputs.tsx';
 
 export type FieldInheritance = { reference?: InheritedReference; available?: InheritedReference; onInherit: (enabled:boolean)=>void; onReveal?: (id:string)=>void };
 export type FieldList = { binding?: ResourceRefBinding; candidates: ResourceRefCandidate[]; issue?: string; onChange: (items: ListEntry[] | null) => void };
@@ -73,6 +74,8 @@ export function SchemaField({ name, value, definition, onChange, onUnset, variab
 				? variableBindingIssue(binding,variables,definition)
 				: sensitiveError ?? fieldIssue(value,definition);
 	const variable = variables.find(item=>item.id===binding?.variableId);
+	const inputs = useContext(InputContext);
+	const assigned = !!variable && (!!inputs?.inventory.stored?.includes(variable.name) || !!inputs?.inventory.projectBindings?.includes(variable.name) || !!inputs?.inventory.files?.some(file => !!file.autoLoaded && file.names.includes(variable.name)));
 	const isToggle = definition?.type==='bool' && !definition.options?.length && (!value || value==='true' || value==='false');
 	const fixed = () => { inheritance?.onInherit(false); onBind?.(undefined); if (!mixed) { resourceReference?.onSelect(undefined); } };
 	const props = {id,value,'aria-invalid':!!issue,'aria-required':!!definition?.required,'aria-describedby':id+'-help',onChange:(event:React.ChangeEvent<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>)=>onChange(event.target.value)};
@@ -108,7 +111,7 @@ export function SchemaField({ name, value, definition, onChange, onUnset, variab
 			})}</div>
 			<code>{definition?.type === 'list' ? '[' + refBinding.refs.map(entry => { const target = resourceReference?.architecture?.resources.find(item => item.id === entry.resourceId); return target ? resourceAddress(target) + '.' + entry.attribute : 'null'; }).join(', ') + ']' : (() => { const target = resourceReference?.architecture?.resources.find(item => item.id === refBinding.refs[0].resourceId); return target ? resourceAddress(target) + '.' + refBinding.refs[0].attribute : 'null'; })()}</code>
 			<button className="inheritance-override" onClick={fixed}>Use own value</button>
-		</div> : binding ? <div className="field-variable-value" id={id} role="group" aria-labelledby={id+'-label'} aria-describedby={id+'-help'}><span className="variable-chip"><Variable size={14}/><span>{variable?(binding?.path?.length?[variable.name,...binding.path].join(' › '):variable.name):'Missing variable'}</span><button aria-label={'Use fixed value for '+name} onClick={()=>onBind?.(undefined)}><X size={12}/></button></span><small>{variable?variablePreview(variable,isSensitiveProperty(name,definition?.sensitive),binding?.path):'Choose a valid input'}</small></div>
+		</div> : binding ? <div className="field-variable-value" id={id} role="group" aria-labelledby={id+'-label'} aria-describedby={id+'-help'}><span className="variable-chip"><Variable size={14}/><span>{variable?(binding?.path?.length?[variable.name,...binding.path].join(' › '):variable.name):'Missing variable'}</span><button aria-label={'Use fixed value for '+name} onClick={()=>onBind?.(undefined)}><X size={12}/></button></span><small>{variable?variablePreview(variable,isSensitiveProperty(name,definition?.sensitive),binding?.path,assigned):'Choose a valid input'}</small></div>
 		: isToggle ? <div className="bool-toggle" id={id} role="radiogroup" aria-labelledby={id+'-label'} aria-describedby={id+'-help'}>{([['','Not set'],['true','On'],['false','Off']] as const).map(([option,text])=><button key={text} type="button" role="radio" aria-checked={value===option} title={option?name+' = '+option:'Leave '+name+' unset (provider default)'} onClick={()=>onChange(option)}>{text}</button>)}</div>
 		: definition?.type==='bool'||definition?.options?.length ? <select {...props}><option value="">Not set</option>{(definition.options??['true','false']).map(option=><option key={option}>{option}</option>)}{value&&!(definition.options??['true','false']).includes(value)&&<option>{value}</option>}</select>
 		: entries && list ? <ListEntries id={id} labelId={id+'-label'} name={name} entries={entries} element={{type: shape?.element?.kind === 'number' ? 'number' : 'string'}} variables={variables} candidates={list.candidates} onChange={items => list.onChange(items)} onUnset={onUnset ?? (() => list.onChange([]))}/>

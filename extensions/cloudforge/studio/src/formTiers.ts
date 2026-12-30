@@ -59,14 +59,14 @@ export function sectionOpenState(tier: FormTier, state: { readonly hasErrors: bo
 	return tier === 'technical' ? false : state.hasConfigured;
 }
 
-/** Required-field completion over the fields a form actually shows. */
-export function requiredProgress(fields: readonly { readonly required?: boolean; readonly value: string }[]): { readonly done: number; readonly total: number } {
+/** Required-field completion over the fields a form actually shows. A variable or resource reference counts as filled: Terraform reads that value at plan time. */
+export function requiredProgress(fields: readonly { readonly required?: boolean; readonly value: string; readonly satisfied?: boolean }[]): { readonly done: number; readonly total: number } {
 	let done = 0;
 	let total = 0;
 	for (const field of fields) {
 		if (!field.required) { continue; }
 		total++;
-		if (field.value.trim()) { done++; }
+		if (field.satisfied || field.value.trim()) { done++; }
 	}
 	return { done, total };
 }

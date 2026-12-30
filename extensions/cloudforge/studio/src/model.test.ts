@@ -106,6 +106,20 @@ test('variable selection enforces declared field types and sensitive previews ne
 	assert.equal(variablePreview(numberVariable),'0'); assert.equal(variablePreview(secret),'Sensitive value');
 	assert.equal(variablePreview({...secret,sensitive:false},true),'Sensitive value');
 	assert.equal(variablePreview({...numberVariable,type:'bool',value:false}),'false');
+	const unset = { id: 'vm-size', name: 'vm_size', type: 'string' as const, description: '', sensitive: false };
+	assert.equal(variablePreview(unset).includes('value not set'), false);
+	assert.equal(variablePreview(unset, false, undefined, true), 'Set in a .tfvars file');
+});
+
+test('a bound size is written as the variable even when settings still hold a SKU literal', () => {
+	const architecture = { ...sampleArchitecture(), variables: [{ id: 'vm-size', name: 'vm_size', type: 'string' as const, description: '', sensitive: false }] };
+	const initial = createHistory(architecture);
+	const network = initial.present.resources.find(item => item.id === 'network')!;
+	const withLiteral = historyReducer(initial, { type: 'update', id: 'network', patch: { settings: { ...network.settings, size: 'Standard_B2s_v2' } } });
+	const bound = historyReducer(withLiteral, { type: 'bindVariable', id: 'network', target: { kind: 'setting', name: 'size' }, variableId: 'vm-size' });
+	const code = terraformCode(bound.present, 'network');
+	assert.match(code, /size\s*=\s*var\.vm_size/);
+	assert.equal(code.includes('Standard_B2s_v2'), false);
 });
 
 test('a schema field with no literal value can bind an input and materializes atomically for Terraform', () => {
