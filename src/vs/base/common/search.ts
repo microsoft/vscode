@@ -9,10 +9,23 @@ export function buildReplaceStringWithCasePreserved(matches: string[] | null, pa
 	if (matches && (matches[0] !== '')) {
 		const containsHyphens = validateSpecificSpecialCharacter(matches, pattern, '-');
 		const containsUnderscores = validateSpecificSpecialCharacter(matches, pattern, '_');
+		const containsDots = validateSpecificSpecialCharacter(matches, pattern, '.');
 		if (containsHyphens && !containsUnderscores) {
 			return buildReplaceStringForSpecificSpecialCharacter(matches, pattern, '-');
 		} else if (!containsHyphens && containsUnderscores) {
 			return buildReplaceStringForSpecificSpecialCharacter(matches, pattern, '_');
+		} else if (containsDots && !containsHyphens && !containsUnderscores) {
+			return buildReplaceStringForSpecificSpecialCharacter(matches, pattern, '.');
+		}
+		if (!containsHyphens && !containsUnderscores && !containsDots && matches[0].includes('.') && !pattern.includes('.')) {
+			// The pattern corresponds to the trailing segment of a dotted match
+			// (e.g. replacing uuidv4() inside Utils.uuidv4()): preserve the case
+			// of that segment instead of capitalizing based on the first segment.
+			const splitMatchAtDot = matches[0].split('.');
+			const trailingSegment = splitMatchAtDot[splitMatchAtDot.length - 1];
+			if ([...trailingSegment].some(char => char.toLowerCase() !== char.toUpperCase())) {
+				return buildReplaceStringWithCasePreserved([trailingSegment], pattern);
+			}
 		}
 		if (matches[0].toUpperCase() === matches[0]) {
 			return pattern.toUpperCase();

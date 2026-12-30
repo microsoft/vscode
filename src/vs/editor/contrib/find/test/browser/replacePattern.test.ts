@@ -219,6 +219,11 @@ suite('Replace Pattern test', () => {
 		assertReplace(['Foo_Bar-abc'], 'newfoo_newbar-abc', 'Newfoo_newbar-abc');
 		assertReplace(['foo_Bar'], 'newfoo_newbar', 'newfoo_Newbar');
 		assertReplace(['Foo_BAR'], 'newfoo_newbar', 'Newfoo_NEWBAR');
+		assertReplace(['Utils.uuidv4()'], 'uuidv4()', 'uuidv4()');
+		assertReplace(['Utils.Uuidv4()'], 'uuidv4()', 'Uuidv4()');
+		assertReplace(['Foo.Bar'], 'new.foo', 'New.Foo');
+		assertReplace(['foo.123'], 'Bar', 'bar');
+		assertReplace(['Hello.'], 'bye', 'Bye');
 	});
 
 	test('preserve case', () => {
@@ -250,5 +255,10 @@ suite('Replace Pattern test', () => {
 		assertReplace(['Foo_Bar-abc'], 'newfoo_newbar-abc', 'Newfoo_newbar-abc');
 		assertReplace(['foo_Bar'], 'newfoo_newbar', 'newfoo_Newbar');
 		assertReplace(['foo_BAR'], 'newfoo_newbar', 'newfoo_NEWBAR');
+		assertReplace(['Utils.uuidv4()'], 'uuidv4()', 'uuidv4()');
+		assertReplace(['Utils.Uuidv4()'], 'uuidv4()', 'Uuidv4()');
+		assertReplace(['Foo.Bar'], 'new.foo', 'New.Foo');
+		assertReplace(['foo.123'], 'Bar', 'bar');
+		assertReplace(['Hello.'], 'bye', 'Bye');
 	});
 });
