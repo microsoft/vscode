@@ -144,6 +144,10 @@ export class MainThreadNotebookDocuments implements MainThreadNotebookDocumentsS
 				const data = NotebookDto.fromNotebookDataDto(options.content);
 				ref.object.notebook.reset(data.cells, data.metadata, ref.object.notebook.transientOptions);
 			}
+
+			// unsaved changes keep their own reference. without them nothing disposes
+			// the notebook when its editor is closed, so don't hold it forever
+			this._modelReferenceCollection.add(ref.object.resource, ref);
 			return ref.object.notebook.uri;
 		} else {
 			// If we aren't adding content, we don't need to resolve the full editor model yet.
