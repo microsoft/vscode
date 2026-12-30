@@ -14,65 +14,74 @@ suite('terminalEnvironment', () => {
 
 	suite('collapseTildePath', () => {
 		test('should return empty string for a falsy path', () => {
-			strictEqual(collapseTildePath('', '/foo', '/'), '');
-			strictEqual(collapseTildePath(undefined, '/foo', '/'), '');
+			strictEqual(collapseTildePath('', '/foo', OperatingSystem.Linux), '');
+			strictEqual(collapseTildePath(undefined, '/foo', OperatingSystem.Linux), '');
 		});
 		test('should return path for a falsy user home', () => {
-			strictEqual(collapseTildePath('/foo', '', '/'), '/foo');
-			strictEqual(collapseTildePath('/foo', undefined, '/'), '/foo');
+			strictEqual(collapseTildePath('/foo', '', OperatingSystem.Linux), '/foo');
+			strictEqual(collapseTildePath('/foo', undefined, OperatingSystem.Linux), '/foo');
 		});
 		test('should not collapse when user home isn\'t present', () => {
-			strictEqual(collapseTildePath('/foo', '/bar', '/'), '/foo');
-			strictEqual(collapseTildePath('C:\\foo', 'C:\\bar', '\\'), 'C:\\foo');
+			strictEqual(collapseTildePath('/foo', '/bar', OperatingSystem.Linux), '/foo');
+			strictEqual(collapseTildePath('C:\\foo', 'C:\\bar', OperatingSystem.Windows), 'C:\\foo');
 		});
 		test('should collapse with Windows separators', () => {
-			strictEqual(collapseTildePath('C:\\foo\\bar', 'C:\\foo', '\\'), '~\\bar');
-			strictEqual(collapseTildePath('C:\\foo\\bar', 'C:\\foo\\', '\\'), '~\\bar');
-			strictEqual(collapseTildePath('C:\\foo\\bar\\baz', 'C:\\foo\\', '\\'), '~\\bar\\baz');
-			strictEqual(collapseTildePath('C:\\foo\\bar\\baz', 'C:\\foo', '\\'), '~\\bar\\baz');
+			strictEqual(collapseTildePath('C:\\foo\\bar', 'C:\\foo', OperatingSystem.Windows), '~\\bar');
+			strictEqual(collapseTildePath('C:\\foo\\bar', 'C:\\foo\\', OperatingSystem.Windows), '~\\bar');
+			strictEqual(collapseTildePath('C:\\foo\\bar\\baz', 'C:\\foo\\', OperatingSystem.Windows), '~\\bar\\baz');
+			strictEqual(collapseTildePath('C:\\foo\\bar\\baz', 'C:\\foo', OperatingSystem.Windows), '~\\bar\\baz');
 		});
 		test('should collapse mixed case with Windows separators', () => {
-			strictEqual(collapseTildePath('c:\\foo\\bar', 'C:\\foo', '\\'), '~\\bar');
-			strictEqual(collapseTildePath('C:\\foo\\bar\\baz', 'c:\\foo', '\\'), '~\\bar\\baz');
+			strictEqual(collapseTildePath('c:\\foo\\bar', 'C:\\foo', OperatingSystem.Windows), '~\\bar');
+			strictEqual(collapseTildePath('C:\\foo\\bar\\baz', 'c:\\foo', OperatingSystem.Windows), '~\\bar\\baz');
 		});
 		test('should collapse with Posix separators', () => {
-			strictEqual(collapseTildePath('/foo/bar', '/foo', '/'), '~/bar');
-			strictEqual(collapseTildePath('/foo/bar', '/foo/', '/'), '~/bar');
-			strictEqual(collapseTildePath('/foo/bar/baz', '/foo', '/'), '~/bar/baz');
-			strictEqual(collapseTildePath('/foo/bar/baz', '/foo/', '/'), '~/bar/baz');
+			strictEqual(collapseTildePath('/foo/bar', '/foo', OperatingSystem.Linux), '~/bar');
+			strictEqual(collapseTildePath('/foo/bar', '/foo/', OperatingSystem.Linux), '~/bar');
+			strictEqual(collapseTildePath('/foo/bar/baz', '/foo', OperatingSystem.Linux), '~/bar/baz');
+			strictEqual(collapseTildePath('/foo/bar/baz', '/foo/', OperatingSystem.Linux), '~/bar/baz');
+		});
+		test('should not collapse differently cased paths on Linux', () => {
+			strictEqual(collapseTildePath('/home/alice', '/home/Alice', OperatingSystem.Linux), '/home/alice');
+			strictEqual(collapseTildePath('/home/alice/project', '/home/Alice', OperatingSystem.Linux), '/home/alice/project');
+		});
+		test('should collapse differently cased paths on macOS', () => {
+			strictEqual(collapseTildePath('/Users/alice', '/Users/Alice', OperatingSystem.Macintosh), '~');
+			strictEqual(collapseTildePath('/Users/alice/project', '/Users/Alice', OperatingSystem.Macintosh), '~/project');
 		});
 		test('should collapse exact user home to ~', () => {
-			strictEqual(collapseTildePath('/foo', '/foo', '/'), '~');
-			strictEqual(collapseTildePath('/foo/', '/foo', '/'), '~');
-			strictEqual(collapseTildePath('/foo', '/foo/', '/'), '~');
-			strictEqual(collapseTildePath('C:\\foo', 'C:\\foo', '\\'), '~');
-			strictEqual(collapseTildePath('C:\\foo\\', 'C:\\foo', '\\'), '~');
-			strictEqual(collapseTildePath('c:\\foo', 'C:\\foo', '\\'), '~');
+			strictEqual(collapseTildePath('/foo', '/foo', OperatingSystem.Linux), '~');
+			strictEqual(collapseTildePath('/foo/', '/foo', OperatingSystem.Linux), '~');
+			strictEqual(collapseTildePath('/foo', '/foo/', OperatingSystem.Linux), '~');
+			strictEqual(collapseTildePath('C:\\foo', 'C:\\foo', OperatingSystem.Windows), '~');
+			strictEqual(collapseTildePath('C:\\foo\\', 'C:\\foo', OperatingSystem.Windows), '~');
+			strictEqual(collapseTildePath('c:\\foo', 'C:\\foo', OperatingSystem.Windows), '~');
 		});
 		test('should not collapse when user home is only a substring or prefix match', () => {
-			strictEqual(collapseTildePath('/foo_bar', '/foo', '/'), '/foo_bar');
-			strictEqual(collapseTildePath('/foo_bar/baz', '/foo', '/'), '/foo_bar/baz');
-			strictEqual(collapseTildePath('/var/log/foo/bar', '/foo', '/'), '/var/log/foo/bar');
-			strictEqual(collapseTildePath('C:\\foo_bar', 'C:\\foo', '\\'), 'C:\\foo_bar');
-			strictEqual(collapseTildePath('C:\\foo_bar\\baz', 'C:\\foo', '\\'), 'C:\\foo_bar\\baz');
-			strictEqual(collapseTildePath('D:\\backup\\foo\\bar', 'C:\\foo', '\\'), 'D:\\backup\\foo\\bar');
+			strictEqual(collapseTildePath('/foo_bar', '/foo', OperatingSystem.Linux), '/foo_bar');
+			strictEqual(collapseTildePath('/foo_bar/baz', '/foo', OperatingSystem.Linux), '/foo_bar/baz');
+			strictEqual(collapseTildePath('/var/log/foo/bar', '/foo', OperatingSystem.Linux), '/var/log/foo/bar');
+			strictEqual(collapseTildePath('C:\\foo_bar', 'C:\\foo', OperatingSystem.Windows), 'C:\\foo_bar');
+			strictEqual(collapseTildePath('C:\\foo_bar\\baz', 'C:\\foo', OperatingSystem.Windows), 'C:\\foo_bar\\baz');
+			strictEqual(collapseTildePath('D:\\backup\\foo\\bar', 'C:\\foo', OperatingSystem.Windows), 'D:\\backup\\foo\\bar');
 		});
 		test('should not collapse when user home is a root or drive root directory', () => {
-			strictEqual(collapseTildePath('/foo/bar', '/', '/'), '/foo/bar');
-			strictEqual(collapseTildePath('/', '/', '/'), '/');
-			strictEqual(collapseTildePath('C:\\Windows', 'C:\\', '\\'), 'C:\\Windows');
-			strictEqual(collapseTildePath('C:\\Windows', 'C:', '\\'), 'C:\\Windows');
-			strictEqual(collapseTildePath('c:\\Windows', 'C:\\', '\\'), 'c:\\Windows');
-			strictEqual(collapseTildePath('C:\\', 'C:\\', '\\'), 'C:\\');
+			strictEqual(collapseTildePath('/foo/bar', '/', OperatingSystem.Linux), '/foo/bar');
+			strictEqual(collapseTildePath('/', '/', OperatingSystem.Linux), '/');
+			strictEqual(collapseTildePath('C:\\Windows', 'C:\\', OperatingSystem.Windows), 'C:\\Windows');
+			strictEqual(collapseTildePath('C:\\Windows', 'C:', OperatingSystem.Windows), 'C:\\Windows');
+			strictEqual(collapseTildePath('c:\\Windows', 'C:\\', OperatingSystem.Windows), 'c:\\Windows');
+			strictEqual(collapseTildePath('C:\\', 'C:\\', OperatingSystem.Windows), 'C:\\');
 		});
 		test('should collapse Windows OSC 7 URI-style paths', () => {
-			strictEqual(collapseTildePath('/C:/foo', 'C:\\foo', '\\'), '~');
-			strictEqual(collapseTildePath('/C:/foo/', 'C:\\foo', '\\'), '~');
-			strictEqual(collapseTildePath('/c:/foo', 'C:\\foo', '\\'), '~');
-			strictEqual(collapseTildePath('/C:/foo/bar', 'C:\\foo', '\\'), '~\\bar');
-			strictEqual(collapseTildePath('/C:/foo/bar', 'C:\\foo', '/'), '~/bar');
-			strictEqual(collapseTildePath('/C:/foo/bar/baz', 'C:\\foo', '/'), '~/bar/baz');
-			strictEqual(collapseTildePath('/C:/foo_bar', 'C:\\foo', '\\'), '/C:/foo_bar');
+			strictEqual(collapseTildePath('/C:/foo', 'C:\\foo', OperatingSystem.Windows), '~');
+			strictEqual(collapseTildePath('/C:/foo/', 'C:\\foo', OperatingSystem.Windows), '~');
+			strictEqual(collapseTildePath('/c:/foo', 'C:\\foo', OperatingSystem.Windows), '~');
+			strictEqual(collapseTildePath('/C:/foo/bar', 'C:\\foo', OperatingSystem.Windows), '~\\bar');
+			strictEqual(collapseTildePath('/C:/foo/bar', 'C:\\foo', OperatingSystem.Windows, '/'), '~/bar');
+			strictEqual(collapseTildePath('/c:/FOO/bar', 'C:\\foo', OperatingSystem.Windows, '/'), '~/bar');
+			strictEqual(collapseTildePath('/C:/foo/bar/baz', 'C:\\foo', OperatingSystem.Windows, '/'), '~/bar/baz');
+			strictEqual(collapseTildePath('/C:/foo_bar', 'C:\\foo', OperatingSystem.Windows), '/C:/foo_bar');
 		});
 	});
 	suite('sanitizeCwd', () => {
