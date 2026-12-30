@@ -25,7 +25,7 @@ import { IEditorGroupsService, IModalEditorPart } from '../../../../services/edi
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ICommentService } from '../../../comments/browser/commentService.js';
 import { IWebviewElement, IWebviewService, WebviewMessageReceivedEvent } from '../../../webview/browser/webview.js';
-import { ICommonCellInfo, IDisplayOutputViewModel, IInsetRenderOutput, INotebookEditorViewState, RenderOutputType } from '../../browser/notebookBrowser.js';
+import { ICellOutputViewModel, ICommonCellInfo, IDisplayOutputViewModel, IInsetRenderOutput, INotebookEditorViewState, RenderOutputType } from '../../browser/notebookBrowser.js';
 import { getDefaultNotebookCreationOptions, NotebookEditorWidget } from '../../browser/notebookEditorWidget.js';
 import { INotebookEditorService } from '../../browser/services/notebookEditorService.js';
 import { BackLayerWebView, INotebookDelegateForWebview, IResolvedBackLayerWebview } from '../../browser/view/renderers/backLayerWebView.js';
@@ -608,6 +608,48 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 				{ type: 'returnOutputItem', requestId: 4, output }
 			]
 		});
+	});
+
+	test('memory leak: BackLayerWebView does not keep a hidden output after it is removed', async () => {
+		const createdWhenIdle = new DeferredPromise<void>();
+		const initiallyHidden: (boolean | undefined)[] = [];
+		const { backLayer, onMessage } = createBackLayer(message => {
+			if (message.type === 'html') {
+				initiallyHidden.push(message.initiallyHidden);
+				if (message.createOnIdle) {
+					createdWhenIdle.complete();
+				}
+			}
+		});
+		const ready = backLayer.createWebview(mainWindow);
+		onMessage.fire({ message: { __vscode_notebook_message: true, type: 'initialized' } });
+		await ready;
+
+		const source = new class extends mock<ICellOutputViewModel>() {
+			override model = disposables.add(new NotebookCellOutputTextModel({
+				outputId: 'output',
+				outputs: [{ mime: 'text/plain', data: VSBuffer.fromString('text') }]
+			}));
+		};
+		const renderer = new class extends mock<INotebookRendererInfo>() {
+			override readonly id = 'renderer';
+		};
+		const cellInfo: ICommonCellInfo = { cellId: 'cell', cellHandle: 0, cellUri: URI.parse('test://cell') };
+		const content: IInsetRenderOutput = { type: RenderOutputType.Extension, source, mimeType: 'text/plain', renderer };
+		backLayer.createOutput(cellInfo, content, 0, 0);
+		backLayer.hideInset(source);
+		backLayer.removeInsets([source]);
+
+		// The same output is added again while the webview is idle. After a reload of the webview,
+		// it would be hidden if the webview still knew it as a hidden output.
+		backLayer.requestCreateOutputWhenWebviewIdle(cellInfo, content, 0, 0);
+		await clock.tickAsync(0);
+		await createdWhenIdle.p;
+		onMessage.fire({ message: { __vscode_notebook_message: true, type: 'dimension', updates: [{ id: 'output', isOutput: true, init: true, height: 20 }] } });
+		initiallyHidden.length = 0;
+		onMessage.fire({ message: { __vscode_notebook_message: true, type: 'initialized' } });
+
+		assert.deepStrictEqual(initiallyHidden, [false]);
 	});
 
 	test('propagates webview creation failure during warmup before timeout', async () => {

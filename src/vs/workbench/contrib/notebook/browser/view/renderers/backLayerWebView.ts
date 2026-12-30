@@ -1755,6 +1755,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 				cellId: outputCache.cellInfo.cellId
 			});
 			this.insetMapping.delete(output);
+			this.hiddenInsetMapping.delete(output);
 			this.pendingWebviewIdleCreationRequest.get(output)?.dispose();
 			this.pendingWebviewIdleCreationRequest.delete(output);
 			this.pendingWebviewIdleInsetMapping.delete(output);
