@@ -387,13 +387,18 @@ export class NotebookProviderInfoStore extends Disposable {
 			this._memento.saveMemento();
 		}
 
-		return this._register(toDisposable(() => {
-			const mementoObject = this._memento.getMemento(StorageScope.PROFILE, StorageTarget.MACHINE);
-			mementoObject[NotebookProviderInfoStore.CUSTOM_EDITORS_ENTRY_ID] = Array.from(this._contributedEditors.values());
-			this._memento.saveMemento();
-			editorRegistration?.dispose();
-			this._contributedEditors.delete(info.id);
-		}));
+		// Not registered on the store: the notebook types are added again on every extension change
+		return {
+			dispose: () => {
+				const mementoObject = this._memento.getMemento(StorageScope.PROFILE, StorageTarget.MACHINE);
+				mementoObject[NotebookProviderInfoStore.CUSTOM_EDITORS_ENTRY_ID] = Array.from(this._contributedEditors.values());
+				this._memento.saveMemento();
+				if (editorRegistration) {
+					this._contributedEditorDisposables.delete(editorRegistration);
+				}
+				this._contributedEditors.delete(info.id);
+			}
+		};
 	}
 
 	getContributedNotebook(resource: URI): readonly NotebookProviderInfo[] {
