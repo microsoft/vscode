@@ -18,6 +18,7 @@ import type { IAgentHostDevTunnel } from './meta/agentHostDevTunnelMeta.js';
 export const AgentHostRemoteConnectionsSettingId = 'chat.agentHost.remoteConnections';
 export const AgentHostDefaultCloneDirectorySettingId = 'chat.agentHost.defaultCloneDirectory';
 export const GitHubEnvironmentsEnabledSettingId = 'chat.agentHost.githubEnvironments.enabled';
+export const GitHubEnvironmentWorkspaceProjectsSettingId = 'chat.agentHost.githubEnvironments.workspaceProjects';
 export const GITHUB_ENVIRONMENTS_DOCS_URL = 'https://aka.ms/vscode-agent-environments';
 export const GitHubEnvironmentsAvailabilityTreatment = 'githubEnvironmentsAvailable';
 export const GitHubEnvironmentsAvailableContext = new RawContextKey<boolean>('githubEnvironmentsAvailable', false);
@@ -97,6 +98,13 @@ export class GitHubEnvironmentSharingError extends Error {
 
 export const IMissionControlSharingService = createDecorator<IMissionControlSharingService>('missionControlSharingService');
 
+/** Local paths supplied by the workspace catalogue, not additional filesystem grants. */
+export interface IMissionControlWorkspaceProject {
+	readonly workspaceFile: string;
+	readonly name: string;
+	readonly folders: readonly string[];
+}
+
 /** Owns the local environment's explicit Mission Control sharing opt-in. */
 export interface IMissionControlSharingService {
 	readonly _serviceBrand: undefined;
@@ -118,7 +126,7 @@ export interface IMissionControlSharingService {
 	 */
 	setEnabled(enabled: boolean): Promise<void>;
 	/** Supplies the local folder catalogue from the window's workspace-selection surface. */
-	setProjectFolders(folders: readonly URI[]): void;
+	setProjectFolders(folders: readonly URI[], workspaceProjects?: readonly IMissionControlWorkspaceProject[]): void;
 }
 
 export const IRemoteGitHubEnvironmentSharingService = createDecorator<IRemoteGitHubEnvironmentSharingService>('remoteGitHubEnvironmentSharingService');

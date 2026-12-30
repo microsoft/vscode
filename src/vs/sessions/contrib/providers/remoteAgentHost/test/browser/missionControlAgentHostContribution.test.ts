@@ -14,7 +14,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
-import { GitHubEnvironmentsAvailableContext, GitHubEnvironmentsEnabledSettingId, IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService, IMissionControlHost, IMissionControlSharingService, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentsAvailableContext, GitHubEnvironmentsEnabledSettingId, GitHubEnvironmentWorkspaceProjectsSettingId, IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService, IMissionControlHost, IMissionControlSharingService, IMissionControlWorkspaceProject, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { NullGitHubEnvironmentDevTunnelService } from '../../../../../../platform/agentHost/test/common/testGitHubEnvironmentDevTunnelService.js';
 import { IAgentConnection, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostConnectionsService } from '../../../../../../platform/agentHost/browser/agentHostConnectionsService.js';
@@ -47,6 +47,7 @@ import { Menus } from '../../../../../../workbench/contrib/sessions/browser/menu
 import { RemoteAgentHostCommandIds } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remoteAgentHostCommandIds.js';
 import { IRecentWorkspace, ISessionsRecentWorkspacesService } from '../../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { IChat, ISession, ISessionWorkspace } from '../../../../../../workbench/services/sessions/common/session.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { ISessionChangeEvent } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { getRemoteAgentHostPickerKey } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remoteAgentHostPickerVisibility.js';
 
@@ -185,7 +186,15 @@ suite('Mission Control native provider inventory', () => {
 				}));
 			},
 		});
-		instantiation.stub(IMissionControlSharingService, { setProjectFolders: folders => sharedProjects.push(folders.map(folder => folder.toString())) });
+		const managedWorkspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', []);
+		const workspaceProjects: (readonly IMissionControlWorkspaceProject[])[] = [];
+		instantiation.stub(ISessionWorkspacesService, { enabled: constObservable(true), managedWorkspaces });
+		instantiation.stub(IMissionControlSharingService, {
+			setProjectFolders: (folders, workspaces) => {
+				sharedProjects.push(folders.map(folder => folder.toString()));
+				workspaceProjects.push(workspaces ?? []);
+			}
+		});
 		const connections = new Map<string, IRemoteAgentHostConnectionInfo>();
 		const connectionsChanged = store.add(new Emitter<void>());
 		const connectionListeners = store.add(new DisposableStore());
@@ -284,6 +293,7 @@ suite('Mission Control native provider inventory', () => {
 			}
 		}));
 		return {
+			managedWorkspaces, workspaceProjects,
 			hosts, ownEnvironmentId, sharedRemoteEnvironmentIds, shares, created, actions, contribution, configuration, sharedProjects, recentQueries, providerChanges, providersService, resolutionService, rediscover, sharedStartup, setConnectionStatus, setAddressStatus,
 			whenConnected: (id: string) => {
 				const isConnected = () => RemoteAgentHostConnectionStatus.isConnected(connections.get(`cloudsandbox:${id}`)?.status);
@@ -535,6 +545,36 @@ suite('Mission Control native provider inventory', () => {
 			disposed: false,
 			retained: undefined,
 		});
+	});
+
+	test('shares only opted-in owned local workspaces, without flattening their folders into recents', () => {
+		const { managedWorkspaces, workspaceProjects, sharedProjects, configuration } = fixture();
+		const workspace = { name: 'App', owned: true, uri: URI.file('/data/App.code-workspace'), folders: [URI.file('/src/app'), URI.file('/src/docs')], skippedFolders: false };
+		managedWorkspaces.set([workspace, { ...workspace, owned: false }, { ...workspace, missing: true }, { ...workspace, skippedFolders: undefined },
+			{ ...workspace, folders: [...workspace.folders, URI.parse('vscode-remote://ssh-remote+host/src')] }], undefined);
+		for (const enabled of [true, false]) {
+			configuration.setUserConfiguration(GitHubEnvironmentWorkspaceProjectsSettingId, enabled);
+			configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === GitHubEnvironmentWorkspaceProjectsSettingId }));
+		}
+		assert.deepStrictEqual({ workspaceProjects, sharedProjects }, {
+			workspaceProjects: [[], [{ name: 'App', workspaceFile: workspace.uri.fsPath, folders: workspace.folders.map(folder => folder.fsPath) }], []],
+			sharedProjects: [[], [], []],
+		});
+	});
+
+	test('withdraws a workspace project instead of promoting its surviving folder to the default', async () => {
+		const { managedWorkspaces, workspaceProjects, configuration } = fixture();
+		await configuration.setUserConfiguration(GitHubEnvironmentWorkspaceProjectsSettingId, true);
+		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === GitHubEnvironmentWorkspaceProjectsSettingId }));
+		const code = URI.file('/src/app');
+		const docs = URI.file('/src/docs');
+		const workspace = { name: 'App', owned: true, uri: URI.file('/data/App.code-workspace'), folders: [code, docs], skippedFolders: false };
+		managedWorkspaces.set([workspace], undefined);
+		managedWorkspaces.set([{ ...workspace, folders: [docs], skippedFolders: true }], undefined);
+		managedWorkspaces.set([workspace], undefined);
+		assert.deepStrictEqual(workspaceProjects.slice(-3).map(projects => projects.map(project => project.folders)), [
+			[[code.fsPath, docs.fsPath]], [], [[code.fsPath, docs.fsPath]],
+		]);
 	});
 
 	test('publishes only local-disk picker recents and updates them when history or providers change', () => {

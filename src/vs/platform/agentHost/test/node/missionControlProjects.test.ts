@@ -23,6 +23,7 @@ import { IAgentHostGitHubEndpointService } from '../../node/agentHostGitHubEndpo
 import { AgentHostGitService } from '../../node/agentHostGitService.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { MissionControlProjects } from '../../node/missionControl/missionControlProjects.js';
+import type { IMissionControlWorkspaceProject } from '../../common/missionControlEnvironment.js';
 import { readCloudSandboxCloneResult, readCloudSandboxProjects } from '../../common/meta/cloudSandboxProjectMeta.js';
 import { ActionType, type ActionEnvelope } from '../../common/state/sessionActions.js';
 import { ROOT_STATE_URI } from '../../common/state/sessionState.js';
@@ -56,7 +57,7 @@ suite('Mission Control projects', () => {
 		const log = new NullLogService();
 		const state = store.add(new AgentHostStateManager(log));
 		const git = new AgentHostGitService(new class extends mock<IFileService>() { }(), environment, log);
-		const options = { getRoots: () => separateProjectRoots ? [home, workspace] : [workspace], getProjectRoots: separateProjectRoots ? () => [workspace] : undefined, getCloneRoot: (): string | undefined => undefined, runGit, processEnvironment };
+		const options = { getRoots: () => separateProjectRoots ? [home, workspace] : [workspace], getProjectRoots: separateProjectRoots ? () => [workspace] : undefined, getWorkspaceProjects: (): readonly IMissionControlWorkspaceProject[] => [], getCloneRoot: (): string | undefined => undefined, runGit, processEnvironment };
 		const projects = store.add(new MissionControlProjects(options, environment, git,
 			new class extends mock<IAgentHostAuthenticationService>() {
 				override getAuthToken(request: IAgentHostAuthTokenRequest, source?: Parameters<IAgentHostAuthenticationService['getAuthToken']>[1]): string | undefined {
@@ -75,6 +76,56 @@ suite('Mission Control projects', () => {
 	function catalogue(projects: MissionControlProjects) {
 		return readCloudSandboxProjects({ agents: [], _meta: { 'copilot.projectManagement': { available: true } }, config: projects.config })!;
 	}
+
+	test('two workspace pins can share a repository, follow renames and withdraw without granting their storage folders', async () => {
+		const { projects, options, workspace } = await fixture();
+		const first = join(directory, 'data', 'AgentsWorkspaces', 'first');
+		const second = join(directory, 'data', 'AgentsWorkspaces', 'second');
+		await Promise.all([mkdir(first, { recursive: true }), mkdir(second, { recursive: true })]);
+		const pin = (path: string, name: string) => ({ workspaceFile: join(path, `${name}.code-workspace`), name, folders: [workspace] });
+		options.getWorkspaceProjects = () => [pin(first, 'One'), pin(second, 'Two')];
+		await projects.initialize();
+		const initial = catalogue(projects);
+		const renamed = pin(first, 'Renamed');
+		options.getWorkspaceProjects = () => [renamed];
+		await projects.initialize();
+		const selection = projects.resolveWorkspaceProject(URI.file(first));
+		const listed = await projects.handleRequest('extensions/listProjects', {});
+		assert.deepStrictEqual({
+			ids: new Set(initial.map(project => project.id)).size,
+			retained: catalogue(projects).map(project => project.id),
+			file: selection?.workspaceFile.fsPath, folders: selection?.folders.map(folder => folder.fsPath), grants: projects.roots,
+			listed,
+		}, {
+			ids: 3, retained: [initial[0].id, initial[1].id], file: URI.file(renamed.workspaceFile).fsPath, folders: [URI.file(workspace).fsPath], grants: [workspace],
+			listed: {
+				projects: [
+					{ id: initial[0].id, name: 'workspace', path: workspace, git: false, origin: 'pinned', status: 'ready', bootPinned: true, remoteUrl: undefined, defaultBranch: undefined },
+					{ id: initial[1].id, name: 'Renamed', path: first, git: false, origin: 'pinned', status: 'ready', bootPinned: true },
+				]
+			},
+		});
+		assert.throws(() => projects.resolveWorkspaceProject(URI.file(second)), /no longer available/);
+	});
+
+	test('unpinning a workspace removes its identity for new mirrors and launches across catalogue refreshes', async () => {
+		const { projects, options, workspace } = await fixture();
+		const folder = join(directory, 'data', 'AgentsWorkspaces', 'client');
+		await mkdir(folder, { recursive: true });
+		const pin = { workspaceFile: join(folder, 'Client.code-workspace'), name: 'Client', folders: [workspace] };
+		options.getWorkspaceProjects = () => [pin];
+		await projects.initialize();
+		const uri = URI.file(folder);
+		const before = projects.getWorkspaceProject(uri)?.name;
+		const id = catalogue(projects).find(project => project.path === folder)!.id;
+		const removed = await projects.handleRequest('extensions/removeProject', { id });
+		const after = projects.getWorkspaceProject(uri)?.name;
+		await projects.initialize();
+		assert.deepStrictEqual({ before, removed, after, refreshed: projects.getWorkspaceProject(uri)?.name, listed: catalogue(projects).map(project => project.path) }, {
+			before: 'Client', removed: { removed: true }, after: undefined, refreshed: undefined, listed: [workspace],
+		});
+		assert.throws(() => projects.resolveWorkspaceProject(uri), /no longer available/);
+	});
 
 	test('pins recent project folders without advertising the home filesystem grant as a project', async () => {
 		const { projects, options, home, workspace } = await fixture(undefined, true);

@@ -21,7 +21,7 @@ import { EditorCloudSandboxContribution } from './editorCloudSandboxContribution
 import { EditorExtensionRemoteAgentHostsContribution } from './editorExtensionRemoteAgentHosts.js';
 import { RemoteAgentHostContribution } from './remoteAgentHostChatContribution.js';
 import './missionControlEnvironmentActions.js';
-import { AgentHostDefaultCloneDirectorySettingId, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentsEnabledSettingId, IGitHubEnvironmentDevTunnelService, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlSharingService, IRemoteGitHubEnvironmentSharingService, MissionControlUseLocalCredentialsConfigKey, MissionControlUseLocalCredentialsSettingId } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { AgentHostDefaultCloneDirectorySettingId, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentsEnabledSettingId, GitHubEnvironmentWorkspaceProjectsSettingId, IGitHubEnvironmentDevTunnelService, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlSharingService, IRemoteGitHubEnvironmentSharingService, MissionControlUseLocalCredentialsConfigKey, MissionControlUseLocalCredentialsSettingId } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { MissionControlEnvironmentService } from './missionControlEnvironmentService.js';
 import { MissionControlSharingService } from './missionControlSharingService.js';
 import { IRemoteAgentHostConnectionCustomizationService, RemoteAgentHostConnectionCustomizationService } from './remoteAgentHostConnectionCustomization.js';
@@ -116,6 +116,15 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 					},
 				},
 			},
+		},
+		[GitHubEnvironmentWorkspaceProjectsSettingId]: {
+			type: 'boolean',
+			description: localize('githubEnvironments.workspaceProjects', "When sharing this computer as a GitHub environment, list local workspaces created in the Agents window as Copilot projects. This shares workspace names and paths. Starting a session in a project uses the workspace's folders in order."),
+			default: false,
+			scope: ConfigurationScope.APPLICATION_MACHINE,
+			restricted: true,
+			ignoreSync: true,
+			tags: ['experimental'],
 		},
 		[AgentHostDefaultCloneDirectorySettingId]: {
 			type: 'string',

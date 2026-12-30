@@ -3599,6 +3599,33 @@ suite('Mission Control WPS', () => {
 			});
 		});
 
+		test('keeps only complete workspace projects inside existing grants and withdraws them on reconfiguration', async () => {
+			await withEnvironment([], async fixture => {
+				const { service, options, directory, attachments } = fixture;
+				await service.configure(undefined, options.accountId);
+				const root = realpathSync(await mkdtemp(join(directory, 'granted-')));
+				const project = join(directory, 'AgentsWorkspaces', randomUUID());
+				const workspaceFile = join(project, 'Client.code-workspace');
+				await mkdir(project, { recursive: true });
+				await writeFile(workspaceFile, '{}');
+				const valid = { name: 'Client', workspaceFile, folders: [root] };
+				await service.configure({
+					...options, roots: [root], workspaceProjects: [
+						valid, { ...valid, folders: [root, directory] }, { ...valid, folders: [workspaceFile] },
+						{ ...valid, workspaceFile: join(directory, 'Unowned.code-workspace') },
+					]
+				});
+				const initialized = fixture.projectUpdates;
+				// An editor window refreshing the shared registration has no workspace catalogue of its own.
+				await service.configure({ ...options, roots: [root] });
+				const shared = service.workspaceProjects;
+				await service.configure({ ...options, roots: [root], workspaceProjects: [] });
+				assert.deepStrictEqual({ initialized, shared, withdrawn: service.workspaceProjects, roots: attachments.at(-1)?.getRoots() }, {
+					initialized: 1, shared: [valid], withdrawn: [], roots: [root],
+				});
+			});
+		});
+
 		test('grants only local directories when a mapped drive resolves to a network share', async () => {
 			const mappedDrive = 'Z:\\';
 			const share = '\\\\server\\share\\';

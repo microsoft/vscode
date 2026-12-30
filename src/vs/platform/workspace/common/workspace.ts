@@ -521,6 +521,7 @@ export const WORKSPACE_EXTENSION = 'code-workspace';
 export const WORKSPACE_SUFFIX = `.${WORKSPACE_EXTENSION}`;
 export const WORKSPACE_FILTER = [{ name: localize('codeWorkspace', "Code Workspace"), extensions: [WORKSPACE_EXTENSION] }];
 export const UNTITLED_WORKSPACE_NAME = 'workspace.json';
+export const AGENTS_WORKSPACES_FOLDER = 'AgentsWorkspaces';
 
 export function isUntitledWorkspace(path: URI, environmentService: IEnvironmentService): boolean {
 	return extUriBiasedIgnorePathCase.isEqualOrParent(path, environmentService.untitledWorkspacesHome);

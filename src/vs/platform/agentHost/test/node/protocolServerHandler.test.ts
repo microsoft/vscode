@@ -8052,6 +8052,49 @@ suite('ProtocolServerHandler', () => {
 			return { relay, scopedHandler, connect };
 		}
 
+		test('workspace project probes use the default folder and launches check every folder before recording the workspace', async () => {
+			const root = await mkdtemp(join(process.cwd(), '.build', 'workspace-project-'));
+			try {
+				const first = URI.file(join(root, 'first'));
+				const second = URI.file(join(root, 'second'));
+				await Promise.all([mkdir(first.fsPath), mkdir(second.fsPath)]);
+				const project = URI.file(join(root, 'project'));
+				const workspaceFile = URI.joinPath(project, 'Client.code-workspace');
+				const extension: IProtocolServerExtension = {
+					rootMeta: {}, rootConfig: { schema: { type: 'object', properties: {} }, values: {} },
+					requests: new Map(), onDidEmitAction: Event.None, initialize: async () => { },
+					resolveWorkspaceProject: directory => directory.path === project.path ? { workspaceFile, folders: [first, second] } : undefined,
+				};
+				const grants = [first.fsPath];
+				const { scopedHandler, connect } = createExtensionHandler(extension, { relayResourceRoots: () => grants });
+				const transport = connect('workspace-client', false);
+				transport.simulateMessage(request(2, 'authenticate', { resource: 'https://api.github.com', token: 'test-token' }));
+				await scopedHandler.whenIdle();
+				const resolve = sinon.spy(agentService, 'resolveSessionConfig');
+				const complete = sinon.spy(agentService, 'sessionConfigCompletions');
+				transport.simulateMessage(request(3, 'resolveSessionConfig', { provider: 'copilot', workingDirectory: project.toString() }));
+				transport.simulateMessage(request(4, 'sessionConfigCompletions', { provider: 'copilot', workingDirectory: project.toString(), property: 'branch' }));
+				const create = { channel: 'copilot:/workspace-project', provider: 'copilot', workingDirectories: [project.toString()] };
+				transport.simulateMessage(request(5, 'createSession', create));
+				await scopedHandler.whenIdle();
+				const denied = findResponse(transport.sent, 5);
+				grants.push(second.fsPath);
+				transport.simulateMessage(request(6, 'createSession', create));
+				await scopedHandler.whenIdle();
+				const created = agentService.createSessionConfigs.at(-1);
+				assert.deepStrictEqual({
+					probes: [resolve.firstCall?.args[0].workingDirectory, complete.firstCall?.args[0].workingDirectory].map(uri => uri?.toString()),
+					denied: denied && hasKey(denied, { error: true }) ? denied.error.code : undefined,
+					folders: created?.workingDirectories?.map(uri => uri.toString()), workspace: created?._meta?.multiRoot,
+				}, {
+					probes: [first.toString(), first.toString()], denied: AhpErrorCodes.PermissionDenied,
+					folders: [first.toString(), second.toString()], workspace: { workspaceFile: workspaceFile.toString() },
+				});
+			} finally {
+				await rm(root, { recursive: true, force: true });
+			}
+		});
+
 		for (const withExtension of [false, true]) {
 			test(`preserves relay encryption keys after authentication ${withExtension ? 'with' : 'without'} listener extensions`, async () => {
 				const purposes = ['auth-token', 'mcp-auth-token'] as const;

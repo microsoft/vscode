@@ -8,10 +8,12 @@ import { CancellationError } from '../../../../base/common/errors.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { basename } from '../../../../base/common/path.js';
+import { dirname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ILogService } from '../../../log/common/log.js';
 import { IAgentHostGitService, tryResolvePrimaryWorktreeRoot } from '../../common/agentHostGitService.js';
 import type { ActionEnvelope } from '../../common/state/sessionActions.js';
+import { readSessionMultiRootMetadata } from '../../common/state/sessionState.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../agentHostStateManager.js';
 import { type IMissionControlMirrorProject, MissionControlSessionMirror } from './missionControlSessionMirror.js';
 
@@ -41,6 +43,7 @@ export class MissionControlSessionPublisher extends Disposable {
 		private readonly _isEnabled: () => boolean,
 		private readonly _isRepositoryMetadataEnabled: () => boolean,
 		private readonly _prepareSession: (session: URI, token: CancellationToken) => Promise<void> | undefined,
+		private readonly _getWorkspaceProjectName: (directory: URI) => string | undefined,
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 		@IAgentHostGitService private readonly _git: IAgentHostGitService,
 		@ILogService private readonly _log: ILogService,
@@ -180,6 +183,15 @@ export class MissionControlSessionPublisher extends Disposable {
 			return undefined;
 		}
 		const summary = this._stateManager.getSessionSummary(session);
+		const workspace = readSessionMultiRootMetadata(summary?._meta);
+		if (workspace) {
+			// Renaming a workspace moves its file but keeps its project directory.
+			const directory = dirname(URI.parse(workspace.workspaceFile));
+			const name = this._getWorkspaceProjectName(directory);
+			if (name) {
+				return { uri: directory.toString(), display_name: name };
+			}
+		}
 		const project = summary?.project;
 		const projectUri = project && URI.parse(project.uri);
 		const directory = summary?.workingDirectories?.[0] ?? (projectUri?.scheme === Schemas.file ? projectUri.toString() : undefined);

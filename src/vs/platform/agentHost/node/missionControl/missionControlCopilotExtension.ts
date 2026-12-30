@@ -54,6 +54,10 @@ export class MissionControlCopilotExtension implements IProtocolServerExtension 
 		return this._projects.initialize();
 	}
 
+	resolveWorkspaceProject(directory: URI) {
+		return this._projects.resolveWorkspaceProject(directory);
+	}
+
 	private async _handleSessionRequest(method: string, params: unknown): Promise<unknown> {
 		if (!isRecord(params) || typeof params.channel !== 'string' || !this._stateManager.getSessionState(params.channel)) {
 			throw new ProtocolError(AhpErrorCodes.SessionNotFound, 'Session does not exist');

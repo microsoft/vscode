@@ -11,13 +11,13 @@ import { dirname, extUriBiasedIgnorePathCase, IExtUri, joinPath } from '../../..
 import type { URI } from '../../../../base/common/uri.js';
 import type { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { isSavedWorkspace } from '../../../../platform/workspace/common/workspace.js';
+import { AGENTS_WORKSPACES_FOLDER, isSavedWorkspace } from '../../../../platform/workspace/common/workspace.js';
 import { localize } from '../../../../nls.js';
 import type { ISessionWorkspace } from './session.js';
 
 /** The folder of the workspace files that the Agents window owns, next to the folder of VS Code's untitled workspaces. */
 export function getOwnedSessionWorkspacesHome(environmentService: IEnvironmentService): URI {
-	return joinPath(dirname(environmentService.untitledWorkspacesHome), 'AgentsWorkspaces');
+	return joinPath(dirname(environmentService.untitledWorkspacesHome), AGENTS_WORKSPACES_FOLDER);
 }
 
 /**
@@ -76,6 +76,8 @@ export interface IRecentSessionWorkspace {
 	readonly name: string;
 	/** The default folder is first. */
 	readonly folders: readonly URI[];
+	/** Whether a read skipped invalid or ambiguous folder entries. Unknown until the workspace file is read or created. */
+	readonly skippedFolders?: boolean;
 	/** Whether the Agents window owns the workspace file. */
 	readonly owned: boolean;
 	/** Whether the workspace file could not be read; any displayed name and folders are from its last successful read. */

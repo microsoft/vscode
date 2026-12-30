@@ -133,6 +133,7 @@ registerAction2(class NewSessionWorkspaceAction extends Action2 {
 				{ id: SessionSectionToolbarMenuId, group: 'navigation', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionTypeContext.isEqualTo(WORKSPACES_SECTION_ID)) },
 				// The sessions header's New menu, apart from the ways to start a session
 				{ id: Menus.SidebarSessionsNew, group: '2_workspace', order: 0, when: SESSION_WORKSPACE_EDITOR_WHEN },
+				{ id: MenuId.WindowStackNew, group: 'navigation', order: 0, when: SESSION_WORKSPACE_EDITOR_WHEN },
 				// The Chat view's New menu of an editor window with the sessions list, after the ways to start a chat
 				{ id: MenuId.ChatNewMenu, group: '3_workspace', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, EditorWindowSessionsContext) },
 			],
@@ -198,6 +199,7 @@ registerAction2(class OpenSessionWorkspaceInEditorAction extends SessionWorkspac
 			category: CHAT_CATEGORY,
 			f1: true,
 			precondition: SESSION_WORKSPACE_EDITOR_WHEN,
+			menu: { id: MenuId.WindowStackNew, group: 'navigation', order: 1, when: SESSION_WORKSPACE_EDITOR_WHEN },
 		});
 	}
 
