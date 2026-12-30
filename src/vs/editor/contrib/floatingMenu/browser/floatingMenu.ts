@@ -129,6 +129,12 @@ export class FloatingEditorToolbarWidget extends Disposable {
 									: this._commandAction.label;
 							}
 						}
+
+						protected override getHoverContents() {
+							// Keep the accessible name and any extra help, including alternate commands.
+							const hover = super.getHoverContents();
+							return isSingleButton && hover === this.label?.textContent ? undefined : hover;
+						}
 					}, action, { ...options, keybindingNotRenderedWithLabel: true });
 				},
 				hiddenItemStrategy: HiddenItemStrategy.Ignore,
