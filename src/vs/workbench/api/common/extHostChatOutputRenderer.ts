@@ -54,4 +54,8 @@ export class ExtHostChatOutputRenderer implements ExtHostChatOutputRendererShape
 		});
 		return entry.renderer.renderChatOutput(Object.freeze({ mime, value: valueData.buffer }), chatOutputWebview, Object.freeze(context), token);
 	}
+
+	$disposeChatOutputWebview(webviewHandle: string): void {
+		this.webviews.getWebview(webviewHandle)?.dispose();
+	}
 }
