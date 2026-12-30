@@ -61,6 +61,7 @@ export class TabCompletionController implements IEditorContribution {
 	dispose(): void {
 		this._configListener.dispose();
 		this._selectionListener?.dispose();
+		this._completionProvider?.dispose();
 	}
 
 	private _update(): void {
@@ -69,6 +70,9 @@ export class TabCompletionController implements IEditorContribution {
 			this._enabled = enabled;
 			if (!this._enabled) {
 				this._selectionListener?.dispose();
+				this._completionProvider?.dispose();
+				this._activeSnippets = [];
+				this._hasSnippets.set(false);
 			} else {
 				this._selectionListener = this._editor.onDidChangeCursorSelection(e => this._updateSnippets());
 				if (this._editor.getModel()) {
