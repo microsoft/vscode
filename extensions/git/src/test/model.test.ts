@@ -36,3 +36,33 @@ suite('git repository picker', () => {
 		]);
 	});
 });
+
+suite('git model workspace folders', () => {
+	teardown(() => sinon.restore());
+
+	test('closes a repository whose workspace folder was removed while it was being opened', async () => {
+		const [kept, removed] = ['kept', 'removed'].map((name, index) => ({ name, index, uri: Uri.file(`/${name}`) }));
+		let workspaceFolders = [kept, removed];
+		sinon.stub(workspace, 'workspaceFolders').get(() => workspaceFolders);
+		sinon.stub(window, 'visibleTextEditors').get(() => []);
+
+		const disposed: string[] = [];
+		const openRepositories: { repository: { root: string }; dispose(): void }[] = [];
+		const model = Object.assign(Object.create(Model.prototype), {
+			logger: { trace: () => { }, warn: (message: string) => assert.fail(message) },
+			workspaceFolderRepositories: { getFolderLocationSwitches: () => undefined },
+			getOpenRepository: (uri: Uri) => openRepositories.find(r => r.repository.root === uri.fsPath),
+			openRepository: async (root: string) => {
+				if (root === removed.uri.fsPath) {
+					workspaceFolders = [kept];
+					await model.onDidChangeWorkspaceFolders({ added: [], removed: [removed] });
+				}
+				openRepositories.push({ repository: { root }, dispose: () => disposed.push(root) });
+			}
+		});
+
+		await model.onDidChangeWorkspaceFolders({ added: [kept, removed], removed: [] });
+
+		assert.deepStrictEqual(disposed, [removed.uri.fsPath]);
+	});
+});
