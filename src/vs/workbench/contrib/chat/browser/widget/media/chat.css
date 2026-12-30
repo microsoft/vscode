@@ -745,7 +745,7 @@
 	margin-bottom: 0;
 }
 
-.interactive-item-container .value .rendered-markdown:not(:has(.chat-extensions-content-part)) {
+.interactive-item-container .value .rendered-markdown:not(.chat-markdown-has-extensions) {
 	/* Rich-link pills size their own icons. */
 	.codicon:where(:not(.chat-rich-link *)) {
 		font-size: inherit;
@@ -896,7 +896,7 @@
 }
 
 /* Inline text icons align to the baseline; activity-gutter icons and rich-link pills own their positioning. */
-.interactive-item-container .value .rendered-markdown:not(:has(.chat-extensions-content-part)) .codicon:where(:not(.chat-tool-call-icon, .chat-rich-link *)) {
+.interactive-item-container .value .rendered-markdown:not(.chat-markdown-has-extensions) .codicon:where(:not(.chat-tool-call-icon, .chat-rich-link *)) {
 	position: relative;
 	top: 2px;
 }

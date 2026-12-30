@@ -47,6 +47,7 @@ import { getSizeRegistry } from '../../../../../../../platform/theme/common/size
 import { ISizeService } from '../../../../../../../platform/theme/common/sizeService.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
+import { ChatExtensionsContentPart } from '../../../../browser/widget/chatContentParts/chatExtensionsContentPart.js';
 import { ChatMarkdownContentPart, IChatMarkdownContentPartOptions } from '../../../../browser/widget/chatContentParts/chatMarkdownContentPart.js';
 import { ChatMarkdownDecorationsRenderer } from '../../../../browser/widget/chatContentParts/chatMarkdownDecorationsRenderer.js';
 import { ChatMarkdownAnchorService, IChatMarkdownAnchorService } from '../../../../browser/widget/chatContentParts/chatMarkdownAnchorService.js';
@@ -1170,6 +1171,27 @@ suite('ChatMarkdownContentPart', () => {
 		assert.strictEqual(renderedCodeBlocks.length, 0);
 		assert.deepStrictEqual(renderedCodeBlockOutputs, [{ identifier: 'Mermaid', text: 'graph TD' }]);
 		assert.ok(part.domNode.querySelector('.chat-output-code-block'));
+	});
+
+	test('marks only the Markdown part that renders an extension card during streaming', async () => {
+		const configService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+		configService.setUserConfiguration(ChatConfiguration.IncrementalRendering, true);
+		configService.setUserConfiguration(ChatConfiguration.IncrementalRenderingBuffering, 'off');
+		const card = mainWindow.document.createElement('div');
+		card.className = 'chat-extensions-content-part';
+		instantiationService.stubInstance(ChatExtensionsContentPart, { domNode: card, dispose() { } });
+
+		const text = 'Use a `vscode-extensions` block.';
+		const sibling = createMarkdownPart(text);
+		const part = createMarkdownPart(text, createRenderContext(false), true);
+		const hasExtensions = (part: ChatMarkdownContentPart) => part.domNode.classList.contains('chat-markdown-has-extensions');
+		const before = hasExtensions(part);
+		const content = new MarkdownString(`${text}\n\n\`\`\`vscode-extensions\nexample.tools\n\`\`\`\n\n\`\`\`js\nrun();\n\`\`\``);
+		assert.ok(part.tryIncrementalUpdate({ kind: 'markdownContent', content }));
+		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+
+		assert.deepStrictEqual({ before, mounted: part.domNode.contains(card), after: hasExtensions(part), sibling: hasExtensions(sibling) },
+			{ before: false, mounted: true, after: true, sibling: false });
 	});
 
 	test('reuses rendered code block webview across incremental rerenders when content is unchanged', async () => {

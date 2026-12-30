@@ -346,6 +346,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 					return mapped;
 				}
 				: configuredUriTransformer;
+			let hasExtensions = false;
 			const result = store.add(renderer.render(this.markdown.content, {
 				fillInIncompleteTokens,
 				codeBlockRendererSync: (languageId, text, raw) => {
@@ -388,6 +389,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 					}
 					if (languageId === 'vscode-extensions') {
 						const chatExtensions = store.add(instantiationService.createInstance(ChatExtensionsContentPart, { kind: 'extensions', extensions: text.split(',') }));
+						hasExtensions = true;
 						return chatExtensions.domNode;
 					}
 					const globalIndex = globalCodeBlockIndexStart++;
@@ -554,6 +556,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 				},
 				transformUri,
 			}, this.domNode));
+			this.domNode.classList.toggle('chat-markdown-has-extensions', hasExtensions);
 
 			// Ideally this would happen earlier, but we need to parse the markdown.
 			if (isResponseVM(element) && !element.model.codeBlockInfos && element.model.isComplete) {
