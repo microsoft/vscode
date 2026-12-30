@@ -1811,10 +1811,11 @@ export class ModifiedElement extends AbstractElementRenderer {
 				const originalModel = this._register(this.modelService.createModel(originalOutputMetadataSource, mode, undefined, true));
 				const modifiedModel = this._register(this.modelService.createModel(modifiedOutputMetadataSource, mode, undefined, true));
 
-				this._outputMetadataEditor.setModel({
+				const viewModel = this._register(this._outputMetadataEditor.createViewModel({
 					original: originalModel,
 					modified: modifiedModel
-				});
+				}));
+				this._outputMetadataEditor.setModel(viewModel);
 
 				this.cell.outputMetadataHeight = this._outputMetadataEditor.getContentHeight();
 
