@@ -268,6 +268,56 @@ suite('ProblemPatternParser', () => {
 	});
 });
 
+suite('LineMatcher - location', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const maxColumn = 2 ** 31 - 1;
+
+	function getRange(pattern: matchers.IProblemPattern | matchers.IProblemPattern[], lines: string[]): number[] | undefined {
+		const matcher = matchers.createLineMatcher({
+			owner: 'test',
+			applyTo: matchers.ApplyToKind.allDocuments,
+			fileLocation: matchers.FileLocationKind.Absolute,
+			pattern
+		});
+		const marker = matcher.handle(lines).match?.marker;
+		return marker && [marker.startLineNumber, marker.startColumn, marker.endLineNumber, marker.endColumn];
+	}
+
+	test('uses the end line when there is no end column', () => {
+		const lineRange: matchers.IProblemPattern[] = [
+			{ regexp: /^Check: (.*)$/, message: 1 },
+			{ regexp: /^\s+File: (.*):(\d+)-(\d+)$/, file: 1, line: 2, endLine: 3 }
+		];
+		const columnAndEndLine: matchers.IProblemPattern = { regexp: /^(.*):(\d+):(\d+)-(\d+): (.*)$/, file: 1, line: 2, character: 3, endLine: 4, message: 5 };
+
+		assert.deepStrictEqual({
+			lineRange: getRange(lineRange, ['Check: Sample message', '\tFile: /main.tf:5-10']),
+			singleLineRange: getRange(lineRange, ['Check: Sample message', '\tFile: /main.tf:5-5']),
+			columnAndEndLine: getRange(columnAndEndLine, ['/main.tf:5:3-10: Sample message']),
+			columnAndSameEndLine: getRange(columnAndEndLine, ['/main.tf:5:3-5: Sample message']),
+		}, {
+			lineRange: [5, 1, 10, maxColumn],
+			singleLineRange: [5, 1, 5, maxColumn],
+			columnAndEndLine: [5, 3, 10, maxColumn],
+			columnAndSameEndLine: [5, 3, 5, 3],
+		});
+	});
+
+	test('keeps the range of a problem without an end line', () => {
+		const line: matchers.IProblemPattern = { regexp: /^(.*):(\d+): (.*)$/, file: 1, line: 2, message: 3 };
+		const lineAndColumn: matchers.IProblemPattern = { regexp: /^(.*):(\d+):(\d+): (.*)$/, file: 1, line: 2, character: 3, message: 4 };
+
+		assert.deepStrictEqual({
+			line: getRange(line, ['/main.tf:5: Sample message']),
+			lineAndColumn: getRange(lineAndColumn, ['/main.tf:5:3: Sample message']),
+		}, {
+			line: [5, 1, 5, maxColumn],
+			lineAndColumn: [5, 3, 5, 3],
+		});
+	});
+});
+
 suite('ProblemPatternRegistry - msCompile', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 	test('matches lines with leading whitespace', () => {
