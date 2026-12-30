@@ -186,9 +186,9 @@ export class HideUnchangedRegionsFeature extends Disposable {
 		});
 
 		this._register(bindUnchangedRegionControls(this._editors.original,
-			unchangedRegions.map(regions => regions.map(region => ({ region, range: region.originalUnchangedRange }))), this._variant === 'compact'));
+			unchangedRegions.map(regions => regions.map(region => ({ region, range: region.originalUnchangedRange }))), this._options.curvedConnectors, this._variant === 'compact'));
 		this._register(bindUnchangedRegionControls(this._editors.modified,
-			unchangedRegions.map(regions => regions.map(region => ({ region, range: region.modifiedUnchangedRange }))), this._variant === 'compact'));
+			unchangedRegions.map(regions => regions.map(region => ({ region, range: region.modifiedUnchangedRange }))), this._options.curvedConnectors, this._variant === 'compact'));
 
 		this._register(autorun((reader) => {
 			/** @description update folded unchanged regions */
@@ -208,6 +208,7 @@ export class HideUnchangedRegionsFeature extends Disposable {
 export function bindUnchangedRegionControls(
 	editor: ICodeEditor,
 	regions: IObservable<readonly { region: UnchangedRegion; range: LineRange }[]>,
+	useLineDecorations: IObservable<boolean>,
 	compactControl = false,
 ): IDisposable {
 	const store = new DisposableStore();
@@ -216,21 +217,31 @@ export function bindUnchangedRegionControls(
 		className: 'diff-unchanged-lines',
 		isWholeLine: true,
 	};
-	const unchangedLinesDecorationShow: IModelDecorationOptions = {
+	const foldIcon = 'fold-unchanged ' + ThemeIcon.asClassName(Codicon.fold);
+	const foldLabel = localize('foldUnchanged', 'Fold Unchanged Region');
+	const foldGlyph: IModelDecorationOptions = {
 		description: 'Fold Unchanged',
-		glyphMarginHoverMessage: new MarkdownString(undefined, { isTrusted: true, supportThemeIcons: true })
-			.appendMarkdown(localize('foldUnchanged', 'Fold Unchanged Region')),
-		glyphMarginClassName: 'fold-unchanged ' + ThemeIcon.asClassName(Codicon.fold),
+		glyphMarginHoverMessage: new MarkdownString().appendText(foldLabel),
+		glyphMarginClassName: foldIcon,
+		zIndex: 10001,
+	};
+	// The action column is free on unchanged lines. Reuse it instead of
+	// reserving an additional glyph margin just for the refold control.
+	const foldDecoration: IModelDecorationOptions = {
+		description: 'Fold Unchanged',
+		linesDecorationsTooltip: foldLabel,
+		firstLineDecorationClassName: foldIcon,
 		zIndex: 10001,
 	};
 
 	store.add(applyObservableDecorations(editor, derived(reader => {
+		const fold = useLineDecorations.read(reader) ? foldDecoration : foldGlyph;
 		const decorations: IModelDeltaDecoration[] = [];
 		for (const { region, range } of regions.read(reader)) {
 			decorations.push({ range: range.toInclusiveRange()!, options: unchangedLinesDecoration });
 			if (!compactControl && region.shouldHideControls(reader)) {
 				// A whole-line glyph would repeat on every wrapped segment.
-				decorations.push({ range: new Range(range.startLineNumber, 1, range.startLineNumber, 1), options: unchangedLinesDecorationShow });
+				decorations.push({ range: new Range(range.startLineNumber, 1, range.startLineNumber, 1), options: fold });
 			}
 		}
 		return decorations;

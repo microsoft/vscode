@@ -8,10 +8,12 @@ import { Disposable, DisposableStore, toDisposable } from '../../../../../base/c
 import { autorun, derived, derivedObservableWithCache, IObservable, transaction } from '../../../../../base/common/observable.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
+import { observableCodeEditor } from '../../../../../editor/browser/observableCodeEditor.js';
 import { RevealPreference, UnchangedRegion } from '../../../../../editor/browser/widget/diffEditor/diffEditorViewModel.js';
 import { bindUnchangedRegionControls, CollapsedCodeOverlayWidget, HideUnchangedRegionsFeature, IDiffEditorBreadcrumbsSource } from '../../../../../editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature.js';
 import { applyViewZones, PlaceholderViewZone } from '../../../../../editor/browser/widget/diffEditor/utils.js';
 import { diffEditorDefaultOptions } from '../../../../../editor/common/config/diffEditor.js';
+import { EditorOption } from '../../../../../editor/common/config/editorOptions.js';
 import { CursorChangeReason } from '../../../../../editor/common/cursorEvents.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -136,7 +138,9 @@ function bindPane(
 		const offset = start(item) - item.region.modifiedLineNumber;
 		return { region: item.region, offset, range: item.region.modifiedUnchangedRange.delta(offset) };
 	}));
-	store.add(bindUnchangedRegionControls(editor, projected));
+	// Only the optional base view keeps a separate glyph margin.
+	const useLineDecorations = observableCodeEditor(editor).getOption(EditorOption.glyphMargin).map(visible => !visible);
+	store.add(bindUnchangedRegionControls(editor, projected, useLineDecorations));
 	store.add(autorun(reader => {
 		const hidden = projected.read(reader).map(({ region, offset }) => region.getHiddenModifiedRange(reader).delta(offset).toInclusiveRange());
 		editor.setHiddenAreas(hidden.filter(isDefined), store);

@@ -149,7 +149,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 			const left = curved ? this._viewModel.read(reader)?.leftInput : undefined;
 			const common = deepMerge<ICodeEditorOptions>(options, {
 				minimap: { enabled: false },
-				glyphMargin: curved && hideUnchanged.read(reader),
+				glyphMargin: false,
 				folding: curved ? false : options.folding,
 				lineNumbersMinChars: curved ? 3 : 2,
 			});
@@ -159,7 +159,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 				input.editor.setComparisonLayout(input === left, innerNumbers ? inputActionsWidth : undefined);
 				input.updateOptions({
 					...readOnly,
-					lineDecorationsWidth: curved && !innerNumbers ? inputActionsWidth + connectorTextGap : options.lineDecorationsWidth,
+					lineDecorationsWidth: curved ? (innerNumbers ? connectorTextGap : inputActionsWidth + connectorTextGap) : options.lineDecorationsWidth,
 				});
 			}
 			this.inputResultView.updateOptions({
@@ -167,7 +167,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 				lineDecorationsWidth: curved ? resultActionsWidth + connectorTextGap : options.lineDecorationsWidth,
 				overviewRulerBorder: curved ? false : options.overviewRulerBorder,
 			});
-			this.baseViewOptions.set(readOnly, undefined);
+			this.baseViewOptions.set({ ...readOnly, glyphMargin: curved && hideUnchanged.read(reader) }, undefined);
 		}));
 		this.scrollSynchronizer = this._register(new ScrollSynchronizer(this._viewModel, this.input1View, this.input2View, this.baseView, this.inputResultView, this._layoutModeObs, this.curvedConnectors));
 		this._onDidChangeSizeConstraints = this._register(new Emitter<void>());

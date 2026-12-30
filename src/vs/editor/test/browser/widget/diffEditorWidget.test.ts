@@ -200,6 +200,7 @@ suite('DiffEditorWidget2', () => {
 		const context = Array.from({ length: 25 }, (_, i) => `line ${i}`).join('\n');
 		const { widget, container, left, right, frame } = createSideBySideDiff(`${context}\nbefore`, `${context}\nafter`);
 		try {
+			const normalMargins = [left, right].map(editor => editor.getLayoutInfo().glyphMarginWidth);
 			widget.updateOptions({ experimental: { curvedConnectors: true }, hideUnchangedRegions: { enabled: true } });
 			await widget.waitForDiff();
 			await frame();
@@ -220,7 +221,19 @@ suite('DiffEditorWidget2', () => {
 			left.render(true);
 			right.render(true);
 			assert.strictEqual(container.querySelector('.diff-hidden-lines, .curved-connectors .collapsed-region'), null);
-			assert.strictEqual(container.querySelectorAll('.fold-unchanged').length, 2);
+			const layout = left.getLayoutInfo();
+			assert.strictEqual(layout.contentLeft, layout.verticalScrollbarWidth + 6);
+			assert.strictEqual(left.getScrolledVisiblePosition({ lineNumber: 1, column: 1 })!.left, layout.contentLeft);
+			assert.strictEqual(layout.decorationsLeft, layout.contentLeft + layout.contentWidth);
+			assert.strictEqual(right.getLayoutInfo().lineNumbersLeft, 0);
+			for (const editor of [left, right]) {
+				const fold = editor.getDomNode()!.querySelector('.fold-unchanged')!.getBoundingClientRect();
+				const target = editor.getTargetAtClientPoint(fold.left + fold.width / 2, fold.top + fold.height / 2);
+				assert.strictEqual(target?.type, MouseTargetType.GUTTER_LINE_DECORATIONS);
+			}
+			widget.updateOptions({ experimental: { alignChanges: true } });
+			await frame();
+			assert.deepStrictEqual([left, right].map(editor => editor.getLayoutInfo().glyphMarginWidth), normalMargins);
 		} finally {
 			widget.setDiffModel(null);
 		}

@@ -143,7 +143,7 @@ export class DiffEditorEditors extends Disposable {
 	}
 
 	private _adjustOptionsForLeftHandSide(_reader: IReader | undefined, changedOptions: Readonly<IDiffEditorConstructionOptions>): IEditorConstructionOptions {
-		const result = this._adjustOptionsForSubEditor(changedOptions);
+		const result = this._adjustOptionsForSubEditor(changedOptions, false);
 		if (!this._options.renderSideBySide.get()) {
 			// never wrap hidden editor
 			result.wordWrapOverride1 = 'off';
@@ -156,9 +156,7 @@ export class DiffEditorEditors extends Disposable {
 			result.unicodeHighlight = this._options.editorOptions.get().unicodeHighlight || {};
 			result.wordWrapOverride1 = this._options.diffWordWrap.get();
 		}
-		const curved = this._options.curvedConnectors.get();
-		result.glyphMargin = this._options.renderSideBySide.get() && (!curved || this._options.hideUnchangedRegions.get());
-		result.lineDecorationsWidth = curved ? (result.glyphMargin ? 0 : connectorTextGap) : this._options.editorOptions.get().lineDecorationsWidth;
+		result.glyphMargin = this._options.renderSideBySide.get() && !this._options.curvedConnectors.get();
 
 		if (changedOptions.originalAriaLabel) {
 			result.ariaLabel = changedOptions.originalAriaLabel;
@@ -171,23 +169,23 @@ export class DiffEditorEditors extends Disposable {
 	}
 
 	private _adjustOptionsForRightHandSide(reader: IReader | undefined, changedOptions: Readonly<IDiffEditorConstructionOptions>): IEditorConstructionOptions {
-		const result = this._adjustOptionsForSubEditor(changedOptions);
+		const result = this._adjustOptionsForSubEditor(changedOptions, true);
 		if (changedOptions.modifiedAriaLabel) {
 			result.ariaLabel = changedOptions.modifiedAriaLabel;
 		}
 		result.ariaLabel = this._updateAriaLabel(result.ariaLabel);
 		result.wordWrapOverride1 = this._options.diffWordWrap.get();
 		result.revealHorizontalRightPadding = EditorOptions.revealHorizontalRightPadding.defaultValue + OverviewRulerFeature.ENTIRE_DIFF_OVERVIEW_WIDTH;
-		const decorationsWidth = this._options.editorOptions.get().lineDecorationsWidth;
-		result.lineDecorationsWidth = this._options.leftLineNumbersOnRight.get()
-			? Math.max(DiffEditorEditors.connectorActionWidth + 2 + connectorTextGap, typeof decorationsWidth === 'number' ? decorationsWidth : 0)
-			: decorationsWidth;
+		if (this._options.leftLineNumbersOnRight.get()) {
+			const { lineDecorationsWidth } = this._options.editorOptions.get();
+			result.lineDecorationsWidth = Math.max(DiffEditorEditors.connectorActionWidth + 2 + connectorTextGap, typeof lineDecorationsWidth === 'number' ? lineDecorationsWidth : 0);
+		}
 		result.scrollbar!.verticalHasArrows = false;
 		result.extraEditorClassName = 'modified-in-monaco-diff-editor';
 		return result;
 	}
 
-	private _adjustOptionsForSubEditor(options: Readonly<IDiffEditorConstructionOptions>): IEditorConstructionOptions {
+	private _adjustOptionsForSubEditor(options: Readonly<IDiffEditorConstructionOptions>, modified: boolean): IEditorConstructionOptions {
 		const clonedOptions = {
 			...options,
 			dimension: {
@@ -204,6 +202,17 @@ export class DiffEditorEditors extends Disposable {
 		// Clone scrollbar options before changing them
 		clonedOptions.scrollbar = { ...(clonedOptions.scrollbar || {}) };
 		clonedOptions.folding = false;
+		if (this._options.curvedConnectors.get()) {
+			// With inner line numbers, the action columns double as refold controls.
+			// Without them, leave room for a fold icon or an insertion indicator.
+			const needsIcon = !this._options.leftLineNumbersOnRight.get()
+				&& (this._options.hideUnchangedRegions.get() || (modified && this._options.renderIndicators.get()));
+			clonedOptions.glyphMargin = false;
+			clonedOptions.lineDecorationsWidth = connectorTextGap + (needsIcon ? 16 : 0);
+		} else {
+			clonedOptions.glyphMargin = this._options.editorOptions.get().glyphMargin;
+			clonedOptions.lineDecorationsWidth = this._options.editorOptions.get().lineDecorationsWidth;
+		}
 		clonedOptions.codeLens = this._options.diffCodeLens.get();
 		clonedOptions.fixedOverflowWidgets = true;
 

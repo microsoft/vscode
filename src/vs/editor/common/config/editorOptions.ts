@@ -3191,6 +3191,9 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 		const contentWidth = remainingWidth - minimapLayout.minimapWidth;
 		if (numbersOnRight) {
 			lineNumbersLeft = Math.max(contentLeft, outerWidth - lineNumbersWidth - numberPadding);
+			// Unchanged lines can use the comparison action column for refolding.
+			decorationsLeft = contentLeft + contentWidth;
+			lineDecorationsWidth = env.rightLineNumbersInset!;
 		}
 
 		// (leaving 2px for the cursor to have space after the last character)

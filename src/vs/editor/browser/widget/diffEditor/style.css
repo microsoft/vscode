@@ -296,6 +296,12 @@
 	cursor: pointer;
 }
 
+.monaco-editor .margin-view-overlays .cldr.fold-unchanged {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
 .monaco-diff-editor .diff-moved-code-block {
 	display: flex;
 	justify-content: flex-end;

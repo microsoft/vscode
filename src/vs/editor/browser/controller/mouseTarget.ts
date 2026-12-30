@@ -408,7 +408,7 @@ abstract class BareHitTestRequest {
 		this.mouseVerticalOffset = Math.max(0, ctx.getCurrentScrollTop() + this.relativePos.y);
 		this.mouseContentHorizontalOffset = ctx.getCurrentScrollLeft() + this.relativePos.x - ctx.layoutInfo.contentLeft;
 		this.isInMarginArea = (this.relativePos.x < ctx.layoutInfo.contentLeft && this.relativePos.x >= ctx.layoutInfo.glyphMarginLeft)
-			|| (this.relativePos.x >= ctx.layoutInfo.lineNumbersLeft && this.relativePos.x < ctx.layoutInfo.lineNumbersLeft + ctx.layoutInfo.lineNumbersWidth);
+			|| (ctx.layoutInfo.lineNumbersLeft > ctx.layoutInfo.contentLeft && this.relativePos.x >= ctx.layoutInfo.decorationsLeft);
 		this.isInContentArea = !this.isInMarginArea;
 		this.mouseColumn = Math.max(0, MouseTargetFactory._getMouseColumn(this.mouseContentHorizontalOffset, ctx.typicalHalfwidthCharacterWidth));
 	}
