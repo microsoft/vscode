@@ -438,8 +438,14 @@
 			background-color: color-mix(in srgb, var(--diff-connector-modified-color) 22%, transparent);
 
 			&.conflicting {
-				background-color: var(--diff-connector-removed-edge);
+				background-color: var(--vscode-diffEditor-removedTextBackground);
 			}
+		}
+
+		/* In high contrast themes, outline the changed text without boxing the gutter. */
+		.merge-editor-diff-word.conflicting {
+			box-sizing: border-box;
+			border: 1px dashed var(--vscode-diffEditor-removedTextBorder);
 		}
 
 		.merge-editor-diff-empty-word {
