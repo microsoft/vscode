@@ -1263,8 +1263,12 @@ export class CommentController extends Disposable implements IEditorContribution
 		if (isChangedWhileDisplaying) {
 			await commentWidget.update(thread);
 		}
-		this.localToDispose.add(commentWidget.onDidChangeExpandedState(() => this._updateCommentWidgetVisibleContext()));
-		this.localToDispose.add(commentWidget.onDidClose(() => this._updateCommentWidgetVisibleContext()));
+		const widgetListeners = this.localToDispose.add(new DisposableStore());
+		widgetListeners.add(commentWidget.onDidChangeExpandedState(() => this._updateCommentWidgetVisibleContext()));
+		widgetListeners.add(commentWidget.onDidClose(() => {
+			this._updateCommentWidgetVisibleContext();
+			this.localToDispose.delete(widgetListeners);
+		}));
 		this.openCommentsView(thread);
 	}
 
