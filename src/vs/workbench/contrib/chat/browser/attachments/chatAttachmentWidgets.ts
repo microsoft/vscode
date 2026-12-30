@@ -398,7 +398,7 @@ export class FileAttachmentWidget extends AbstractChatAttachmentWidget {
 
 		const saveButton = new Button(this.element, {
 			supportIcons: true,
-			hoverDelegate: createInstantHoverDelegate(),
+			hoverDelegate: this._register(createInstantHoverDelegate()),
 			title: localize('chat.attachment.saveFileButton', "Save As...")
 		});
 		saveButton.element.classList.add('chat-attached-context-download-button');
@@ -810,7 +810,7 @@ export class ImageAttachmentWidget extends AbstractChatAttachmentWidget {
 
 		const saveButton = new Button(this.element, {
 			supportIcons: true,
-			hoverDelegate: createInstantHoverDelegate(),
+			hoverDelegate: this._register(createInstantHoverDelegate()),
 			title: localize('chat.attachment.saveImageButton', "Save Image As...")
 		});
 		saveButton.element.classList.add('chat-attached-context-download-button');

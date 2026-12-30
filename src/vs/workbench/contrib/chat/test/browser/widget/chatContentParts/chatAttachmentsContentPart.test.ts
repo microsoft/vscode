@@ -8,6 +8,7 @@ import sinon from 'sinon';
 import { DeferredPromise, retry, timeout } from '../../../../../../../base/common/async.js';
 import * as dom from '../../../../../../../base/browser/dom.js';
 import { isManagedHoverTooltipHTMLElement } from '../../../../../../../base/browser/ui/hover/hover.js';
+import { setHoverDelegateFactory } from '../../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { decodeBase64 } from '../../../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../../../base/common/cancellation.js';
@@ -728,6 +729,31 @@ suite('ChatAttachmentsContentPart', () => {
 
 			const showMoreLabel = part.domNode!.querySelector('.chat-attachments-show-more-button .chat-attached-context-custom-text')?.textContent;
 			assert.strictEqual(showMoreLabel, '1 more');
+		});
+
+		test('disposes the hover delegates of the save buttons with the attachments', () => {
+			let created = 0;
+			let disposed = 0;
+			setHoverDelegateFactory(() => {
+				created++;
+				return { delay: 0, showHover: () => undefined, dispose: () => { disposed++; } };
+			});
+			disposables.add(toDisposable(() => setHoverDelegateFactory(() => ({ delay: -1, showHover: () => undefined, dispose: () => { } }))));
+
+			const part = instantiationService.createInstance(
+				ChatAttachmentsContentPart,
+				{
+					variables: [
+						createFileEntry('file.ts'),
+						{ kind: 'image', id: 'image', name: 'image.png', value: new Uint8Array([0x89, 0x50, 0x4E, 0x47]), mimeType: 'image/png', isURL: false }
+					],
+					sessionResource: undefined
+				}
+			);
+			const saveButtons = part.domNode!.querySelectorAll('.chat-attached-context-download-button').length;
+			part.dispose();
+
+			assert.deepStrictEqual({ saveButtons, notDisposed: created - disposed }, { saveButtons: 2, notDisposed: 0 });
 		});
 
 		test('should have chat-attached-context class on domNode', () => {
