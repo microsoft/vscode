@@ -269,4 +269,52 @@ suite('Zip', () => {
 			await Promises.rm(testDir);
 		}
 	});
+
+	test('extract allows files and directories when sourcePath lacks a trailing slash', async () => {
+		const testDir = getRandomTestPath(tmpdir(), 'vsctests', 'zip-sourcepath-no-slash');
+		await fs.promises.mkdir(testDir, { recursive: true });
+		try {
+			const archive = path.join(testDir, 'ext.zip');
+			const target = path.join(testDir, 'extracted');
+			const dirPlaceholder = 'extension/sub_';
+			const raw = Buffer.from(createZip([
+				{ path: dirPlaceholder, contents: VSBuffer.alloc(0) },
+				{ path: 'extension/package.json', contents: VSBuffer.fromString('{}') },
+			]).buffer);
+			const dirEntry = 'extension/sub/';
+			let idx = raw.indexOf(dirPlaceholder);
+			while (idx !== -1) {
+				raw.write(dirEntry, idx, 'utf8');
+				idx = raw.indexOf(dirPlaceholder, idx + dirEntry.length);
+			}
+			await fs.promises.writeFile(archive, raw);
+
+			await createCancelablePromise(token => extract(archive, target, { sourcePath: 'extension' }, token));
+			assert.strictEqual((await fs.promises.readFile(path.join(target, 'package.json'))).toString(), '{}');
+			assert.strictEqual(await Promises.exists(path.join(target, 'sub')), true);
+		} finally {
+			await Promises.rm(testDir);
+		}
+	});
+
+	test('extract rejects case-differing sibling traversal introduced by sourcePath stripping', async () => {
+		const testDir = getRandomTestPath(tmpdir(), 'vsctests', 'zip-case-traversal');
+		await fs.promises.mkdir(testDir, { recursive: true });
+		try {
+			const archive = path.join(testDir, 'evil-case.zip');
+			const target = path.join(testDir, 'extracted');
+			const sibling = path.join(testDir, 'EXTRACTED');
+			await fs.promises.writeFile(archive, createZip([
+				{ path: 'x../EXTRACTED/pwn.txt', contents: VSBuffer.fromString('nope') },
+			]).buffer);
+
+			await assert.rejects(
+				createCancelablePromise(token => extract(archive, target, { sourcePath: 'x' }, token)),
+				/Invalid file/
+			);
+			assert.strictEqual(await Promises.exists(path.join(sibling, 'pwn.txt')), false);
+		} finally {
+			await Promises.rm(testDir);
+		}
+	});
 });

@@ -11,7 +11,6 @@ import { CancellationToken } from '../common/cancellation.js';
 import { CancellationError } from '../common/errors.js';
 import { isEqualOrParent } from '../common/extpath.js';
 import * as path from '../common/path.js';
-import { isLinux } from '../common/platform.js';
 import { escapeRegExpCharacters } from '../common/strings.js';
 import { assertReturnsDefined } from '../common/types.js';
 import { Promises } from './pfs.js';
@@ -77,8 +76,8 @@ function toExtractError(err: Error): ExtractError {
 }
 
 function extractEntry(stream: Readable, fileName: string, mode: number, targetPath: string, options: IOptions, token: CancellationToken): Promise<void> {
-	const targetFileName = path.resolve(targetPath, fileName);
-	if (!isEqualOrParent(targetFileName, targetPath, !isLinux)) {
+	const targetFileName = path.resolve(path.join(targetPath, fileName));
+	if (!isEqualOrParent(targetFileName, targetPath, false)) {
 		return Promise.reject(new Error(nls.localize('invalid file', "Error extracting {0}. Invalid file.", fileName)));
 	}
 	const targetDirName = path.dirname(targetFileName);
@@ -152,8 +151,8 @@ function extractZip(zipfile: ZipFile, targetPath: string, options: IOptions, tok
 
 			// directory file names end with '/'
 			if (/\/$/.test(fileName)) {
-				const targetFileName = path.resolve(targetPath, fileName);
-				if (!isEqualOrParent(targetFileName, targetPath, !isLinux)) {
+				const targetFileName = path.resolve(path.join(targetPath, fileName));
+				if (!isEqualOrParent(targetFileName, targetPath, false)) {
 					last = createCancelablePromise(() => Promise.reject(new Error(nls.localize('invalid file', "Error extracting {0}. Invalid file.", fileName))).then(undefined, e));
 					return;
 				}
