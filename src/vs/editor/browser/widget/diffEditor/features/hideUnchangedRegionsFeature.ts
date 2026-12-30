@@ -7,7 +7,7 @@ import { $, addDisposableListener, EventType, getWindow, h, reset } from '../../
 import { renderIcon, renderLabelWithIcons } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
-import { Disposable, DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { combinedDisposable, Disposable, DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { IObservable, IReader, autorun, derived, derivedDisposable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../base/common/types.js';
@@ -25,7 +25,7 @@ import { observableCodeEditor } from '../../../observableCodeEditor.js';
 import { DiffEditorEditors } from '../components/diffEditorEditors.js';
 import { DiffEditorOptions, DiffEditorVariant } from '../diffEditorOptions.js';
 import { DiffEditorViewModel, RevealPreference, UnchangedRegion } from '../diffEditorViewModel.js';
-import { PlaceholderViewZone, ViewZoneOverlayWidget, applyObservableDecorations } from '../utils.js';
+import { PlaceholderViewZone, ViewZoneOverlayWidget, applyObservableDecorations, setEditorControlInert } from '../utils.js';
 
 /**
  * Make sure to add the view zones to the editor!
@@ -302,8 +302,7 @@ export class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 			h('div.first@first', { style: { display: 'flex', alignItems: 'center', flexShrink: '0' } },
 				[
 					h('span.line-number-control@lineNumberControl', { 'aria-hidden': 'true' }),
-					$('a.default-control', { title: localize('showUnchangedRegion', 'Show Unchanged Region'), role: 'button', onclick: () => { this._unchangedRegion.showAll(undefined); } },
-						...renderLabelWithIcons('$(unfold)'))]
+					h('a.default-control@defaultControl', [renderIcon(Codicon.unfold)])]
 			),
 			h('div.content-row@others', { style: { display: 'flex', justifyContent: 'center', alignItems: 'center' } }),
 		]),
@@ -328,6 +327,7 @@ export class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 		root.root.appendChild(this._nodes.root);
 		this._nodes.root.classList.toggle('diff-hidden-lines-disclosure', this._compactControl);
 
+		const toggle = this._compactControl ? this._nodes.toggle : this._nodes.defaultControl;
 		if (!this._hide) {
 			const editorLayout = observableCodeEditor(this._editor);
 			this._register(autorun(reader => {
@@ -342,39 +342,40 @@ export class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 					this._nodes.lineNumberControl.style.width = `${lineNumbersWidth}px`;
 				}
 			}));
-		} else {
-			reset(this._nodes.first);
-		}
-
-		if (this._compactControl && !this._hide) {
-			this._nodes.toggle.tabIndex = 0;
-			this._nodes.toggle.setAttribute('role', 'button');
-			this._register(this._hoverService.setupDelayedHover(this._nodes.toggle, () => ({
-				content: this._nodes.toggle.getAttribute('aria-label')!,
+			this._register(autorun(reader => {
+				const top = _viewZone.actualTop.read(reader);
+				// Offscreen view zones are parked outside the viewport, but still in the DOM.
+				const outside = top !== undefined && (top + _viewZone.heightInPx <= 0 || top >= editorLayout.layoutInfo.read(reader).height);
+				setEditorControlInert(root.root, outside, this._editor);
+			}));
+			this._register(this._hoverService.setupDelayedHover(toggle, () => ({
+				content: toggle.getAttribute('aria-label')!,
 			})));
-			this._register(addDisposableListener(this._nodes.toggle, EventType.CLICK, () => this._toggleAll()));
-			this._register(addDisposableListener(this._nodes.toggle, EventType.KEY_DOWN, e => {
-				if (e.key === 'Enter' || e.key === ' ') {
-					e.preventDefault();
-					e.stopPropagation();
-					if (!e.repeat) {
-						this._toggleAll();
-					}
+			this._register(bindDisclosureButton(toggle, keyboard => {
+				const firstHidden = this._unchangedRegion.getHiddenModifiedRange(undefined).startLineNumber;
+				this._toggleAll();
+				if (keyboard && !this._compactControl) {
+					// The standard disclosure disappears when the region opens.
+					this._focusRevealedLine(firstHidden);
 				}
 			}));
+		} else {
+			reset(this._nodes.first);
 		}
 
 		this._register(autorun(reader => {
 			/** @description Update CollapsedCodeOverlayWidget canMove* css classes */
 			const isFullyRevealed = this._unchangedRegion.visibleLineCountTop.read(reader) + this._unchangedRegion.visibleLineCountBottom.read(reader) === this._unchangedRegion.lineCount;
 
-			if (this._compactControl && !this._hide) {
+			if (!this._hide) {
 				const actionLabel = isFullyRevealed
 					? localize('diff.hiddenLines.collapse', 'Collapse unchanged lines')
 					: localize('diff.hiddenLines.expand', 'Show {0} hidden lines', this._unchangedRegion.getHiddenModifiedRange(reader).length);
-				this._nodes.toggle.setAttribute('aria-expanded', String(isFullyRevealed));
-				this._nodes.toggle.setAttribute('aria-label', actionLabel);
-				reset(this._nodes.lineNumberControl, ...renderLabelWithIcons(isFullyRevealed ? '$(fold)' : '$(unfold)'));
+				toggle.setAttribute('aria-expanded', String(isFullyRevealed));
+				toggle.setAttribute('aria-label', actionLabel);
+				if (this._compactControl) {
+					reset(this._nodes.lineNumberControl, ...renderLabelWithIcons(isFullyRevealed ? '$(fold)' : '$(unfold)'));
+				}
 			}
 			this._nodes.bottom.classList.toggle('canMoveTop', !isFullyRevealed);
 			this._nodes.bottom.classList.toggle('canMoveBottom', this._unchangedRegion.visibleLineCountBottom.read(reader) > 0);
@@ -521,24 +522,15 @@ export class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 							)
 						]).root;
 						children.push(divItem);
-						const revealBreadcrumb = (event: Event) => {
-							event.stopPropagation();
+						const label = localize('diff.hiddenLines.breadcrumb', 'Go to {0}', item.name);
+						divItem.setAttribute('aria-label', label);
+						reader.store.add(this._hoverService.setupDelayedHover(divItem, { content: label }));
+						reader.store.add(bindDisclosureButton(divItem, keyboard => {
 							this._revealModifiedHiddenLine(item.startLineNumber);
-						};
-						reader.store.add(addDisposableListener(divItem, EventType.CLICK, revealBreadcrumb));
-						if (this._compactControl) {
-							const label = localize('diff.hiddenLines.breadcrumb', 'Go to {0}', item.name);
-							divItem.tabIndex = 0;
-							divItem.setAttribute('role', 'button');
-							divItem.setAttribute('aria-label', label);
-							reader.store.add(this._hoverService.setupDelayedHover(divItem, { content: label }));
-							reader.store.add(addDisposableListener(divItem, EventType.KEY_DOWN, e => {
-								if (e.key === 'Enter' || e.key === ' ') {
-									e.preventDefault();
-									revealBreadcrumb(e);
-								}
-							}));
-						}
+							if (keyboard) {
+								this._focusRevealedLine(item.startLineNumber);
+							}
+						}));
 					}
 				}
 			}
@@ -551,6 +543,13 @@ export class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 				reset(this._nodes.others, ...children);
 			}
 		}));
+	}
+
+	private _focusRevealedLine(modifiedLine: number): void {
+		const lineNumber = modifiedLine + this._unchangedRegionRange.startLineNumber - this._unchangedRegion.modifiedLineNumber;
+		this._editor.setPosition({ lineNumber, column: 1 });
+		this._editor.revealLine(lineNumber);
+		this._editor.focus();
 	}
 
 	private _toggleAll(): void {
@@ -585,6 +584,24 @@ export class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 			? this._editor.getContentHeight()
 			: this._editor.getTopForLineNumber(lineNumber);
 	}
+}
+
+function bindDisclosureButton(element: HTMLElement, activate: (keyboard: boolean) => void): IDisposable {
+	element.tabIndex = 0;
+	element.setAttribute('role', 'button');
+	return combinedDisposable(
+		addDisposableListener(element, EventType.CLICK, e => {
+			e.stopPropagation();
+			activate(false);
+		}),
+		addDisposableListener(element, EventType.KEY_DOWN, e => {
+			if (e.key === 'Enter' || e.key === ' ') {
+				e.preventDefault();
+				e.stopPropagation();
+				if (!e.repeat) { activate(true); }
+			}
+		}),
+	);
 }
 
 export interface IDiffEditorBreadcrumbsSource extends IDisposable {

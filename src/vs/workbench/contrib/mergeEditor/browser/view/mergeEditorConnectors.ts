@@ -106,9 +106,9 @@ export class MergeEditorConnectors extends Disposable {
 				actionHost: this.createActionMargin(input.editor, inputActionsWidth),
 				oppositeActionHost: resultMargin,
 			}, changes, this.regions.between(original, modified),
-			(item, path, actions, store, resultActions) => {
+			(item, { path, actions, store, oppositeActions }) => {
 				const ownsResult = left || !item.range.getInputDiffs(input.otherInputNumber).length;
-				this.createActions(item.range, input, left, path, actions, ownsResult ? resultActions : undefined, store);
+				this.createActions(item.range, input, left, path, actions, ownsResult ? oppositeActions : undefined, store);
 			}
 		));
 		input.gutter.appendChild(connectors.element);

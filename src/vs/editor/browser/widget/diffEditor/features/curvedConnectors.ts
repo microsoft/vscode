@@ -7,16 +7,16 @@ import { $, addDisposableListener, AnimationFrameScheduler, EventType } from '..
 import { IMouseWheelEvent } from '../../../../../base/browser/mouseEvent.js';
 import { Orientation, Sash } from '../../../../../base/browser/ui/sash/sash.js';
 import { findFirstIdxMonotonousOrArrLen } from '../../../../../base/common/arraysFind.js';
-import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { clamp } from '../../../../../base/common/numbers.js';
-import { autorun, IObservable } from '../../../../../base/common/observable.js';
+import { autorun, IObservable, observableValue } from '../../../../../base/common/observable.js';
 import { EditorLayoutInfo, EditorOption } from '../../../../common/config/editorOptions.js';
 import { Range } from '../../../../common/core/range.js';
 import { LineRange } from '../../../../common/core/ranges/lineRange.js';
 import { IModelDeltaDecoration } from '../../../../common/model.js';
 import { ICodeEditor } from '../../../editorBrowser.js';
 import { CodeEditorWidget } from '../../codeEditor/codeEditorWidget.js';
-import { PlaceholderViewZone } from '../utils.js';
+import { PlaceholderViewZone, setEditorControlInert } from '../utils.js';
 import { EditorMapping, lineBoundary } from '../utils/mappedScrolling.js';
 import './curvedConnectors.css';
 
@@ -65,11 +65,14 @@ function extent(editor: ICodeEditor, range: LineRange): [number, number] {
 	return [Math.min(top - scrollTop, bottom), bottom];
 }
 
+export type VisibleEndpoints = 'left' | 'right' | 'both' | 'none';
+
 class Connector extends Disposable {
 	readonly path = $.SVG('path');
 	readonly edges = $.SVG('path', { class: 'connector-edges' });
 	readonly actions = $('div.connector-actions');
 	readonly oppositeActions?: HTMLElement;
+	readonly visibleEndpoints = observableValue<VisibleEndpoints>(this, 'both');
 
 	constructor(svg: SVGElement, container: HTMLElement, oppositeActionHost?: HTMLElement) {
 		super();
@@ -138,7 +141,7 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 		readonly layout: ConnectorLayout,
 		private readonly changes: IObservable<readonly T[]>,
 		private readonly collapsedRegions: IObservable<CollapsedRegions>,
-		private readonly create: (item: T, path: SVGElement, actions: HTMLElement, store: DisposableStore, oppositeActions?: HTMLElement) => void,
+		private readonly create: (item: T, connector: Connector) => void,
 	) {
 		super();
 		this.element.style.width = layout.width + 'px';
@@ -199,6 +202,8 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 		const stale = new Set(this.visible.keys());
 		const { width: w, controls } = this.layout;
 		const isDiff = controls === 'both' || controls === 'margins';
+		const actionEditor = controls === 'right' ? this.right : this.left;
+		const oppositeEditor = controls === 'right' ? this.left : this.right;
 		// Center the stroke on the adjacent 1px diff edge or 2px dotted merge border.
 		const inset = isDiff ? 0.5 : 1;
 		this.svg.setAttribute('viewBox', `0 0 ${w} ${height}`);
@@ -232,7 +237,7 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 			if (!connector) {
 				connector = new Connector(this.svg, this.layout.actionHost ?? this.element, this.layout.oppositeActionHost);
 				this.visible.set(item, connector);
-				this.create(item, connector.path, connector.actions, connector.store, connector.oppositeActions);
+				this.create(item, connector);
 			}
 			const topLeft = isDiff && item.original.isEmpty && item.original.startLineNumber > 1 ? a - 1 : a;
 			const topRight = isDiff && item.modified.isEmpty && item.modified.startLineNumber > 1 ? c - 1 : c;
@@ -249,16 +254,21 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 				`M${x1} ${topLeft + inset} ${upper(topLeft + inset, topRight + inset)} H${x2} ` +
 				`M${x2} ${bottomRight - inset} ${lower(bottomLeft - inset, bottomRight - inset)} H${x1}`);
 
-			// The actions follow their own first line, including when the other
-			// endpoint is offscreen. Pin only within the extent of a tall hunk.
+			// A band can be visible on just one side. Its two sets of actions
+			// must follow their own endpoints, including for keyboard navigation.
 			const left = actionPosition(a, b, leftHeight, height);
 			const right = actionPosition(c, d, rightHeight, height);
+			const leftVisible = b >= 0 && left >= 0 && left < height;
+			const rightVisible = d >= 0 && right >= 0 && right < height;
 			connector.actions.style.top = (controls === 'right' ? right : left) + 'px';
 			if (connector.oppositeActions) {
 				connector.oppositeActions.style.top = (controls === 'right' ? left : right) + 'px';
+				setEditorControlInert(connector.actions, controls === 'right' ? !rightVisible : !leftVisible, actionEditor);
+				setEditorControlInert(connector.oppositeActions, controls === 'right' ? !leftVisible : !rightVisible, oppositeEditor);
 			}
 			if (isDiff) {
 				connector.actions.style.setProperty('--diff-connector-action-offset', (right - left) + 'px');
+				connector.visibleEndpoints.set(leftVisible ? (rightVisible ? 'both' : 'left') : (rightVisible ? 'right' : 'none'), undefined);
 			}
 		}
 		// A collapsed region has a real view zone in each editor. Reuse the
@@ -300,6 +310,11 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 		this.leftDivider.style.clipPath = `path(evenodd, "${leftClip}")`;
 		this.rightDivider.style.clipPath = `path(evenodd, "${rightClip}")`;
 		for (const item of stale) {
+			const connector = this.visible.get(item)!;
+			setEditorControlInert(connector.actions, true, actionEditor);
+			if (connector.oppositeActions) {
+				setEditorControlInert(connector.oppositeActions, true, oppositeEditor);
+			}
 			this.visible.deleteAndDispose(item);
 		}
 	}

@@ -49,7 +49,7 @@ import { MovedBlocksLinesFeature } from './features/movedBlocksLinesFeature.js';
 import { OverviewRulerFeature } from './features/overviewRulerFeature.js';
 import { RevertButtonsFeature } from './features/revertButtonsFeature.js';
 import './style.css';
-import { CSSStyle, ObservableElementSizeObserver, RefCounted, applyStyle, applyViewZones, translatePosition } from './utils.js';
+import { CSSStyle, ObservableElementSizeObserver, RefCounted, applyStyle, applyViewZones, setEditorControlInert, translatePosition } from './utils.js';
 import { MappedEditorScrolling } from './utils/mappedScrolling.js';
 
 export interface IDiffCodeEditorWidgetOptions {
@@ -475,13 +475,17 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 			const useMargins = this._options.leftLineNumbersOnRight.read(reader);
 			const connectors = reader.store.add(new CurvedConnectors(original, modified, useMargins
 				? { width: 34, controls: 'margins' }
-				: { width: 72, controls: 'both' }, mappings, unchangedRangesFeature.read(reader).viewZones, (change, path, actions, store) => {
+				: { width: 72, controls: 'both' }, mappings, unchangedRangesFeature.read(reader).viewZones, (change, { path, actions, store, visibleEndpoints }) => {
 				path.classList.add(change.original.isEmpty ? 'insert' : change.modified.isEmpty ? 'delete' : 'modify');
 				if (gutter) {
-					gutter.createConnectorToolbar(change, actions, store);
+					gutter.createConnectorToolbar(change, actions, store, visibleEndpoints);
 				} else {
 					buttons.createConnectorButton(change, actions, store);
 				}
+				store.add(autorun(reader => {
+					const visible = visibleEndpoints.read(reader);
+					setEditorControlInert(actions, visible === 'none' || (!gutter && visible === 'right'), original);
+				}));
 			}));
 			const sash = this._sash.read(reader);
 			if (sash && this._options.enableSplitViewResizing.read(reader)) {

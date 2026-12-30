@@ -44,6 +44,10 @@
 	transform: translate(-50%, -50%);
 	pointer-events: none;
 
+	&[inert], .action-item[inert] {
+		visibility: hidden;
+	}
+
 	.action-item {
 		pointer-events: auto;
 	}
@@ -191,7 +195,7 @@
 						background: transparent;
 					}
 
-					&:has(.codicon-plus) {
+					&.modified-action {
 						margin-left: auto;
 						transform: translateY(var(--diff-connector-action-offset));
 					}
@@ -266,7 +270,7 @@
 	}
 
 	/* Avoid a duplicate plus sign next to the interactive Git stage action. */
-	&:has(> .curved-connectors .codicon-plus) > .editor.modified .insert-sign::before {
+	&:has(> .curved-connectors .modified-action) > .editor.modified .insert-sign::before {
 		display: none;
 	}
 

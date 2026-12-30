@@ -3,13 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { EventType, addDisposableListener, h } from '../../../../../base/browser/dom.js';
+import { EventType, addDisposableListener, h, isAncestorOfActiveElement } from '../../../../../base/browser/dom.js';
 import { IMouseWheelEvent } from '../../../../../base/browser/mouseEvent.js';
 import { ActionsOrientation } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
 import { IBoundarySashes } from '../../../../../base/browser/ui/sash/sash.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { IObservable, autorun, autorunWithStore, derived, derivedDisposable, derivedWithSetter, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { IObservable, autorun, autorunWithStore, derived, derivedDisposable, derivedWithSetter, observableFromEvent, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
 import { IMenuService, MenuId } from '../../../../../platform/actions/common/actions.js';
@@ -30,6 +32,7 @@ import { DiffEditorOptions } from '../diffEditorOptions.js';
 import { DiffEditorViewModel } from '../diffEditorViewModel.js';
 import { appendRemoveOnDispose, applyStyle, prependRemoveOnDispose } from '../utils.js';
 import { EditorGutter, IGutterItemInfo, IGutterItemView } from '../utils/editorGutter.js';
+import { VisibleEndpoints } from './curvedConnectors.js';
 
 const emptyArr: never[] = [];
 const width = 35;
@@ -159,7 +162,7 @@ export class DiffEditorGutter extends Disposable {
 		this._register(new EditorGutter<DiffGutterItem>(this._editors.modified, this.elements.root, {
 			getIntersectingGutterItems: (range, reader) => this._options.curvedConnectors.read(reader) ? emptyArr : gutterItems.read(reader),
 			createView: (item, target) => {
-				return this._instantiationService.createInstance(DiffToolBar, item, target, this, false);
+				return this._instantiationService.createInstance(DiffToolBar, item, target, this, undefined);
 			},
 		}));
 
@@ -171,7 +174,7 @@ export class DiffEditorGutter extends Disposable {
 	}
 
 	/** Use the native hunk or selection menu at the endpoints of each band. */
-	public createConnectorToolbar(change: DetailedLineRangeMapping, target: HTMLElement, store: DisposableStore): void {
+	public createConnectorToolbar(change: DetailedLineRangeMapping, target: HTMLElement, store: DisposableStore, visibleEndpoints: IObservable<VisibleEndpoints>): void {
 		store.add(autorun(reader => {
 			const model = this._diffModel.read(reader);
 			if (!model || !this._hasActions.read(reader)) { return; }
@@ -187,7 +190,7 @@ export class DiffEditorGutter extends Disposable {
 				model.model.original.uri,
 				model.model.modified.uri,
 			));
-			reader.store.add(this._instantiationService.createInstance(DiffToolBar, item, target, this, true));
+			reader.store.add(this._instantiationService.createInstance(DiffToolBar, item, target, this, visibleEndpoints));
 		}));
 	}
 
@@ -237,7 +240,7 @@ class DiffToolBar extends Disposable implements IGutterItemView {
 		private readonly _item: IObservable<DiffGutterItem>,
 		target: HTMLElement,
 		gutter: DiffEditorGutter,
-		inConnector: boolean,
+		visibleEndpoints: IObservable<VisibleEndpoints> | undefined,
 		@IInstantiationService instantiationService: IInstantiationService
 	) {
 		super();
@@ -275,12 +278,12 @@ class DiffToolBar extends Disposable implements IGutterItemView {
 			this._elements.buttons.replaceChildren();
 			this._buttonsHeight = undefined;
 			const i = store.add(instantiationService.createInstance(MenuWorkbenchToolBar, this._elements.buttons, this._menuId.read(reader), {
-				orientation: inConnector ? ActionsOrientation.HORIZONTAL : ActionsOrientation.VERTICAL,
+				orientation: visibleEndpoints ? ActionsOrientation.HORIZONTAL : ActionsOrientation.VERTICAL,
 				hoverDelegate,
 				toolbarOptions: {
 					primaryGroup: g => g.startsWith('primary'),
 				},
-				overflowBehavior: { maxItems: !inConnector && this._isSmall.read(reader) ? 1 : 3 },
+				overflowBehavior: { maxItems: !visibleEndpoints && this._isSmall.read(reader) ? 1 : 3 },
 				hiddenItemStrategy: HiddenItemStrategy.Ignore,
 				actionRunner: store.add(new ActionRunnerWithContext(() => {
 					const item = this._item.read(undefined);
@@ -296,6 +299,13 @@ class DiffToolBar extends Disposable implements IGutterItemView {
 					shouldForwardArgs: true,
 				},
 			}));
+			if (visibleEndpoints) {
+				const menuChanged = observableSignalFromEvent('onDidChangeMenuItems', i.onDidChangeMenuItems);
+				store.add(autorun(reader => {
+					menuChanged.read(reader);
+					this.updateVisibleActions(i, visibleEndpoints.read(reader));
+				}));
+			}
 			store.add(i.onDidChangeMenuItems(() => {
 				this._buttonsHeight = undefined;
 				if (this._lastItemRange) {
@@ -303,6 +313,28 @@ class DiffToolBar extends Disposable implements IGutterItemView {
 				}
 			}));
 		}));
+	}
+
+	/** The native toolbar has one tab stop even when its actions follow different panes. */
+	private updateVisibleActions(toolbar: MenuWorkbenchToolBar, visible: VisibleEndpoints): void {
+		let moveFocus = false;
+		let firstVisible: number | undefined;
+		for (let index = 0; index < toolbar.getItemsLength(); index++) {
+			const item = toolbar.getItemElement(index);
+			if (!item) { continue; }
+			const action = toolbar.getItemAction(index);
+			const side = action?.class === ThemeIcon.asClassName(Codicon.plus) ? 'right' : 'left';
+			item.classList.toggle('modified-action', side === 'right');
+			const hidden = visible !== 'both' && visible !== side;
+			if (!hidden && action?.enabled) { firstVisible ??= index; }
+			if (hidden && isAncestorOfActiveElement(item)) { moveFocus = true; }
+			item.inert = hidden;
+		}
+		if (moveFocus || !isAncestorOfActiveElement(toolbar.getElement())) {
+			toolbar.setFocusable(false);
+			toolbar.setFocusable(true);
+			if (moveFocus && firstVisible !== undefined) { toolbar.focus(firstVisible); }
+		}
 	}
 
 	private _lastItemRange: OffsetRange | undefined;

@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { Dimension } from '../../../../base/browser/dom.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
+import { constObservable } from '../../../../base/common/observable.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IAccessibilitySignalService } from '../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
@@ -19,13 +20,15 @@ import { IDiffProviderFactoryService } from '../../../browser/widget/diffEditor/
 import { DiffEditorOptions } from '../../../browser/widget/diffEditor/diffEditorOptions.js';
 import { DiffEditorWidget } from '../../../browser/widget/diffEditor/diffEditorWidget.js';
 import { DiffEditorViewModel, UnchangedRegion } from '../../../browser/widget/diffEditor/diffEditorViewModel.js';
+import { CollapsedCodeOverlayWidget } from '../../../browser/widget/diffEditor/features/hideUnchangedRegionsFeature.js';
 import { EditorGutter } from '../../../browser/widget/diffEditor/utils/editorGutter.js';
-import { RefCounted } from '../../../browser/widget/diffEditor/utils.js';
+import { PlaceholderViewZone, RefCounted } from '../../../browser/widget/diffEditor/utils.js';
 import { CodeEditorWidget } from '../../../browser/widget/codeEditor/codeEditorWidget.js';
 import { EditorOption } from '../../../common/config/editorOptions.js';
 import { LineRange } from '../../../common/core/ranges/lineRange.js';
 import { DetailedLineRangeMapping } from '../../../common/diff/rangeMapping.js';
 import { EditorContextKeys } from '../../../common/editorContextKeys.js';
+import { SymbolKind } from '../../../common/languages.js';
 import { instantiateTextModel } from '../../common/testTextModel.js';
 import { TestDiffProviderFactoryService } from '../diff/testDiffProviderFactoryService.js';
 import { createCodeEditorServices, instantiateTestCodeEditor } from '../testCodeEditor.js';
@@ -85,7 +88,7 @@ suite('DiffEditorWidget2', () => {
 		const frame = () => new Promise<void>(resolve => container.ownerDocument.defaultView!.requestAnimationFrame(() => resolve()));
 		const left = widget.getOriginalEditor();
 		const right = widget.getModifiedEditor();
-		return { widget, container, left, right, modified, frame };
+		return { widget, container, left, right, modified, frame, instantiationService };
 	}
 
 	for (const [original, changed] of [['one', 'one\ntwo'], ['one\ntwo', 'one'], ['one\n', 'one'], ['one', 'one\n']]) {
@@ -154,6 +157,21 @@ suite('DiffEditorWidget2', () => {
 			assert.strictEqual(left.getScrollTop(), 0);
 			const count = container.querySelectorAll('.curved-connectors .modify').length;
 			assert.ok(count > 7 && count <= 16, `Expected two viewports of changes, got ${count}`);
+			const controls = [...container.querySelectorAll<HTMLElement>('.curved-connectors .connector-actions')];
+			assert.ok(controls.some(c => c.inert) && controls.some(c => !c.inert));
+			for (const control of controls) {
+				const top = parseFloat(control.style.top);
+				assert.strictEqual(control.inert, top < 0 || top >= left.getLayoutInfo().height);
+			}
+			right.setScrollTop(0);
+			await frame();
+			assert.strictEqual(container.querySelector('.curved-connectors .connector-actions[inert]'), null);
+			const first = container.querySelector<HTMLElement>('.curved-connectors .action-label')!;
+			first.focus();
+			assert.strictEqual(document.activeElement, first);
+			left.setScrollTop(left.getTopForLineNumber(550));
+			await frame();
+			assert.ok(left.hasTextFocus());
 		} finally {
 			widget.setDiffModel(null);
 		}
@@ -233,7 +251,10 @@ suite('DiffEditorWidget2', () => {
 			assert.strictEqual(control(), null);
 			widget.updateOptions({ leftLineNumbersOnRight: true });
 			await frame();
-			control()!.click();
+			const toggle = control()!;
+			assert.deepStrictEqual([toggle.tabIndex, toggle.getAttribute('aria-expanded')], [0, 'false']);
+			toggle.focus();
+			toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
 			await frame();
 			left.render(true);
 			right.render(true);
@@ -320,6 +341,36 @@ suite('DiffEditorWidget2', () => {
 			assert.strictEqual(modified.getValue(), 'one\ntwo\nthree\nfive');
 			await modified.undo();
 			assert.strictEqual(modified.getValue(), 'one\nadded\nalso added\ntwo\nthree\nfive');
+		} finally {
+			widget.setDiffModel(null);
+		}
+	});
+
+	test('Space on a collapsed breadcrumb focuses the corresponding line in the invoking pane', async () => {
+		const text = 'one\ntwo\nthree\nfour\nfive';
+		const { instantiationService, widget, container, left } = createSideBySideDiff(text, text);
+		try {
+			await widget.waitForDiff();
+			const region = new UnchangedRegion(2, 10, 3, 0, 0);
+			const zone = new PlaceholderViewZone(constObservable(1), CollapsedCodeOverlayWidget.height);
+			const source = {
+				getBreadcrumbItems: () => [{ name: 'example', kind: SymbolKind.Function, startLineNumber: 11 }],
+				getAt: () => [],
+				dispose() { }
+			};
+			let revealed: number | undefined;
+			disposables.add(instantiationService.createInstance(CollapsedCodeOverlayWidget, left, zone, region,
+				region.originalUnchangedRange, false, source, line => revealed = line, constObservable(1), undefined, false));
+			const crumb = container.querySelector<HTMLElement>('.breadcrumb-item')!;
+			assert.deepStrictEqual([crumb.tabIndex, crumb.getAttribute('role')], [0, 'button']);
+			crumb.focus();
+			zone.onDomNodeTop(-1000);
+			assert.ok(crumb.closest('[inert]'));
+			assert.ok(left.hasTextFocus());
+			zone.onDomNodeTop(20);
+			crumb.focus();
+			crumb.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+			assert.deepStrictEqual([revealed, left.getPosition()?.lineNumber, left.hasTextFocus()], [11, 3, true]);
 		} finally {
 			widget.setDiffModel(null);
 		}

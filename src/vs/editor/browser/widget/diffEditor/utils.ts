@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IDimension } from '../../../../base/browser/dom.js';
+import { IDimension, isAncestorOfActiveElement } from '../../../../base/browser/dom.js';
 import { findLast } from '../../../../base/common/arraysFind.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableStore, IDisposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -202,6 +202,13 @@ export function deepMerge<T extends {}>(source1: T, source2: Partial<T>): T {
 		}
 	}
 	return result;
+}
+
+/** Return focus to the owning editor before a scrolled-out control becomes unreachable. */
+export function setEditorControlInert(element: HTMLElement, inert: boolean, editor: ICodeEditor): void {
+	if (element.inert === inert) { return; }
+	if (inert && isAncestorOfActiveElement(element)) { editor.focus(); }
+	element.inert = inert;
 }
 
 export abstract class ViewZoneOverlayWidget extends Disposable {

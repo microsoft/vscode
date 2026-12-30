@@ -165,8 +165,7 @@
 	border-radius: inherit;
 }
 
-.monaco-editor .diff-hidden-lines-disclosure .disclosure-toggle:focus-visible,
-.monaco-editor .diff-hidden-lines-disclosure .breadcrumb-item:focus-visible {
+.monaco-editor .diff-hidden-lines :is(.default-control, .disclosure-toggle, .breadcrumb-item):focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
