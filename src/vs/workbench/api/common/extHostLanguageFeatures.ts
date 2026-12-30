@@ -2347,7 +2347,7 @@ export class ExtHostLanguageFeatures extends CoreDisposable implements extHostPr
 
 		if (eventHandle !== undefined) {
 			const subscription = provider.onDidChangeCodeLenses!(_ => this._proxy.$emitCodeLensEvent(eventHandle));
-			result = Disposable.from(result, subscription);
+			result = Disposable.from(result, subscription, this._createDisposable(eventHandle));
 		}
 
 		return result;
@@ -2447,7 +2447,7 @@ export class ExtHostLanguageFeatures extends CoreDisposable implements extHostPr
 
 		if (eventHandle !== undefined) {
 			const subscription = provider.onDidChangeInlineValues!(_ => this._proxy.$emitInlineValuesEvent(eventHandle));
-			result = Disposable.from(result, subscription);
+			result = Disposable.from(result, subscription, this._createDisposable(eventHandle));
 		}
 		return result;
 	}
@@ -2643,7 +2643,7 @@ export class ExtHostLanguageFeatures extends CoreDisposable implements extHostPr
 
 		if (eventHandle) {
 			const subscription = provider.onDidChangeSemanticTokens!(_ => this._proxy.$emitDocumentSemanticTokensEvent(eventHandle));
-			result = Disposable.from(result, subscription);
+			result = Disposable.from(result, subscription, this._createDisposable(eventHandle));
 		}
 
 		return result;
@@ -2665,7 +2665,7 @@ export class ExtHostLanguageFeatures extends CoreDisposable implements extHostPr
 
 		if (eventHandle) {
 			const subscription = provider.onDidChangeSemanticTokens!(_ => this._proxy.$emitDocumentRangeSemanticTokensEvent(eventHandle));
-			result = Disposable.from(result, subscription);
+			result = Disposable.from(result, subscription, this._createDisposable(eventHandle));
 		}
 
 		return result;
@@ -2824,7 +2824,7 @@ export class ExtHostLanguageFeatures extends CoreDisposable implements extHostPr
 
 		if (eventHandle !== undefined) {
 			const subscription = provider.onDidChangeInlayHints!(uri => this._proxy.$emitInlayHintsEvent(eventHandle));
-			result = Disposable.from(result, subscription);
+			result = Disposable.from(result, subscription, this._createDisposable(eventHandle));
 		}
 		return result;
 	}
@@ -2885,7 +2885,7 @@ export class ExtHostLanguageFeatures extends CoreDisposable implements extHostPr
 
 		if (eventHandle !== undefined) {
 			const subscription = provider.onDidChangeFoldingRanges!(() => this._proxy.$emitFoldingRangeEvent(eventHandle));
-			result = Disposable.from(result, subscription);
+			result = Disposable.from(result, subscription, this._createDisposable(eventHandle));
 		}
 
 		return result;

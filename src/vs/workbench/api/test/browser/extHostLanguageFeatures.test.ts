@@ -181,6 +181,44 @@ suite('ExtHostLanguageFeatures', function () {
 		assert.strictEqual(setLanguageConfiguration.callCount, 2);
 	});
 
+	test('unregisters the change events of disposed providers', async () => {
+		const registerSpies = ([
+			['$registerCodeLensSupport', 2],
+			['$registerInlineValuesProvider', 2],
+			['$registerInlayHintsProvider', 3],
+			['$registerFoldingRangeProvider', 3],
+			['$registerDocumentSemanticTokensProvider', 3],
+			['$registerDocumentRangeSemanticTokensProvider', 3],
+		] as const).map(([method, eventHandleIndex]) => ({ spy: sinon.spy(mainThread, method), eventHandleIndex }));
+		const unregister = sinon.spy(mainThread, '$unregister');
+		store.add(toDisposable(() => {
+			registerSpies.forEach(({ spy }) => spy.restore());
+			unregister.restore();
+		}));
+
+		const onDidChange = () => toDisposable(() => { });
+		const legend = new types.SemanticTokensLegend(['class']);
+		const providers = [
+			extHost.registerCodeLensProvider(defaultExtension, defaultSelector, { onDidChangeCodeLenses: onDidChange, provideCodeLenses: () => [] }),
+			extHost.registerInlineValuesProvider(defaultExtension, defaultSelector, { onDidChangeInlineValues: onDidChange, provideInlineValues: () => [] }),
+			extHost.registerInlayHintsProvider(defaultExtension, defaultSelector, { onDidChangeInlayHints: onDidChange, provideInlayHints: () => [] }),
+			extHost.registerFoldingRangeProvider(defaultExtension, defaultSelector, { onDidChangeFoldingRanges: onDidChange, provideFoldingRanges: () => [] }),
+			extHost.registerDocumentSemanticTokensProvider(defaultExtension, defaultSelector, { onDidChangeSemanticTokens: onDidChange, provideDocumentSemanticTokens: () => undefined }, legend),
+			extHost.registerDocumentRangeSemanticTokensProvider(defaultExtension, defaultSelector, { onDidChangeSemanticTokens: onDidChange, provideDocumentRangeSemanticTokens: () => undefined }, legend),
+		];
+		await rpcProtocol.sync();
+		const handles = registerSpies.flatMap(({ spy, eventHandleIndex }) => {
+			assert.strictEqual(spy.callCount, 1);
+			const args: readonly unknown[] = spy.args[0];
+			return [args[0], args[eventHandleIndex]];
+		});
+
+		providers.forEach(provider => provider.dispose());
+		await rpcProtocol.sync();
+
+		assert.deepStrictEqual(unregister.args.map(([handle]) => handle), handles);
+	});
+
 	test('DocumentDropEdits does not cache an empty edit array without release IDs', async () => {
 		disposables.add(extHost.registerDocumentOnDropEditProvider(defaultExtension, defaultSelector, {
 			provideDocumentDropEdits: () => []
