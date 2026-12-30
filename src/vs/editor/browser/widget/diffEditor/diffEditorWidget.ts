@@ -475,7 +475,7 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 			const useMargins = this._options.leftLineNumbersOnRight.read(reader);
 			const connectors = reader.store.add(new CurvedConnectors(original, modified, useMargins
 				? { width: 34, controls: 'margins' }
-				: { width: 72, controls: 'both' }, mappings, (change, path, actions, store) => {
+				: { width: 72, controls: 'both' }, mappings, unchangedRangesFeature.read(reader).viewZones, (change, path, actions, store) => {
 				path.classList.add(change.original.isEmpty ? 'insert' : change.modified.isEmpty ? 'delete' : 'modify');
 				if (gutter) {
 					gutter.createConnectorToolbar(change, actions, store);

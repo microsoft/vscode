@@ -25,7 +25,7 @@ import { observableCodeEditor } from '../../../observableCodeEditor.js';
 import { DiffEditorEditors } from '../components/diffEditorEditors.js';
 import { DiffEditorOptions, DiffEditorVariant } from '../diffEditorOptions.js';
 import { DiffEditorViewModel, RevealPreference, UnchangedRegion } from '../diffEditorViewModel.js';
-import { IObservableViewZone, PlaceholderViewZone, ViewZoneOverlayWidget, applyObservableDecorations } from '../utils.js';
+import { PlaceholderViewZone, ViewZoneOverlayWidget, applyObservableDecorations } from '../utils.js';
 
 /**
  * Make sure to add the view zones to the editor!
@@ -51,8 +51,8 @@ export class HideUnchangedRegionsFeature extends Disposable {
 	});
 
 	public readonly viewZones: IObservable<{
-		origViewZones: IObservableViewZone[];
-		modViewZones: IObservableViewZone[];
+		origViewZones: PlaceholderViewZone[];
+		modViewZones: PlaceholderViewZone[];
 	}>;
 
 	private _isUpdatingHiddenAreas = false;
@@ -104,8 +104,8 @@ export class HideUnchangedRegionsFeature extends Disposable {
 			const modifiedOutlineSource = this._modifiedOutlineSource.read(reader);
 			if (!modifiedOutlineSource) { return { origViewZones: [], modViewZones: [] }; }
 
-			const origViewZones: IObservableViewZone[] = [];
-			const modViewZones: IObservableViewZone[] = [];
+			const origViewZones: PlaceholderViewZone[] = [];
+			const modViewZones: PlaceholderViewZone[] = [];
 			const sideBySide = this._options.renderSideBySide.read(reader);
 
 			const compactControl = this._variant === 'compact';

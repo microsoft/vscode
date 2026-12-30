@@ -426,7 +426,7 @@ export class GoToNextUnhandledConflict extends MergeEditorAction {
 
 	override runWithViewModel(viewModel: MergeEditorViewModel): void {
 		viewModel.model.telemetry.reportNavigationToNextConflict();
-		viewModel.goToNextModifiedBaseRange(r => !viewModel.model.isHandled(r).get());
+		viewModel.goToNextModifiedBaseRange(r => viewModel.isPendingConflict(r));
 	}
 }
 
@@ -452,7 +452,7 @@ export class GoToPreviousUnhandledConflict extends MergeEditorAction {
 
 	override runWithViewModel(viewModel: MergeEditorViewModel): void {
 		viewModel.model.telemetry.reportNavigationToPreviousConflict();
-		viewModel.goToPreviousModifiedBaseRange(r => !viewModel.model.isHandled(r).get());
+		viewModel.goToPreviousModifiedBaseRange(r => viewModel.isPendingConflict(r));
 	}
 }
 
@@ -642,7 +642,7 @@ export class ResetToBaseAndAutoMergeCommand extends MergeEditorAction {
 				primaryButton: localize('resetResult', "Reset Result")
 			});
 			if (!confirmed || viewModel.model.isDisposed()) { return; }
-			return viewModel.model.reset(version);
+			return viewModel.model.reset(version, true);
 		}
 		return viewModel.model.reset();
 	}
@@ -674,6 +674,10 @@ export class AcceptAllCombination extends MergeEditorAction2 {
 
 	override runWithMergeEditor(context: MergeEditorAction2Args, accessor: ServicesAccessor, ...args: unknown[]) {
 		const { viewModel } = context;
+		if (viewModel.curvedConnectors.get()) {
+			viewModel.resolveSimpleConflicts();
+			return { success: true };
+		}
 		const modifiedBaseRanges = viewModel.model.modifiedBaseRanges.get();
 		const model = viewModel.model;
 		transaction((tx) => {
@@ -721,11 +725,16 @@ export class AcceptMerge extends MergeEditorAction2 {
 		const editorService = accessor.get(IEditorService);
 		const configuration = accessor.get(IConfigurationService);
 
-		if (viewModel.model.unhandledConflictsCount.get() > 0) {
+		const pendingChanges = viewModel.model.pendingChangesCount.get();
+		if (viewModel.model.hasUnhandledConflicts.get() || pendingChanges) {
 			const { confirmed } = await dialogService.confirm({
 				message: localize('mergeEditor.acceptMerge.unhandledConflicts.message', "Do you want to complete the merge of {0}?", basename(inputModel.resultUri)),
-				detail: localize('mergeEditor.acceptMerge.unhandledConflicts.detail', "The file contains unhandled conflicts."),
-				primaryButton: localize({ key: 'mergeEditor.acceptMerge.unhandledConflicts.accept', comment: ['&& denotes a mnemonic'] }, "&&Complete with Conflicts")
+				detail: pendingChanges
+					? localize('mergeEditor.acceptMerge.pendingChanges', "There are still changes to review. Completing the merge will keep the current result and omit any changes you haven't accepted.")
+					: localize('mergeEditor.acceptMerge.unhandledConflicts.detail', "The file contains unhandled conflicts."),
+				primaryButton: pendingChanges
+					? localize({ key: 'mergeEditor.acceptMerge.keepResult', comment: ['&& denotes a mnemonic'] }, "&&Keep Current Result")
+					: localize({ key: 'mergeEditor.acceptMerge.unhandledConflicts.accept', comment: ['&& denotes a mnemonic'] }, "&&Complete with Conflicts")
 			});
 
 			if (!confirmed) {
@@ -736,7 +745,7 @@ export class AcceptMerge extends MergeEditorAction2 {
 		}
 
 		// A layout change must not opt the user into staging the result.
-		const shouldStage = !configuration.getValue<boolean>(MergeEditorCurvedConnectors);
+		const shouldStage = !viewModel.model.isReviewing && !configuration.getValue<boolean>(MergeEditorCurvedConnectors);
 		await inputModel.accept();
 		await editorService.closeEditor(editorIdentifier);
 

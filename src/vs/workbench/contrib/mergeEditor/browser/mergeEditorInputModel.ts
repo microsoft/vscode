@@ -25,7 +25,7 @@ import { conflictMarkers } from './mergeMarkers/mergeMarkersController.js';
 import { MergeDiffComputer } from './model/diffComputer.js';
 import { InputData, MergeEditorModel } from './model/mergeEditorModel.js';
 import { MergeEditorTelemetry } from './telemetry.js';
-import { MergeEditorCurvedConnectors, StorageCloseWithConflicts } from '../common/mergeEditor.js';
+import { MergeEditorCurvedConnectors, StorageCloseWithConflicts, usesCurvedMergeLayout } from '../common/mergeEditor.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ITextFileEditorModel, ITextFileSaveOptions, ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { ITextModel } from '../../../../editor/common/model.js';
@@ -118,6 +118,7 @@ export class TempFileMergeEditorModeFactory implements IMergeEditorInputModelFac
 			mergeDiffComputer,
 			{
 				resetResult: preserveResult ? 'conflictMarkers' : true,
+				reviewChanges: usesCurvedMergeLayout(this.configurationService),
 			},
 			this._mergeEditorTelemetry,
 		);
@@ -194,6 +195,7 @@ class TempFileMergeEditorInputModel extends EditorModel implements IMergeEditorI
 				: localize('message1', 'Do you want keep the merge result of {0}?', basename(inputModels[0].model.resultTextModel.uri));
 
 			const hasUnhandledConflicts = inputModels.some((m) => m.model.hasUnhandledConflicts.get());
+			const pendingChanges = inputModels.some(m => m.model.pendingChangesCount.get() > 0);
 
 			const buttons: IPromptButton<ConfirmResult>[] = [
 				{
@@ -211,7 +213,7 @@ class TempFileMergeEditorInputModel extends EditorModel implements IMergeEditorI
 			choice = (await this.dialogService.prompt<ConfirmResult>({
 				type: Severity.Info,
 				message,
-				detail:
+				detail: pendingChanges && !hasUnhandledConflicts ? pendingReviewMessage() :
 					hasUnhandledConflicts
 						? isMany
 							? localize('detailNConflicts', "The files contain unhandled conflicts. The merge results will be lost if you don't save them.")
@@ -346,7 +348,8 @@ export class WorkspaceMergeEditorModeFactory implements IMergeEditorInputModelFa
 			result.object.textEditorModel,
 			mergeDiffComputer,
 			{
-				resetResult
+				resetResult,
+				reviewChanges: usesCurvedMergeLayout(this.configurationService),
 			},
 			this._mergeEditorTelemetry,
 		);
@@ -449,6 +452,7 @@ class WorkspaceMergeEditorInputModel extends EditorModel implements IMergeEditor
 		const isMany = inputModels.length > 1;
 		const someDirty = inputModels.some(m => m.isDirty.get());
 		const someUnhandledConflicts = inputModels.some(m => m.model.hasUnhandledConflicts.get());
+		const pendingChanges = inputModels.some(m => m.model.pendingChangesCount.get() > 0);
 		if (someDirty) {
 			const message = isMany
 				? localize('workspace.messageN', 'Do you want to save the changes you made to {0} files?', inputModels.length)
@@ -456,7 +460,7 @@ class WorkspaceMergeEditorInputModel extends EditorModel implements IMergeEditor
 			const { result } = await this._dialogService.prompt<ConfirmResult>({
 				type: Severity.Info,
 				message,
-				detail:
+				detail: pendingChanges && !someUnhandledConflicts ? pendingReviewMessage() :
 					someUnhandledConflicts ?
 						isMany
 							? localize('workspace.detailN.unhandled', "The files contain unhandled conflicts. Your changes will be lost if you don't save them.")
@@ -482,7 +486,7 @@ class WorkspaceMergeEditorInputModel extends EditorModel implements IMergeEditor
 			});
 			return result;
 
-		} else if (someUnhandledConflicts && !this._storageService.getBoolean(StorageCloseWithConflicts, StorageScope.PROFILE, false)) {
+		} else if ((someUnhandledConflicts || pendingChanges) && !this._storageService.getBoolean(StorageCloseWithConflicts, StorageScope.PROFILE, false)) {
 			const { confirmed, checkboxChecked } = await this._dialogService.confirm({
 				message: isMany
 					? localize('workspace.messageN.nonDirty', 'Do you want to close {0} merge editors?', inputModels.length)
@@ -491,7 +495,7 @@ class WorkspaceMergeEditorInputModel extends EditorModel implements IMergeEditor
 					isMany
 						? localize('workspace.detailN.unhandled.nonDirty', "The files contain unhandled conflicts.")
 						: localize('workspace.detail1.unhandled.nonDirty', "The file contains unhandled conflicts.")
-					: undefined,
+					: localize('workspace.pendingChanges', "There are still non-conflicting changes to review."),
 				primaryButton: someUnhandledConflicts
 					? localize({ key: 'workspace.closeWithConflicts', comment: ['&& denotes a mnemonic'] }, '&&Close with Conflicts')
 					: localize({ key: 'workspace.close', comment: ['&& denotes a mnemonic'] }, '&&Close'),
@@ -521,4 +525,8 @@ async function toInputData(data: MergeEditorInputData, textModelService: ITextMo
 		description: data.description,
 		detail: data.detail,
 	};
+}
+
+function pendingReviewMessage(): string {
+	return localize('pendingReview', "There are still non-conflicting changes to review. Saving keeps the current result without applying those changes.");
 }

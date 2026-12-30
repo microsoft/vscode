@@ -13,13 +13,13 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { connectorTextGap, CurvedConnectors } from '../../../../../editor/browser/widget/diffEditor/features/curvedConnectors.js';
 import { EditorPair, MappedEditorScrolling } from '../../../../../editor/browser/widget/diffEditor/utils/mappedScrolling.js';
-import { LineRange } from '../../../../../editor/common/core/ranges/lineRange.js';
 import { localize } from '../../../../../nls.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { LineRangeMapping, MappingAlignment } from '../model/mapping.js';
-import { ModifiedBaseRange, ModifiedBaseRangeState, ModifiedBaseRangeStateKind } from '../model/modifiedBaseRange.js';
+import { ModifiedBaseRange, ModifiedBaseRangeStateKind } from '../model/modifiedBaseRange.js';
 import { InputCodeEditorView } from './editors/inputCodeEditorView.js';
+import { MergeEditorUnchangedRegions } from './mergeEditorUnchangedRegions.js';
 import { MergeEditorViewModel } from './viewModel.js';
 
 // Two 20px actions per input and one in the result, with 4px on either side.
@@ -29,12 +29,14 @@ export const resultActionsWidth = 28;
 export class MergeEditorConnectors extends Disposable {
 	constructor(
 		private readonly viewModel: MergeEditorViewModel,
+		private readonly regions: MergeEditorUnchangedRegions,
 		@IDialogService private readonly dialogService: IDialogService,
 		@INotificationService private readonly notificationService: INotificationService,
 	) {
 		super();
-		this.addGutter(viewModel.leftInput, true);
-		this.addGutter(viewModel.rightInput, false);
+		const resultMargin = this.createActionMargin(viewModel.resultCodeEditorView.editor, resultActionsWidth);
+		this.addGutter(viewModel.leftInput, true, resultMargin);
+		this.addGutter(viewModel.rightInput, false, resultMargin);
 
 		this._register(autorun(reader => {
 			const { model, inputCodeEditorView1, inputCodeEditorView2, resultCodeEditorView } = viewModel;
@@ -80,49 +82,33 @@ export class MergeEditorConnectors extends Disposable {
 		return margin;
 	}
 
-	private addGutter(input: InputCodeEditorView, left: boolean): void {
+	private addGutter(input: InputCodeEditorView, left: boolean, resultMargin: HTMLElement): void {
 		const { model, resultCodeEditorView, showNonConflictingChanges } = this.viewModel;
 		const changes = derived(reader => {
 			const showAll = showNonConflictingChanges.read(reader);
-			const items: { range?: ModifiedBaseRange; original: LineRange; modified: LineRange }[] = model.modifiedBaseRanges.read(reader)
-				.filter(range => range.getInputDiffs(input.inputNumber).length && (showAll || range.isConflicting || !model.isHandled(range).read(reader)))
+			return model.modifiedBaseRanges.read(reader)
+				.filter(range => range.getInputDiffs(input.inputNumber).length && (showAll || !range.isNonConflicting || !model.isHandled(range).read(reader)))
 				.map(range => {
 					const side = range.getInputRange(input.inputNumber);
-					let result: LineRange = model.getLineRangeInResult(range.baseRange, reader);
-					const state = model.getState(range).read(reader);
-					if (this.viewModel.getResolution(range, input.inputNumber, reader) === 'ignored') {
-						const boundary = left ? result.startLineNumber : result.endLineNumberExclusive;
-						result = new LineRange(boundary, boundary);
-					} else if (state.kind === ModifiedBaseRangeStateKind.both && (!state.smartCombination || range.baseRange.isEmpty)
-						&& result.length === range.input1Range.length + range.input2Range.length) {
-						// For two concatenated changes, point each band at its own lines.
-						const start = state.firstInput === input.inputNumber ? result.startLineNumber : result.endLineNumberExclusive - side.length;
-						result = LineRange.ofLength(start, side.length);
-					}
+					// Both inputs track the full result, including an appended alternative.
+					const result = model.getLineRangeInResult(range.baseRange, reader);
 					return { range, original: left ? side : result, modified: left ? result : side };
 				});
-			const manual = this.viewModel.resultOnlyChanges.read(reader);
-			for (const edit of manual) {
-				const side = input.inputNumber === 1 ? edit.input1 : edit.input2;
-				items.push({ original: left ? side : edit.result, modified: left ? edit.result : side });
-			}
-			return manual.length ? items.sort((a, b) => LineRange.compareByStart(a.original, b.original)) : items;
 		});
 
 		const result = resultCodeEditorView.editor;
+		const original = left ? input.editor : result;
+		const modified = left ? result : input.editor;
 		const connectors = this._register(new CurvedConnectors(
-			left ? input.editor : result, left ? result : input.editor, {
+			original, modified, {
 				width: 34,
 				controls: left ? 'left' : 'right',
 				actionHost: this.createActionMargin(input.editor, inputActionsWidth),
-				oppositeActionHost: left ? this.createActionMargin(result, resultActionsWidth) : undefined,
-			}, changes,
+				oppositeActionHost: resultMargin,
+			}, changes, this.regions.between(original, modified),
 			(item, path, actions, store, resultActions) => {
-				if (item.range) {
-					this.createActions(item.range, input, left, path, actions, resultActions, store);
-				} else {
-					path.classList.add('manual');
-				}
+				const ownsResult = left || !item.range.getInputDiffs(input.otherInputNumber).length;
+				this.createActions(item.range, input, left, path, actions, ownsResult ? resultActions : undefined, store);
 			}
 		));
 		input.gutter.appendChild(connectors.element);
@@ -140,75 +126,62 @@ export class MergeEditorConnectors extends Disposable {
 		const { model } = vm;
 		const side = input.inputNumber;
 		const bar = store.add(new ActionBar(container, { ariaLabel: localize('resolutionActions', "Resolve change at line {0}", range.getInputRange(side).startLineNumber) }));
-		const combine = resultContainer && range.isConflicting && range.canBeCombined
-			? store.add(new ActionBar(resultContainer, { ariaLabel: localize('combineActions', "Combine changes in the result") }))
-			: undefined;
+		const resultBar = resultContainer && store.add(new ActionBar(resultContainer, { ariaLabel: localize('resultActions', "Result actions") }));
+		path.classList.add('merge-change');
+		path.classList.toggle('conflicting', !range.isNonConflicting);
 
 		store.add(autorun(reader => {
 			bar.clear();
-			combine?.clear();
+			resultBar?.clear();
 			if (!model.hasBaseRange(range)) { return; }
 
 			const state = model.getState(range).read(reader);
-			const resolution = vm.getResolution(range, side, reader);
+			const handled = model.isInputHandled(range, side).read(reader);
+			const otherHandled = model.isInputHandled(range, input.otherInputNumber).read(reader);
 			const enabled = model.isUpToDate.read(reader);
-			path.setAttribute('class', resolution);
-			reader.store.add(autorun(reader => {
-				path.classList.toggle('focused', vm.activeModifiedBaseRange.read(reader) === range);
-			}));
-			container.className = 'connector-actions ' + resolution;
-
-			const action = (id: string, icon: ThemeIcon, label: string, run?: () => void) => toAction({
-				id: 'mergeEditor.' + id, label, tooltip: label, class: ThemeIcon.asClassName(icon),
-				enabled: enabled && !!run,
+			const manual = state.kind === ModifiedBaseRangeStateKind.unrecognized;
+			path.classList.toggle('handled', handled);
+			container.classList.toggle('unresolved', !handled);
+			const action = (id: string, icon: ThemeIcon, label: string, run: () => void) => toAction({
+				id: 'mergeEditor.' + id, label, tooltip: label, class: ThemeIcon.asClassName(icon), enabled,
 				run: () => {
 					if (!model.isDisposed() && model.isUpToDate.read(undefined) && model.hasBaseRange(range)) {
 						vm.resultCodeEditorView.editor.focus();
-						return run?.();
+						return run();
 					}
 				}
 			});
-			const accept = (newState: ModifiedBaseRangeState) => {
-				if (!vm.canApplyChange(range)) { return; }
-				model.resultTextModel.pushStackElement();
-				transaction(tx => vm.setState(range, newState, tx, side));
-			};
-			const arrow = left ? Codicon.chevronRight : Codicon.chevronLeft;
-			const acceptBoth = () => accept(ModifiedBaseRangeState.base.withInputValue(vm.leftInput.inputNumber, true)
-				.withInputValue(vm.rightInput.inputNumber, true, range.canBeCombined));
-			const actions = [];
-			if (resolution === 'unresolved') {
-				actions.push(action('ignore', Codicon.close, localize('ignore', "Ignore This Change"), () => {
+			const options = { icon: true, label: false };
+			if (!handled && !manual) {
+				const ignore = action('ignore', Codicon.close, localize('ignore', "Ignore This Change"), () => {
 					transaction(tx => {
 						vm.setActiveModifiedBaseRange(range, tx);
 						model.setInputHandled(range, side, true, tx);
 					});
-				}));
-				if (combine && !model.isInputHandled(range, input.otherInputNumber).read(reader)) {
-					combine.push(action('combine', range.isOrderRelevant ? Codicon.gitMerge : Codicon.wand, range.isOrderRelevant
-						? localize('both', "Accept Both (Left First)") : localize('combine', "Combine Compatible Changes"),
-					acceptBoth), { icon: true, label: false });
-				}
-				actions.push(action('accept', arrow, left ? localize('left', "Accept from Left") : localize('right', "Accept from Right"),
-					() => accept(ModifiedBaseRangeState.base.withInputValue(side, true))));
-			} else if (resolution === 'automatic') {
-				actions.push(action('automatic', Codicon.gitMerge, localize('automatic', "Automatically Merged")));
-			} else {
-				const status = resolution === 'manual'
-					? action('manual', Codicon.edit, localize('manual', "Manually Edited"))
-					: resolution === 'accepted'
-						? action('accepted', Codicon.check, localize('accepted', "Accepted"))
-						: action('ignored', Codicon.circleSlash, localize('ignored', "Ignored"));
-				actions.push(status);
-				if (resolution === 'ignored' && state.includesInput(input.otherInputNumber)) {
-					actions.push(action('add', arrow, range.canBeCombined
-						? localize('combineOther', "Combine with Accepted Change") : localize('both', "Accept Both (Left First)"),
-					acceptBoth));
-				} else if (range.isConflicting && (resolution !== 'manual' || left)) {
-					actions.push(action('resetConflict', Codicon.discard, localize('resetConflict', "Reset Conflict"), () => this.reset(range)));
+				});
+				const accept = () => transaction(tx => {
+					vm.setActiveModifiedBaseRange(range, tx);
+					model.applyDecisions([range], side, tx);
+				});
+				const take = state.includesInput(input.otherInputNumber)
+					? action('append', Codicon.newLine, left ? localize('appendLeft', "Append from Left") : localize('appendRight', "Append from Right"), accept)
+					: action('accept', left ? Codicon.chevronRight : Codicon.chevronLeft, left ? localize('left', "Accept from Left") : localize('right', "Accept from Right"), accept);
+				bar.push(left ? [ignore, take] : [take, ignore], options);
+			}
+
+			if (resultBar) {
+				if (handled || otherHandled || manual) {
+					resultBar.push(action('resetConflict', Codicon.discard, range.isNonConflicting
+						? localize('resetChange', "Reset Change") : localize('resetConflict', "Reset Conflict"), () => this.reset(range)), options);
+				} else if (range.isSimpleConflict) {
+					resultBar.push(action('resolve', Codicon.wand, localize('resolve', "Resolve"), () => {
+						transaction(tx => {
+							vm.setActiveModifiedBaseRange(range, tx);
+							model.applyDecisions([range], 'resolve', tx);
+						});
+					}), options);
 				}
 			}
-			bar.push(left ? actions : actions.reverse(), { icon: true, label: false });
 		}));
 	}
 

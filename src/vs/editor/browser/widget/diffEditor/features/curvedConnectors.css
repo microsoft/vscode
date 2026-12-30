@@ -18,6 +18,20 @@
 		pointer-events: none;
 	}
 
+	.connector-edges {
+		fill: none;
+	}
+
+	.collapsed-region {
+		fill: var(--vscode-diffEditor-unchangedRegionBackground, var(--vscode-editor-background));
+	}
+
+	.collapsed-region-edges {
+		fill: none;
+		stroke: var(--vscode-diffEditor-unchangedRegionShadow, transparent);
+		stroke-opacity: 0.35;
+	}
+
 	> .monaco-sash.vertical {
 		z-index: 0;
 	}
@@ -99,7 +113,7 @@
 :is(.hc-black, .hc-light) .curved-connectors {
 	--diff-connector-outline: var(--vscode-contrastBorder, currentColor);
 
-	&:is(.controls-left, .controls-right) path {
+	&:is(.controls-left, .controls-right) .connector-edges {
 		stroke: var(--diff-connector-outline);
 	}
 }
@@ -137,10 +151,6 @@
 		+ .connector-edges {
 			stroke: var(--diff-connector-outline, color-mix(in srgb, var(--diff-connector-modified-color) 23%, transparent));
 		}
-	}
-
-	.connector-edges {
-		fill: none;
 	}
 
 	> .connector-actions {
@@ -212,7 +222,7 @@
 	}
 }
 
-.monaco-diff-editor.side-by-side.with-curved-connectors {
+.with-curved-connectors {
 	/* Match the adjacent margins, including themes with distinct gutter colors. */
 	--diff-connector-added-line: var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground, transparent));
 	--diff-connector-added: var(--vscode-diffEditorGutter-insertedLineBackground, var(--diff-connector-added-line));
@@ -221,7 +231,9 @@
 	--diff-connector-removed-edge: var(--vscode-diffEditor-removedTextBackground, var(--vscode-diffEditor-removedTextBorder));
 	--diff-connector-modified-color: var(--vscode-editorGutter-modifiedBackground, var(--vscode-focusBorder));
 	--diff-connector-modified: color-mix(in srgb, var(--diff-connector-modified-color) 18%, transparent);
+}
 
+.monaco-diff-editor.side-by-side.with-curved-connectors {
 	> .moved-blocks-lines {
 		z-index: 3;
 	}

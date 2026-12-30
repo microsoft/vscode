@@ -16,6 +16,7 @@ import { LineRange } from '../../../../common/core/ranges/lineRange.js';
 import { IModelDeltaDecoration } from '../../../../common/model.js';
 import { ICodeEditor } from '../../../editorBrowser.js';
 import { CodeEditorWidget } from '../../codeEditor/codeEditorWidget.js';
+import { PlaceholderViewZone } from '../utils.js';
 import { EditorMapping, lineBoundary } from '../utils/mappedScrolling.js';
 import './curvedConnectors.css';
 
@@ -23,13 +24,13 @@ import './curvedConnectors.css';
 export const connectorTextGap = 6;
 
 /** Extend word highlights into the gap only where they reach column one. */
-export function addConnectorLineStarts(decorations: IModelDeltaDecoration[], range: Range): void {
+export function addConnectorLineStarts(decorations: IModelDeltaDecoration[], range: Range, className = ''): void {
 	const first = range.startLineNumber + (range.startColumn === 1 ? 0 : 1);
 	const last = range.endLineNumber - (range.endColumn === 1 ? 1 : 0);
 	if (first <= last) {
 		decorations.push({
 			range: new Range(first, 1, last, last === range.endLineNumber ? range.endColumn : Number.MAX_SAFE_INTEGER),
-			options: { description: 'connector line starts', marginClassName: 'connector-line-start' }
+			options: { description: 'connector line starts', marginClassName: 'connector-line-start' + className }
 		});
 	}
 }
@@ -37,6 +38,11 @@ export function addConnectorLineStarts(decorations: IModelDeltaDecoration[], ran
 /** Block decorations normally stop at the text column and before the scrollbar. */
 export function connectorPadding(layout: EditorLayoutInfo): [number, number, number, number] {
 	return [0, layout.width - layout.contentLeft - layout.contentWidth + layout.verticalScrollbarWidth, 0, layout.contentLeft];
+}
+
+interface CollapsedRegions {
+	readonly origViewZones: readonly PlaceholderViewZone[];
+	readonly modViewZones: readonly PlaceholderViewZone[];
 }
 
 interface ConnectorLayout {
@@ -61,19 +67,16 @@ function extent(editor: ICodeEditor, range: LineRange): [number, number] {
 
 class Connector extends Disposable {
 	readonly path = $.SVG('path');
-	readonly edges?: SVGPathElement;
+	readonly edges = $.SVG('path', { class: 'connector-edges' });
 	readonly actions = $('div.connector-actions');
 	readonly oppositeActions?: HTMLElement;
 
-	constructor(svg: SVGElement, container: HTMLElement, drawEdges: boolean, oppositeActionHost?: HTMLElement) {
+	constructor(svg: SVGElement, container: HTMLElement, oppositeActionHost?: HTMLElement) {
 		super();
 		svg.appendChild(this.path);
 		this._register(toDisposable(() => this.path.remove()));
-		if (drawEdges) {
-			this.edges = $.SVG('path', { class: 'connector-edges' });
-			svg.appendChild(this.edges);
-			this._register(toDisposable(() => this.edges?.remove()));
-		}
+		svg.appendChild(this.edges);
+		this._register(toDisposable(() => this.edges.remove()));
 		container.appendChild(this.actions);
 		this._register(toDisposable(() => this.actions.remove()));
 		if (oppositeActionHost) {
@@ -92,6 +95,8 @@ class Connector extends Disposable {
 export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 	readonly element = $('div.curved-connectors');
 	private readonly svg = $.SVG('svg', { 'aria-hidden': 'true', preserveAspectRatio: 'none' });
+	private readonly collapsed = $.SVG('path', { class: 'collapsed-region' });
+	private readonly collapsedEdges = $.SVG('path', { class: 'collapsed-region-edges' });
 	private readonly visible = this._register(new DisposableMap<T, Connector>());
 	private leftMargin = 0;
 	private rightMargin = 0;
@@ -132,6 +137,7 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 		private readonly right: CodeEditorWidget,
 		readonly layout: ConnectorLayout,
 		private readonly changes: IObservable<readonly T[]>,
+		private readonly collapsedRegions: IObservable<CollapsedRegions>,
 		private readonly create: (item: T, path: SVGElement, actions: HTMLElement, store: DisposableStore, oppositeActions?: HTMLElement) => void,
 	) {
 		super();
@@ -163,6 +169,7 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 		}
 		this._register(autorun(reader => {
 			this.changes.read(reader);
+			this.collapsedRegions.read(reader);
 			redraw.schedule();
 		}));
 		this._register(addDisposableListener(this.element, EventType.MOUSE_WHEEL, (e: IMouseWheelEvent) => {
@@ -177,8 +184,10 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 	private render(): void {
 		const changes = this.changes.get();
 		const height = this.left.getLayoutInfo().height;
-		if (!this.left.hasModel() || !this.right.hasModel() || !height || !changes.length) {
+		if (!this.left.hasModel() || !this.right.hasModel() || !height) {
 			this.visible.clearAndDisposeAll();
+			this.collapsed.remove();
+			this.collapsedEdges.remove();
 			this.leftDivider.style.clipPath = this.rightDivider.style.clipPath = '';
 			return;
 		}
@@ -219,7 +228,7 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 			stale.delete(item);
 			let connector = this.visible.get(item);
 			if (!connector) {
-				connector = new Connector(this.svg, this.layout.actionHost ?? this.element, isDiff, this.layout.oppositeActionHost);
+				connector = new Connector(this.svg, this.layout.actionHost ?? this.element, this.layout.oppositeActionHost);
 				this.visible.set(item, connector);
 				this.create(item, connector.path, connector.actions, connector.store, connector.oppositeActions);
 			}
@@ -230,15 +239,13 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 			leftClip += rectangle(topLeft, Math.max(bottomLeft, topLeft + 1));
 			rightClip += rectangle(topRight, Math.max(bottomRight, topRight + 1));
 			connector.path.setAttribute('d', `M0 ${topLeft} ${upper(topLeft, topRight)} H${w} V${bottomRight} ${lower(bottomLeft, bottomRight)} H0 Z`);
-			if (connector.edges) {
-				// Open paths continue through the number columns without outlining the
-				// vertical joins. Empty endpoints already have a full-width decoration.
-				const x1 = item.original.isEmpty ? 0 : -this.leftMargin;
-				const x2 = item.modified.isEmpty ? w : w + this.rightMargin;
-				connector.edges.setAttribute('d',
-					`M${x1} ${topLeft + 0.5} ${upper(topLeft + 0.5, topRight + 0.5)} H${x2} ` +
-					`M${x2} ${bottomRight - 0.5} ${lower(bottomLeft - 0.5, bottomRight - 0.5)} H${x1}`);
-			}
+			// Open paths continue through the number columns without outlining the
+			// vertical joins. Empty endpoints already have a full-width decoration.
+			const x1 = item.original.isEmpty ? 0 : -this.leftMargin;
+			const x2 = item.modified.isEmpty ? w : w + this.rightMargin;
+			connector.edges.setAttribute('d',
+				`M${x1} ${topLeft + 0.5} ${upper(topLeft + 0.5, topRight + 0.5)} H${x2} ` +
+				`M${x2} ${bottomRight - 0.5} ${lower(bottomLeft - 0.5, bottomRight - 0.5)} H${x1}`);
 
 			// The actions follow their own first line, including when the other
 			// endpoint is offscreen. Pin only within the extent of a tall hunk.
@@ -252,12 +259,54 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 				connector.actions.style.setProperty('--diff-connector-action-offset', (right - left) + 'px');
 			}
 		}
+		// A collapsed region has a real view zone in each editor. Reuse the
+		// controls' rendered positions, even when the adjacent changes differ in height.
+		const { origViewZones, modViewZones } = this.collapsedRegions.get();
+		let folds = '';
+		let edges = '';
+		const visibleZones = new Set<number>();
+		const collect = (editor: ICodeEditor, zones: readonly PlaceholderViewZone[], scrollTop: number) => {
+			const first = findFirstIdxMonotonousOrArrLen(zones, z => lineBoundary(editor, z.afterLineNumber + 1) + z.heightInPx >= scrollTop);
+			for (let i = first; i < zones.length && lineBoundary(editor, zones[i].afterLineNumber + 1) <= scrollTop + height; i++) {
+				visibleZones.add(i);
+			}
+		};
+		collect(this.left, origViewZones, leftTop);
+		collect(this.right, modViewZones, rightTop);
+		for (const i of visibleZones) {
+			const left = origViewZones[i];
+			const right = modViewZones[i];
+			if (!left || !right) { continue; }
+			const a = zoneTop(this.left, left);
+			const b = a + left.heightInPx;
+			const c = zoneTop(this.right, right);
+			const d = c + right.heightInPx;
+			leftClip += rectangle(a, b);
+			rightClip += rectangle(c, d);
+			folds += `M0 ${a} ${upper(a, c)} H${w} V${d} ${lower(b, d)} H0 Z`;
+			edges += `M0 ${a + 0.5} ${upper(a + 0.5, c + 0.5)} H${w} M${w} ${d - 0.5} ${lower(b - 0.5, d - 0.5)} H0`;
+		}
+		if (folds) {
+			this.collapsed.setAttribute('d', folds);
+			this.collapsedEdges.setAttribute('d', edges);
+			if (!this.collapsed.parentNode) { this.svg.append(this.collapsed, this.collapsedEdges); }
+		} else {
+			this.collapsed.remove();
+			this.collapsedEdges.remove();
+		}
+
 		this.leftDivider.style.clipPath = `path(evenodd, "${leftClip}")`;
 		this.rightDivider.style.clipPath = `path(evenodd, "${rightClip}")`;
 		for (const item of stale) {
 			this.visible.deleteAndDispose(item);
 		}
 	}
+}
+
+function zoneTop(editor: ICodeEditor, zone: PlaceholderViewZone): number {
+	// Offscreen zones are parked outside the viewport by the editor.
+	const top = zone.actualTop.get();
+	return top !== undefined && top >= -zone.heightInPx ? top : lineBoundary(editor, zone.afterLineNumber + 1) - editor.getScrollTop();
 }
 
 function actionPosition(top: number, bottom: number, lineHeight: number, height: number): number {

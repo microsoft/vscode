@@ -5,7 +5,7 @@
 
 import { findLast } from '../../../../../base/common/arraysFind.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { derived, derivedObservableWithWritableCache, IObservable, IReader, ITransaction, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { autorun, derived, derivedObservableWithWritableCache, IObservable, IReader, ITransaction, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { ScrollType } from '../../../../../editor/common/editorCommon.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
@@ -142,6 +142,10 @@ export class MergeEditorViewModel extends Disposable {
 			}
 		);
 
+		this._register(autorun(reader => {
+			if (this.curvedConnectors.read(reader)) { this.model.startReview(); }
+		}));
+
 		let lastVersion = this.model.resultTextModel.getAlternativeVersionId();
 		this._register(resultCodeEditorView.editor.onDidChangeModelContent(e => {
 			const before = lastVersion;
@@ -157,9 +161,16 @@ export class MergeEditorViewModel extends Disposable {
 				const rangeInBase = this.model.translateResultRangeToBase(Range.lift(change.range));
 				const baseRanges = this.model.findModifiedBaseRangesInRange(MergeEditorLineRange.fromLength(rangeInBase.startLineNumber, rangeInBase.endLineNumber - rangeInBase.startLineNumber));
 				if (baseRanges.length === 1) {
-					const isHandled = this.model.isHandled(baseRanges[0]).get();
-					if (!isHandled) {
-						const range = baseRanges[0];
+					const range = baseRanges[0];
+					if (curved) {
+						const result = this.model.getLineRangeInResult(range.baseRange);
+						// A line immediately after a block touches its line range but
+						// typing there must not resolve the block above it.
+						if (!result.isEmpty && (change.range.startLineNumber >= result.endLineNumberExclusive || change.range.endLineNumber < result.startLineNumber)) {
+							continue;
+						}
+					}
+					if (!this.model.isHandled(range).get()) {
 						baseRangeStates.set(range, {
 							input1: curved && this.model.isInputHandled(range, 1).get(),
 							input2: curved && this.model.isInputHandled(range, 2).get(),
@@ -220,31 +231,8 @@ export class MergeEditorViewModel extends Disposable {
 		return this.curvedConnectors.get() && this.currentInput === 2 ? this.inputCodeEditorView1 : this.inputCodeEditorView2;
 	}
 
-	/** Result edits outside the merge regions have no input actions. The last
-	 * region before each edit gives the line offset in the unchanged gap. */
-	public readonly resultOnlyChanges = derived(this, reader => {
-		const regions = this.model.modifiedBaseRanges.read(reader);
-		const changes = [];
-		let index = 0;
-		for (const diff of this.model.baseResultDiffs.read(reader)) {
-			while (index < regions.length && regions[index].baseRange.endLineNumberExclusive < diff.inputRange.startLineNumber) {
-				index++;
-			}
-			if (regions[index]?.baseRange.intersectsOrTouches(diff.inputRange)) { continue; }
-			const previous = regions[index - 1];
-			const inputRange = (side: InputNumber) => diff.inputRange.delta(previous
-				? previous.getInputRange(side).endLineNumberExclusive - previous.baseRange.endLineNumberExclusive : 0);
-			changes.push({ result: diff.outputRange, input1: inputRange(1), input2: inputRange(2) });
-		}
-		return changes;
-	});
-
-	public getResolution(range: ModifiedBaseRange, input: InputNumber | undefined, reader: IReader): 'unresolved' | 'accepted' | 'ignored' | 'automatic' | 'manual' {
-		const state = this.model.getState(range).read(reader);
-		if (state.kind === ModifiedBaseRangeStateKind.unrecognized || this.model.hasEditsAcrossBoundary(range, reader)) { return 'manual'; }
-		if (!(input ? this.model.isInputHandled(range, input) : this.model.isHandled(range)).read(reader)) { return 'unresolved'; }
-		if (!range.isConflicting || range.isEqualChange) { return 'automatic'; }
-		return (input ? state.includesInput(input) : state.kind !== ModifiedBaseRangeStateKind.base) ? 'accepted' : 'ignored';
+	public isPendingConflict(range: ModifiedBaseRange): boolean {
+		return (!this.model.isReviewing || !range.isNonConflicting) && !this.model.isHandled(range).get();
 	}
 
 	private getRangeOfModifiedBaseRange(editor: CodeEditorView, modifiedBaseRange: ModifiedBaseRange, reader: IReader | undefined): MergeEditorLineRange {
@@ -353,6 +341,10 @@ export class MergeEditorViewModel extends Disposable {
 			this.notificationService.info(localize('manualConflict', "Use Reset Conflict before replacing a manual edit."));
 			return;
 		}
+		if (this.curvedConnectors.get() && !this.model.isInputHandled(activeModifiedBaseRange, inputNumber).get()) {
+			transaction(tx => this.model.applyDecisions([activeModifiedBaseRange], inputNumber, tx));
+			return;
+		}
 		transaction(tx => {
 			/** @description Toggle Active Conflict */
 			this.setState(
@@ -364,13 +356,18 @@ export class MergeEditorViewModel extends Disposable {
 		});
 	}
 
-	public acceptAll(inputNumber: 1 | 2): void {
+	public resolveSimpleConflicts(): void {
+		transaction(tx => this.model.applyDecisions(this.model.modifiedBaseRanges.get(), 'resolve', tx));
+	}
+
+	public acceptAll(inputNumber: InputNumber, nonConflictingOnly = false): void {
+		if (this.curvedConnectors.get()) {
+			const ranges = this.model.modifiedBaseRanges.get().filter(r => !nonConflictingOnly || r.isNonConflicting);
+			transaction(tx => this.model.applyDecisions(ranges, inputNumber, tx));
+			return;
+		}
 		transaction(tx => {
-			/** @description Toggle Active Conflict */
 			for (const range of this.model.modifiedBaseRanges.get()) {
-				if (!this.canApplyChange(range) || (this.curvedConnectors.get() && !range.getInputDiffs(inputNumber).length)) {
-					continue;
-				}
 				this.setState(
 					range,
 					this.model.getState(range).get().withInputValue(inputNumber, true),

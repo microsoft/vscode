@@ -326,48 +326,107 @@
 		pointer-events: none;
 	}
 
-	.unresolved {
-		--merge-editor-state-color: var(--vscode-mergeEditor-conflict-unhandledFocused-border);
-	}
+	.code-view.result > .header {
+		.detail .action-label.codicon {
+			width: auto;
+			font-family: inherit;
+			gap: var(--vscode-spacing-size20);
 
-	.accepted {
-		--merge-editor-state-color: var(--vscode-testing-iconPassed);
-	}
+			&::before {
+				font-family: codicon;
+			}
+		}
 
-	.ignored {
-		--merge-editor-state-color: var(--vscode-descriptionForeground);
-	}
-
-	.automatic {
-		--merge-editor-state-color: var(--vscode-editorGutter-addedBackground);
-	}
-
-	.manual {
-		--merge-editor-state-color: var(--vscode-editorGutter-modifiedBackground);
-	}
-
-	.curved-connectors path,
-	.merge-editor-block:is(.accepted, .ignored, .automatic, .unresolved, .manual) {
-		color: color-mix(in srgb, var(--merge-editor-state-color) 12%, transparent);
-
-		&.focused {
-			color: color-mix(in srgb, var(--merge-editor-state-color) 21%, transparent);
+		> .toolbar {
+			flex-basis: 48px;
 		}
 	}
 
-	.curved-connectors path {
-		fill: currentColor;
+	.code-view > .header > .toolbar {
+		container-type: inline-size;
+		flex: 1 0 72px;
+		display: flex;
+		justify-content: flex-end;
+		align-items: center;
+
+		.review-action .action-label {
+			color: var(--vscode-icon-foreground);
+			width: auto;
+			padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
+		}
 	}
 
-	.merge-editor-block:is(.accepted, .ignored, .automatic, .unresolved, .manual) {
-		background-color: currentColor;
-		border: none;
-		border-block: 1px solid var(--vscode-contrastBorder);
-		min-height: 1px;
+	/* The toolbar gets the space left over after branch names and counts. */
+	@container (min-width: 220px) {
+		.review-action .action-label::after {
+			content: attr(aria-label);
+			margin-inline-start: var(--vscode-spacing-size40);
+			font: var(--vscode-fontSize-label1) system-ui, sans-serif;
+		}
 	}
 
-	.code-view:is(.input, .result) .merge-editor-diff {
-		background: transparent;
+	.curved-connectors .merge-change,
+	.code-view:is(.input, .result) .merge-editor-block {
+		color: var(--diff-connector-modified);
+		--merge-editor-state-color: var(--diff-connector-modified-color);
+
+		&.conflicting {
+			color: var(--diff-connector-removed);
+			--merge-editor-state-color: var(--vscode-editorGutter-deletedBackground);
+		}
+
+		&.handled {
+			color: transparent;
+		}
+	}
+
+	.curved-connectors {
+		.merge-change {
+			fill: currentColor;
+		}
+
+		.handled + .connector-edges {
+			stroke: var(--diff-connector-modified-color);
+			stroke-dasharray: 0 2;
+			stroke-linecap: round;
+		}
+
+		.conflicting.handled + .connector-edges {
+			stroke: var(--vscode-editorGutter-deletedBackground);
+		}
+	}
+
+	.code-view:is(.input, .result) {
+		.merge-editor-block {
+			background-color: currentColor;
+			border: none;
+			border-block: 1px solid var(--vscode-contrastBorder);
+			min-height: 2px;
+
+			&.handled {
+				border-block: 1px dotted var(--merge-editor-state-color);
+			}
+		}
+
+		.merge-editor-diff {
+			background: transparent;
+		}
+
+		.merge-editor-diff-word, .connector-line-start {
+			background-color: color-mix(in srgb, var(--diff-connector-modified-color) 22%, transparent);
+
+			&.conflicting {
+				background-color: var(--diff-connector-removed-edge);
+			}
+		}
+
+		.merge-editor-diff-empty-word {
+			border-color: var(--diff-connector-modified-color);
+
+			&.conflicting {
+				border-color: var(--vscode-editorGutter-deletedBackground);
+			}
+		}
 	}
 
 	.connector-actions {
@@ -377,14 +436,39 @@
 			font-size: var(--vscode-codiconFontSize);
 		}
 
-		.action-item.disabled .action-label.codicon,
-		.action-item.disabled .action-label.codicon::before {
-			color: var(--merge-editor-state-color);
-			opacity: 1;
-		}
-
 		.action-item:not(.disabled) .action-label:hover {
 			background-color: var(--vscode-toolbar-hoverBackground);
 		}
+
+		.action-label.codicon-discard {
+			opacity: 0;
+		}
+
+		&:hover, &:focus-within {
+			.action-label.codicon-discard {
+				opacity: 1;
+			}
+		}
+
+		/* Two nested corners point down towards the insertion after the first choice. */
+		.action-label.codicon-newline {
+			position: relative;
+
+			&::before, &::after {
+				content: '';
+				position: absolute;
+				inset: 5px 7px 7px 5px;
+				border-right: var(--vscode-strokeThickness) solid currentColor;
+				border-bottom: var(--vscode-strokeThickness) solid currentColor;
+			}
+
+			&::after {
+				transform: translate(3px, 3px);
+			}
+		}
+	}
+
+	.code-view.input:not(.left-input) .connector-actions .codicon-newline {
+		transform: scaleX(-1);
 	}
 }

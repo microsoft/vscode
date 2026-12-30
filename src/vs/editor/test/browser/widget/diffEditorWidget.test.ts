@@ -205,6 +205,10 @@ suite('DiffEditorWidget2', () => {
 			await frame();
 			const control = () => container.querySelector<HTMLElement>('.original .diff-hidden-lines .numbers-on-right .default-control');
 			assert.ok(control());
+			assert.ok(container.querySelector('.curved-connectors .collapsed-region'));
+			const edges = container.querySelector('.curved-connectors .collapsed-region-edges')!.getAttribute('d')!;
+			assert.strictEqual(edges.split('M').length, 3);
+			assert.ok(!edges.includes('Z'));
 			assert.strictEqual(container.querySelector('.modified .numbers-on-right'), null);
 			widget.updateOptions({ experimental: { leftLineNumbersOnRight: false } });
 			await frame();
@@ -215,7 +219,7 @@ suite('DiffEditorWidget2', () => {
 			await frame();
 			left.render(true);
 			right.render(true);
-			assert.strictEqual(container.querySelector('.diff-hidden-lines'), null);
+			assert.strictEqual(container.querySelector('.diff-hidden-lines, .curved-connectors .collapsed-region'), null);
 			assert.strictEqual(container.querySelectorAll('.fold-unchanged').length, 2);
 		} finally {
 			widget.setDiffModel(null);

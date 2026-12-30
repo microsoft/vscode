@@ -41,7 +41,7 @@ import { applyTextEditorOptions } from '../../../../common/editor/editorOptions.
 import { readTransientState, writeTransientState } from '../../../codeEditor/browser/toggleWordWrap.js';
 import { MergeEditorInput } from '../mergeEditorInput.js';
 import { IMergeEditorInputModel } from '../mergeEditorInputModel.js';
-import { MergeEditorModel } from '../model/mergeEditorModel.js';
+import { MergeEditorModel, MergeReviewState } from '../model/mergeEditorModel.js';
 import { deepMerge, PersistentStore } from '../utils.js';
 import { BaseCodeEditorView } from './editors/baseCodeEditorView.js';
 import { inputActionsWidth, MergeEditorConnectors, resultActionsWidth } from './mergeEditorConnectors.js';
@@ -222,8 +222,8 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 			parent.classList.toggle('with-curved-connectors', enabled);
 			this.applyLayout(this._layoutMode.value);
 			if (viewModel) {
-				reader.store.add(this.instantiationService.createInstance(MergeEditorConnectors, viewModel));
-				reader.store.add(this.instantiationService.createInstance(MergeEditorUnchangedRegions, viewModel));
+				const regions = reader.store.add(this.instantiationService.createInstance(MergeEditorUnchangedRegions, viewModel));
+				reader.store.add(this.instantiationService.createInstance(MergeEditorConnectors, viewModel, regions));
 				if (line && reveal) {
 					result.revealLineInCenter(line, ScrollType.Immediate);
 				}
@@ -376,6 +376,11 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 
 		const viewState = this.loadEditorViewState(input, context);
 		if (viewState) {
+			// A fresh merge with markers may project to the same base text as
+			// an earlier review. Only restore decisions on an unmodified file.
+			if (viewState.review && this.curvedConnectors.get() && !inputModel.isDirty.get()) {
+				model.restoreReviewState(viewState.review);
+			}
 			this._applyViewState(viewState);
 		} else {
 			this._sessionDisposables.add(thenIfNotDisposed(model.onInitialized, () => {
@@ -760,9 +765,13 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 		const input1State = this.input1View.editor.saveViewState() ?? undefined;
 		const input2State = this.input2View.editor.saveViewState() ?? undefined;
 		const focusIndex = [this.input1View.editor, this.input2View.editor, this.inputResultView.editor].findIndex(editor => editor.hasWidgetFocus());
-		return { ...result, input1State, input2State, focusIndex };
+		const review = this.curvedConnectors.get() ? this.inputModel.get()?.model.saveReviewState() : undefined;
+		return { ...result, input1State, input2State, focusIndex, review };
 	}
 
+	protected override tracksDisposedEditorViewState(): boolean {
+		return this.curvedConnectors.get();
+	}
 
 	protected tracksEditorViewState(input: EditorInput): boolean {
 		return input instanceof MergeEditorInput;
@@ -901,6 +910,7 @@ export class MergeEditorResolverContribution extends Disposable {
 }
 
 type IMergeEditorViewState = ICodeEditorViewState & {
+	readonly review?: MergeReviewState;
 	readonly input1State?: ICodeEditorViewState;
 	readonly input2State?: ICodeEditorViewState;
 	readonly focusIndex: number;

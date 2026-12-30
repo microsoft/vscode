@@ -78,6 +78,8 @@ export function computeMergeUnchangedRegions(
 }
 
 export class MergeEditorUnchangedRegions extends Disposable {
+	private readonly viewZones;
+
 	constructor(
 		viewModel: MergeEditorViewModel,
 		@IInstantiationService instantiationService: IInstantiationService,
@@ -97,17 +99,26 @@ export class MergeEditorUnchangedRegions extends Disposable {
 				Math.max(0, context.read(reader)), minimum.read(reader), last);
 		});
 
-		this._register(autorun(reader => {
-			if (!enabled.read(reader)) { return; }
+		this.viewZones = derived(this, reader => {
+			const zones = new Map<ICodeEditor, IObservable<readonly PlaceholderViewZone[]>>();
+			if (!enabled.read(reader)) { return zones; }
 			const source = reader.store.add(HideUnchangedRegionsFeature._breadcrumbsSourceFactory.read(reader)(model.resultTextModel, instantiationService));
 			const addPane = (editor: ICodeEditor, start: (r: MergeRegion) => number) => {
-				reader.store.add(bindPane(editor, start, regions, reveal, source, instantiationService));
+				zones.set(editor, bindPane(editor, start, regions, reveal, source, instantiationService, reader.store));
 			};
 			addPane(viewModel.inputCodeEditorView1.editor, r => r.input1);
 			addPane(viewModel.inputCodeEditorView2.editor, r => r.input2);
 			addPane(viewModel.resultCodeEditorView.editor, r => r.region.modifiedLineNumber);
 			const base = viewModel.baseCodeEditorView.read(reader);
 			if (base) { addPane(base.editor, r => r.region.originalLineNumber); }
+			return zones;
+		});
+	}
+
+	public between(left: ICodeEditor, right: ICodeEditor) {
+		return this.viewZones.map((zones, reader) => ({
+			origViewZones: zones.get(left)?.read(reader) ?? [],
+			modViewZones: zones.get(right)?.read(reader) ?? [],
 		}));
 	}
 }
@@ -119,8 +130,8 @@ function bindPane(
 	reveal: IObservable<number>,
 	source: IDiffEditorBreadcrumbsSource,
 	instantiationService: IInstantiationService,
-): DisposableStore {
-	const store = new DisposableStore();
+	store: DisposableStore,
+): IObservable<readonly PlaceholderViewZone[]> {
 	const projected = regions.map(items => items.map(item => {
 		const offset = start(item) - item.region.modifiedLineNumber;
 		return { region: item.region, offset, range: item.region.modifiedUnchangedRange.delta(offset) };
@@ -131,14 +142,15 @@ function bindPane(
 		editor.setHiddenAreas(hidden.filter(isDefined), store);
 	}));
 	store.add(toDisposable(() => editor.setHiddenAreas([], store)));
-	store.add(applyViewZones(editor, derived(reader => projected.read(reader).filter(({ region }) => !region.shouldHideControls(reader)).map(({ region, offset, range }) => {
+	const zones = derived(reader => projected.read(reader).filter(({ region }) => !region.shouldHideControls(reader)).map(({ region, offset, range }) => {
 		const afterLine = derived(reader => region.getHiddenModifiedRange(reader).startLineNumber + offset - 1);
 		const zone = new PlaceholderViewZone(afterLine, CollapsedCodeOverlayWidget.height);
 		reader.store.add(instantiationService.createInstance(CollapsedCodeOverlayWidget,
 			editor, zone, region, range, false, source,
 			line => region.showModifiedLine(line, RevealPreference.FromBottom, undefined), reveal, undefined, false));
 		return zone;
-	}))));
+	}));
+	store.add(applyViewZones(editor, zones));
 	store.add(editor.onDidChangeCursorPosition(e => {
 		if (e.reason === CursorChangeReason.ContentFlush) { return; }
 		transaction(tx => {
@@ -152,5 +164,5 @@ function bindPane(
 			}
 		});
 	}));
-	return store;
+	return zones;
 }
