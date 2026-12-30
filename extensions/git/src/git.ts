@@ -232,6 +232,22 @@ export interface SpawnOptions extends cp.SpawnOptions {
 	onSpawn?: (childProcess: cp.ChildProcess) => void;
 }
 
+/**
+ * Kills a git process, unless it failed to spawn. In an Electron utility process, killing a
+ * child without a pid signals the whole process group, which terminates VS Code itself.
+ */
+function killProcess(child: cp.ChildProcess): void {
+	if (child.pid === undefined) {
+		return;
+	}
+
+	try {
+		child.kill();
+	} catch (err) {
+		// noop
+	}
+}
+
 async function exec(child: cp.ChildProcess, cancellationToken?: CancellationToken): Promise<IExecutionResult<Buffer>> {
 	if (!child.stdout || !child.stderr) {
 		throw new GitError({ message: 'Failed to get stdout or stderr from git process.' });
@@ -273,11 +289,7 @@ async function exec(child: cp.ChildProcess, cancellationToken?: CancellationToke
 	if (cancellationToken) {
 		const cancellationPromise = new Promise<[number, Buffer, string]>((_, e) => {
 			onceEvent(cancellationToken.onCancellationRequested)(() => {
-				try {
-					child.kill();
-				} catch (err) {
-					// noop
-				}
+				killProcess(child);
 
 				e(new CancellationError());
 			});
@@ -1833,11 +1845,7 @@ export class Repository {
 		const child = await this.stream(['show', '--textconv', object]);
 		const buffer = await readBytes(child.stdout!, 4100);
 
-		try {
-			child.kill();
-		} catch (err) {
-			// noop
-		}
+		killProcess(child);
 
 		const encoding = detectUnicodeEncoding(buffer);
 		let isText = true;
@@ -3019,11 +3027,7 @@ export class Repository {
 		if (opts?.cancellationToken) {
 			const cancellationPromise = new Promise<{ status: IFileStatus[]; statusLength: number; didHitLimit: boolean }>((_, e) => {
 				disposables.push(onceEvent(opts.cancellationToken!.onCancellationRequested)(() => {
-					try {
-						child.kill();
-					} catch (err) {
-						// noop
-					}
+					killProcess(child);
 
 					e(new CancellationError());
 				}));
