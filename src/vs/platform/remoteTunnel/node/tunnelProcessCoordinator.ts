@@ -256,6 +256,10 @@ export class TunnelProcessCoordinator extends Disposable implements ITunnelProce
 		const tunnelName = target.mode === 'none' ? undefined : this._getTunnelName();
 
 		if (target.mode === 'none') {
+			// `tunnel kill` targets the shared CLI singleton, which may belong to an independent tunnel.
+			if (this._status.mode === 'none') {
+				return;
+			}
 			await this._runTransient('kill', ['tunnel', 'kill'], 'none', generation);
 			if (generation === this._generation) {
 				this._setStatus({ mode: 'none', tunnelName: undefined, tunnelId: undefined, connectionState: 'disconnected', serviceInstallFailed: false });

@@ -252,6 +252,7 @@ interface IBundleResult {
 export class SyncedCustomizationBundler extends Disposable {
 
 	private readonly _fileOperationLimiter = this._register(new DrainingFileOperationLimiter());
+	private readonly _provider: SyncedCustomizationFileSystemProvider | undefined;
 	private readonly _authority: string;
 	private readonly _standalone: boolean;
 	private readonly _preserveAgentFileCollisions: boolean;
@@ -273,6 +274,11 @@ export class SyncedCustomizationBundler extends Disposable {
 		this._standalone = options?.standalone === true;
 		this._preserveAgentFileCollisions = options?.preserveAgentFileCollisions === true;
 		agentHostFileSystemService.ensureSyncedCustomizationProvider();
+		const provider = this._fileService.getProvider(SYNCED_CUSTOMIZATION_SCHEME);
+		if (provider instanceof SyncedCustomizationFileSystemProvider) {
+			this._provider = provider;
+			this._register(provider.acquireBundle(this._rootUri));
+		}
 	}
 
 	/**
@@ -306,6 +312,8 @@ export class SyncedCustomizationBundler extends Disposable {
 	 */
 	async bundle(files: readonly ISyncableFile[], mcpServers: readonly ISyncableMcpServer[] = []): Promise<IBundleResult | undefined> {
 		this._throwIfDisposed();
+		// Disposal cancels queued work but cannot interrupt a write already in progress.
+		const writer = this._provider?.acquireBundle(this._rootUri);
 		try {
 			const result = await bundleSequencer.queue(this._authority, () => this._bundle(files, mcpServers));
 			this._throwIfDisposed();
@@ -313,6 +321,8 @@ export class SyncedCustomizationBundler extends Disposable {
 		} catch (error) {
 			this._throwIfDisposed();
 			throw error;
+		} finally {
+			writer?.dispose();
 		}
 	}
 
@@ -409,7 +419,6 @@ export class SyncedCustomizationBundler extends Disposable {
 		}
 
 		// Same-size edits can preserve mtime, so metadata cannot replace a content check.
-		const provider = this._fileService.getProvider(SYNCED_CUSTOMIZATION_SCHEME);
 		const fileContents = await Promise.all(entries.map(entry => this._queueFileOperation(async () => {
 			// Source providers may return a view of mutable storage. Snapshot it before hashing or sharing.
 			const content = entry.content !== undefined ? VSBuffer.fromString(entry.content) : (await this._fileService.readFile(entry.sourceUri)).value.clone();
@@ -419,7 +428,7 @@ export class SyncedCustomizationBundler extends Disposable {
 			return {
 				destUri: entry.destUri,
 				hashPart: `${entry.hashKey}:${sha256}`,
-				content: provider instanceof SyncedCustomizationFileSystemProvider ? provider.shareContent(sha256, content) : content,
+				content: this._provider?.shareContent(sha256, content) ?? content,
 			};
 		})));
 		this._throwIfDisposed();

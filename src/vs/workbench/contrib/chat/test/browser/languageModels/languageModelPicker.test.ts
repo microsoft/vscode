@@ -51,10 +51,13 @@ import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, IL
 import { withoutFusionEffortLevel, type IModelConfigPropertySchema } from '../../../browser/languageModels/modelPickerModelConfig.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { COPILOT_MODEL_DEFAULT_MODE_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, IManagedSettingsService, ManagedSettingsData } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
+import { ModelPickerComparisonMode } from '../../../browser/widget/input/modelPicker/modelPickerComparisonMode.js';
 import { getAgentModelPickerInput } from '../../../browser/widget/input/modelPicker/modelPickerAgentModels.js';
 import { IAgentModelPreferences } from '../../../common/promptSyntax/languageProviders/promptModelResolver.js';
 import { IModelPickerComparison, IModelPickerComparisonState, ModelComparisonAvailableContext, ModelComparisonPickerFocusedContext } from '../../../browser/widget/input/modelPicker/modelPickerComparison.js';
-import { createLocalModelPickerPresentation, IModelPickerLocalModels } from '../../../browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
+import { ILanguageModelPickerTab } from '../../../browser/languageModels/languageModelPickerTab.js';
+import { LocalModelPickerTab } from '../../../browser/widget/input/modelPicker/modelPickerLocalModelTab.js';
+import { createLocalModelPickerPresentation, IModelPickerLocalModels, isLocalModelDirectRow } from '../../../browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { SessionType } from '../../../common/chatSessionsService.js';
 import { ILocalModelFamilyV1, ILocalModelStatusV1 } from '../../../../../../platform/agentHost/common/localModel.js';
 import { markOnboardingTarget } from '../../../../onboarding/browser/spotlight/onboardingTarget.js';
@@ -157,6 +160,10 @@ function createFusionModel(): ILanguageModelChatMetadataAndIdentifier {
 function createHydraFusionMaxModel(): ILanguageModelChatMetadataAndIdentifier {
 	const max = model('hydrafusion-max', false);
 	return { ...max, metadata: { ...max.metadata, name: 'HydraFusion Max', modelGroup: { id: 'copilotcli' }, detail: 'Research preview', tooltip: 'HydraFusion Max routes the first eligible turn and may use multiple models.' } };
+}
+
+function localModelTab(localModels: IModelPickerLocalModels): ILanguageModelPickerTab {
+	return new LocalModelPickerTab(localModels, NullOpenerService, new TestAccessibilityService());
 }
 
 suite('LanguageModelPicker', () => {
@@ -328,12 +335,14 @@ suite('LanguageModelPicker', () => {
 		const configurationChanges: Parameters<ILanguageModelPickerContext['onConfigurationChanged']>[] = [];
 		let hintDismissed = false;
 		const availableModels = options.models ?? models;
+		const comparisonMode = options.comparison && instantiationService.createInstance(ModelPickerComparisonMode, options.comparison);
 		const context: ILanguageModelPickerContext = {
 			...getAgentModelPickerInput(options.agentModelPreferences, instantiationService),
-			comparison: options.comparison,
-			localModels: options.localModels,
+			mode: comparisonMode,
+			hostTab: options.localModels && localModelTab(options.localModels),
+			isHostTabModel: isLocalModelDirectRow,
 			models: availableModels, selectedModelId: options.selectedModelId ?? availableModels[0]?.identifier,
-			comparisonModels: options.comparisonModels,
+			modeModels: options.comparisonModels,
 			pinnedModelIds: options.pinnedModelIds ?? [],
 			controlModels: options.controlModels ?? Object.fromEntries(availableModels.map(model => [model.metadata.id, { exists: true, featured: true, label: model.metadata.name }])),
 			configurationAccess: access, isUBB: false, showManageModels: options.showManageModels ?? false, manageModelsDisabledReason: options.manageModelsDisabledReason, providerPlaceholders: options.providerPlaceholders ?? [],
@@ -356,7 +365,7 @@ suite('LanguageModelPicker', () => {
 		const picker = disposables.add(instantiationService.createInstance(LanguageModelPicker));
 		picker.showChat(anchor, context, options.details, false, options.contextViewLayer);
 		return {
-			picker, popup, anchor, context, languageModelsService, selections, selectionSources, pins, unpins, values, changed, configurationService, configurationChanges, contextKeyService, openedEditors,
+			picker, popup, anchor, context, comparisonMode, languageModelsService, selections, selectionSources, pins, unpins, values, changed, configurationService, configurationChanges, contextKeyService, openedEditors,
 			dismiss: () => contextView.hideContextView(),
 			setEntitlement: (value: ChatEntitlement) => {
 				entitlement = value;
@@ -508,9 +517,9 @@ suite('LanguageModelPicker', () => {
 			finish: () => finished = true,
 		};
 		const promotional = { ...models[0], metadata: { ...models[0].metadata, promo: { id: 'offer', discountPercent: 25, message: 'Temporary offer.' } } };
-		const { popup, picker, selections, values } = createPicker({ models: [createAutoModel(), createHydraFusionModel(), promotional, ...models.slice(1)], comparison, showManageModels: true });
+		const { popup, picker, selections, values, comparisonMode } = createPicker({ models: [createAutoModel(), createHydraFusionModel(), promotional, ...models.slice(1)], comparison, showManageModels: true });
 		const hides: boolean[] = [];
-		disposables.add(picker.onDidHide(event => hides.push(event.finishedComparison)));
+		disposables.add(picker.onDidHide(() => hides.push(!!comparisonMode?.takeFinished())));
 		const searchAction = element(popup, '[data-id="search"]');
 		assert.deepStrictEqual({
 			actions: [...popup.querySelectorAll<HTMLElement>('.tabbed-action-list-tabbar > .tabbed-action-list-tabbar-action')].map(action => action.dataset.id),
@@ -550,7 +559,7 @@ suite('LanguageModelPicker', () => {
 			comparisonScope: element(popup, '.action-widget').classList.contains('model-picker-comparison'),
 			routing: listRows(popup).some(label => label === 'Auto' || label === 'HydraFusion'),
 			checks: offered('menuitemcheckbox'),
-			checkboxes: popup.querySelectorAll('.chat-model-picker-comparison-checkbox').length,
+			checkboxes: popup.querySelectorAll('.chat-model-picker-checkbox').length,
 			buttons: buttons(),
 			status: footerStatus(),
 			badge: firstRow.querySelector('.action-item-badge')?.textContent,
@@ -584,7 +593,7 @@ suite('LanguageModelPicker', () => {
 		list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
 		assert.deepStrictEqual({
 			visible: picker.isVisible, selected: selectedModels(popup).length, selections,
-			checked: popup.querySelectorAll('.chat-model-picker-comparison-checked .chat-model-picker-comparison-checkbox.checked').length,
+			checked: popup.querySelectorAll('.chat-model-picker-checked .chat-model-picker-checkbox.checked').length,
 			count: popup.querySelector('select'),
 			buttons: buttons(),
 			status: footerStatus(),
@@ -597,7 +606,7 @@ suite('LanguageModelPicker', () => {
 			buttons: buttons(),
 			buttonsFit: back.right <= done.left || back.bottom <= done.top,
 			radios: offered('menuitemradio'),
-			checkboxes: popup.querySelectorAll('[role="menuitemcheckbox"], .chat-model-picker-comparison-checkbox').length,
+			checkboxes: popup.querySelectorAll('[role="menuitemcheckbox"], .chat-model-picker-checkbox').length,
 		}, { heading: 'Optional review.', addProvider: false, buttons: ['Configure Attempts', 'Done', 'Configure Synthesis (disabled)'], buttonsFit: true, radios: 3, checkboxes: 0 });
 		element(popup, '.chat-model-picker-model').click();
 		const judgeWithChoice = buttons();
@@ -663,7 +672,7 @@ suite('LanguageModelPicker', () => {
 		const shortcutLabel = new MockKeybindingService().resolveKeybinding(decodeKeybinding(shortcut, OS)!)[0].getLabel();
 		const label = element(popup, '.tabbed-action-list-footer .monaco-button').textContent;
 		const toggleLabel = element(popup, '[data-id="comparison"]').getAttribute('aria-label');
-		picker.openWithFilter({ startComparison: true });
+		picker.openWithFilter({ startMode: true });
 		assert.deepStrictEqual({
 			label,
 			addIcon: popup.querySelector('.tabbed-action-list-footer .codicon-add') !== null,
@@ -834,7 +843,7 @@ suite('LanguageModelPicker', () => {
 		};
 		const hint = !!result.popup.querySelector('.tabbed-action-list-footer .monaco-button');
 		const before = shortcutContext();
-		result.picker.openWithFilter({ startComparison: true });
+		result.picker.openWithFilter({ startMode: true });
 		assert.deepStrictEqual({
 			hint,
 			before,
@@ -1087,7 +1096,7 @@ suite('LanguageModelPicker', () => {
 			bounds: comparisonBounds(popup),
 			hasVisibleRow: list.offsetHeight >= element(popup, '.chat-model-picker-model').offsetHeight,
 			sameList: popup.querySelector('.monaco-list') === list,
-			checked: [...popup.querySelectorAll('.chat-model-picker-comparison-checked .title')].map(title => title.textContent),
+			checked: [...popup.querySelectorAll('.chat-model-picker-checked .title')].map(title => title.textContent),
 			focused: popup.querySelector('.monaco-list-row.focused .title')?.textContent,
 			status: popup.querySelector('.model-picker-comparison-status')?.textContent,
 		}, { bounds: initial, hasVisibleRow: true, sameList: true, checked: ['First'], focused: 'First', status: '1 selected' });
@@ -1302,7 +1311,7 @@ suite('LanguageModelPicker', () => {
 		assert.deepStrictEqual({
 			refreshed: refreshes.called,
 			measuredAgain: refreshes.args.some(([options]) => !options?.preserveSize),
-			summary: popup.querySelector('.chat-model-picker-comparison-checked .action-list-item-toolbar .action-label')?.textContent,
+			summary: popup.querySelector('.chat-model-picker-checked .action-list-item-toolbar .action-label')?.textContent,
 		}, { refreshed: true, measuredAgain: false, summary: 'High · 32K' });
 	});
 
@@ -1545,7 +1554,7 @@ suite('LanguageModelPicker', () => {
 					query: popup.querySelector<HTMLInputElement>('input')?.value,
 					sameInput: popup.querySelector('input') === input,
 					inputFocused: dom.isActiveElement(input),
-					checked: popup.querySelector('.chat-model-picker-comparison-checked .title')?.textContent,
+					checked: popup.querySelector('.chat-model-picker-checked .title')?.textContent,
 					doneEnabled: !element(popup, '.model-picker-comparison-done').classList.contains('disabled'),
 					visible: picker.isVisible,
 				}, { viewport: before, query, sameInput: true, inputFocused: true, checked: checked ? selectedLabel : undefined, doneEnabled: checked, visible: true });
@@ -2968,13 +2977,13 @@ suite('LanguageModelPicker', () => {
 		const before = { ...tabState(popup), focused: focusedRow(), panels: panels() };
 		// Qwen is being swapped in, and the download moved on.
 		const swapping = onDeviceStatus();
-		picker.setLocalModels(onDevicePresentation({
+		picker.setHostTab(localModelTab(onDevicePresentation({
 			...swapping,
 			active: { ...swapping.active!, swapTo: 'qwen' },
 			families: swapping.families.map(family => family.operation ? { ...family, operation: { ...family.operation, completedBytes: 80 } } : family),
-		}));
+		})));
 		const updated = { ...tabState(popup), focused: focusedRow(), panels: panels(), states: Array.from(popup.querySelectorAll('.chat-model-picker-tabbed .monaco-list-row.action'), row => row.getAttribute('aria-label')) };
-		picker.setLocalModels(undefined);
+		picker.setHostTab(undefined);
 		const gone = tabState(popup);
 		assert.deepStrictEqual({ before, updated, gone: { tabs: gone.tabs.includes('On This Device'), active: gone.active } }, {
 			before: { tabs: ['Copilot', 'On This Device'], active: 'On This Device', rows: ['Example Flash 1.0', 'Qwen Coder', 'Example Vision 7B', 'Example Mini 3B'], focused: 'Qwen Coder', panels: '' },
@@ -3031,7 +3040,7 @@ suite('LanguageModelPicker', () => {
 
 	test('a family that needs setup opens its detail page from its row, its Download button or by id, and the picker stays open', () => {
 		const { popup, picker, selections } = createPicker({ models: [createAutoModel(), model('First'), exampleFlash, qwen], selectedModelId: model('First').identifier, localModels: onDevicePresentation() });
-		picker.openWithFilter({ localModelFamilyId: 'mini' });
+		picker.openWithFilter({ hostTabDetailsId: 'mini' });
 		const byId = { tab: tabState(popup).active, page: localModelPage(popup) };
 		goBack(popup);
 		const row = () => Array.from(popup.querySelectorAll<HTMLElement>('.chat-model-picker-tabbed .monaco-list-row.action')).find(candidate => candidate.querySelector('.title')?.textContent === 'Example Mini 3B')!;
@@ -3055,9 +3064,9 @@ suite('LanguageModelPicker', () => {
 		element(popup, '[role="button"][aria-label="Download Example Mini 3B"]').click();
 		const status = onDeviceStatus();
 		const downloading = { ...status, families: status.families.map(family => family.familyId === 'mini' ? { ...family, operation: { id: 'op3', kind: 'setup', state: 'running', resumeOnStartup: true, phase: 'downloading', completedBytes: 10, totalBytes: 100 } as const } : family) };
-		picker.setLocalModels(onDevicePresentation(downloading));
+		picker.setHostTab(localModelTab(onDevicePresentation(downloading)));
 		const updated = localModelPage(popup);
-		picker.setLocalModels(onDevicePresentation({ ...status, families: status.families.filter(family => family.familyId !== 'mini') }));
+		picker.setHostTab(localModelTab(onDevicePresentation({ ...status, families: status.families.filter(family => family.familyId !== 'mini') })));
 		assert.deepStrictEqual({ updated: { state: updated?.state, icons: updated?.icons, buttons: updated?.buttons }, gone: localModelPage(popup), rows: tabState(popup).rows }, {
 			updated: { state: 'Downloading 10%', icons: ['Downloading Example Mini 3B 10%, Pause'], buttons: [] },
 			gone: undefined,
