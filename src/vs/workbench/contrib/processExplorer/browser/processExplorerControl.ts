@@ -33,6 +33,7 @@ import { IRemoteAgentService } from '../../../services/remote/common/remoteAgent
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { isWeb } from '../../../../base/common/platform.js';
+import { editorBackground } from '../../../../platform/theme/common/colorRegistry.js';
 
 const DEBUG_FLAGS_PATTERN = /\s--inspect(?:-brk|port)?=(?<port>\d+)?/;
 const DEBUG_PORT_PATTERN = /\s--inspect-port=(?<port>\d+)/;
@@ -378,6 +379,7 @@ export abstract class ProcessExplorerControl extends Disposable {
 			{
 				accessibilityProvider: new ProcessAccessibilityProvider(),
 				identityProvider: new ProcessIdentityProvider(),
+				overrideStyles: { listBackground: editorBackground },
 				expandOnlyOnTwistieClick: true,
 				renderIndentGuides: RenderIndentGuides.OnHover
 			}));
