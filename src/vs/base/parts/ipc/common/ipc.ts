@@ -4,11 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { getRandomElement } from '../../../common/arrays.js';
-import { CancelablePromise, createCancelablePromise, timeout } from '../../../common/async.js';
+import { timeout } from '../../../common/async.js';
 import { VSBuffer } from '../../../common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../common/cancellation.js';
 import { memoize } from '../../../common/decorators.js';
-import { CancellationError, ErrorNoTelemetry } from '../../../common/errors.js';
+import { CancellationError, ErrorNoTelemetry, onUnexpectedError } from '../../../common/errors.js';
 import { Emitter, Event, EventMultiplexer, Relay } from '../../../common/event.js';
 import { createSingleCallFunction } from '../../../common/functional.js';
 import { DisposableStore, dispose, IDisposable, toDisposable } from '../../../common/lifecycle.js';
@@ -103,11 +103,6 @@ export interface IMessagePassingProtocol {
 	 * Wait for the write buffer (if applicable) to become empty.
 	 */
 	drain?(): Promise<void>;
-}
-
-enum State {
-	Uninitialized,
-	Idle
 }
 
 /**
@@ -357,6 +352,11 @@ export class ChannelServer<TContext = string> implements IChannelServer<TContext
 	}
 
 	private sendResponse(response: IRawResponse): void {
+		// Disposing one subscription can synchronously fire another on the old connection.
+		if (this.protocolListener === null) {
+			return;
+		}
+
 		switch (response.type) {
 			case ResponseType.Initialize: {
 				const msgLength = this.send([response.type]);
@@ -553,7 +553,7 @@ export interface IIPCLogger {
 export class ChannelClient implements IChannelClient, IDisposable {
 
 	private isDisposed = false;
-	private state: State = State.Uninitialized;
+	private pendingRequests: Set<() => void> | undefined = new Set();
 	private activeRequests = new Set<IDisposable>();
 	private handlers = new Map<number, IHandler>();
 	private lastRequestId = 0;
@@ -643,22 +643,10 @@ export class ChannelClient implements IChannelClient, IDisposable {
 				}
 			};
 
-			let uninitializedPromise: CancelablePromise<void> | null = null;
-			if (this.state === State.Idle) {
-				doRequest();
-			} else {
-				uninitializedPromise = createCancelablePromise(_ => this.whenInitialized());
-				uninitializedPromise.then(() => {
-					uninitializedPromise = null;
-					doRequest();
-				}, () => { });
-			}
+			this.requestWhenInitialized(doRequest);
 
 			const cancel = () => {
-				if (uninitializedPromise) {
-					uninitializedPromise.cancel();
-					uninitializedPromise = null;
-				} else {
+				if (!this.pendingRequests?.delete(doRequest)) {
 					this.sendRequest({ id, type: RequestType.PromiseCancel });
 				}
 
@@ -687,32 +675,20 @@ export class ChannelClient implements IChannelClient, IDisposable {
 		const type = RequestType.EventListen;
 		const request: IRawRequest = { id, type, channelName, name, arg };
 
-		let uninitializedPromise: CancelablePromise<void> | null = null;
+		const doRequest = () => {
+			// A previous renderer may have queued events with the same ID before this handshake.
+			this.handlers.set(id, res => emitter.fire((res as IRawEventFireResponse).data));
+			this.sendRequest(request);
+		};
 
 		const emitter = new Emitter<any>({
 			onWillAddFirstListener: () => {
-				const handler: IHandler = (res: IRawResponse) => emitter.fire((res as IRawEventFireResponse).data);
-				this.handlers.set(id, handler);
-				const doRequest = () => {
-					this.activeRequests.add(emitter);
-					this.sendRequest(request);
-				};
-				if (this.state === State.Idle) {
-					doRequest();
-				} else {
-					uninitializedPromise = createCancelablePromise(_ => this.whenInitialized());
-					uninitializedPromise.then(() => {
-						uninitializedPromise = null;
-						doRequest();
-					}, () => { });
-				}
+				this.activeRequests.add(emitter);
+				this.requestWhenInitialized(doRequest);
 			},
 			onDidRemoveLastListener: () => {
-				if (uninitializedPromise) {
-					uninitializedPromise.cancel();
-					uninitializedPromise = null;
-				} else {
-					this.activeRequests.delete(emitter);
+				this.activeRequests.delete(emitter);
+				if (!this.pendingRequests?.delete(doRequest)) {
 					this.sendRequest({ id, type: RequestType.EventDispose });
 				}
 				this.handlers.delete(id);
@@ -787,7 +763,23 @@ export class ChannelClient implements IChannelClient, IDisposable {
 
 	private onResponse(response: IRawResponse): void {
 		if (response.type === ResponseType.Initialize) {
-			this.state = State.Idle;
+			const pending = this.pendingRequests;
+			if (pending?.size) {
+				// Requests made during initialization must not overtake earlier subscriptions.
+				queueMicrotask(() => {
+					for (const request of pending) {
+						pending.delete(request);
+						try {
+							request();
+						} catch (error) {
+							onUnexpectedError(error);
+						}
+					}
+					this.pendingRequests = undefined;
+				});
+			} else {
+				this.pendingRequests = undefined;
+			}
 			this._onDidInitialize.fire();
 			return;
 		}
@@ -802,11 +794,11 @@ export class ChannelClient implements IChannelClient, IDisposable {
 		return Event.toPromise(this.onDidInitialize);
 	}
 
-	private whenInitialized(): Promise<void> {
-		if (this.state === State.Idle) {
-			return Promise.resolve();
+	private requestWhenInitialized(request: () => void): void {
+		if (this.pendingRequests) {
+			this.pendingRequests.add(request);
 		} else {
-			return this.onDidInitializePromise;
+			request();
 		}
 	}
 

@@ -39,6 +39,7 @@ export class Server extends IPCServer {
 			const disconnected = new Emitter<void>();
 			const onDisconnect = Event.any(
 				createScopedOnMessageEvent(messageSource, id, 'vscode:disconnect'),
+				Event.fromNodeEventEmitter(webContents, 'did-navigate'),
 				Event.fromNodeEventEmitter(webContents, 'render-process-gone'),
 				Event.fromNodeEventEmitter(webContents, 'destroyed')
 			);

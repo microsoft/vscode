@@ -492,6 +492,26 @@ suite('Base IPC', function () {
 			assert.strictEqual(writer.buffer.byteLength, 0);
 		});
 
+		test('a cancellation call at initialization cannot overtake a queued subscription', async () => {
+			const [clientProtocol, serverProtocol] = createProtocolPair();
+			const channel = store.add(new ChannelClient(clientProtocol)).getChannel('test');
+			const requests: string[] = [];
+			channel.listen('discarded')(() => { }).dispose();
+			store.add(channel.listen('read')(() => { }));
+			store.add(new ChannelServer(serverProtocol, 'renderer')).registerChannel('test', {
+				listen: (_ctx, event) => {
+					requests.push(event);
+					return Event.None;
+				},
+				call: async (_ctx, command) => {
+					requests.push(command);
+					throw canceled();
+				}
+			});
+			await assert.rejects(channel.call('cancel'));
+			assert.deepStrictEqual(requests, ['read', 'cancel']);
+		});
+
 		test('request rejects (and cleans up) when serialization throws on the deferred path', async function () {
 			// Reproduces the leak where a synchronous serialization failure left a
 			// dangling entry in `ChannelClient.handlers` (and, on the uninitialized
@@ -513,8 +533,7 @@ suite('Base IPC', function () {
 			// Constructing the server emits an Initialize message into its outbox.
 			store.add(new ChannelServer(serverProtocol, 'ctx'));
 
-			// Issue the call while the client is still uninitialized: it is queued
-			// behind `whenInitialized()` rather than serialized immediately.
+			// Issue the call before initialization so serialization is deferred.
 			const circular: Record<string, unknown> = {};
 			circular.self = circular;
 			const resultPromise = channelClient.getChannel('testchannel').call('cmd', circular);

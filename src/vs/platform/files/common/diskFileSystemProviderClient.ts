@@ -6,7 +6,7 @@
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
-import { canceled, canceledName } from '../../../base/common/errors.js';
+import { canceled, canceledName, onUnexpectedError } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { newWriteableStream, ReadableStreamEventPayload, ReadableStreamEvents } from '../../../base/common/stream.js';
@@ -120,12 +120,20 @@ export class DiskFileSystemProviderClient extends Disposable implements
 		}
 	}
 
+	private async cancelReadFileStream(streamId: string, subscription: IDisposable): Promise<void> {
+		try {
+			// The reply follows all data already sent. Only then can unsubscribe return its remaining credit.
+			await this.channel.call('cancelReadFileStream', [streamId]);
+		} finally {
+			subscription.dispose();
+		}
+	}
+
 	readFileStream(resource: URI, opts: IFileReadStreamOptions, token: CancellationToken): ReadableStreamEvents<Uint8Array> {
 		const stream = newWriteableStream<Uint8Array>(data => VSBuffer.concat(data.map(data => VSBuffer.wrap(data))).buffer);
 		const streamId = this.extraCapabilities.readFileStreamBackpressure ? generateUuid() : undefined;
 		const disposables = new DisposableStore();
-		const subscription = disposables.add(new MutableDisposable());
-		const cancel = () => finish(canceled());
+		const subscription = disposables.add(new MutableDisposable<IDisposable>());
 		const finish = (error?: Error) => {
 			if (disposables.isDisposed) {
 				return;
@@ -136,24 +144,47 @@ export class DiskFileSystemProviderClient extends Disposable implements
 				this.receivedChunks -= this.pendingReadAcks.get(streamId) ?? 0;
 				this.pendingReadAcks.delete(streamId);
 			}
-			if (error) {
-				stream.error(error);
+			try {
+				if (error) {
+					stream.error(error);
+				}
+			} finally {
+				stream.end();
 			}
-			stream.end();
+		};
+		const cancel = (error: Error) => {
+			const pending = streamId ? subscription.clearAndLeak() : undefined;
+			try {
+				finish(error);
+			} catch (listenerError) {
+				onUnexpectedError(listenerError);
+			} finally {
+				if (streamId && pending) {
+					this.cancelReadFileStream(streamId, pending).catch(onUnexpectedError);
+				}
+			}
 		};
 
 		if (token.isCancellationRequested || this._store.isDisposed) {
-			cancel();
+			finish(canceled());
 			return stream;
 		}
 		if (streamId) {
-			this.activeReadStreams.set(streamId, finish);
+			this.activeReadStreams.set(streamId, cancel);
 		}
-		disposables.add(token.onCancellationRequested(cancel));
+		disposables.add(token.onCancellationRequested(() => cancel(canceled())));
 		try {
 			subscription.value = this.channel.listen<ReadableStreamEventPayload<VSBuffer>>('readFileStream', streamId ? [resource, opts, streamId] : [resource, opts])(data => {
+				if (disposables.isDisposed) {
+					return;
+				}
 				if (data instanceof VSBuffer) {
-					stream.write(data.buffer);
+					try {
+						stream.write(data.buffer);
+					} catch (error) {
+						cancel(error instanceof Error ? error : new Error(toErrorMessage(error)));
+						return;
+					}
 					if (streamId && !disposables.isDisposed) {
 						this.acknowledgeReadChunk(streamId);
 					}
@@ -176,8 +207,8 @@ export class DiskFileSystemProviderClient extends Disposable implements
 
 	override dispose(): void {
 		super.dispose();
-		for (const finish of this.activeReadStreams.values()) {
-			finish(canceled());
+		for (const cancel of this.activeReadStreams.values()) {
+			cancel(canceled());
 		}
 	}
 

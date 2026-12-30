@@ -25,7 +25,8 @@ export interface ISessionFileWatcher extends IDisposable {
 
 interface IReadFileStream {
 	readonly source: ReadableStream<Uint8Array>;
-	readonly cancel: () => void;
+	readonly cts: CancellationTokenSource;
+	readonly emitter: Emitter<ReadableStreamEventPayload<VSBuffer>>;
 	unacknowledged: number;
 }
 
@@ -35,25 +36,23 @@ class ReadFileStreamWindow {
 	private static readonly MAX_PER_CLIENT = 256; // Leave room for other descriptors even with two handles per IPC buffer.
 
 	private readonly streams = new Map<string, IReadFileStream>();
+	private readonly flowing = new Set<IReadFileStream>();
 	private readonly paused = new Set<IReadFileStream>();
 	private unacknowledged = 0;
 
-	add(id: string, source: ReadableStream<Uint8Array>, cancel: () => void): IReadFileStream {
-		const stream = { source, cancel, unacknowledged: 0 };
+	add(id: string, stream: IReadFileStream): void {
 		this.streams.set(id, stream);
-		return stream;
-	}
-
-	pauseIfFull(stream: IReadFileStream): void {
-		if (this.unacknowledged === ReadFileStreamWindow.MAX_PER_CLIENT) {
+		if (this.unacknowledged >= ReadFileStreamWindow.MAX_PER_CLIENT) {
 			this.pause(stream);
+		} else {
+			this.flowing.add(stream);
 		}
 	}
 
 	sent(stream: IReadFileStream): void {
 		stream.unacknowledged++;
-		if (++this.unacknowledged === ReadFileStreamWindow.MAX_PER_CLIENT) {
-			for (const read of this.streams.values()) {
+		if (++this.unacknowledged >= ReadFileStreamWindow.MAX_PER_CLIENT) {
+			for (const read of this.flowing) {
 				this.pause(read);
 			}
 		} else if (stream.unacknowledged === ReadFileStreamWindow.MAX_PER_STREAM) {
@@ -62,8 +61,14 @@ class ReadFileStreamWindow {
 	}
 
 	private pause(stream: IReadFileStream): void {
+		this.flowing.delete(stream);
 		stream.source.pause();
 		this.paused.add(stream);
+	}
+
+	ended(stream: IReadFileStream): void {
+		this.flowing.delete(stream);
+		this.paused.delete(stream);
 	}
 
 	acknowledge(batch: readonly [string, number][]): void {
@@ -77,27 +82,37 @@ class ReadFileStreamWindow {
 		this.resume();
 	}
 
+	cancel(id: string): void {
+		const stream = this.streams.get(id);
+		if (stream && !stream.cts.token.isCancellationRequested) {
+			this.ended(stream);
+			stream.cts.cancel();
+			// Release a blocked write without crediting data still in transit to the renderer.
+			stream.source.resume();
+		}
+	}
+
 	remove(id: string): void {
 		const stream = this.streams.get(id);
 		if (!stream) {
 			return;
 		}
+		this.cancel(id);
 		this.streams.delete(id);
-		this.paused.delete(stream);
 		this.unacknowledged -= stream.unacknowledged;
-		// Release a blocked write so the read loop can observe cancellation and close the file.
-		stream.source.resume();
+		stream.emitter.dispose();
 		this.resume();
 	}
 
 	private resume(): void {
 		for (const stream of this.paused) {
 			// Resuming can synchronously emit a buffered chunk and fill the window again.
-			if (this.unacknowledged === ReadFileStreamWindow.MAX_PER_CLIENT) {
+			if (this.unacknowledged >= ReadFileStreamWindow.MAX_PER_CLIENT) {
 				break;
 			}
 			if (stream.unacknowledged < ReadFileStreamWindow.MAX_PER_STREAM) {
 				this.paused.delete(stream);
+				this.flowing.add(stream);
 				stream.source.resume();
 			}
 		}
@@ -108,7 +123,9 @@ class ReadFileStreamWindow {
 	dispose(): void {
 		this.paused.clear();
 		for (const stream of this.streams.values()) {
-			stream.cancel();
+			// A paused stream may already have reached EOF with a final chunk still buffered.
+			stream.emitter.fire(transformErrorForSerialization(canceled()));
+			stream.emitter.dispose();
 		}
 	}
 }
@@ -137,6 +154,7 @@ export abstract class AbstractDiskFileSystemProviderChannel<T> extends Disposabl
 			case 'read': return this.read(args[0] as number, args[1] as number, args[2] as number) as Promise<TResult>;
 			case 'readFile': return this.readFile(uriTransformer, args[0] as UriComponents, args[1] as IFileAtomicReadOptions, cancellationToken) as Promise<TResult>;
 			case 'ackReadFileStream': return this.ackReadFileStream(ctx, args as [string, number][]) as Promise<TResult>;
+			case 'cancelReadFileStream': return this.cancelReadFileStream(ctx, args[0] as string) as Promise<TResult>;
 			case 'write': return this.write(args[0] as number, args[1] as number, args[2] as VSBuffer, args[3] as number, args[4] as number) as Promise<TResult>;
 			case 'writeFile': return this.writeFile(uriTransformer, args[0] as UriComponents, args[1] as VSBuffer, args[2] as IFileWriteOptions) as Promise<TResult>;
 			case 'rename': return this.rename(uriTransformer, args[0] as UriComponents, args[1] as UriComponents, args[2] as IFileOverwriteOptions) as Promise<TResult>;
@@ -207,6 +225,10 @@ export abstract class AbstractDiskFileSystemProviderChannel<T> extends Disposabl
 		this.readFileWindows.get(ctx)?.acknowledge(batch);
 	}
 
+	private async cancelReadFileStream(ctx: T, streamId: string): Promise<void> {
+		this.readFileWindows.get(ctx)?.cancel(streamId);
+	}
+
 	private onReadFileStream(ctx: T, uriTransformer: IURITransformer, _resource: URI, opts: IFileReadStreamOptions, streamId?: string): Event<ReadableStreamEventPayload<VSBuffer>> {
 		const resource = this.transformIncoming(uriTransformer, _resource, true);
 		const cts = new CancellationTokenSource();
@@ -219,26 +241,18 @@ export abstract class AbstractDiskFileSystemProviderChannel<T> extends Disposabl
 
 		const emitter = new Emitter<ReadableStreamEventPayload<VSBuffer>>({
 			onDidRemoveLastListener: () => {
-				if (cts.token.isCancellationRequested) {
-					return;
-				}
-				cts.cancel();
 				if (streamId && readWindow) {
 					readWindow.remove(streamId);
 					if (readWindow.empty) {
 						this.readFileWindows.delete(ctx);
 					}
-					emitter.dispose();
+				} else {
+					cts.cancel();
 				}
 			}
 		});
 
-		const read = streamId ? readWindow?.add(streamId, fileStream, () => {
-			// A paused stream may already have reached EOF with a final chunk still buffered.
-			emitter.fire(transformErrorForSerialization(canceled()));
-			emitter.dispose();
-		}) : undefined;
-
+		const read = streamId ? { source: fileStream, cts, emitter, unacknowledged: 0 } : undefined;
 		listenStream(fileStream, {
 			onData: chunk => {
 				if (cts.token.isCancellationRequested) {
@@ -253,7 +267,9 @@ export abstract class AbstractDiskFileSystemProviderChannel<T> extends Disposabl
 			// Events are serialized as JSON, which would drop the message of an `Error`
 			onError: error => emitter.fire(transformErrorForSerialization(error)),
 			onEnd: () => {
-
+				if (read) {
+					readWindow?.ended(read);
+				}
 				emitter.fire('end');
 				// For bounded reads the client's unsubscribe acknowledges the final partial batch.
 				if (!read) {
@@ -262,9 +278,9 @@ export abstract class AbstractDiskFileSystemProviderChannel<T> extends Disposabl
 				cts.dispose();
 			}
 		});
-		if (read) {
-			// listenStream starts the source flowing, even when other reads already filled the window.
-			readWindow?.pauseIfFull(read);
+		if (streamId && read) {
+			// listenStream starts the source flowing, so pause new reads only after installing listeners.
+			readWindow?.add(streamId, read);
 		}
 
 		return emitter.event;
