@@ -28,6 +28,7 @@ export class ViewsWelcomeContribution extends Disposable implements IWorkbenchCo
 					const disposable = this.viewWelcomeContents.get(welcome);
 
 					disposable?.dispose();
+					this.viewWelcomeContents.delete(welcome);
 				}
 			}
 
