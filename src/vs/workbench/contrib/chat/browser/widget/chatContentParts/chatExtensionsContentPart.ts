@@ -5,7 +5,6 @@
 
 import './media/chatExtensionsContent.css';
 import * as dom from '../../../../../../base/browser/dom.js';
-import { WeakCachedFunction } from '../../../../../../base/common/cache.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -21,8 +20,6 @@ import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { localize } from '../../../../../../nls.js';
 
 export class ChatExtensionsContentPart extends Disposable implements IChatContentPart {
-	private static readonly mountedPartsPerRow = new WeakCachedFunction((_: Element) => ({ count: 0 }));
-
 	public readonly domNode: HTMLElement;
 
 	public get codeblocks(): IChatCodeBlockInfo[] {
@@ -47,29 +44,20 @@ export class ChatExtensionsContentPart extends Disposable implements IChatConten
 		const extensionsList = dom.append(this.domNode, dom.$('.extensions-list'));
 		const list = this._register(instantiationService.createInstance(ExtensionsList, extensionsList, ChatViewId, { alwaysConsumeMouseWheel: false }, { onFocus: Event.None, onBlur: Event.None, filters: {} }));
 
-		// Cards can be staged off-DOM or detached without disposal, so count only mounted cards.
-		const observer = dom.append(this.domNode, dom.$<dom.ConnectionObserverElement>('connection-observer'));
-		observer.hidden = true;
+		// Cards can be staged off-DOM or detached without disposal.
+		const marker = '.chat-extensions-marker';
+		const observer = dom.append(this.domNode, dom.$<dom.ConnectionObserverElement>(`connection-observer${marker}`, { hidden: true }));
+		let row: Element | null;
 		observer.onDidConnect = () => {
-			const row = observer.closest('.interactive-item-container');
-			if (!row) {
-				return;
-			}
-			const parts = ChatExtensionsContentPart.mountedPartsPerRow.get(row);
-			if (++parts.count === 1) {
-				row.classList.add('has-chat-extensions');
-			}
-			observer.onDidDisconnect = () => {
-				if (--parts.count === 0) {
-					row.classList.remove('has-chat-extensions');
-				}
-				observer.onDidDisconnect = undefined;
-			};
+			row = observer.closest('.interactive-item-container');
+			row?.classList.toggle('has-chat-extensions', true);
 		};
-		this._register(toDisposable(() => {
-			observer.remove();
-			observer.onDidConnect = undefined;
-		}));
+		observer.onDidDisconnect = () => {
+			// eslint-disable-next-line eslint-js/no-restricted-syntax -- Other cards in this row can belong to different renderers.
+			row?.classList.toggle('has-chat-extensions', row.isConnected && !!row.querySelector(marker));
+			row = null;
+		};
+		this._register(toDisposable(() => observer.remove()));
 
 		getExtensions(extensionsContent.extensions, extensionsWorkbenchService).then(extensions => {
 			loadingElement.remove();

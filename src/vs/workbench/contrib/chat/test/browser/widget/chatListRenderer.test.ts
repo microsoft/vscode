@@ -13661,8 +13661,17 @@ suite('ChatListRenderer', () => {
 		container.remove();
 		first.remove();
 		mainWindow.document.body.appendChild(container);
-		assert.deepStrictEqual({ staged, both, one, none, remounted, recycled: headerDisplay() }, {
-			staged: 'flex', both: 'block', one: 'block', none: 'flex', remounted: 'block', recycled: 'flex',
+		const recycled = headerDisplay();
+		template.value.append(second);
+		container.remove();
+		mainWindow.document.body.appendChild(container);
+		const reattached = headerDisplay();
+		const directCard = template.renderedParts?.find(part => part.domNode === second);
+		assert.ok(directCard);
+		directCard.dispose();
+		second.remove();
+		assert.deepStrictEqual({ staged, both, one, none, remounted, recycled, reattached, disposed: headerDisplay() }, {
+			staged: 'flex', both: 'block', one: 'block', none: 'flex', remounted: 'block', recycled: 'flex', reattached: 'block', disposed: 'flex',
 		});
 	});
 
