@@ -516,6 +516,40 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		});
 	}
 
+	test('items without icon support show icon syntax as text', () => {
+		controller.layout({ height: 500, width: 600 }, 0);
+		const picker = store.add(controller.createQuickPick());
+		const text = '$(document).ready()';
+		const rows = () => Array.from(fixture.querySelectorAll<HTMLElement>('.quick-input-list .monaco-list-row'), row => ({
+			texts: Array.from(row.querySelectorAll<HTMLElement>('.label-name, .label-description'), element => element.textContent),
+			icons: row.querySelectorAll('.codicon-document').length,
+			highlights: Array.from(row.querySelectorAll<HTMLElement>('.highlight'), element => element.textContent),
+			ariaLabel: row.getAttribute('aria-label'),
+		}));
+		picker.items = [
+			{ label: text, description: text, detail: text },
+			{ label: text, description: text, detail: text, supportIcons: false },
+		];
+		picker.show();
+		const all = rows();
+		picker.matchOnDescription = picker.matchOnDetail = true;
+		picker.value = 'document';
+		const filtered = rows();
+
+		// Pickers that filter on their own provide the highlights
+		picker.matchOnLabel = picker.matchOnDescription = picker.matchOnDetail = picker.sortByLabel = false;
+		picker.items = [{ label: text, description: text, detail: text, supportIcons: false, highlights: { label: [{ start: 2, end: 10 }] } }];
+
+		assert.deepStrictEqual({ all, filtered, provided: rows() }, {
+			all: [
+				{ texts: ['.ready()', '.ready()', '.ready()'], icons: 3, highlights: [], ariaLabel: 'document .ready(), document .ready(), document .ready()' },
+				{ texts: [text, text, text], icons: 0, highlights: [], ariaLabel: `${text}, ${text}, ${text}` },
+			],
+			filtered: [{ texts: [text, text, text], icons: 0, highlights: ['document', 'document', 'document'], ariaLabel: `${text}, ${text}, ${text}` }],
+			provided: [{ texts: [text, text, text], icons: 0, highlights: ['document'], ariaLabel: `${text}, ${text}, ${text}` }],
+		});
+	});
+
 	test('labelled separators keep their inline labels and button separators keep their header height', () => {
 		controller.layout({ height: 500, width: 600 }, 0);
 		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
