@@ -387,7 +387,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 						}
 					}
 					if (languageId === 'vscode-extensions') {
-						const chatExtensions = store.add(instantiationService.createInstance(ChatExtensionsContentPart, { kind: 'extensions', extensions: text.split(',') }));
+						const chatExtensions = store.add(instantiationService.createInstance(ChatExtensionsContentPart, { kind: 'extensions', extensions: text.split(',') }, context.container));
 						return chatExtensions.domNode;
 					}
 					const globalIndex = globalCodeBlockIndexStart++;

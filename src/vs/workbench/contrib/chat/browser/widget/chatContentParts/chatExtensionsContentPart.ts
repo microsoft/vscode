@@ -5,8 +5,9 @@
 
 import './media/chatExtensionsContent.css';
 import * as dom from '../../../../../../base/browser/dom.js';
+import { WeakCachedFunction } from '../../../../../../base/common/cache.js';
 import { Event } from '../../../../../../base/common/event.js';
-import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ExtensionsList, getExtensions } from '../../../../extensions/browser/extensionsViewer.js';
 import { IExtensionsWorkbenchService } from '../../../../extensions/common/extensions.js';
@@ -20,6 +21,8 @@ import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { localize } from '../../../../../../nls.js';
 
 export class ChatExtensionsContentPart extends Disposable implements IChatContentPart {
+	private static readonly partsPerRow = new WeakCachedFunction((_: HTMLElement) => ({ count: 0 }));
+
 	public readonly domNode: HTMLElement;
 
 	public get codeblocks(): IChatCodeBlockInfo[] {
@@ -32,6 +35,7 @@ export class ChatExtensionsContentPart extends Disposable implements IChatConten
 
 	constructor(
 		private readonly extensionsContent: IChatExtensionsContent,
+		rowContainer: HTMLElement,
 		@IExtensionsWorkbenchService extensionsWorkbenchService: IExtensionsWorkbenchService,
 		@IInstantiationService instantiationService: IInstantiationService,
 	) {
@@ -43,6 +47,18 @@ export class ChatExtensionsContentPart extends Disposable implements IChatConten
 
 		const extensionsList = dom.append(this.domNode, dom.$('.extensions-list'));
 		const list = this._register(instantiationService.createInstance(ExtensionsList, extensionsList, ChatViewId, { alwaysConsumeMouseWheel: false }, { onFocus: Event.None, onBlur: Event.None, filters: {} }));
+
+		// Multiple parts can share a row. Avoid a row-wide :has() check on every streaming update.
+		const parts = ChatExtensionsContentPart.partsPerRow.get(rowContainer);
+		if (++parts.count === 1) {
+			rowContainer.classList.add('has-chat-extensions');
+		}
+		this._register(toDisposable(() => {
+			if (--parts.count === 0) {
+				rowContainer.classList.remove('has-chat-extensions');
+			}
+		}));
+
 		getExtensions(extensionsContent.extensions, extensionsWorkbenchService).then(extensions => {
 			loadingElement.remove();
 			if (this._store.isDisposed) {

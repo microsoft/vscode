@@ -65,6 +65,9 @@ import { ChatRequestSlashPromptPart } from '../../../../common/requestParser/cha
 import { ChatConfiguration } from '../../../../common/constants.js';
 import { IChatLayoutService } from '../../../../common/widget/chatLayoutService.js';
 import { ChatLayoutService } from '../../../../browser/widget/chatLayoutService.js';
+import '../../../../browser/widget/media/chat.css';
+import { ExtensionsList } from '../../../../../extensions/browser/extensionsViewer.js';
+import { IExtensionsWorkbenchService } from '../../../../../extensions/common/extensions.js';
 import { MarkedKatexSupport } from '../../../../../markdown/browser/markedKatexSupport.js';
 import { messageAttachmentsToVariableData, rewriteAgentHostLinkTarget } from '../../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
 import { MessageAttachmentKind, type MessageAttachment } from '../../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -1150,6 +1153,30 @@ suite('ChatMarkdownContentPart', () => {
 		assert.strictEqual(renderedCodeBlocks.length, 1);
 		assert.strictEqual(renderedCodeBlocks[0].text, 'console.log("hello");');
 		assert.strictEqual(renderedCodeBlocks[0].languageId, 'javascript');
+	});
+
+	test('restores the chat header layout only after the last extension block is disposed', () => {
+		instantiationService.stub(IExtensionsWorkbenchService, { local: [], getExtensions: async () => [] });
+		instantiationService.stubInstance(ExtensionsList, { dispose() { } });
+		const context = createRenderContext();
+		const row = mainWindow.document.body.appendChild(context.container);
+		disposables.add(toDisposable(() => row.remove()));
+		row.classList.add('interactive-item-container');
+		const header = row.appendChild(mainWindow.document.createElement('div'));
+		header.classList.add('header');
+		const headerDisplay = () => mainWindow.getComputedStyle(header).display;
+
+		const first = createMarkdownPart('```vscode-extensions\ntest.first\n```', context);
+		const second = createMarkdownPart('```vscode-extensions\ntest.second\n```', context);
+		row.append(first.domNode, second.domNode);
+		const both = headerDisplay();
+		first.domNode.remove();
+		first.dispose();
+		const one = headerDisplay();
+		second.domNode.remove();
+		second.dispose();
+
+		assert.deepStrictEqual({ both, one, none: headerDisplay() }, { both: 'block', one: 'block', none: 'flex' });
 	});
 
 	test('renders complete code block with contributed chat output renderer', () => {
