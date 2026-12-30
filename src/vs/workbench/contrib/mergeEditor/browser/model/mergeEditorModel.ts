@@ -10,6 +10,7 @@ import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, autorunHandleChanges, derived, IObservable, IReader, ISettableObservable, ITransaction, keepObserved, observableValue, transaction, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { Range } from '../../../../../editor/common/core/range.js';
+import { ISerializedLineRange, LineRange } from '../../../../../editor/common/core/ranges/lineRange.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { ITextModel, TrackedRangeStickiness } from '../../../../../editor/common/model.js';
 import { localize } from '../../../../../nls.js';
@@ -35,7 +36,7 @@ type HandledState = { input1: boolean; input2: boolean };
 
 export interface MergeReviewState {
 	readonly fingerprint: number;
-	readonly decisions: readonly (HandledState & { index: number })[];
+	readonly decisions: readonly (HandledState & { index: number; resultRange?: ISerializedLineRange })[];
 }
 
 export class MergeEditorModel extends EditorModel {
@@ -172,7 +173,6 @@ export class MergeEditorModel extends EditorModel {
 
 		initializePromise.then(() => {
 			if (this.isDisposed()) { return; }
-			if (this.options.reviewChanges) { this.startReview(); }
 			let shouldRecomputeHandledFromAccepted = true;
 			this._register(
 				autorunHandleChanges(
@@ -206,11 +206,9 @@ export class MergeEditorModel extends EditorModel {
 								shouldRecomputeHandledFromAccepted = false;
 								for (const [range, observableState] of states) {
 									const state = observableState.accepted.read(undefined);
-									// Treat a hand resolution already in the working file just like an
-									// edit made inside the result pane. Never count raw markers as done.
-									const manual = this.options.resetResult === 'conflictMarkers' && state.kind === ModifiedBaseRangeStateKind.unrecognized
-										&& !this.getLineRangeInResult(range.baseRange).getLines(this.resultTextModel).some(line => line.startsWith('<<<<<<<'));
-									const handled = manual || (state.kind !== ModifiedBaseRangeStateKind.base && state.kind !== ModifiedBaseRangeStateKind.unrecognized);
+									const handled = state.kind === ModifiedBaseRangeStateKind.unrecognized
+										? this.hasManualResolution(range, reader)
+										: state.kind !== ModifiedBaseRangeStateKind.base;
 									observableState.handledInput1.set(handled, tx);
 									observableState.handledInput2.set(handled, tx);
 								}
@@ -222,7 +220,16 @@ export class MergeEditorModel extends EditorModel {
 		});
 	}
 
+	private hasManualResolution(range: ModifiedBaseRange, reader: IReader): boolean {
+		if (this.options.resetResult !== 'conflictMarkers') { return false; }
+		const result = this.resultTextModelDiffs.getExactResultLineRange(range, this.getTrackedResultRange(range.baseRange), reader);
+		if (!result) { return false; }
+		const lines = result.getLines(this.resultTextModel);
+		return !equals(lines, range.baseRange.getLines(this.base)) && !lines.some(line => line.startsWith('<<<<<<<'));
+	}
+
 	private async initialize(): Promise<void> {
+		if (this.options.reviewChanges) { this.startReview(); }
 		if (this.options.resetResult === 'conflictMarkers') {
 			await waitForState(this.diffComputingState, state => state === MergeEditorModelState.upToDate);
 			this.replaceConflictMarkers();
@@ -254,10 +261,14 @@ export class MergeEditorModel extends EditorModel {
 				continue;
 			}
 			conflicts++;
-			const projected = this.getLineRangeInResult(range.baseRange);
+			// Either input can retain a base line, splitting the marker block
+			// across two diffs. Search the full projection, including both edges.
+			const projected = this.resultTextModelDiffs.getResultLineRange(range.baseRange);
 			const lines = projected.getLines(this.resultTextModel);
 			const start = lines.findIndex(l => /^<{7,}(?: |$)/.test(l));
-			if (start < 0 || projected.startLineNumber + start < previousEnd) { continue; }
+			if (start < 0) { continue; }
+			this.hadConflictMarkers = true;
+			if (projected.startLineNumber + start < previousEnd) { continue; }
 			const separator = lines.findIndex(l => /^={7,}$/.test(l));
 			const end = lines.findIndex(l => /^>{7,}(?: |$)/.test(l));
 			if (start >= separator || separator >= end) { continue; }
@@ -270,6 +281,9 @@ export class MergeEditorModel extends EditorModel {
 			const second = range.getInputLines(2);
 			if ((equals(ours, first) && equals(theirs, second)) || (equals(ours, second) && equals(theirs, first))) {
 				const block = MergeEditorLineRange.fromLength(projected.startLineNumber + start, end - start + 1);
+				// The markers give us exact boundaries even when the next diff
+				// groups the replacement with an adjacent manual edit.
+				if (this.isReviewing) { this.trackResultRange(range.baseRange, block); }
 				edits.push(new LineRangeEdit(block, base));
 				previousEnd = block.endLineNumberExclusive;
 			}
@@ -435,6 +449,7 @@ export class MergeEditorModel extends EditorModel {
 		return map.projectRange(range).outputRange;
 	}
 
+	private hadConflictMarkers = false;
 	private readonly reviewChanges = observableValue(this, false);
 	public get isReviewing(): boolean { return this.reviewChanges.get(); }
 	private readonly resultMarkers = new Map<MergeEditorLineRange, string>();
@@ -451,8 +466,9 @@ export class MergeEditorModel extends EditorModel {
 		for (const [index, range] of this.modifiedBaseRanges.get().entries()) {
 			const input1 = this.isInputHandled(range, 1).get();
 			const input2 = this.isInputHandled(range, 2).get();
-			if (input1 !== input2 || (input1 && this.getState(range).get().kind === ModifiedBaseRangeStateKind.base)) {
-				decisions.push({ index, input1, input2 });
+			const resultRange = this.hasEditsAcrossBoundary(range) ? this.getTrackedResultRange(range.baseRange)?.serialize() : undefined;
+			if (resultRange || input1 !== input2 || (input1 && this.getState(range).get().kind === ModifiedBaseRangeStateKind.base)) {
+				decisions.push({ index, input1, input2, resultRange });
 			}
 		}
 		return decisions.length ? { fingerprint: this.reviewFingerprint(), decisions } : undefined;
@@ -462,13 +478,24 @@ export class MergeEditorModel extends EditorModel {
 		// The layout can change while a review is in progress. A regular merge
 		// opened with the experiment disabled must still use its inferred state.
 		if (!this.isReviewing && this.options.resetResult !== 'conflictMarkers') { return; }
-		if (!this.isUpToDate.get() || state.fingerprint !== this.reviewFingerprint()) { return; }
+		// Stripping markers can recreate the text of a previous review, even
+		// when the temporary result is considered clean after initialization.
+		if (this.hadConflictMarkers || !this.isUpToDate.get() || state.fingerprint !== this.reviewFingerprint()) { return; }
 		this.startReview();
 		const ranges = this.modifiedBaseRanges.get();
 		transaction(tx => {
+			let restoredRanges = false;
 			for (const decision of state.decisions) {
 				const range = ranges[decision.index];
-				if (range) { this.setHandled(range, decision, tx); }
+				if (!range) { continue; }
+				if (decision.resultRange) {
+					this.trackResultRange(range.baseRange, LineRange.deserialize(decision.resultRange));
+					restoredRanges = true;
+				}
+				this.setHandled(range, decision, tx);
+			}
+			if (restoredRanges) {
+				this.updateBaseRangeAcceptedState(this.resultTextModelDiffs.diffs.get(), this.modifiedBaseRangeResultStates.get(), tx);
 			}
 		});
 	}
@@ -489,32 +516,40 @@ export class MergeEditorModel extends EditorModel {
 			reader.store.add(autorun(reader => {
 				if (!this.isUpToDate.read(reader)) { return; }
 				for (const range of ranges) {
-					if (this.hasEditsAcrossBoundary(range, reader)) { continue; }
-					const key = range.baseRange;
-					const lines = this.resultTextModelDiffs.getResultLineRange(key, reader);
-					const id = this.resultMarkers.get(key) ?? null;
-					const marker = new Range(lines.startLineNumber, 1, lines.endLineNumberExclusive, 1);
-					if (id && this.resultTextModel._getTrackedRange(id)?.equalsRange(marker)) { continue; }
-					this.resultMarkers.set(key, this.resultTextModel._setTrackedRange(id, marker, TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges));
+					const lines = this.resultTextModelDiffs.getExactResultLineRange(range, this.getTrackedResultRange(range.baseRange), reader);
+					if (lines) { this.trackResultRange(range.baseRange, lines); }
 				}
 			}));
 		}));
 	}
 
-	public getLineRangeInResult(baseRange: MergeEditorLineRange, reader?: IReader): MergeEditorLineRange {
+	private trackResultRange(key: MergeEditorLineRange, lines: LineRange): void {
+		const id = this.resultMarkers.get(key) ?? null;
+		const marker = new Range(lines.startLineNumber, 1, lines.endLineNumberExclusive, 1);
+		if (id && this.resultTextModel._getTrackedRange(id)?.equalsRange(marker)) { return; }
+		this.resultMarkers.set(key, this.resultTextModel._setTrackedRange(id, marker, TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges));
+	}
+
+	private getTrackedResultRange(baseRange: MergeEditorLineRange): MergeEditorLineRange | undefined {
 		const id = this.resultMarkers.get(baseRange);
-		if (id && this.resultTextModelDiffs.hasEditsAcrossBoundary(baseRange, reader)) {
-			const marker = this.resultTextModel._getTrackedRange(id);
-			if (marker) {
-				const atEnd = marker.endLineNumber === this.resultTextModel.getLineCount() && marker.endColumn > 1;
-				return MergeEditorLineRange.fromLineNumbers(marker.startLineNumber, marker.endLineNumber + (atEnd ? 1 : 0));
-			}
-		}
-		return this.resultTextModelDiffs.getResultLineRange(baseRange, reader);
+		const marker = id && this.resultTextModel._getTrackedRange(id);
+		if (!marker) { return undefined; }
+		// The boundary after the final line is represented by its last column.
+		const lastLine = this.resultTextModel.getLineCount();
+		const atEnd = marker.endLineNumber === lastLine && marker.endColumn > 1 && marker.endColumn === this.resultTextModel.getLineMaxColumn(lastLine);
+		const start = marker.startLineNumber + (atEnd && marker.isEmpty() ? 1 : 0);
+		const end = marker.endLineNumber + (atEnd ? 1 : 0);
+		return MergeEditorLineRange.fromLineNumbers(start, end);
+	}
+
+	public getLineRangeInResult(baseRange: MergeEditorLineRange, reader?: IReader): MergeEditorLineRange {
+		const projected = this.resultTextModelDiffs.getResultLineRange(baseRange, reader);
+		const tracked = this.getTrackedResultRange(baseRange);
+		return tracked && projected.containsRange(tracked) ? tracked : projected;
 	}
 
 	public hasEditsAcrossBoundary(range: ModifiedBaseRange, reader?: IReader): boolean {
-		return this.resultTextModelDiffs.hasEditsAcrossBoundary(range.baseRange, reader);
+		return this.resultTextModelDiffs.hasEditsAcrossBoundary(range.baseRange, this.getTrackedResultRange(range.baseRange), reader);
 	}
 
 	public translateResultRangeToBase(range: Range): Range {

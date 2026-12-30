@@ -337,12 +337,15 @@ export class MergeEditorViewModel extends Disposable {
 			this.notificationService.error(localize('noConflictMessage', "There is currently no conflict focused that can be toggled."));
 			return;
 		}
+		if (this.model.isReviewing && this.model.canAcceptInput(activeModifiedBaseRange, inputNumber)) {
+			transaction(tx => this.model.applyDecisions([activeModifiedBaseRange], inputNumber, tx));
+			return;
+		}
 		if (!this.canApplyChange(activeModifiedBaseRange)) {
 			this.notificationService.info(localize('manualConflict', "Use Reset Conflict before replacing a manual edit."));
 			return;
 		}
-		if (this.model.isReviewing && !this.model.isInputHandled(activeModifiedBaseRange, inputNumber).get()) {
-			transaction(tx => this.model.applyDecisions([activeModifiedBaseRange], inputNumber, tx));
+		if (this.model.isReviewing && !activeModifiedBaseRange.getInputDiffs(inputNumber).length) {
 			return;
 		}
 		transaction(tx => {

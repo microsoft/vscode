@@ -11,6 +11,7 @@ import { ITextModel } from '../../../../../editor/common/model.js';
 import { DetailedLineRangeMapping } from './mapping.js';
 import { LineRangeEdit } from './editing.js';
 import { MergeEditorLineRange } from './lineRange.js';
+import { ModifiedBaseRange } from './modifiedBaseRange.js';
 import { ReentrancyBarrier } from '../../../../../base/common/controlFlow.js';
 import { IMergeDiffComputer } from './diffComputer.js';
 import { autorun, IObservableWithChange, IReader, ITransaction, observableSignal, observableValue, transaction } from '../../../../../base/common/observable.js';
@@ -227,12 +228,46 @@ export class TextModelDiffs extends Disposable {
 		return lineNumber + (diffs[index - 1]?.resultingDeltaFromOriginalToModified ?? 0);
 	}
 
+	private crossesBoundary(diff: number | DetailedLineRangeMapping, range: MergeEditorLineRange, tracked: MergeEditorLineRange | undefined): boolean {
+		// A neighboring insertion can be absorbed into the same diff after an
+		// accept. Check both the base and the tracked result boundaries.
+		return typeof diff !== 'number' && (!range.containsRange(diff.inputRange)
+			|| (tracked !== undefined && !tracked.containsRange(diff.outputRange)));
+	}
+
 	/** Replacing the touching diffs would also replace text outside this block. */
-	public hasEditsAcrossBoundary(range: MergeEditorLineRange, reader?: IReader): boolean {
+	public hasEditsAcrossBoundary(range: MergeEditorLineRange, tracked: MergeEditorLineRange | undefined, reader?: IReader): boolean {
+		return this.crossesBoundary(this.getResultLine(range.startLineNumber, reader), range, tracked)
+			|| this.crossesBoundary(this.getResultLine(range.endLineNumberExclusive, reader), range, tracked);
+	}
+
+	/** A diff touching a boundary has an exact endpoint. A diff spanning it needs an existing tracked range. */
+	public getExactResultLineRange(change: ModifiedBaseRange, tracked: MergeEditorLineRange | undefined, reader: IReader): MergeEditorLineRange | undefined {
+		const range = change.baseRange;
 		const start = this.getResultLine(range.startLineNumber, reader);
 		const end = this.getResultLine(range.endLineNumberExclusive, reader);
-		return (typeof start !== 'number' && !range.containsRange(start.inputRange))
-			|| (typeof end !== 'number' && !range.containsRange(end.inputRange));
+		const keepTracked = tracked && (this.crossesBoundary(start, range, tracked) || this.crossesBoundary(end, range, tracked));
+		const boundary = (diff: number | DetailedLineRangeMapping, isStart: boolean): number | undefined => {
+			const previous = keepTracked ? (isStart ? tracked.startLineNumber : tracked.endLineNumberExclusive) : undefined;
+			if (typeof diff === 'number') { return previous ?? diff; }
+			if (diff.inputRange.isEmpty) {
+				// An input may insert beside a retained base line. After appending
+				// the other input, both edges can belong to the resolution.
+				const inserts = (input: DetailedLineRangeMapping) => input.inputRange.isEmpty;
+				if (!change.input1Diffs.some(inserts) && !change.input2Diffs.some(inserts)) {
+					return isStart ? diff.outputRange.endLineNumberExclusive : diff.outputRange.startLineNumber;
+				}
+				return previous ?? (isStart ? diff.outputRange.startLineNumber : diff.outputRange.endLineNumberExclusive);
+			}
+			if (previous !== undefined) { return previous; }
+			const line = isStart ? range.startLineNumber : range.endLineNumberExclusive;
+			if (line === diff.inputRange.startLineNumber) { return diff.outputRange.startLineNumber; }
+			if (line === diff.inputRange.endLineNumberExclusive) { return diff.outputRange.endLineNumberExclusive; }
+			return undefined;
+		};
+		const from = boundary(start, true);
+		const to = boundary(end, false);
+		return from === undefined || to === undefined ? undefined : MergeEditorLineRange.fromLineNumbers(from, to);
 	}
 
 	public getResultLineRange(baseRange: MergeEditorLineRange, reader?: IReader): MergeEditorLineRange {

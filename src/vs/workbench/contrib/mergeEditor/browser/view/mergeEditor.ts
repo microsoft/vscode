@@ -372,8 +372,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 
 		const viewState = this.loadEditorViewState(input, context);
 		if (viewState) {
-			// A fresh merge with markers may project to the same base text as
-			// an earlier review. Only restore decisions on an unmodified file.
+			// The model also checks for fresh markers, even if the result is a clean temporary file.
 			if (viewState.review && !inputModel.isDirty.get()) {
 				model.restoreReviewState(viewState.review);
 			}
@@ -775,7 +774,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 	}
 
 	protected override tracksDisposedEditorViewState(): boolean {
-		return this.curvedConnectors.get();
+		return this.model?.isReviewing ?? false;
 	}
 
 	protected tracksEditorViewState(input: EditorInput): boolean {
