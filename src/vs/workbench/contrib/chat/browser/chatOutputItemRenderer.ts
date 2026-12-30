@@ -181,7 +181,15 @@ export class ChatOutputRendererService extends Disposable implements IChatOutput
 		}
 
 		webview.mountTo(parent, getWindow(parent));
-		await rendererData.renderer.renderOutputPart(mime, data, webview, context, token);
+		try {
+			await rendererData.renderer.renderOutputPart(mime, data, webview, context, token);
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
+		} catch (error) {
+			store.dispose();
+			throw error;
+		}
 
 		return {
 			get webview() { return webview; },
