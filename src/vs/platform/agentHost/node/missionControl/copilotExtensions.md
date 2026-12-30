@@ -25,6 +25,14 @@ Cloning returns a provisional entry immediately. Clients must observe that exact
 
 Ready runtime entries are persisted in the user-data directory. Shared workspace roots are published as boot-time pins; boot pins are reconciled with current sharing grants rather than persisted, and withdrawn pins no longer grant remote filesystem access. Ready projects extend filesystem grants only to their own directories, not to the entire home folder.
 
+### Workspace projects
+
+When [workspace projects](./MISSION_CONTROL.md#workspace-projects) are enabled, the Agents window supplies its owned local workspace files, names and ordered folders through trusted local management IPC. The host checks each file and requires all folders to be local directories inside existing grants. The workspace file's UUID parent directory identifies a boot pin; renaming the file, changing its folders, or moving a window between stacks does not change that identity. The catalogue exposes the workspace name, not the UUID, as its label. These non-Git pins are not persisted in the runtime project store and do not extend filesystem grants.
+
+The directory is a selection key, not a checkout. Send its file URI as `workingDirectory` for configuration queries or as the sole `workingDirectories` entry for `createSession`. The host uses the default folder for configuration, checks grants on all expanded folders before creation, and records the original workspace file using the existing multi-root session metadata. A withdrawn selection is rejected. When project metadata is enabled, newly mirrored sessions referencing a shared workspace use its directory URI and name for both namespaces; the local repository identity remains unchanged.
+
+This is a single-environment mapping. It does not copy files, import app-created pins as workspaces, or translate arbitrary resource and terminal requests into workspace operations.
+
 ## Sessions and authorization
 
 Session creation follows Copilot Host's working-directory resolution: explicit nonempty `workingDirectories` take precedence; an omitted or empty list uses the advertised `defaultDirectory`. The selected directories must remain inside the host's active filesystem grants. An absent or ungranted default does not authorize session creation, and passive connections cannot create sessions.

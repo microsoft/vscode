@@ -19,7 +19,7 @@ import { localize } from '../../../../../nls.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { getConnectionDiagnosticError } from '../../../../../platform/agentHost/common/connectionDiagnostics.js';
 import { getConnectionTelemetryError } from '../../../../../platform/agentHost/common/connectionTelemetry.js';
-import { AgentHostDefaultCloneDirectorySettingId, AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, isGitHubEnvironmentBackend, MissionControlOwnerMismatchErrorCode, MissionControlPolicyDisabledErrorCode, MissionControlUseLocalCredentialsSettingId } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { AgentHostDefaultCloneDirectorySettingId, AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentsEnabledSettingId, GitHubEnvironmentWorkspaceProjectsSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, IMissionControlWorkspaceProject, isGitHubEnvironmentBackend, MissionControlOwnerMismatchErrorCode, MissionControlPolicyDisabledErrorCode, MissionControlUseLocalCredentialsSettingId } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { FileOperationResult, FileSystemProviderErrorCode, IFileService, toFileOperationResult, toFileSystemProviderErrorCode } from '../../../../../platform/files/common/files.js';
@@ -61,6 +61,7 @@ export class MissionControlSharingService extends Disposable implements IMission
 	private _defaultAccount: IDefaultAccount | null | undefined;
 	private _accountSessionIds = new Set<string>();
 	private _projectFolders: readonly URI[] | undefined;
+	private _workspaceProjects: readonly IMissionControlWorkspaceProject[] | undefined;
 	protected get isWindowsPlatform(): boolean { return isWindows; }
 	private readonly _enablement = this._register(new MutableDisposable<DisposableStore>());
 	private readonly _updates = this._register(new Throttler());
@@ -105,7 +106,7 @@ export class MissionControlSharingService extends Disposable implements IMission
 			} else if (e.affectsConfiguration(MissionControlUseLocalCredentialsSettingId)) {
 				void this._withdraw().catch(error => this._reportWithdrawalError(error));
 				this._update.schedule();
-			} else if (e.affectsConfiguration(AgentHostDefaultCloneDirectorySettingId) || e.affectsConfiguration(gitDefaultCloneDirectorySetting) || e.affectsConfiguration(missionControlDisableRepositoryMetadata)) {
+			} else if (e.affectsConfiguration(AgentHostDefaultCloneDirectorySettingId) || e.affectsConfiguration(gitDefaultCloneDirectorySetting) || e.affectsConfiguration(missionControlDisableRepositoryMetadata) || e.affectsConfiguration(GitHubEnvironmentWorkspaceProjectsSettingId)) {
 				this._generation++;
 				this._update.schedule();
 			}
@@ -189,12 +190,14 @@ export class MissionControlSharingService extends Disposable implements IMission
 		this._update.schedule();
 	}
 
-	setProjectFolders(folders: readonly URI[]): void {
+	setProjectFolders(folders: readonly URI[], workspaceProjects?: readonly IMissionControlWorkspaceProject[]): void {
 		const localFolders = [...new ResourceSet(folders.filter(folder => folder.scheme === Schemas.file), folder => extUriBiasedIgnorePathCase.getComparisonKey(folder))];
-		if (this._projectFolders && equals(this._projectFolders, localFolders, (a, b) => extUriBiasedIgnorePathCase.isEqual(a, b))) {
+		if (this._projectFolders && equals(this._projectFolders, localFolders, (a, b) => extUriBiasedIgnorePathCase.isEqual(a, b))
+			&& equals(this._workspaceProjects, workspaceProjects, (a, b) => a.workspaceFile === b.workspaceFile && a.name === b.name && equals(a.folders, b.folders))) {
 			return;
 		}
 		this._projectFolders = localFolders;
+		this._workspaceProjects = workspaceProjects;
 		this._generation++;
 		this._update.schedule();
 	}
@@ -434,12 +437,15 @@ export class MissionControlSharingService extends Disposable implements IMission
 		}
 		const repositoryMetadataSetting = this._configuration.inspect<boolean>(missionControlDisableRepositoryMetadata);
 		const disableRepositoryMetadata = (repositoryMetadataSetting.userLocalValue ?? repositoryMetadataSetting.applicationValue) === true;
+		// Editor windows have no catalogue, but must still withdraw pins if the user opts out there.
+		const workspaceProjects = this._configuration.getValue<boolean>(GitHubEnvironmentWorkspaceProjectsSettingId) === true ? this._workspaceProjects : [];
 		await this._agentHost.configureMissionControl?.({
 			baseUrl: 'https://api.github.com',
 			accountId: sessions[0].account.id,
 			credential: sessions[0].accessToken,
 			roots: [...new Set([...fileSystemRoots.map(root => root.fsPath), home.fsPath, ...projects])],
 			projects,
+			...(workspaceProjects ? { workspaceProjects } : {}),
 			defaultDirectory: home.fsPath,
 			...(cloneRoot ? { cloneRoot } : {}),
 			live: true,

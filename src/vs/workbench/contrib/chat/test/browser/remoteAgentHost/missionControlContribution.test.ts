@@ -17,7 +17,7 @@ import { runWithFakedTimers } from '../../../../../../base/test/common/timeTrave
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentHostService, IMissionControlOptions } from '../../../../../../platform/agentHost/common/agentService.js';
 import { CloudSandboxAutoConnectOnOpenSettingId, ICloudSandboxDraftPreparationService } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
-import { AgentHostDefaultCloneDirectorySettingId, AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentSharingFailureReason, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, MissionControlOwnerMismatchError, MissionControlUseLocalCredentialsConfigKey, MissionControlUseLocalCredentialsSettingId } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { AgentHostDefaultCloneDirectorySettingId, AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentSharingFailureReason, GitHubEnvironmentsEnabledSettingId, GitHubEnvironmentWorkspaceProjectsSettingId, IMissionControlAvailabilityService, MissionControlOwnerMismatchError, MissionControlUseLocalCredentialsConfigKey, MissionControlUseLocalCredentialsSettingId } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { IConfigurationChangeEvent, IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { ConfigurationModelParser } from '../../../../../../platform/configuration/common/configurationModels.js';
@@ -65,6 +65,7 @@ const expectedOptions: IMissionControlOptions = {
 	credential: 'test-token',
 	roots: [URI.file('/').fsPath, home.fsPath, workspaceRoot.fsPath],
 	projects: [workspaceRoot.fsPath],
+	workspaceProjects: [],
 	defaultDirectory: home.fsPath,
 	live: true,
 	useLocalCredentials: true,
@@ -636,6 +637,32 @@ suite('Mission Control sharing service', () => {
 			],
 			createdFolders: [],
 		});
+	}));
+
+	test('sends workspace project edits and explicit withdrawal without adding any filesystem grants', () => runWithFakedTimers({}, async () => {
+		const { sharing, calls, configuration } = fixture();
+		await configuration.setUserConfiguration(GitHubEnvironmentWorkspaceProjectsSettingId, true);
+		const project = { name: 'App', workspaceFile: URI.file('/data/App.code-workspace').fsPath, folders: [workspaceRoot.fsPath, URI.file('/docs').fsPath] };
+		sharing.setProjectFolders([workspaceRoot], [project]);
+		await sharing.setEnabled(true);
+		await timeout(0);
+		const reordered = { ...project, folders: [...project.folders].reverse() };
+		for (const projects of [[reordered], [{ ...reordered }], []]) {
+			sharing.setProjectFolders([workspaceRoot], projects);
+			await timeout(0);
+		}
+		assert.deepStrictEqual(calls.map(call => call.options), [[project], [reordered], []].map(workspaceProjects => ({ ...expectedOptions, workspaceProjects })));
+	}));
+
+	test('an editor preserves the Agents catalogue on refresh but withdraws it on opt-out', () => runWithFakedTimers({}, async () => {
+		const { sharing, calls, configuration } = fixture();
+		await configuration.setUserConfiguration(GitHubEnvironmentWorkspaceProjectsSettingId, true);
+		await sharing.setEnabled(true);
+		await timeout(0);
+		await configuration.setUserConfiguration(GitHubEnvironmentWorkspaceProjectsSettingId, false);
+		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === GitHubEnvironmentWorkspaceProjectsSettingId }));
+		await timeout(0);
+		assert.deepStrictEqual(calls.map(call => call.options?.workspaceProjects), [undefined, []]);
 	}));
 
 	test('omits missing recent folders and non-directories from grants and the catalogue', () => runWithFakedTimers({}, async () => {

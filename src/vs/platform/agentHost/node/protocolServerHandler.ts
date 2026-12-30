@@ -124,7 +124,7 @@ import {
 	type DispatchActionParams,
 } from '../common/state/sessionProtocol.js';
 import { isShapedChatUri } from '../common/agentHostChatIdentity.js';
-import { ROOT_STATE_URI, isAhpRootChannel, isAhpAutomationCatalogChannel, isAhpResourceWatchChannel, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, isAhpChatChannel, withSessionStatusFlag, type ISessionWithDefaultChat, type Message, type ModelSelection, type RootState, type SessionState, type SessionConfigState, type SessionSummary } from '../common/state/sessionState.js';
+import { ROOT_STATE_URI, isAhpRootChannel, isAhpAutomationCatalogChannel, isAhpResourceWatchChannel, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, isAhpChatChannel, withSessionMultiRootMetadata, withSessionStatusFlag, type ISessionWithDefaultChat, type Message, type ModelSelection, type RootState, type SessionState, type SessionConfigState, type SessionSummary } from '../common/state/sessionState.js';
 import { getArtifactChangeOwner } from './shared/sessionArtifacts.js';
 import type { IProtocolServer, IProtocolTransport } from '../common/state/sessionTransport.js';
 import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
@@ -665,6 +665,8 @@ export interface IProtocolServerExtensionRequest {
 /** Listener-owned extensions exposed to authenticated relay clients. */
 export interface IProtocolServerExtension {
 	readonly requests: ReadonlyMap<string, IProtocolServerExtensionRequest>;
+	/** Translate a catalogue selection before checking grants on the actual working directories. */
+	resolveWorkspaceProject?(directory: URI): { readonly workspaceFile: URI; readonly folders: readonly URI[] } | undefined;
 	/** Public capability metadata, also advertised before authentication. */
 	readonly rootMeta: Record<string, unknown>;
 	/** Listener-owned configuration overlaid onto the relay's host configuration, including before authentication. */
@@ -2740,6 +2742,20 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			const checkAuthorization = this._captureRelayAuthorization(_client);
 			this._requireRelayMutation(_client);
 			let workingDirectories = params.workingDirectories;
+			let metadata = params._meta;
+			if (_client.transport.relayClientId !== undefined && this._config.extension?.resolveWorkspaceProject && workingDirectories?.length) {
+				for (const directory of workingDirectories) {
+					const workspace = this._config.extension.resolveWorkspaceProject(URI.parse(directory));
+					if (workspace) {
+						if (workingDirectories.length !== 1 || !workspace.folders.length) {
+							throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Select a workspace project on its own');
+						}
+						workingDirectories = workspace.folders.map(folder => folder.toString());
+						metadata = withSessionMultiRootMetadata(metadata, { workspaceFile: workspace.workspaceFile.toString() });
+						break;
+					}
+				}
+			}
 			if (_client.transport.relayClientId !== undefined && !workingDirectories?.length && this._config.defaultDirectory) {
 				workingDirectories = [this._config.defaultDirectory];
 			}
@@ -2756,11 +2772,11 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			if (params.activeClient && params.activeClient.clientId !== _client.clientId) {
 				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `createSession.activeClient.clientId must match the connection's clientId`);
 			}
-			const importConversation = readCreateSessionImportMeta(params._meta, transferId => this._takeStagedCreateSessionImport(_client, transferId));
+			const importConversation = readCreateSessionImportMeta(metadata, transferId => this._takeStagedCreateSessionImport(_client, transferId));
 			if (importConversation === 'invalid') {
 				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Invalid createSession importConversation metadata');
 			}
-			const meta = withoutCreateSessionImportMeta(params._meta);
+			const meta = withoutCreateSessionImportMeta(metadata);
 			try {
 				createdSession = await this._agentService.createSession({
 					legacyChatUris: _client.legacyChatUris,
@@ -3242,6 +3258,12 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (client.transport.relayClientId !== undefined && this._config.relayResourceRoots && method !== 'dispatchAction') {
 			const authorize = async () => {
 				const checkAuthorization = this._captureRelayRequestAuthorization(client, method, params);
+				if ((method === 'resolveSessionConfig' || method === 'sessionConfigCompletions') && isParamsObject(params) && typeof params.workingDirectory === 'string') {
+					const workspace = this._config.extension?.resolveWorkspaceProject?.(URI.parse(params.workingDirectory));
+					if (workspace) {
+						params = { ...params, workingDirectory: workspace.folders[0].toString() };
+					}
+				}
 				await this._requireRelayResourceAccess(client, method, params);
 				checkAuthorization?.();
 			};

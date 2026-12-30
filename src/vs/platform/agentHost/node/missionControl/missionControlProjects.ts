@@ -11,6 +11,8 @@ import { getErrorMessage } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { untildify } from '../../../../base/common/labels.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { ResourceSet } from '../../../../base/common/map.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { basename, dirname, isAbsolute, join, relative, sep } from '../../../../base/common/path.js';
 import { extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
 import { isObject } from '../../../../base/common/types.js';
@@ -18,11 +20,13 @@ import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { INativeEnvironmentService } from '../../../environment/common/environment.js';
 import { ILogService } from '../../../log/common/log.js';
+import { AGENTS_WORKSPACES_FOLDER } from '../../../workspace/common/workspace.js';
 import { IAgentHostAuthenticationService } from '../agentHostAuthenticationService.js';
 import { IAgentHostGitHubEndpointService } from '../agentHostGitHubEndpointService.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { captureCredentialSource, type IAgentHostCredentialSource } from '../../common/agentHostCredentials.js';
 import { readCloudSandboxCloneResult } from '../../common/meta/cloudSandboxProjectMeta.js';
+import type { IMissionControlWorkspaceProject } from '../../common/missionControlEnvironment.js';
 import { AhpErrorCodes, JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { ROOT_STATE_URI } from '../../common/state/sessionState.js';
 import type { RootConfigState } from '../../common/state/protocol/state.js';
@@ -46,6 +50,7 @@ export interface IMissionControlProject {
 interface IMissionControlProjectsOptions {
 	readonly getRoots: () => readonly string[];
 	readonly getProjectRoots?: () => readonly string[];
+	readonly getWorkspaceProjects?: () => readonly IMissionControlWorkspaceProject[];
 	readonly getCloneRoot?: () => string | undefined;
 	readonly runGit?: typeof runGit;
 	readonly processEnvironment?: NodeJS.ProcessEnv;
@@ -89,6 +94,7 @@ export class MissionControlProjects extends Disposable {
 	private readonly _bootRoots = new Set<string>();
 	private readonly _runGit: typeof runGit;
 	private readonly _cataloguePath: string;
+	private readonly _workspaceHome: URI;
 	private _loaded: Promise<void> | undefined;
 
 	constructor(
@@ -103,6 +109,7 @@ export class MissionControlProjects extends Disposable {
 		super();
 		this._runGit = _options.runGit ?? runGit;
 		this._cataloguePath = join(_environment.userDataPath, 'mission-control-projects.json');
+		this._workspaceHome = URI.file(join(_environment.userDataPath, AGENTS_WORKSPACES_FOLDER));
 		this._register(toDisposable(() => {
 			for (const controller of this._clones.values()) {
 				controller.abort();
@@ -111,19 +118,42 @@ export class MissionControlProjects extends Disposable {
 	}
 
 	get roots(): readonly string[] {
-		return [...this._projects.values()].filter(project => project.status === 'ready' && this._isCurrentProject(project)).map(project => project.path);
+		return this._catalogue(false).filter(project => project.status === 'ready').map(project => project.path);
 	}
 
 	get config(): RootConfigState {
-		return { schema: { type: 'object', properties: {} }, values: { copilot: { projects: [...this._projects.values()].filter(project => this._isCurrentProject(project)) } } };
+		return { schema: { type: 'object', properties: {} }, values: { copilot: { projects: this._catalogue() } } };
 	}
 
-	private _isCurrentProject(project: IMissionControlProject): boolean {
-		return !project.bootPinned || this._getProjectRoots().some(root => extUriBiasedIgnorePathCase.isEqual(URI.file(root), URI.file(project.path)));
+	private _catalogue(includeWorkspaces = true): IMissionControlProject[] {
+		const roots = new ResourceSet(this._getProjectRoots(includeWorkspaces).map(path => URI.file(path)), uri => extUriBiasedIgnorePathCase.getComparisonKey(uri));
+		return [...this._projects.values()].filter(project => !project.bootPinned || roots.has(URI.file(project.path)));
 	}
 
-	private _getProjectRoots(): readonly string[] {
-		return this._options.getProjectRoots?.() ?? this._options.getRoots();
+	private _isWorkspaceDirectory(path: string): boolean {
+		return extUriBiasedIgnorePathCase.isEqual(URI.file(dirname(path)), this._workspaceHome);
+	}
+
+	getWorkspaceProject(directory: URI): IMissionControlWorkspaceProject | undefined {
+		return this._options.getWorkspaceProjects?.().find(workspace => extUriBiasedIgnorePathCase.isEqual(URI.file(dirname(workspace.workspaceFile)), directory));
+	}
+
+	resolveWorkspaceProject(directory: URI): { workspaceFile: URI; folders: URI[] } | undefined {
+		if (directory.scheme !== Schemas.file || !this._isWorkspaceDirectory(directory.fsPath)) {
+			return undefined;
+		}
+		directory = extUriBiasedIgnorePathCase.removeTrailingPathSeparator(directory);
+		const workspace = this.getWorkspaceProject(directory);
+		if (!workspace || !this._projects.has(this._id(directory.fsPath))) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'This workspace project is no longer available');
+		}
+		return { workspaceFile: URI.file(workspace.workspaceFile), folders: workspace.folders.map(folder => URI.file(folder)) };
+	}
+
+	private _getProjectRoots(includeWorkspaces = true): readonly string[] {
+		const roots = this._options.getProjectRoots?.() ?? this._options.getRoots();
+		const workspaces = includeWorkspaces ? this._options.getWorkspaceProjects?.() ?? [] : [];
+		return [...roots.filter(path => !this._isWorkspaceDirectory(path)), ...workspaces.map(workspace => dirname(workspace.workspaceFile))];
 	}
 
 	/** Reconciles shared folders, omitting directories that no longer exist. */
@@ -154,7 +184,13 @@ export class MissionControlProjects extends Disposable {
 			}
 			for (const path of paths) {
 				const id = this._id(path);
-				if (!this._projects.has(id) && !this._bootRoots.has(path)) {
+				const workspace = this.getWorkspaceProject(URI.file(path));
+				if (this._bootRoots.has(path) && !this._projects.has(id)) {
+					continue; // Unpinned by a client for the lifetime of this boot pin.
+				}
+				if (workspace) {
+					this._projects.set(id, { id, path, name: workspace.name, git: false, origin: 'pinned', status: 'ready', bootPinned: true });
+				} else if (!this._projects.has(id)) {
 					this._projects.set(id, await this._entry(path, 'pinned', true));
 				}
 				this._bootRoots.add(path);
@@ -179,7 +215,7 @@ export class MissionControlProjects extends Disposable {
 						throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'params must be an object');
 					}
 					switch (method) {
-						case 'extensions/listProjects': return { projects: [...this._projects.values()] };
+						case 'extensions/listProjects': return { projects: this._catalogue() };
 						case 'extensions/addProject': return this._add(params, checkAuthorization);
 						case 'extensions/removeProject': return this._remove(params);
 						default: return this._clone(params, checkAuthorization, source);
@@ -244,6 +280,9 @@ export class MissionControlProjects extends Disposable {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'path must be an absolute directory');
 		}
 		const path = await realpath(params.path);
+		if (this._isWorkspaceDirectory(path)) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Workspace projects are managed in the Agents window');
+		}
 		if (!await this._isGranted(path) || !(await stat(path)).isDirectory()) {
 			throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Project must be an existing directory inside the host workspace grants');
 		}

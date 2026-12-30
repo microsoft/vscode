@@ -19,6 +19,7 @@ import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
+import { MenuId } from '../../../../platform/actions/common/actions.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { WorkbenchHoverDelegate } from '../../../../platform/hover/browser/hover.js';
@@ -282,6 +283,7 @@ export class WindowStackBar extends Disposable {
 			this.contextMenuService.showContextMenu({
 				getAnchor: () => element,
 				anchorAxisAlignment: AnchorAxisAlignment.HORIZONTAL,
+				menuId: MenuId.WindowStackNew,
 				getActions: () => [
 					toAction({ id: 'windowStack.newWindow', label: localize('windowStack.newWindow', "New Window"), run: () => this.hostService.openWindow({ forceReuseWindow: false }) }),
 					toAction({ id: 'windowStack.openFolder', label: localize('windowStack.openFolder', "Open Folder..."), run: () => this.fileDialogService.pickFolderAndOpen({ forceNewWindow: true }) })

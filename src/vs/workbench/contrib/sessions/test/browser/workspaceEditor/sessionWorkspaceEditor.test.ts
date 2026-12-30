@@ -2426,6 +2426,30 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
+	test('the window stack offers creating and reopening a workspace only when available', () => {
+		const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
+		const editor = SessionWorkspaceEditorAvailableContext.bindTo(context);
+		const enabled = SessionWorkspacesEnabledContext.bindTo(context);
+		const ai = ChatContextKeys.enabled.bindTo(context);
+		const items = () => MenuRegistry.getMenuItems(MenuId.WindowStackNew)
+			.filter(isIMenuItem)
+			.filter(item => context.contextMatchesRules(item.when))
+			.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+			.map(item => item.command.id);
+		ai.set(true);
+		enabled.set(true);
+		const withoutEditor = items();
+		editor.set(true);
+		const available = items();
+		enabled.set(false);
+		const disabled = items();
+		enabled.set(true);
+		ai.set(false);
+		assert.deepStrictEqual({ withoutEditor, available, disabled, hidden: items() }, {
+			withoutEditor: [], available: [NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID], disabled: [], hidden: [],
+		});
+	});
+
 	test('the Groups header offers New Group... inline only, as the Workspaces header offers New Workspace...', () => {
 		const items = (section: string) => {
 			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));

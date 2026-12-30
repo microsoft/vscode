@@ -19,10 +19,11 @@ import { INotificationService } from '../../../../../../platform/notification/co
 import { cloudSandboxAddress, cloudSandboxEnvironmentId } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService, IMissionControlSharingService, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentWorkspaceProjectsSettingId, IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService, IMissionControlSharingService, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { TUNNEL_ADDRESS_PREFIX } from '../../../../../../platform/agentHost/common/tunnelAgentHost.js';
 import { IRemoteAgentHostService, RemoteAgentHostAutoConnectSettingId, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, type IRemoteAgentHostEntry } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
+import { observableConfigValue } from '../../../../../../platform/observable/common/platformObservableUtils.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { EntryDrivenProviderContribution, type IEntryDrivenProviderOptions } from './entryDrivenProviderContribution.js';
@@ -34,6 +35,7 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { getRemoteAgentHostPickerKey } from './remoteAgentHostPickerVisibility.js';
 import { IAgentHostPredecessor, IAgentHostSessionsProvider, IAgentHostSuccessor, isAgentHostProvider } from '../../../common/agentHostSessionsProvider.js';
 import { ISession } from '../../../../../services/sessions/common/session.js';
+import { ISessionWorkspacesService } from '../../../../../services/sessions/common/sessionWorkspaces.js';
 import { CHAT_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_SETTING } from '../../../../chat/common/automations/automationsEnabled.js';
 
 /** How long sessions wait to move between a shared remote's direct connection and its GitHub environment. */
@@ -99,15 +101,23 @@ export class MissionControlAgentHostContribution extends EntryDrivenProviderCont
 		@IAgentHostConnectionsService private readonly _agentHostConnectionsService: IAgentHostConnectionsService,
 		@IRemoteGitHubEnvironmentSharingService private readonly _remoteSharing: IRemoteGitHubEnvironmentSharingService,
 		@IGitHubEnvironmentDevTunnelService private readonly _devTunnelSharing: IGitHubEnvironmentDevTunnelService,
+		@ISessionWorkspacesService workspacesService: ISessionWorkspacesService,
 	) {
 		super(remoteAgentHostService, configurationService, instantiationService, sessionsProvidersService, notificationService);
-		const updateProjects = () => sharingService.setProjectFolders(recentWorkspacesService
-			.getRecentWorkspaces(true, true)
-			.flatMap(recent => recent.workspace.folders.map(folder => folder.root))
-			.filter(folder => folder.scheme === Schemas.file));
-		this._register(recentWorkspacesService.onDidChangeRecentWorkspaces(updateProjects));
-		this._register(sessionsProvidersService.onDidChangeProviders(updateProjects));
-		updateProjects();
+		const shareWorkspaces = observableConfigValue(GitHubEnvironmentWorkspaceProjectsSettingId, false, configurationService);
+		const recentsChanged = observableSignalFromEvent(this, recentWorkspacesService.onDidChangeRecentWorkspaces);
+		this._register(autorun(reader => {
+			recentsChanged.read(reader);
+			this._providersChanged.read(reader);
+			const folders = recentWorkspacesService.getRecentWorkspaces(true, true)
+				.flatMap(recent => recent.workspace.folders.map(folder => folder.root))
+				.filter(folder => folder.scheme === Schemas.file);
+			const workspaces = shareWorkspaces.read(reader) && workspacesService.enabled.read(reader) ? workspacesService.managedWorkspaces.read(reader) : [];
+			const isLocal = (uri: URI) => uri.scheme === Schemas.file && !uri.authority;
+			sharingService.setProjectFolders(folders, workspaces
+				.filter(workspace => workspace.owned && !workspace.missing && isLocal(workspace.uri) && workspace.folders.length && workspace.folders.every(isLocal))
+				.map(workspace => ({ workspaceFile: workspace.uri.fsPath, name: workspace.name, folders: workspace.folders.map(folder => folder.fsPath) })));
+		}));
 		this._register(remoteAgentHostService.onDidChangeConfiguredEntries(() => this._reconcile()));
 		this._register(remoteAgentHostService.onDidChangeConnections(() => this._reconcile()));
 		this._register(configurationService.onDidChangeConfiguration(e => {

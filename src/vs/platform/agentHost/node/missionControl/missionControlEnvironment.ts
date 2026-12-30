@@ -4,8 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { createHash, randomUUID } from 'crypto';
-import { link, mkdir, open, readFile, realpath } from 'fs/promises';
-import { join } from '../../../../base/common/path.js';
+import { link, mkdir, open, readFile, realpath, stat } from 'fs/promises';
+import { basename, dirname, join } from '../../../../base/common/path.js';
+import { extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
+import { URI } from '../../../../base/common/uri.js';
+import { isUUID } from '../../../../base/common/uuid.js';
 import { disposableLongTimeout, raceTimeout, Sequencer, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, cancelOnDispose } from '../../../../base/common/cancellation.js';
 import { combinedDisposable, Disposable, DisposableStore, MutableDisposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
@@ -26,7 +29,8 @@ import { MissionControlProtocolServer, type IMissionControlRelayDetails, type IM
 import { MissionControlAuthentication, MissionControlSealing, resolveMissionControlOwner } from './missionControlAuthentication.js';
 import { MissionControlSessionMirror } from './missionControlSessionMirror.js';
 import type { AhpJsonlLogger } from '../../common/ahpJsonlLogger.js';
-import { MissionControlOwnerMismatchError, MissionControlPolicyDisabledError } from '../../common/missionControlEnvironment.js';
+import { type IMissionControlWorkspaceProject, MissionControlOwnerMismatchError, MissionControlPolicyDisabledError } from '../../common/missionControlEnvironment.js';
+import { AGENTS_WORKSPACES_FOLDER, hasWorkspaceFileExtension } from '../../../workspace/common/workspace.js';
 import { CategorizedConnectionError, type CategorizedConnectionErrorCode } from '../../common/connectionTelemetry.js';
 
 interface IEnvironmentResponse {
@@ -309,6 +313,7 @@ export class MissionControlEnvironment extends Disposable {
 	get isRepositoryMetadataEnabled(): boolean { return this._options?.disableRepositoryMetadata !== true; }
 
 	get cloneRoot(): string | undefined { return this._options?.cloneRoot; }
+	get workspaceProjects(): readonly IMissionControlWorkspaceProject[] { return this._options?.workspaceProjects ?? []; }
 
 	private _getIdentityApiBase(): string {
 		return this._host.getIdentityApiBase?.() ?? 'https://api.github.com';
@@ -399,6 +404,40 @@ export class MissionControlEnvironment extends Disposable {
 		this._recoveryNotBefore = 0;
 	}
 
+	/** A workspace is a selection, not a grant. Never advertise a partial workspace or follow its file outside the owned directory. */
+	private async _resolveWorkspaceProjects(workspaces: readonly IMissionControlWorkspaceProject[], roots: readonly string[]): Promise<IMissionControlWorkspaceProject[]> {
+		const result: IMissionControlWorkspaceProject[] = [];
+		const home = URI.file(join(this._host.userDataPath, AGENTS_WORKSPACES_FOLDER));
+		const grants = roots.filter(isLocalDirectory).map(root => URI.file(root));
+		const resolvePath = this._host.realpath ?? realpath;
+		for (const workspace of workspaces) {
+			const file = workspace.workspaceFile;
+			if (!workspace.name.trim() || !workspace.folders.length || !workspace.folders.every(isLocalDirectory)
+				|| !isLocalDirectory(file) || !hasWorkspaceFileExtension(file) || !isUUID(basename(dirname(file)))
+				|| !extUriBiasedIgnorePathCase.isEqual(URI.file(dirname(dirname(file))), home)) {
+				continue;
+			}
+			try {
+				if (!extUriBiasedIgnorePathCase.isEqual(URI.file(await resolvePath(file)), URI.file(file)) || !(await stat(file)).isFile()) {
+					continue;
+				}
+				const folders = await Promise.all(workspace.folders.map(async folder => {
+					const path = await resolvePath(folder);
+					const uri = URI.file(path);
+					return isLocalDirectory(path) && grants.some(root => extUriBiasedIgnorePathCase.isEqualOrParent(uri, root))
+						&& !extUriBiasedIgnorePathCase.isEqualOrParent(uri, home) && (await stat(path)).isDirectory();
+				}));
+				if (folders.every(Boolean)) {
+					result.push(workspace);
+				}
+			} catch (error) {
+				// One stale workspace must not take the environment offline.
+				this._host.onError(error);
+			}
+		}
+		return result;
+	}
+
 	private async _configure(options: IMissionControlOptions, epoch: number): Promise<void> {
 		if (this._store.isDisposed) {
 			throw new CategorizedConnectionError('AgentHostUnavailable', 'Mission Control environment service is disposed');
@@ -437,6 +476,9 @@ export class MissionControlEnvironment extends Disposable {
 			projects: options.projects === undefined ? undefined : await Promise.all(options.projects.map(resolveDirectory)),
 			defaultDirectory: options.defaultDirectory === undefined ? undefined : await resolveDirectory(options.defaultDirectory),
 		};
+		const workspaceProjects = options.workspaceProjects === undefined
+			? this._options?.workspaceProjects
+			: await this._resolveWorkspaceProjects(options.workspaceProjects, resolved.roots);
 		if (epoch !== this._configurationEpoch || this._store.isDisposed) {
 			return;
 		}
@@ -447,7 +489,7 @@ export class MissionControlEnvironment extends Disposable {
 		for (const path of excluded) {
 			this._host.onExcludedDirectory?.(path);
 		}
-		options = { ...options, projects, defaultDirectory };
+		options = { ...options, projects, workspaceProjects, defaultDirectory };
 		if (this._options && (this._options.baseUrl !== options.baseUrl || this._options.name !== options.name || this._options.live !== options.live || this._options.requireConnectionBinding !== options.requireConnectionBinding
 			|| (!options.live && JSON.stringify(this._roots) !== JSON.stringify(roots)))) {
 			throw new CategorizedConnectionError('AgentHostConflict', 'Mission Control is already configured; disable it before changing its scope');

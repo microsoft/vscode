@@ -330,6 +330,7 @@ export class MissionControlHost extends Disposable {
 		this._projects = this._register(this._instantiationService.createInstance(MissionControlProjects, {
 			getRoots: () => this._grantedRoots(),
 			getProjectRoots: () => this._projectRoots(),
+			getWorkspaceProjects: () => this.environment.workspaceProjects,
 			getCloneRoot: () => this.environment.cloneRoot,
 		}));
 		const accountPolicy = new MissionControlAccountPolicy(
@@ -511,7 +512,8 @@ export class MissionControlHost extends Disposable {
 		const sources = new DisposableStore();
 		try {
 			const publisher = sources.add(this._instantiationService.createInstance(MissionControlSessionPublisher, mirror, () => this.environment.isEnabled, () => this.environment.isRepositoryMetadataEnabled,
-				(session, token) => this._providerService.getProviderForSession(session.toString())?.prepareSessionForEnvironmentPublication?.(session, token)));
+				(session, token) => this._providerService.getProviderForSession(session.toString())?.prepareSessionForEnvironmentPublication?.(session, token),
+				directory => this._projects.getWorkspaceProject(directory)?.name));
 			const sdk = sources.add(this._instantiationService.createInstance(MissionControlSdkEventSource, environmentId, mirror, () => this.environment.isEnabled, session => publisher.registerSession(session)));
 			const archiveSync = sources.add(this._instantiationService.createInstance(MissionControlTaskArchiveSync, environmentId, (method, path) => this.environment.requestApi(method, path), () => this.environment.isEnabled));
 			this._archiveSync = archiveSync;

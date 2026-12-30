@@ -29,7 +29,7 @@ import type { ISchema, SchemaDefinition, SchemaValue } from '../../common/agentH
 import { CopilotCliConfigKey } from '../../common/copilotCliConfig.js';
 import type { ISessionDatabase, ISessionDataService } from '../../common/sessionDataService.js';
 import { ActionType, type ActionEnvelope, type ChatDeltaAction } from '../../common/state/sessionActions.js';
-import { buildDefaultChatUri, type ProjectInfo, SessionStatus } from '../../common/state/sessionState.js';
+import { buildDefaultChatUri, type ProjectInfo, SessionStatus, withSessionMultiRootMetadata } from '../../common/state/sessionState.js';
 import { AgentHostStateManager, IAgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import type { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { CopilotSessionSync } from '../../node/copilot/copilotSessionSync.js';
@@ -62,6 +62,8 @@ suite('MissionControlSessionPublisher', () => {
 	function fixture(options: {
 		remotes?: readonly IGitRemote[] | null;
 		project?: ProjectInfo;
+		workspaceFile?: URI;
+		getWorkspaceProjectName?: (directory: URI) => string | undefined;
 		workingDirectories?: string[];
 		root?: URI | false | null;
 		gate?: Promise<void>;
@@ -78,6 +80,7 @@ suite('MissionControlSessionPublisher', () => {
 			resource, defaultChat: buildDefaultChatUri(resource), provider: 'copilotcli',
 			title: 'Test', status: SessionStatus.Idle, createdAt: at, modifiedAt: at,
 			project: options.project ?? localProject, workingDirectories: options.workingDirectories ?? [directory.toString()],
+			_meta: options.workspaceFile && withSessionMultiRootMetadata(undefined, { workspaceFile: options.workspaceFile.toString() }),
 		}, [], creationTimeChatStorageResource);
 		const reads: string[] = [];
 		instantiation.stub(IAgentHostStateManager, state);
@@ -103,7 +106,7 @@ suite('MissionControlSessionPublisher', () => {
 		store.add(mirror.attach(event => { events.push(event); }));
 		let enabled = true;
 		let repositoryMetadataEnabled = options.repositoryMetadataEnabled ?? true;
-		const publisher = store.add(instantiation.createInstance(MissionControlSessionPublisher, mirror, () => enabled, () => repositoryMetadataEnabled, options.prepare ?? (() => undefined)));
+		const publisher = store.add(instantiation.createInstance(MissionControlSessionPublisher, mirror, () => enabled, () => repositoryMetadataEnabled, options.prepare ?? (() => undefined), options.getWorkspaceProjectName ?? (() => undefined)));
 		return {
 			state, publisher, mirror, events, reads, errors,
 			frames: () => events.flatMap(event => event.event === 'sessionEvents' ? [event.data] : []),
@@ -371,6 +374,20 @@ suite('MissionControlSessionPublisher', () => {
 			}
 		});
 	}
+
+	test('mirrors the shared workspace directory across a rename without changing local repository identity', async () => {
+		const project = URI.file('/data/workspace-id');
+		const workspaceFile = URI.joinPath(project, 'Old.code-workspace');
+		const f = fixture({ workspaceFile, getWorkspaceProjectName: directory => directory.path === project.path ? 'Renamed' : undefined });
+		f.publisher.enqueue(envelope(), session);
+		await f.publisher.registerSession(session);
+		f.mirror.reserveSdkSequences(session, 0, 1024);
+		f.mirror.enqueueSdk(session, { type: 'session.idle', data: {} }, at);
+		clock.runAll();
+		assert.deepStrictEqual({ frames: f.frames().map(frame => frame.project), local: f.state.getSessionSummary(session)?.project, reads: f.reads }, {
+			frames: Array(2).fill({ uri: project.toString(), display_name: 'Renamed' }), local: localProject, reads: [],
+		});
+	});
 
 	for (const [remote, uri, displayName] of [
 		['https://github.com/microsoft/vscode.git', 'https://github.com/microsoft/vscode', 'microsoft/vscode'],
