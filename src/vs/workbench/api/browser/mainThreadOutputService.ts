@@ -13,6 +13,7 @@ import { Event } from '../../../base/common/event.js';
 import { IViewsService } from '../../services/views/common/viewsService.js';
 import { isNumber } from '../../../base/common/types.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
+import { ILoggerService } from '../../../platform/log/common/log.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../services/statusbar/browser/statusbar.js';
 import { localize } from '../../../nls.js';
 
@@ -35,6 +36,7 @@ export class MainThreadOutputService extends Disposable implements MainThreadOut
 		@IViewsService viewsService: IViewsService,
 		@IConfigurationService configurationService: IConfigurationService,
 		@IStatusbarService statusbarService: IStatusbarService,
+		@ILoggerService private readonly _loggerService: ILoggerService,
 	) {
 		super();
 		this._outputService = outputService;
@@ -60,7 +62,11 @@ export class MainThreadOutputService extends Disposable implements MainThreadOut
 		const resource = URI.revive(file);
 
 		Registry.as<IOutputChannelRegistry>(Extensions.OutputChannels).registerChannel({ id, label, source: { resource }, log: false, languageId, extensionId });
-		this._register(toDisposable(() => this.$dispose(id)));
+		this._register(toDisposable(() => {
+			this.$dispose(id);
+			// The file is only used by this extension host, which can no longer remove the logger when it is gone
+			this._loggerService.deregisterLogger(resource);
+		}));
 		return id;
 	}
 
