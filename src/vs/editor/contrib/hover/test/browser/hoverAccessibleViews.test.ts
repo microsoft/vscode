@@ -13,21 +13,21 @@ import { HoverAccessibilityHelpProvider } from '../../browser/hoverAccessibleVie
 suite('Hover accessible views', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('does not add another listener each time the provider is shown', () => {
+	test('updates and keeps no listener when it is shown again', () => {
 		const onHoverContentsChanged = store.add(new Emitter<void>());
-		const provider = store.add(new HoverAccessibilityHelpProvider(new class extends mock<ContentHoverController>() {
+		const provider = new HoverAccessibilityHelpProvider(new class extends mock<ContentHoverController>() {
 			override readonly onHoverContentsChanged = onHoverContentsChanged.event;
 			override focusedHoverPartIndex() { return -1; }
-		}));
+		});
+		// the accessible view disposes the provider when it opens the help, and shows it again afterwards
+		provider.dispose();
+		provider.onOpen();
 		let changeCount = 0;
-		store.add(provider.onDidChangeContent(() => changeCount++));
+		const listener = provider.onDidChangeContent(() => changeCount++);
 
-		// the accessible view disposes the result of onOpen before it shows the provider again
-		for (let i = 0; i < 3; i++) {
-			const listener = provider.onOpen();
-			onHoverContentsChanged.fire();
-			listener?.dispose();
-		}
-		assert.strictEqual(changeCount, 3);
+		onHoverContentsChanged.fire();
+		listener.dispose();
+
+		assert.deepStrictEqual({ changeCount, hasListeners: onHoverContentsChanged.hasListeners() }, { changeCount: 1, hasListeners: false });
 	});
 });

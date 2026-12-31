@@ -17,8 +17,8 @@ import { ICodeEditorService } from '../../../browser/services/codeEditorService.
 import { Action, IAction } from '../../../../base/common/actions.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { Emitter, Event } from '../../../../base/common/event.js';
-import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
+import { Event } from '../../../../base/common/event.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { labelForHoverVerbosityAction } from './markdownHoverParticipant.js';
 
@@ -78,24 +78,21 @@ abstract class BaseHoverAccessibleViewProvider extends Disposable implements IAc
 	public readonly id = AccessibleViewProviderId.Hover;
 	public readonly verbositySettingKey = 'accessibility.verbosity.hover';
 
-	private readonly _onDidChangeContent: Emitter<void> = this._register(new Emitter<void>());
-	public readonly onDidChangeContent: Event<void> = this._onDidChangeContent.event;
+	public readonly onDidChangeContent: Event<void>;
 
 	protected _focusedHoverPartIndex: number = -1;
 
 	constructor(protected readonly _hoverController: ContentHoverController) {
 		super();
+		this.onDidChangeContent = this._hoverController.onHoverContentsChanged;
 	}
 
-	public onOpen(): IDisposable | undefined {
+	public onOpen(): void {
 		if (!this._hoverController) {
-			return undefined;
+			return;
 		}
 		this._hoverController.shouldKeepOpenOnEditorMouseMoveOrLeave = true;
 		this._focusedHoverPartIndex = this._hoverController.focusedHoverPartIndex();
-		return this._hoverController.onHoverContentsChanged(() => {
-			this._onDidChangeContent.fire();
-		});
 	}
 
 	public onClose(): void {
