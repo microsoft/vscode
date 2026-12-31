@@ -2013,8 +2013,7 @@ export class RawContextKey<T extends ContextKeyValue> extends ContextKeyDefinedE
 		super(key, null);
 		this._defaultValue = defaultValue;
 
-		// collect all context keys into a central place, once per key
-		// because widgets create the same key again for each instance
+		// collect all context keys into a central place, once per key since widgets create the same key for each instance
 		if (metaOrHide === true || RawContextKey._info.has(key)) {
 			return;
 		}

@@ -14,7 +14,7 @@ import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { CommandsRegistry } from '../../commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../configuration/common/configuration.js';
-import { ContextKeyExpression, ContextKeyInfo, ContextKeyValue, IContext, IContextKey, IContextKeyChangeEvent, IContextKeyService, IContextKeyServiceTarget, IReadableSet, IScopedContextKeyService, RawContextKey } from '../common/contextkey.js';
+import { ContextKeyExpression, ContextKeyValue, IContext, IContextKey, IContextKeyChangeEvent, IContextKeyService, IContextKeyServiceTarget, IReadableSet, IScopedContextKeyService, RawContextKey } from '../common/contextkey.js';
 import { ServicesAccessor } from '../../instantiation/common/instantiation.js';
 import { InputFocusedContext } from '../common/contextkeys.js';
 import { mainWindow } from '../../../base/browser/window.js';
@@ -735,14 +735,6 @@ CommandsRegistry.registerCommand({
 });
 
 CommandsRegistry.registerCommand('_generateContextKeyInfo', function () {
-	const result: ContextKeyInfo[] = [];
-	const seen = new Set<string>();
-	for (const info of RawContextKey.all()) {
-		if (!seen.has(info.key)) {
-			seen.add(info.key);
-			result.push(info);
-		}
-	}
-	result.sort((a, b) => a.key.localeCompare(b.key));
+	const result = [...RawContextKey.all()].sort((a, b) => a.key.localeCompare(b.key));
 	console.log(JSON.stringify(result, undefined, 2));
 });

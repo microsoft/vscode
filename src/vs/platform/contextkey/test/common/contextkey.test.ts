@@ -439,14 +439,14 @@ suite('RawContextKey', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('creating the same key again does not add another info', () => {
-		for (let i = 0; i < 3; i++) {
-			new RawContextKey<boolean>('test.rawContextKey.repeated', false, `description ${i}`);
-		}
+		new RawContextKey<boolean>('test.rawContextKey.repeated', false, 'first');
+		new RawContextKey<boolean>('test.rawContextKey.repeated', false);
+		new RawContextKey<string>('test.rawContextKey.repeated', undefined, { type: 'string', description: 'second' });
 		new RawContextKey<string>('test.rawContextKey.other', undefined, { type: 'string', description: 'other' });
 		new RawContextKey<boolean>('test.rawContextKey.hidden', false, true);
 
 		assert.deepStrictEqual([...RawContextKey.all()].filter(info => info.key.startsWith('test.rawContextKey.')), [
-			{ key: 'test.rawContextKey.repeated', description: 'description 0', type: 'boolean' },
+			{ key: 'test.rawContextKey.repeated', description: 'first', type: 'boolean' },
 			{ type: 'string', description: 'other', key: 'test.rawContextKey.other' },
 		]);
 	});
