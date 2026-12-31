@@ -3879,12 +3879,12 @@ suite('ChatService', () => {
 			const whileUntitledIsUsed = !!service.getSession(realResource);
 
 			// The UI acquires the real session before it releases the untitled one.
-			const realRef = service.acquireExistingSession(realResource)!;
+			const realRef = service.acquireExistingSession(realResource);
 			untitledRef.dispose();
 			await service.waitForModelDisposals();
 			const whileRealIsUsed = !!service.getSession(realResource);
 
-			realRef.dispose();
+			realRef?.dispose();
 			await service.waitForModelDisposals();
 			const afterRelease = !!service.getSession(realResource);
 

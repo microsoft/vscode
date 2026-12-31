@@ -1875,8 +1875,7 @@ export class ChatService extends Disposable implements IChatService {
 			if (!tempRef || !realModel) {
 				throw new Error(`Failed to load session for resource: ${newItem.resource}`);
 			}
-			// Disposing the reference right away would drop the real session before the UI has switched to it.
-			// The UI holds the untitled session until then, so keep the real one for just as long.
+			// Released with the untitled session, which the UI holds at least until it has switched to the real one.
 			Event.once(untitledModel.onDidDispose)(() => tempRef.dispose());
 
 			// Update the new model's contributed session with initialSessionOptions
