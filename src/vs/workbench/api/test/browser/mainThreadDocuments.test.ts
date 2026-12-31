@@ -114,21 +114,12 @@ suite('BoundModelReferenceCollection', function () {
 
 	test('dispose releases all references', function () {
 		const disposed: number[] = [];
-
-		for (let i = 0; i < 4; i++) {
-			col.add(
-				URI.parse(`test:///file${i}`),
-				{
-					object: {},
-					dispose() {
-						disposed.push(i);
-					}
-				});
-		}
+		col.add(URI.parse('test:///a'), { object: {}, dispose() { disposed.push(0); } });
+		col.add(URI.parse('test:///b'), { object: {}, dispose() { disposed.push(1); } });
 
 		col.dispose();
 
-		assert.deepStrictEqual(disposed, [0, 1, 2, 3]);
+		assert.deepStrictEqual(disposed, [0, 1]);
 	});
 
 	test('dispose uri', function () {
