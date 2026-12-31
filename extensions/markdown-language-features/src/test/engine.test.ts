@@ -51,6 +51,15 @@ suite('markdown.engine', () => {
 			}, { hasMath: true, hasBold: false });
 		});
 
+		test('Preserves SVG labels, image text and programming dollars next to math', async () => {
+			const svg = '<svg><text>$x$</text><rect width="20" height="20"/></svg>';
+			const markdown = `${svg}\n\n<div>${svg}</div>\n\n<span>$5 <img src="p.png" alt="$"></span> ![graph $x$](p.png)\n\n$(this).hide(); $("#id").show() and $(y)$`;
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.strictEqual(html.split(svg).length - 1, 2);
+			assert.ok(html.includes('alt="$"') && html.includes('alt="graph $x$"'));
+			assert.deepStrictEqual(mathAnnotations(html), ['(y)']);
+		});
+
 		test('Renders angle-bracket formulas without introducing HTML tags', async () => {
 			const markdown = '$a<b> c$ and $a<b>-c$ and $a <b> c$ and $a<b>+c$ and $<x>^2$ and $a^{<t>}$';
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);

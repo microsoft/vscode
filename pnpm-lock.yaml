@@ -1564,8 +1564,8 @@ importers:
         specifier: 0.0.2-54
         version: 0.0.2-54(zod@4.4.3)
       '@vscode/markdown-it-katex':
-        specifier: file:../../vendor/markdown-it-katex-bddbb5b.tgz
-        version: file:vendor/markdown-it-katex-bddbb5b.tgz
+        specifier: file:../../vendor/markdown-it-katex-ee17092.tgz
+        version: file:vendor/markdown-it-katex-ee17092.tgz
       json5:
         specifier: ^2.2.3
         version: 2.2.3
@@ -1598,8 +1598,8 @@ importers:
   extensions/markdown-math:
     dependencies:
       '@vscode/markdown-it-katex':
-        specifier: file:../../vendor/markdown-it-katex-bddbb5b.tgz
-        version: file:vendor/markdown-it-katex-bddbb5b.tgz
+        specifier: file:../../vendor/markdown-it-katex-ee17092.tgz
+        version: file:vendor/markdown-it-katex-ee17092.tgz
       katex:
         specifier: ^0.19.1
         version: 0.19.1
@@ -5517,8 +5517,8 @@ packages:
   '@vscode/markdown-editor@0.0.2-205':
     resolution: {integrity: sha512-OHiSWozGF/K8Dfkjp2U+KL6Fp8uHJqffyHHumUrc7plifaHk9bxys2Swps1+0D7m0TlN2Y3jg/JerUFlRv06ew==}
 
-  '@vscode/markdown-it-katex@file:vendor/markdown-it-katex-bddbb5b.tgz':
-    resolution: {integrity: sha512-oEunxjAorNbZML59ptdN4PuY9VR2JDgcez6o9d7bYBbL3qYW7QTaUXCI5S3gVvhNhkDb6DoGRb/pzpRLoe1xZg==, tarball: file:vendor/markdown-it-katex-bddbb5b.tgz}
+  '@vscode/markdown-it-katex@file:vendor/markdown-it-katex-ee17092.tgz':
+    resolution: {integrity: sha512-kBgvVe5615kWc9Pe5a9sFp0gjsCMH4PI1sp/5j7E8g0MTxZcC99JHXCi3/waifQRUoB073TX/5Q9q+OuU7WwDQ==, tarball: file:vendor/markdown-it-katex-ee17092.tgz}
     version: 1.1.2
     engines: {node: '>=24.23.0', npm: '>=11.21.3'}
 
@@ -15830,7 +15830,7 @@ snapshots:
       entities: 6.0.1
       katex: 0.16.47
 
-  '@vscode/markdown-it-katex@file:vendor/markdown-it-katex-bddbb5b.tgz':
+  '@vscode/markdown-it-katex@file:vendor/markdown-it-katex-ee17092.tgz':
     dependencies:
       katex: 0.19.1
 

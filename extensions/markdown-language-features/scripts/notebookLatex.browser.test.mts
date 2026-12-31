@@ -19,6 +19,20 @@ const plugin = mathRequire.resolve('@vscode/markdown-it-katex');
 // The notebook and preview use the plugin's KaTeX assets, not the top-level KaTeX.
 const katexDist = path.dirname(createRequire(plugin).resolve('katex/dist/katex.min.css'));
 
+const svgCases = ['text', 'tspan', 'textPath'].flatMap(tag => ['$x$', '$$x$$'].flatMap(label => {
+	const content = tag === 'text' ? label : `<${tag}>${label}</${tag}>`;
+	const svg = `<svg><text>${content}</text><rect width="20" height="20"/></svg>`;
+	return [{ source: svg, label }, { source: `<div>${svg}</div>`, label }];
+}));
+const literalCorpus = [
+	...svgCases.map(test => test.source),
+	'<math><mi>$x$</mi></math>',
+	'<span>$5 <img src="p.png" alt="$"></span> ![graph $x$](p.png) ![<span>$x$</span>](p.png)',
+	'<div><span data-$x$ class=intact>text</span></div>',
+	'$(this).hide(); $("#id").show() and echo $1 $#',
+	'$z$',
+].join('\n\n');
+
 it('renders IPython Latex matrices without treating all LaTeX or Markdown as math', async () => {
 	const matrix = String.raw`\left[ \begin{matrix} 1 & 2 \\ 3 & 4 \end{matrix} \right]`;
 	const mixed = String.raw`Given : $\pi = 3.14$ , $\alpha = \frac{3\pi}{4}\, rad$`;
@@ -51,9 +65,12 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 		});
 		const trustModes = [true, false];
 		const actual = [];
+		const previewHtml = new MarkdownIt({ html: true }).use(mathRequire(plugin), {
+			enableMathInlineInHtml: true, enableMathBlockInHtml: true
+		}).render(literalCorpus);
 		for (const trusted of trustModes) {
 			await page.goto('https://notebook.test/');
-			actual.push(await page.evaluate(async ({ trusted, matrix, mixed, invalid, restricted }) => {
+			actual.push(await page.evaluate(async ({ trusted, matrix, mixed, invalid, restricted, literalCorpus, previewHtml }) => {
 				const load = (name: string) => import(name);
 				const renderer = (await load('/markdown.js')).activate({ workspace: { isTrusted: trusted } });
 				await (await load('/katex.js')).activate({ getRenderer: async () => renderer });
@@ -62,6 +79,16 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					return output.shadowRoot!.getElementById('preview')!;
 				};
 				const cell = document.body.appendChild(document.createElement('div'));
+				const preview = new DOMParser().parseFromString(previewHtml, 'text/html').body;
+				const inspect = (root: HTMLElement) => ({
+					labels: Array.from(root.querySelectorAll('svg text'), node => node.textContent),
+					// The HTML parser can move the rect outside SVG even if the source string contains it.
+					shapes: Array.from(root.querySelectorAll('svg rect')).filter(node => node.namespaceURI === 'http://www.w3.org/2000/svg').length,
+					mathLabel: root.querySelector('math mi')?.textContent,
+					alt: Array.from(root.querySelectorAll('img'), img => img.alt),
+					attribute: root.querySelector('.intact')?.textContent,
+					formulas: Array.from(root.querySelectorAll('.katex-html'), node => node.textContent),
+				});
 				const accessible = render('<div>$x$</div>\n\n<div>$$\\frac{a}{b}+x^2$$</div>\n\n$z$', 'text/markdown', cell);
 				const bare = render(matrix);
 				const inline = render(`$${matrix}$`);
@@ -101,6 +128,7 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				const invalidMatchesMarkdown = render(invalid).innerHTML === render(invalid, 'text/markdown').innerHTML;
 				const afterInvalid = readMacros();
 				return {
+					literals: [inspect(preview), inspect(render(literalCorpus, 'text/markdown'))],
 					fraction: accessible.querySelector('math mfrac')?.textContent,
 					power: accessible.querySelector('math msup')?.textContent,
 					matrixCells: bare.querySelectorAll('math mtable mtd').length,
@@ -145,13 +173,18 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					restrictedClass: !!render(restricted).querySelector('.inert-test-marker'),
 					form: !!render('<form>Given $x$</form>').querySelector('form'),
 				};
-			}, { trusted, matrix, mixed, invalid, restricted }));
+			}, { trusted, matrix, mixed, invalid, restricted, literalCorpus, previewHtml }));
 			const formulas = await page.locator('.katex').all();
 			assert.deepStrictEqual(await Promise.all(formulas.map(formula => formula.ariaSnapshot())), [
 				'- math: x', '- math: a b + x 2', '- math: z',
 			], `Accessible notebook math (trusted: ${trusted})`);
 		}
+		const literals = {
+			labels: svgCases.map(test => test.label), shapes: svgCases.length, mathLabel: '$x$',
+			alt: ['$', 'graph $x$', '<span>$x$</span>'], attribute: 'text', formulas: ['z'],
+		};
 		assert.deepStrictEqual(actual, trustModes.map(trusted => ({
+			literals: [literals, literals],
 			fraction: 'ab', power: 'x2', matrixCells: 4, annotationXml: trusted,
 			matrixMatchesInline: true, nestedMatricesMatchInline: [true, true], displayModes: [false, false, true], proseMatchesMarkdown: true,
 			markdownMath: false, invalidMatchesMarkdown: true, macroExpansion: ['xy', 'xy'], macroRemainsUndefined: true, restrictedClass: false, form: trusted,

@@ -4,7 +4,7 @@
 
 Adds math rendering using [KaTeX](https://katex.org) to VS Code's built-in markdown preview and markdown cells in notebooks.
 
-Both render `$…$` inline math and `$$…$$` display math in the text of HTML blocks. For example, `<div>$a &lt; b$</div>` renders the inequality `a < b`. Math stays literal in HTML attributes, comments, and `code` and `pre` elements.
+Both render `$…$` inline math and `$$…$$` display math in the text of HTML blocks. For example, `<div>$a &lt; b$</div>` renders the inequality `a < b`. Math stays literal in HTML attributes, comments, SVG, MathML, `code`, `pre` and text-only elements such as `title`. Image descriptions preserve the formula text in the `alt` attribute.
 
 In both trusted and untrusted workspaces, notebook cells expose equations to screen readers through MathML.
 
