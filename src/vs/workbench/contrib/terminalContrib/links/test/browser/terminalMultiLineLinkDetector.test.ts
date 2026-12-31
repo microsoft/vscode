@@ -100,6 +100,10 @@ const supportedLinkFormats: LinkFormatInfo[] = [
 	// @@ ... <to-file-range> @@ content...       [#182878]   (tests check the entire line, so they don't include the line content at the end of the last @@)
 	{ urlFormat: '+++ b/{0}\r\n@@ -7,6 +{1},7 @@', line: '5' },
 	{ urlFormat: '+++ b/{0}\r\n@@ -1,1 +1,1 @@\r\nfoo\r\nbar\r\n@@ -7,6 +{1},7 @@', line: '5' },
+	// The count is omitted when it is 1          [#296010]
+	{ urlFormat: '+++ b/{0}\r\n@@ -7 +{1} @@', line: '5' },
+	{ urlFormat: '+++ b/{0}\r\n@@ -7,2 +{1} @@', line: '5' },
+	{ urlFormat: '+++ b/{0}\r\n@@ -7 +{1},2 @@', line: '5' },
 ];
 
 suite('Workbench - TerminalMultiLineLinkDetector', () => {
@@ -167,6 +171,11 @@ suite('Workbench - TerminalMultiLineLinkDetector', () => {
 				userHome: '/home',
 				backend: undefined
 			}, resolver);
+		});
+
+		test('should not include the content after a hunk header in the link', async () => {
+			validResources = [URI.file('/foo')];
+			await assertLinks(TerminalBuiltinLinkType.LocalFile, '+++ b//foo\r\n@@ -4,5 +4,5 @@ a +3 @@ b', [{ uri: URI.file('/foo'), range: [[1, 2], [15, 2]] }]);
 		});
 
 		for (const l of unixLinks) {
