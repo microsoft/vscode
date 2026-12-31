@@ -3,10 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { afterEach, describe, expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { mock } from '../../../../util/common/test/simpleMock';
-import { Emitter, Event } from '../../../../util/vs/base/common/event';
-import { DisposableStore } from '../../../../util/vs/base/common/lifecycle';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../util/common/test/testUtils';
+import { Emitter } from '../../../../util/vs/base/common/event';
 import { URI } from '../../../../util/vs/base/common/uri';
 import { IInstantiationService } from '../../../../util/vs/platform/instantiation/common/instantiation';
 import { IGitDiffService } from '../../../../platform/git/common/gitDiffService';
@@ -16,9 +16,7 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { GitCommitMessageServiceImpl } from '../gitCommitMessageServiceImpl';
 
 describe('GitCommitMessageServiceImpl', () => {
-	const store = new DisposableStore();
-
-	afterEach(() => store.clear());
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('stops listening to the commits of a closed repository', () => {
 		const onDidOpenRepository = store.add(new Emitter<Repository>());
@@ -31,7 +29,6 @@ describe('GitCommitMessageServiceImpl', () => {
 		};
 		store.add(new GitCommitMessageServiceImpl(
 			new class extends mock<IGitExtensionService>() {
-				override readonly onDidChange = Event.None;
 				override getExtensionApi() { return gitApi; }
 			},
 			new class extends mock<IInstantiationService>() { },
