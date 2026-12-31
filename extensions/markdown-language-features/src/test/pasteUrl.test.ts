@@ -241,13 +241,19 @@ suite('createEditAddingLinksForUriList', () => {
 				'Extra new line after paste should not be treated as html block');
 		});
 
-		test('Smart should skip unmapped math fragments when checking a blank line after HTML', async () => {
+		test('Smart should skip math fragments but stop at container boundaries after HTML', async () => {
 			const { default: katex } = await import('@vscode/markdown-it-katex');
 			const ranges = [new vscode.Range(1, 0, 1, 0)];
 			for (const [text, expected] of [
 				['<p>$x$\n\n</p>', false],
 				['<div>$x$ and $$y$$\n\ntext', false],
 				['<p>$x$\n\n\n</p>', true],
+				['> <div>plain</div>\n\nNext', true],
+				['> <div>$x$</div>\n\nNext', true],
+				['- <div>plain</div>\n\nNext', true],
+				['- <div>$x$</div>\n\nNext', true],
+				['1. <div>plain</div>\n\nNext', true],
+				['1. <div>$x$ and $$y$$</div>\n\nNext', true],
 			] as const) {
 				const engine = createNewMarkdownEngine();
 				(await engine.getEngine(undefined)).use(katex, { enableMathInlineInHtml: true, enableMathBlockInHtml: true });
