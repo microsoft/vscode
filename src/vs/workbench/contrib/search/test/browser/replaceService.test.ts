@@ -5,7 +5,6 @@
 
 import assert from 'assert';
 import { Emitter } from '../../../../../base/common/event.js';
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -28,18 +27,11 @@ suite('ReplaceService', () => {
 	}
 
 	function createFileMatch() {
-		const onDispose = store.add(new Emitter<void>());
 		let listeners = 0;
+		const onDispose = store.add(new Emitter<void>({ onDidAddListener: () => listeners++, onWillRemoveListener: () => listeners-- }));
 		const fileMatch = new class extends mock<ISearchTreeFileMatch>() {
 			override readonly resource = URI.file('/file.txt');
-			override readonly onDispose: ISearchTreeFileMatch['onDispose'] = (listener, thisArgs) => {
-				listeners++;
-				const registration = store.add(onDispose.event(listener, thisArgs));
-				return toDisposable(() => {
-					listeners--;
-					registration.dispose();
-				});
-			};
+			override readonly onDispose = onDispose.event;
 			override name() { return 'file.txt'; }
 		};
 		return { fileMatch, onDispose, listenerCount: () => listeners };
@@ -77,27 +69,54 @@ suite('ReplaceService', () => {
 
 		await service.openReplacePreview(fileMatch);
 		await service.openReplacePreview(fileMatch);
-		await service.openReplacePreview(fileMatch);
 		const listeners = listenerCount();
 		onDispose.fire();
 
 		assert.deepStrictEqual({ listeners, inputDisposed: input.isDisposed(), listenersAfter: listenerCount() }, { listeners: 1, inputDisposed: true, listenersAfter: 0 });
 	});
 
+	test('each preview is closed with each search result that it was opened from', async () => {
+		const inputs = [createInput(), createInput()];
+		let input = inputs[0];
+		const service = createService(() => input);
+		const textResult = createFileMatch();
+		const aiResult = createFileMatch();
+		const listenerCounts = () => [textResult.listenerCount(), aiResult.listenerCount()];
+
+		for (input of inputs) {
+			await service.openReplacePreview(textResult.fileMatch);
+			await service.openReplacePreview(aiResult.fileMatch);
+		}
+		const listeners = listenerCounts();
+		textResult.onDispose.fire();
+
+		assert.deepStrictEqual(
+			{ listeners, inputsDisposed: inputs.map(i => i.isDisposed()), listenersAfter: listenerCounts() },
+			{ listeners: [2, 2], inputsDisposed: [true, true], listenersAfter: [0, 0] });
+	});
+
 	test('closing the preview removes the listener', async () => {
-		const inputs: EditorInput[] = [];
-		const service = createService(() => {
-			const input = createInput();
-			inputs.push(input);
-			return input;
-		});
+		let input = createInput();
+		const service = createService(() => input);
 		const { fileMatch, listenerCount } = createFileMatch();
 
 		await service.openReplacePreview(fileMatch);
-		inputs[0].dispose();
+		input.dispose();
 		const listenersAfterClose = listenerCount();
+		input = createInput();
 		await service.openReplacePreview(fileMatch);
 
 		assert.deepStrictEqual({ listenersAfterClose, listeners: listenerCount() }, { listenersAfterClose: 0, listeners: 1 });
+	});
+
+	test('a preview that is closed already is not kept', async () => {
+		const input = createInput();
+		input.dispose();
+		const service = createService(() => input);
+		const { fileMatch, listenerCount } = createFileMatch();
+
+		await service.openReplacePreview(fileMatch);
+
+		assert.strictEqual(listenerCount(), 0);
 	});
 });
