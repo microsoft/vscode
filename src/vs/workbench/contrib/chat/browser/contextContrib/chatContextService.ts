@@ -174,7 +174,7 @@ export class ChatContextService extends Disposable {
 		for (const { originalItem, provider } of this._lastResourceContext.values()) {
 			// An item with a command can still be opened from a chat request that it is attached to
 			if (!originalItem.command) {
-				provider.releaseChatContext?.(originalItem);
+				provider.releaseChatContext(originalItem);
 			}
 		}
 		this._lastResourceContext.clear();

@@ -35,5 +35,5 @@ export interface IChatResourceContextProvider {
 	provideChatContext(resource: URI, withValue: boolean, viewType: string | undefined, token: CancellationToken): Promise<IChatContextItem | undefined>;
 	resolveChatContext(context: IChatContextItem, token: CancellationToken): Promise<IChatContextItem>;
 	/** The item was replaced by a newer one and is not resolved any more. */
-	releaseChatContext?(context: IChatContextItem): void;
+	releaseChatContext(context: IChatContextItem): void;
 }

@@ -8,7 +8,7 @@ import type * as vscode from 'vscode';
 import { timeout } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
-import { mock } from '../../../../base/test/common/mock.js';
+import { mock, upcastDeepPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IChatContextPickService } from '../../../contrib/chat/browser/attachments/chatContextPickService.js';
 import { ChatContextService } from '../../../contrib/chat/browser/contextContrib/chatContextService.js';
@@ -27,17 +27,13 @@ suite('ExtHostChatContext', () => {
 
 	let extHost: ExtHostChatContext;
 	let service: ChatContextService;
-	let workspaceUpdates: IChatContextItemDto[][];
+	let workspaceItems: IChatContextItemDto[];
 	let executedCommands: string[];
 
 	setup(() => {
-		workspaceUpdates = [];
+		workspaceItems = [];
 		executedCommands = [];
-		const tab = new class extends mock<vscode.Tab>() { override readonly input = new TextTabInput(uri); };
-		const group = new class extends mock<vscode.TabGroup>() { override readonly tabs = [tab]; };
-		const editorTabs = new class extends mock<IExtHostEditorTabs>() {
-			override readonly tabGroups = new class extends mock<vscode.TabGroups>() { override readonly all = [group]; };
-		};
+		const editorTabs = upcastDeepPartial<IExtHostEditorTabs>({ tabGroups: { all: [{ tabs: [{ input: new TextTabInput(uri) }] }] } });
 		const commands = new class extends mock<IExtHostCommands>() {
 			override async executeCommand<T>(id: string): Promise<T> {
 				executedCommands.push(id);
@@ -49,7 +45,7 @@ suite('ExtHostChatContext', () => {
 			$registerChatResourceContextProvider: (...args) => mainThread!.$registerChatResourceContextProvider(...args),
 			$registerChatWorkspaceContextProvider: (...args) => mainThread!.$registerChatWorkspaceContextProvider(...args),
 			$unregisterChatContextProvider: (...args) => mainThread!.$unregisterChatContextProvider(...args),
-			$updateWorkspaceContextItems: (_handle, items) => { workspaceUpdates.push(items); },
+			$updateWorkspaceContextItems: (_handle, items) => { workspaceItems.push(...items); },
 		};
 		extHost = store.add(new ExtHostChatContext(SingleProxyRPCProtocol(mainThreadProxy), commands, editorTabs));
 		service = store.add(new ChatContextService(new class extends mock<IChatContextPickService>() { }, new class extends mock<IExtensionService>() { }));
@@ -65,25 +61,26 @@ suite('ExtHostChatContext', () => {
 		}
 	}
 
-	function registerTabProvider(command?: vscode.Command) {
-		store.add(extHost.registerChatTabContextProvider({ uri: '*' }, 'tab', {
+	function registerTabProvider(language: string, command?: vscode.Command) {
+		store.add(extHost.registerChatTabContextProvider({ uri: language }, language, {
 			provideChatTabContext: () => ({ label: 'tab', command }),
 			resolveChatTabContext: item => ({ ...item, value: 'resolved' }),
 		}));
 	}
 
 	test('releases a tab item when it is replaced by a newer one', async () => {
-		registerTabProvider();
+		registerTabProvider('first');
+		registerTabProvider('second');
 
-		const first = await service.contextForResource(uri);
-		const second = await service.contextForResource(uri);
+		const first = await service.contextForResource(uri, 'first');
+		const second = await service.contextForResource(uri, 'second');
+		const third = await service.contextForResource(uri, 'second');
 
-		assert.deepStrictEqual([await isKept(first!.handle), await isKept(second!.handle)], [false, true]);
-		assert.strictEqual((await service.resolveChatContext(second!)).value, 'resolved');
+		assert.deepStrictEqual([await isKept(first!.handle), await isKept(second!.handle), (await service.resolveChatContext(third!)).value], [false, false, 'resolved']);
 	});
 
 	test('keeps a replaced tab item with a command', async () => {
-		registerTabProvider({ command: 'open', title: 'Open' });
+		registerTabProvider('*', { command: 'open', title: 'Open' });
 
 		const first = await service.contextForResource(uri);
 		await service.contextForResource(uri);
@@ -94,16 +91,14 @@ suite('ExtHostChatContext', () => {
 
 	test('releases the workspace items when the workspace context changes', async () => {
 		const onDidUpdate = store.add(new Emitter<void>());
-		const provided = () => timeout(0);
 		store.add(extHost.registerChatWorkspaceContextProvider('workspace', {
 			onDidChangeWorkspaceChatContext: onDidUpdate.event,
 			provideWorkspaceChatContext: () => [{ label: 'workspace', value: 'value' }],
 		}));
-		await provided();
+		await timeout(0);
 		onDidUpdate.fire();
-		await provided();
+		await timeout(0);
 
-		assert.strictEqual(workspaceUpdates.length, 2);
-		assert.deepStrictEqual([await isKept(workspaceUpdates[0][0].handle), await isKept(workspaceUpdates[1][0].handle)], [false, true]);
+		assert.deepStrictEqual(await Promise.all(workspaceItems.map(item => isKept(item.handle))), [false, true]);
 	});
 });
