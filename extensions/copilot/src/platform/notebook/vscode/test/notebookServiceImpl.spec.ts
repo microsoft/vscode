@@ -9,10 +9,10 @@ import { mock } from '../../../../util/common/test/simpleMock';
 import { Emitter } from '../../../../util/vs/base/common/event';
 import { DisposableStore } from '../../../../util/vs/base/common/lifecycle';
 import { URI } from '../../../../util/vs/base/common/uri';
-import { IConfigurationService } from '../../../configuration/common/configurationService';
-import { ILogService } from '../../../log/common/logService';
-import { IExperimentationService } from '../../../telemetry/common/nullExperimentationService';
-import { IWorkspaceService } from '../../../workspace/common/workspaceService';
+import { DefaultsOnlyConfigurationService } from '../../../configuration/common/defaultsOnlyConfigurationService';
+import { NullExperimentationService } from '../../../telemetry/common/nullExperimentationService';
+import { TestLogService } from '../../../testing/common/testLogService';
+import { NullWorkspaceService } from '../../../workspace/common/workspaceService';
 import { NotebookService } from '../notebookServiceImpl';
 
 const vscodeWorkspace = vi.hoisted(() => ({} as Record<string, unknown>));
@@ -24,7 +24,6 @@ vi.mock('vscode', async importOriginal => ({
 	LanguageModelToolInformation: undefined,
 	Extension: undefined,
 	ChatMcpToolInvocationData: undefined,
-	LanguageModelChatApiType: undefined,
 	workspace: vscodeWorkspace,
 }));
 
@@ -40,14 +39,10 @@ describe('NotebookService', () => {
 		vscodeWorkspace.onDidChangeNotebookDocument = onDidChangeNotebookDocument.event;
 		vscodeWorkspace.onDidCloseNotebookDocument = onDidCloseNotebookDocument.event;
 		service = store.add(new NotebookService(
-			new class extends mock<IConfigurationService>() {
-				override getConfig<T>() { return false as T; }
-			},
-			new class extends mock<IExperimentationService>() {
-				override getTreatmentVariable() { return undefined; }
-			},
-			new class extends mock<IWorkspaceService>() { },
-			new class extends mock<ILogService>() { },
+			store.add(new DefaultsOnlyConfigurationService()),
+			new NullExperimentationService(),
+			store.add(new NullWorkspaceService()),
+			new TestLogService(),
 		));
 	});
 
@@ -58,15 +53,13 @@ describe('NotebookService', () => {
 			const notebook = new class extends mock<NotebookDocument>() {
 				override readonly uri = URI.file(path);
 			};
-			const executionSummary = { executionOrder: 1, success: true };
 			const cell = new class extends mock<NotebookCell>() {
 				override readonly notebook = notebook;
-				override readonly executionSummary = executionSummary;
 			};
 			onDidChangeNotebookDocument.fire({
 				notebook,
 				metadata: undefined,
-				cellChanges: [{ cell, document: undefined, metadata: undefined, outputs: undefined, executionSummary }],
+				cellChanges: [{ cell, document: undefined, metadata: undefined, outputs: undefined, executionSummary: { success: true } }],
 				contentChanges: [],
 			});
 			return notebook;
