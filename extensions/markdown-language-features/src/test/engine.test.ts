@@ -47,12 +47,24 @@ suite('markdown.engine', () => {
 			}, { hasMath: true, hasBold: false });
 		});
 
-		test('Renders comparisons with whitespace or unary minus before the right operand', async () => {
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b> c$ and $a<b>-c$');
+		test('Renders angle-bracket formulas without introducing HTML tags', async () => {
+			const markdown = '$a<b> c$ and $a<b>-c$ and $a <b> c$ and $a<b>+c$ and $<x>^2$ and $a^{<t>}$';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
 			assert.deepStrictEqual({
 				formulas: Array.from(html.matchAll(/<annotation encoding="application\/x-tex">([^<]+)<\/annotation>/g), match => match[1]),
-				hasBold: html.includes('<b>'),
-			}, { formulas: ['a&lt;b&gt; c', 'a&lt;b&gt;-c'], hasBold: false });
+				hasTags: /<[bxt]>/.test(html),
+			}, {
+				formulas: ['a&lt;b&gt; c', 'a&lt;b&gt;-c', 'a &lt;b&gt; c', 'a&lt;b&gt;+c', '&lt;x&gt;^2', 'a^{&lt;t&gt;}'],
+				hasTags: false,
+			});
+		});
+
+		test('Renders math after a rejected formula opens a formatting tag', async () => {
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '<div>$a<b>c<br>d$ and $e<b>f$</b></div>');
+			assert.deepStrictEqual({
+				hasMarkup: html.includes('$a<b>c<br>d$ and '),
+				hasComparison: html.includes('<annotation encoding="application/x-tex">e&lt;b&gt;f</annotation>'),
+			}, { hasMarkup: true, hasComparison: true });
 		});
 
 		test('Recognizes matching HTML tags across nested markup next to math', async () => {

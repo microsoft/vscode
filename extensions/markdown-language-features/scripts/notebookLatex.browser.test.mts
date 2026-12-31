@@ -67,6 +67,8 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				const unmatched = render('<code>\n\n\\begin{equation}\n</code>\n\n# After', 'text/markdown');
 				const inequality = render('$a<b>c$', 'text/markdown');
 				const comparisons = render('$a<b> c$ and $a<b>-c$', 'text/markdown');
+				const angles = render('$a <b> c$ and $a<b>+c$ and $<x>^2$ and $a^{<t>}$', 'text/markdown');
+				const rejected = render('<div>$a<b>c<br>d$ and $e<b>f$</b></div>', 'text/markdown');
 				const splitInequality = render('Before <b>\n\n$a<b>c$<i>note</i></b> after', 'text/markdown');
 				const formatted = render('<div>$a<b>c$<i>note</i></b></div>', 'text/markdown');
 				const entities = render('<div>$a &lt; b$ and $$c &#x3e; d$$</div>', 'text/markdown');
@@ -98,6 +100,8 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					headingAfterCode: unmatched.querySelector('h1')?.textContent,
 					inequality: inequality.querySelector('.katex-html')?.textContent,
 					comparisons: Array.from(comparisons.querySelectorAll('.katex-html'), node => node.textContent),
+					angles: Array.from(angles.querySelectorAll('.katex-html'), node => node.textContent),
+					afterRejected: rejected.querySelector('b .katex-html')?.textContent,
 					splitInequality: splitInequality.querySelector('.katex-html')?.textContent,
 					formatted: formatted.querySelector('b')?.textContent,
 					inlineEntity: entities.querySelector('.katex-html')?.textContent,
@@ -118,6 +122,8 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 			headingAfterCode: 'After',
 			inequality: 'a<b>c',
 			comparisons: ['a<b>c', 'a<b>\u2212c'],
+			angles: ['a<b>c', 'a<b>+c', '<x>2', 'a<t>'],
+			afterRejected: 'e<b>f',
 			splitInequality: 'a<b>c',
 			formatted: 'c$note',
 			inlineEntity: 'a<b',
