@@ -363,26 +363,23 @@ suite('NotebookExecutionStateService', () => {
 	});
 
 	test('forgets the last failed cell when the notebook is removed', async function () {
-		return withTestNotebook([], async (viewModel, _document, disposables) => {
-			testNotebookModel = viewModel.notebookDocument;
-
-			const kernel = new TestNotebookKernel();
-			disposables.add(kernelService.registerKernel(kernel));
-			kernelService.selectKernelForNotebook(kernel, viewModel.notebookDocument);
+		return withTestNotebook([['var c = 3', 'javascript', CellKind.Code, [], {}]], async (_viewModel, notebook, disposables) => {
+			testNotebookModel = notebook;
 
 			const executionStateService: INotebookExecutionStateService = instantiationService.get(INotebookExecutionStateService);
 			const failStates: boolean[] = [];
 			disposables.add(executionStateService.onDidChangeLastRunFailState(e => failStates.push(e.visible)));
-			const cell = disposables.add(insertCellAtIndex(viewModel, 0, 'var c = 3', 'javascript', CellKind.Code, {}, [], true, true));
-			executionStateService.createCellExecution(viewModel.uri, cell.handle).complete({ lastRunSuccess: false });
-			assert.strictEqual(executionStateService.getLastFailedCellForNotebook(viewModel.uri), cell.handle);
 
-			onWillRemoveNotebookDocument.fire(viewModel.notebookDocument);
-			assert.strictEqual(executionStateService.getLastFailedCellForNotebook(viewModel.uri), undefined);
+			const { handle } = notebook.cells[0];
+			executionStateService.createCellExecution(notebook.uri, handle).complete({ lastRunSuccess: false });
+			const beforeRemoval = executionStateService.getLastFailedCellForNotebook(notebook.uri);
 
-			// The removed notebook is no longer observed
-			viewModel.notebookDocument.applyEdits([{ editType: CellEditType.Replace, index: 0, count: 1, cells: [] }], true, undefined, () => undefined, undefined, false);
-			assert.deepStrictEqual(failStates, [true, false]);
+			onWillRemoveNotebookDocument.fire(notebook);
+			const afterRemoval = executionStateService.getLastFailedCellForNotebook(notebook.uri);
+
+			// Deleting the failed cell would fire again if it was only hidden
+			notebook.applyEdits([{ editType: CellEditType.Replace, index: 0, count: 1, cells: [] }], true, undefined, () => undefined, undefined, false);
+			assert.deepStrictEqual({ beforeRemoval, afterRemoval, failStates }, { beforeRemoval: handle, afterRemoval: undefined, failStates: [true, false] });
 		});
 	});
 });
