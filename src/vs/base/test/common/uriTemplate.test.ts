@@ -149,6 +149,15 @@ suite('UriTemplate', () => {
 		testResolution('X{#hello}', variables, 'X#Hello%20World!');
 	});
 
+	test('query expansion skips lists with no members', () => {
+		const variables = { tags: [], q: 'test', empty: '' };
+		testResolution('{?tags}', variables, '');
+		testResolution('{?tags*,q}', variables, '?q=test');
+		testResolution('{&q,tags,empty}', variables, '&q=test&empty=');
+		testResolution('{&tags*}', variables, '');
+		testResolution('{?tags}', { tags: [''] }, '?tags=');
+	});
+
 	test('Level 3 - String expansion with multiple variables', () => {
 		// Test cases from RFC 6570 Section 1.2
 		const variables = {
