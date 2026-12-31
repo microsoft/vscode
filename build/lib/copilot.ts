@@ -5,7 +5,12 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import type File from 'vinyl';
+import vfs from 'vinyl-fs';
+import { fetchGithub } from './fetch.ts';
+import { buffer, filter, vinylZip } from './gulp/facade.ts';
 import { ensureNpmPackage, type EnsureNpmPackageOptions } from './npmPackage.ts';
+import { mapStreamSync } from './streams.ts';
 
 /**
  * The platforms that Copilot ships platform-specific packages for.
@@ -128,9 +133,9 @@ const copilotOptionalNativePayloadDirs = [
 ];
 
 const copilotOptionalNativePayloadFiles = [
-	// Computer Use ships under plugins/computer-use/** in current
-	// @microsoft/copilot-sdk platform packages. Do not productize it.
-	'plugins/computer-use/**',
+	// Current @microsoft/copilot-sdk platform packages ship the CLI's plugins.
+	// The agent host downloads Computer Use and bundles Browser Use itself.
+	'plugins/**',
 	'prebuilds/*/computer.node',
 	'prebuilds/*/keytar.node',
 	// macOS voice media-pause helper (MediaRemote adapter). Optional and
@@ -226,4 +231,76 @@ export function ensureCopilotPlatformPackage(platform: string, arch: string, nod
 	if (missingFiles.length > 0) {
 		throw new Error(`[ensureCopilotPlatformPackage] ${packageName} is missing SDK runtime files: ${missingFiles.join(', ')}.`);
 	}
+}
+
+/**
+ * GitHub's Browser Use plugin, which the local agent host registers as a built-in Copilot plugin.
+ *
+ * Unlike Computer Use, which the agent host downloads at runtime because product signing would re-sign its binaries,
+ * Browser Use is platform-independent JavaScript, so the product bundles it.
+ */
+const browserUsePlugin = {
+	repo: 'microsoft/github-copilot-browser',
+	version: '0.4.0',
+	assetName: 'browser-use-plugin-0.4.0.zip',
+	sha256: '46c1815b03198fea4f951bd2192cbbc7af49305add5b97865486829a24f3e33c',
+};
+
+/**
+ * Where development runs stage Browser Use. The agent host reads it from here when running from sources.
+ */
+const browserUsePluginDevPath = path.join(import.meta.dirname, '..', '..', '.build', 'copilot-plugins', 'browser-use');
+const browserUsePluginDevStampPath = `${browserUsePluginDevPath}.sha256`;
+
+function isBrowserUsePluginStaged(): boolean {
+	try {
+		return fs.readFileSync(browserUsePluginDevStampPath, 'utf8') === browserUsePlugin.sha256;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Returns the files of the Browser Use plugin, relative to the plugin root: the staged development copy when it is
+ * current, otherwise the pinned release.
+ */
+export function getBrowserUsePluginStream(): NodeJS.ReadableStream {
+	if (isBrowserUsePluginStaged()) {
+		return vfs.src(['**'], { cwd: browserUsePluginDevPath, dot: true });
+	}
+
+	return fetchGithub(browserUsePlugin.repo, {
+		version: browserUsePlugin.version,
+		name: browserUsePlugin.assetName,
+		checksumSha256: browserUsePlugin.sha256,
+	})
+		.pipe(buffer())
+		.pipe(vinylZip.src())
+		// The zip's entries are world-writable, and its directories aren't traversable. Create the files' parent
+		// directories rather than the zip's, and don't let other users write the files.
+		.pipe(filter(file => !file.isDirectory()))
+		.pipe(mapStreamSync((file: File) => {
+			file.stat!.mode = 0o100644;
+			return file;
+		}));
+}
+
+/**
+ * Stages the Browser Use plugin into `.build/copilot-plugins/browser-use` for development runs.
+ */
+export async function stageBrowserUsePlugin(): Promise<void> {
+	if (isBrowserUsePluginStaged()) {
+		return;
+	}
+
+	fs.rmSync(browserUsePluginDevPath, { recursive: true, force: true });
+	await new Promise<void>((resolve, reject) => {
+		getBrowserUsePluginStream()
+			.on('error', reject)
+			.pipe(vfs.dest(browserUsePluginDevPath))
+			.on('error', reject)
+			.on('end', resolve)
+			.resume();
+	});
+	fs.writeFileSync(browserUsePluginDevStampPath, browserUsePlugin.sha256);
 }

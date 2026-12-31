@@ -190,8 +190,8 @@ import { computeFolderPickerDecisionForRoots } from '../shared/folderPickerDecis
 import { COPILOT_INTEGRATION_ID } from '../../../endpoint/common/licenseAgreement.js';
 import { getAppNodeModulesUri } from '../appNodeModules.js';
 import { CopilotSlashCommandProvider } from './copilotSlashCommandProvider.js';
-import { resolveCopilotRuntimePaths, type ICopilotRuntimePaths } from './copilotRuntimePaths.js';
-import { BROWSER_USE_PLUGIN_NAME } from './copilotBrowserUsePlugin.js';
+import { resolveCopilotRuntimePaths } from './copilotRuntimePaths.js';
+import { BROWSER_USE_PLUGIN_DEV_PATH, BROWSER_USE_PLUGIN_PATH } from './copilotBrowserUsePlugin.js';
 import { SessionMcpDiscovery } from '../shared/sessionMcpDiscovery.js';
 import { hasClientPluginMcpDefaultCwd, isClientPluginStandalone, readClientPluginMcpDefaultCwd } from '../../common/meta/clientPluginCustomizationMeta.js';
 import { classifyCopilotClientOperationFailure, CopilotClientStartupConfigChangedError, createCopilotFailureCorrelation, isRecognizedCopilotClientStartupFailure, reportCopilotClientOperationFailure, reportCopilotClientRecovery, reportCopilotClientRecoveryTurn, reportCopilotClientStartup, type CopilotClientOperation, type CopilotClientOperationFailureKind, type ICopilotFailureCorrelation } from './copilotFailureTelemetry.js';
@@ -2161,11 +2161,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return undefined;
 	}
 
-	private async _resolveBrowserUsePlugin(runtimePaths: Promise<ICopilotRuntimePaths>): Promise<string | undefined> {
-		const { pluginsPath } = await runtimePaths;
-		const pluginPath = join(pluginsPath, BROWSER_USE_PLUGIN_NAME);
+	private async _resolveBrowserUsePlugin(): Promise<string | undefined> {
+		const pluginPath = FileAccess.asFileUri(this._environmentService.isBuilt ? BROWSER_USE_PLUGIN_PATH : BROWSER_USE_PLUGIN_DEV_PATH).fsPath;
 		if (!await FsPromises.exists(join(pluginPath, '.plugin', 'plugin.json'))) {
-			this._logService.warn('[Copilot] Browser Use requested but the Copilot SDK does not bundle it');
+			this._logService.warn(`[Copilot] Browser Use requested but not found at ${pluginPath}`);
 			return undefined;
 		}
 		this._logService.info(`[Copilot] Registering Browser Use built-in plugin: ${pluginPath}`);
@@ -6209,15 +6208,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 			// Keep the SDK wrapper and native module paired within the bundled platform
 			// package. Only the runtime executable can be explicitly overridden.
 			const nodeModulesUri = getAppNodeModulesUri();
-			const runtimePaths = resolveCopilotRuntimePaths(nodeModulesUri);
-			// Resolve startup assets concurrently, sharing the runtime lookup with Browser Use.
+			// Resolve startup assets concurrently.
 			const [{ runtimePath: bundledRuntimePath, extensionBootstrapPath, extensionSdkPath }, resolvedRgDiskPath, telemetry, nativeTelemetry, computerUsePluginPath, browserUsePluginPath] = await Promise.all([
-				runtimePaths,
+				resolveCopilotRuntimePaths(nodeModulesUri),
 				rgDiskPath(),
 				this._otelService.getSdkTelemetryConfig(),
 				this._otelService.getNativeSdkTelemetryConfig(),
 				!scoped && startupConfig.computerUse ? this._resolveComputerUsePlugin() : undefined,
-				!scoped && startupConfig.browserUse ? this._resolveBrowserUsePlugin(runtimePaths) : undefined,
+				!scoped && startupConfig.browserUse ? this._resolveBrowserUsePlugin() : undefined,
 				startupConfig.runtimePath ? validateCopilotRuntimePath(startupConfig.runtimePath) : undefined,
 			]);
 			let runtimePath = bundledRuntimePath;

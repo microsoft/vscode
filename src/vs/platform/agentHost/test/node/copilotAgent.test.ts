@@ -20175,7 +20175,7 @@ suite('CopilotAgent', () => {
 			]);
 		});
 
-		test('offers the SDK-bundled Browser Use plugin only to the local agent host when the setting is on', async () => {
+		test('offers the Browser Use plugin only to the local agent host when the setting is on', async () => {
 			const results = [];
 			for (const [enabled, isLocalAgentHost] of [[false, true], [true, true], [true, false]]) {
 				const localModelSetupService: ILocalModelSetupService = { _serviceBrand: undefined, isLocalAgentHost, provider: undefined, applySelection: () => undefined };
@@ -20184,15 +20184,17 @@ suite('CopilotAgent', () => {
 					localModelSetupService,
 					rootConfig: { [AgentHostBrowserUseEnabledConfigKey]: enabled },
 				});
+				const resolvePlugin = stub(agent as unknown as { _resolveBrowserUsePlugin(): Promise<string | undefined> }, '_resolveBrowserUsePlugin').resolves('/app/copilot-plugins/browser-use');
 				try {
 					await agent.listChatsToMigrate();
-					results.push(getCreatedClientOptions(agent).at(-1)?.plugins?.builtinDirectories?.map(directory => basename(directory)));
+					results.push(getCreatedClientOptions(agent).at(-1)?.plugins?.builtinDirectories);
 				} finally {
+					resolvePlugin.restore();
 					await disposeAgent(agent);
 				}
 			}
 
-			assert.deepStrictEqual(results, [undefined, ['browser-use'], undefined]);
+			assert.deepStrictEqual(results, [undefined, ['/app/copilot-plugins/browser-use'], undefined]);
 		});
 
 		test('restarts local and remote agent host clients when the Computer Use setting is turned on', async () => {

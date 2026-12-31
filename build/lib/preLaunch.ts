@@ -56,6 +56,9 @@ async function main() {
 	// Can't require this until after dependencies are installed
 	const { getBuiltInExtensions } = await import('./builtInExtensions.ts');
 	await getBuiltInExtensions();
+
+	const { stageBrowserUsePlugin } = await import('./copilot.ts');
+	await stageBrowserUsePlugin();
 }
 
 if (import.meta.main) {
