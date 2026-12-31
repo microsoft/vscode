@@ -424,7 +424,7 @@ export class DebugHoverWidget implements IContentWidget {
 	}
 
 	dispose(): void {
-		this._isVisible?.store.dispose();
+		this.hide();
 		this.toDispose = lifecycle.dispose(this.toDispose);
 	}
 }

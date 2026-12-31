@@ -21,6 +21,26 @@ import { createMockDebugModel, mockUriIdentityService } from './mockDebugModel.j
 suite('Debug - Hover', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	function createWidget(overrides: object): DebugHoverWidget {
+		const widget = upcastPartial<DebugHoverWidget>({});
+		Object.setPrototypeOf(widget, DebugHoverWidget.prototype);
+		Object.assign(widget, {
+			debugService: upcastPartial<IDebugService>({ getViewModel: () => upcastPartial<IViewModel>({ focusedSession: upcastPartial<IDebugSession>({}) }) }),
+			editor: { hasModel: () => true, layoutContentWidget: () => { } },
+			debugHoverComputer: {
+				compute: async () => ({ range: new Range(1, 1, 1, 2), rangeChanged: true }),
+				evaluate: async () => upcastPartial<IExpression>({ hasChildren: false })
+			},
+			highlightDecorations: { set: () => { }, clear: () => { } },
+			domNode: document.createElement('div'),
+			complexValueContainer: { hidden: false },
+			valueContainer: { hidden: true },
+			expressionRenderer: { renderValue: () => toDisposable(() => { }) },
+			scrollbar: { scanDomNode: () => { } }
+		}, overrides);
+		return widget;
+	}
+
 	test('find expression in stack frame', async () => {
 		const model = createMockDebugModel(disposables);
 		const session = disposables.add(createTestSession(model));
@@ -70,14 +90,41 @@ suite('Debug - Hover', () => {
 		assert.strictEqual(await findExpressionInStackFrame(stackFrame, ['A']), undefined);
 	});
 
+	test('disposes the rendered value when showing another value and when disposed', async () => {
+		const events: string[] = [];
+		let id = 0;
+		const widget = createWidget({
+			expressionRenderer: {
+				renderValue: () => {
+					const value = ++id;
+					events.push(`render ${value}`);
+					return toDisposable(() => events.push(`dispose ${value}`));
+				}
+			}
+		});
+
+		await widget.showAt(new Position(1, 1), false);
+		await widget.showAt(new Position(2, 1), false);
+		widget.dispose();
+
+		assert.deepStrictEqual(events, ['render 1', 'dispose 1', 'render 2', 'dispose 2']);
+	});
+
+	test('does not show a value when disposed while loading', async () => {
+		const widget = createWidget({});
+
+		const show = widget.showAt(new Position(1, 1), false);
+		widget.dispose();
+		await show;
+
+		assert.strictEqual(widget.isVisible(), false);
+	});
+
 	test('keeps placement unlocked while loading, then resets it for another symbol', async () => {
-		const visibleStore = disposables.add(new DisposableStore());
 		const expression = upcastPartial<IExpression>({ hasChildren: true });
 		const treeLoads: { promise: Promise<void>; resolve: () => void }[] = [];
-		const widget = upcastPartial<DebugHoverWidget>({});
-		Object.setPrototypeOf(widget, DebugHoverWidget.prototype);
-		Object.assign(widget, {
-			_isVisible: { store: visibleStore },
+		const widget = createWidget({
+			_isVisible: { store: new DisposableStore() },
 			showAtPosition: new Position(1, 1),
 			showAtSecondaryPosition: null,
 			positionPreference: [ContentWidgetPositionPreference.ABOVE, ContentWidgetPositionPreference.BELOW],
@@ -91,18 +138,6 @@ suite('Debug - Hover', () => {
 				}
 			},
 			layoutTreeAndContainer: () => { },
-			debugService: upcastPartial<IDebugService>({ getViewModel: () => upcastPartial<IViewModel>({ focusedSession: upcastPartial<IDebugSession>({}) }) }),
-			editor: { hasModel: () => true, layoutContentWidget: () => { } },
-			debugHoverComputer: {
-				compute: async () => ({ range: new Range(1, 1, 1, 2), rangeChanged: true }),
-				evaluate: async () => upcastPartial<IExpression>({ hasChildren: false })
-			},
-			highlightDecorations: { set: () => { }, clear: () => { } },
-			domNode: document.createElement('div'),
-			complexValueContainer: { hidden: false },
-			valueContainer: { hidden: true },
-			expressionRenderer: { renderValue: () => toDisposable(() => { }) },
-			scrollbar: { scanDomNode: () => { } },
 			isUpdatingTree: false
 		});
 
@@ -131,48 +166,5 @@ suite('Debug - Hover', () => {
 		]);
 
 		widget.hide();
-	});
-
-	test('disposes the rendered value when showing another value and when disposed', async () => {
-		const rendered: string[] = [];
-		const disposed: string[] = [];
-		const expressions = ['a', 'b', 'c'].map(name => upcastPartial<IExpression>({ name, hasChildren: false }));
-		const widget = upcastPartial<DebugHoverWidget>({});
-		Object.setPrototypeOf(widget, DebugHoverWidget.prototype);
-		Object.assign(widget, {
-			toDispose: [],
-			debugService: upcastPartial<IDebugService>({ getViewModel: () => upcastPartial<IViewModel>({ focusedSession: upcastPartial<IDebugSession>({}) }) }),
-			editor: { hasModel: () => true, layoutContentWidget: () => { } },
-			debugHoverComputer: {
-				compute: async () => ({ range: new Range(1, 1, 1, 2), rangeChanged: true }),
-				evaluate: async () => expressions.shift()
-			},
-			highlightDecorations: { set: () => { }, clear: () => { } },
-			domNode: document.createElement('div'),
-			complexValueContainer: { hidden: false },
-			valueContainer: { hidden: true },
-			expressionRenderer: {
-				renderValue: (_container: HTMLElement, expression: IExpression) => {
-					rendered.push(expression.name);
-					return toDisposable(() => disposed.push(expression.name));
-				}
-			},
-			scrollbar: { scanDomNode: () => { } }
-		});
-
-		const states: object[] = [];
-		for (let line = 1; line <= 3; line++) {
-			await widget.showAt(new Position(line, 1), false);
-			states.push({ rendered: rendered.slice(), disposed: disposed.slice() });
-		}
-		widget.dispose();
-		states.push({ rendered, disposed });
-
-		assert.deepStrictEqual(states, [
-			{ rendered: ['a'], disposed: [] },
-			{ rendered: ['a', 'b'], disposed: ['a'] },
-			{ rendered: ['a', 'b', 'c'], disposed: ['a', 'b'] },
-			{ rendered: ['a', 'b', 'c'], disposed: ['a', 'b', 'c'] }
-		]);
 	});
 });
