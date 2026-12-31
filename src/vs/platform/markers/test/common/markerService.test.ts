@@ -150,35 +150,27 @@ suite('Marker Service', () => {
 
 	test('statistics only keep resources that have markers', async () => {
 		service = new markerService.MarkerService();
-		const resource = URI.parse('file:///path/file.cs');
-		const otherResource = URI.parse('file:///path/other.cs');
-		const snapshot = () => {
-			const { errors, warnings } = service.getStatistics();
+		const change = async (...severities: MarkerSeverity[]) => {
+			const changed = Event.toPromise(service.onMarkerChanged);
+			service.changeAll('owner', severities.map(severity => ({
+				resource: URI.parse(`file:///path/${severity}.cs`),
+				marker: randomMarkerData(severity)
+			})));
+			await changed;
+			const { errors, warnings, infos, unknowns } = service.getStatistics();
 			// The totals hide resources that are kept without markers.
 			// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers
-			return { errors, warnings, resources: service['_stats']['_data'].size };
-		};
-		const change = async (resource: URI, markers: IMarkerData[]) => {
-			const changed = Event.toPromise(service.onMarkerChanged);
-			service.changeOne('owner', resource, markers);
-			await changed;
-			return snapshot();
+			return { errors, warnings, infos, unknowns, resources: service['_stats']['_data'].size };
 		};
 
 		assert.deepStrictEqual([
-			await change(resource, [randomMarkerData()]),
-			await change(otherResource, [randomMarkerData(MarkerSeverity.Warning)]),
-			await change(resource, []),
-			await change(resource, [randomMarkerData()]),
-			await change(resource, []),
-			await change(otherResource, []),
+			await change(MarkerSeverity.Error, MarkerSeverity.Warning, MarkerSeverity.Info, MarkerSeverity.Hint),
+			await change(MarkerSeverity.Hint),
+			await change(),
 		], [
-			{ errors: 1, warnings: 0, resources: 1 },
-			{ errors: 1, warnings: 1, resources: 2 },
-			{ errors: 0, warnings: 1, resources: 1 },
-			{ errors: 1, warnings: 1, resources: 2 },
-			{ errors: 0, warnings: 1, resources: 1 },
-			{ errors: 0, warnings: 0, resources: 0 },
+			{ errors: 1, warnings: 1, infos: 1, unknowns: 1, resources: 4 },
+			{ errors: 0, warnings: 0, infos: 0, unknowns: 1, resources: 1 },
+			{ errors: 0, warnings: 0, infos: 0, unknowns: 0, resources: 0 },
 		]);
 	});
 
