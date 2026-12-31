@@ -1191,4 +1191,27 @@ suite('git smoke test', function () {
 			}
 		});
 	}
+
+	for (const command of ['git.fetch', 'git.manageUnsafeRepositories']) {
+		test(`${command} disposes its quick pick when it is closed`, async function () {
+			// Git: Fetch asks for a remote only if there is more than one
+			await repository.addRemote('first', cwd);
+			await repository.addRemote('second', cwd);
+			const quickPick = window.createQuickPick();
+			// Close the quick pick as soon as it shows its items
+			quickPick.onDidChangeActive(() => quickPick.hide());
+			const dispose = sinon.spy(quickPick, 'dispose');
+			const createQuickPick = sinon.stub(window, 'createQuickPick').returns(quickPick);
+			try {
+				await commands.executeCommand(command, repository.rootUri);
+
+				sinon.assert.called(dispose);
+			} finally {
+				createQuickPick.restore();
+				quickPick.dispose();
+				await repository.removeRemote('first');
+				await repository.removeRemote('second');
+			}
+		});
+	}
 });
