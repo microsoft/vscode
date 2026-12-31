@@ -410,6 +410,52 @@ it('keeps the labels of a diagram legible when the system forces colors', async 
 	}
 });
 
+it('only keeps the diagrams that notebook cells still show', async () => {
+	const script = await bundle(`
+		import { activate as activateMarkdownRenderer } from '../markdown-language-features/notebook/index';
+		import { activate as activateMermaidRenderer } from './preview-src/notebook/index';
+
+		const renderer = activateMarkdownRenderer({ workspace: { isTrusted: true } });
+		const activated = activateMermaidRenderer({ getRenderer: async () => renderer });
+
+		window.renderNotebookCell = async (id, label) => {
+			await activated;
+			renderer.renderOutputItem({ id, mime: 'text/markdown', text: () => ':::mermaid\\nflowchart TD\\n' + label + '\\n:::' }, document.getElementById(id));
+		};
+	`);
+
+	const browser = await launchBrowser();
+	try {
+		const page = await browser.newPage();
+		await page.setContent('<!DOCTYPE html><html><head><style id="_defaultStyles"></style></head><body><div id="a"></div><div id="b"></div><div id="c"></div></body></html>');
+		await page.addScriptTag({ content: script });
+
+		const render = async (cellId: string, label: string) => {
+			await page.evaluate(([cellId, label]) => window.renderNotebookCell(cellId, label), [cellId, label] as const);
+			return (await page.locator(`#${cellId} .mermaid-wrapper`).elementHandle())!;
+		};
+		const edited = await render('a', 'Edited');
+		const deleted = await render('b', 'Deleted');
+		await page.locator('#b').evaluate(cell => cell.remove());
+		// Two cells show the same diagram. Replacing it in the first one must not affect the second one.
+		await render('a', 'Same');
+		const same = await render('c', 'Same');
+		const latest = await render('a', 'Latest');
+
+		// A diagram that still listens to the window shows another cursor while Alt is pressed.
+		await page.keyboard.down('Alt');
+		const cursor = (diagram: typeof edited) => diagram.evaluate(element => element.style.cursor);
+		assert.deepStrictEqual({
+			edited: await cursor(edited),
+			deleted: await cursor(deleted),
+			same: await cursor(same),
+			latest: await cursor(latest),
+		}, { edited: 'default', deleted: 'default', same: 'grab', latest: 'grab' });
+	} finally {
+		await browser.close();
+	}
+});
+
 interface LabelBox {
 	readonly text: string;
 	readonly x: number;
@@ -424,5 +470,6 @@ declare global {
 		renderSequenceDiagram(): Promise<void>;
 		renderThemedDiagram(source: string): Promise<LabelBox[]>;
 		measureContrast(screenshot: string, boxes: readonly LabelBox[]): Promise<number[]>;
+		renderNotebookCell(cellId: string, label: string): Promise<void>;
 	}
 }
