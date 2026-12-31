@@ -44,7 +44,7 @@ suite('github util', function () {
 			'git@example.com:microsoft/vscode.git',
 			'ssh://org-abc@github.com/microsoft/vscode.git',
 			'ssh://git@github.com.example.com/microsoft/vscode.git',
-			'ssh://git@ssh.github.com:443/microsoft/vscode.git',
+			'ssh://git@ssh.github.com.example.com:443/microsoft/vscode.git',
 			'git://github.com.example.com/microsoft/vscode.git',
 			'https://www.github.com.example.com/microsoft/vscode.git',
 			'https://github.com@example.com/microsoft/vscode.git',
