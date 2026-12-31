@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-k0X0s1w2/Nw0lzRO0oC4BNv0srcGSN3XKQ8hvPj6RJo=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-J/ufGUfVYT4xW7b/2Tddi3qXL0tEdb9df2trDER+LhM=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -28,6 +28,8 @@
 			navigator.userAgent &&
 			navigator.userAgent.indexOf('Firefox') >= 0
 		);
+
+		const touchOnly = window.matchMedia('(hover: none) and (pointer: coarse)');
 
 		const searchParams = new URL(location.toString()).searchParams;
 		const ID = searchParams.get('id');
@@ -1287,6 +1289,15 @@
 					contentWindow.addEventListener('contextmenu', e => {
 						if (e.defaultPrevented) {
 							// Extension code has already handled this event
+							return;
+						}
+
+						if (!onElectron && touchOnly.matches && e.button !== 2) {
+							// On touch-primary devices in the browser, keep the platform's
+							// native text-selection menu. This covers both a long-press and
+							// the `contextmenu` Chrome for Android fires when a dragged
+							// selection handle is released. A right-click from an attached
+							// mouse (`button === 2`) still shows the workbench menu.
 							return;
 						}
 

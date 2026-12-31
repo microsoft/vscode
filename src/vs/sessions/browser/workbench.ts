@@ -649,6 +649,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	//#region Services
 
 	protected editorGroupService!: IEditorGroupsService;
+	private titleService!: ITitleService;
 	private editorService!: IEditorService;
 	private paneCompositeService!: IPaneCompositePartService;
 	private viewDescriptorService!: IViewDescriptorService;
@@ -1481,7 +1482,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		this.configurationService = accessor.get(IConfigurationService);
 		this.telemetryService = accessor.get(ITelemetryService);
 		this._panelAlignment = this._loadPanelAlignment(this.storageService);
-		accessor.get(ITitleService);
+		this.titleService = accessor.get(ITitleService);
 
 		// Auxiliary windows add their containers, as in the standard workbench's layout, so that what tracks every
 		// container, such as the idle receding of sash grippers, tracks them too.
@@ -2594,10 +2595,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			return this.parts.get(part)?.getContainer();
 		}
 
-		// For auxiliary windows, only editor part is supported
-		if (part === Parts.EDITOR_PART) {
+		if (part === Parts.EDITOR_PART || part === Parts.TITLEBAR_PART) {
 			const container = this.getContainerFromDocument(targetWindow.document);
-			const partCandidate = this.editorGroupService.getPart(container);
+			const partCandidate = part === Parts.EDITOR_PART ? this.editorGroupService.getPart(container) : this.titleService.getPart(container);
 			if (partCandidate instanceof Part) {
 				return partCandidate.getContainer();
 			}

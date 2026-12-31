@@ -278,7 +278,7 @@
 		}
 
 		/* The opaque sticky background hides the row tint, so paint it as an overlay. */
-		&:not(.selected):not(.focused):not(:hover, .hovered):has(.session-item.needs-input) {
+		&.session-list-inset-row.session-needs-input-row:not(.selected):not(.focused):not(:hover, .hovered) {
 			background-image: linear-gradient(color-mix(in srgb, var(--vscode-agentSessionNeedsInput-foreground) 8%, transparent), color-mix(in srgb, var(--vscode-agentSessionNeedsInput-foreground) 8%, transparent));
 
 			:is(.hc-black, .hc-light) & {
@@ -359,7 +359,7 @@
 	}
 
 	/* Suppressed while selected so the selection highlight is not overpainted. */
-	.monaco-list-row:not(.selected):not(.focused):not(:hover, .hovered):has(.session-item.needs-input, .session-chat-item.needs-input) {
+	.monaco-list-row.session-list-inset-row:is(.session-needs-input-row, .session-chat-needs-input-row):not(.selected):not(.focused):not(:hover, .hovered) {
 		background-color: color-mix(in srgb, var(--vscode-agentSessionNeedsInput-foreground) 8%, transparent);
 
 		:is(.hc-black, .hc-light) & {

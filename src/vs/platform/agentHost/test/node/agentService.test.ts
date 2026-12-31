@@ -10548,6 +10548,7 @@ suite('AgentService (node dispatcher)', () => {
 				getStateManager(creating).dispatchServerAction(defaultChat, chatTurnStarted('source-turn', 'Source'));
 				getStateManager(creating).dispatchServerAction(defaultChat, chatTurnComplete('source-turn', 1));
 				await creating.createChat(session, peer, { fork: { source: URI.parse(defaultChat), turnId: 'source-turn' } });
+				await creating.shutdown();
 				creating.dispose();
 				const restarted = createService();
 				registerTestAgentProvider(restarted, createAgent());
@@ -16305,25 +16306,19 @@ suite('AgentService (node dispatcher)', () => {
 				'first turn should fail before the service is restarted',
 			);
 			await waitForCondition(sessionDatabase.onDidChangeChatRows, async () => (await sessionDatabase.getPersistedTurns()).filter(record => record.kind === 'failed').length === 1, 'failed turn should be persisted before the service is restarted');
+			// The restarted service must not share the databases with writes that the first one still has queued.
+			await first.shutdown();
 			first.dispose();
 
 			const restarted = createCentralCatalogService(sessionDataService, orchestratorDatabase);
-			failingAgent.sendMessageError = undefined;
-			registerTestAgentProvider(restarted, failingAgent);
+			const restartedAgent = disposables.add(new MockAgent('copilot'));
+			restartedAgent.seedSession(session);
+			registerTestAgentProvider(restarted, restartedAgent);
 			await restarted.restoreSession(session);
 
 			const restoredTurns = getTestAgentStateManager(restarted).getChatState(chat)?.turns ?? [];
-			const sendMessageCallCount = failingAgent.sendMessageCalls.length;
-			// Disposing the first service disposed the agent's emitters, so the stub signals the retry.
-			const retrySent = new DeferredPromise<void>();
-			const sendMessage = failingAgent.sendMessage.bind(failingAgent);
-			failingAgent.sendMessage = (...args) => {
-				const sent = sendMessage(...args);
-				retrySent.complete();
-				return sent;
-			};
 			restarted.dispatchAction(chat, chatTurnStarted('retry-turn', 'retry prompt', '2026-09-29T17:01:00.000Z'), 'client', 2, AgentHostClientType.EditorWindow);
-			await retrySent.p;
+			await waitForCondition(restartedAgent.onDidSendMessage, () => restartedAgent.sendMessageCalls.some(call => call.prompt === 'retry prompt'), 'retry should be sent');
 
 			assert.deepStrictEqual({
 				restored: restoredTurns.map(turn => ({
@@ -16331,14 +16326,14 @@ suite('AgentService (node dispatcher)', () => {
 					prompt: turn.message.text,
 					errors: turn.responseParts.filter(part => part.kind === ResponsePartKind.Error).map(part => part.error.message),
 				})),
-				retryPrompts: failingAgent.sendMessageCalls.slice(sendMessageCallCount).map(call => call.prompt),
+				promptsAfterRestart: restartedAgent.sendMessageCalls.map(call => call.prompt),
 			}, {
 				restored: [{
 					id: 'failed-first-turn',
 					prompt: 'original prompt',
 					errors: ['first-turn preflight failed'],
 				}],
-				retryPrompts: ['retry prompt'],
+				promptsAfterRestart: ['retry prompt'],
 			});
 		});
 
@@ -16360,10 +16355,14 @@ suite('AgentService (node dispatcher)', () => {
 				telemetryContext: createUnknownAgentHostClientTelemetryContext(AgentHostClientType.EditorWindow),
 			});
 			await waitForCondition(sessionDatabase.onDidChangeChatRows, async () => (await sessionDatabase.getPersistedTurns()).some(record => record.kind === 'failed'), 'rejected initial turn should be persisted');
+			// The restarted service must not share the databases with writes that the first one still has queued.
+			await first.shutdown();
 			first.dispose();
 
 			const restarted = createCentralCatalogService(sessionDataService, orchestratorDatabase);
-			registerTestAgentProvider(restarted, agent);
+			const restartedAgent = disposables.add(new MockAgent('copilot'));
+			restartedAgent.seedSession(session);
+			registerTestAgentProvider(restarted, restartedAgent);
 			await restarted.restoreSession(session);
 			const turns = getStateManager(restarted).getChatState(chat.toString())?.turns;
 			assert.deepStrictEqual({
@@ -16372,10 +16371,10 @@ suite('AgentService (node dispatcher)', () => {
 					state: turn.state,
 					errors: turn.responseParts.filter(part => part.kind === ResponsePartKind.Error).map(part => part.error.errorType),
 				})),
-				sends: agent.sendMessageCalls.length,
+				sends: [agent, restartedAgent].map(provider => provider.sendMessageCalls.length),
 			}, {
 				turns: [{ text: 'rejected initial prompt', state: TurnState.Error, errors: ['archived'] }],
-				sends: 0,
+				sends: [0, 0],
 			});
 		});
 
@@ -16396,10 +16395,14 @@ suite('AgentService (node dispatcher)', () => {
 				() => getStateManager(first).getChatState(chat)?.turns[0]?.responseParts.some(part => part.kind === ResponsePartKind.Error) === true,
 				'the turn should be rejected before the service is restarted',
 			);
+			// The restarted service must not share the databases with writes that the first one still has queued.
+			await first.shutdown();
 			first.dispose();
 
 			const restarted = createCentralCatalogService(sessionDataService, orchestratorDatabase);
-			registerTestAgentProvider(restarted, agent);
+			const restartedAgent = disposables.add(new MockAgent('copilot'));
+			restartedAgent.seedSession(session);
+			registerTestAgentProvider(restarted, restartedAgent);
 			await restarted.restoreSession(session);
 
 			assert.deepStrictEqual({
