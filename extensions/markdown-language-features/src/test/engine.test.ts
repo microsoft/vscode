@@ -37,6 +37,12 @@ suite('markdown.engine', () => {
 			assert.ok(html.includes('$.getJSON'));
 		});
 
+		test('Renders a compact inequality without opening a bold tag', async () => {
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b>c$');
+			assert.match(html, /class="katex"/);
+			assert.doesNotMatch(html, /<b>/);
+		});
+
 		test('Keeps one source marker outside an HTML paragraph containing math', async () => {
 			const markdown = '# Heading\n\n<p>before $x$ between $$y$$ after</p>';
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
