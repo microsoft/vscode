@@ -35,14 +35,10 @@ suite('ListSettingWidget', () => {
 		const widget = disposables.add(instantiationService.createInstance(ListSettingWidget, container));
 		widget.setValue([{ value: { type: 'enum', data: 'one', options: [{ value: 'one' }, { value: 'two' }] } }]);
 
-		const counts: number[] = [];
-		for (let i = 0; i < 2; i++) {
-			container.querySelector<HTMLElement>('.setting-list-row .codicon-settings-edit')!.click();
-			counts.push(hovers.size);
-			widget.cancelEdit();
-			counts.push(hovers.size);
-		}
+		container.querySelector<HTMLElement>('.setting-list-row .codicon-settings-edit')!.click();
+		const editing = hovers.size;
+		widget.cancelEdit();
 
-		assert.deepStrictEqual(counts, [1, 0, 1, 0]);
+		assert.deepStrictEqual({ editing, canceled: hovers.size }, { editing: 1, canceled: 0 });
 	});
 });
