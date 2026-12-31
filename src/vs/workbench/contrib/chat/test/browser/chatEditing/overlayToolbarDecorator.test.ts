@@ -6,13 +6,12 @@
 import assert from 'assert';
 import { timeout } from '../../../../../../base/common/async.js';
 import { Event } from '../../../../../../base/common/event.js';
-import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAccessibilitySignalService } from '../../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { MenuWorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
-import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { CellEditState, ICellViewModel, INotebookEditor, INotebookViewModel } from '../../../../notebook/browser/notebookBrowser.js';
 import { NotebookCellTextModel } from '../../../../notebook/common/model/notebookCellTextModel.js';
 import { NotebookTextModel } from '../../../../notebook/common/model/notebookTextModel.js';
@@ -38,34 +37,29 @@ suite('OverlayToolbarDecorator', () => {
 				});
 			},
 		});
-		const scopedContextKeyService = store.add(new MockContextKeyService());
-		const notebookEditor = new class extends mock<INotebookEditor>() {
-			override readonly scopedContextKeyService = scopedContextKeyService;
-			override changeCellOverlays() { }
-			override getViewModel() {
-				return upcastPartial<INotebookViewModel>({
-					viewCells: [upcastPartial<ICellViewModel>({
-						handle: 1,
-						cellKind: CellKind.Markup,
-						getEditState: () => CellEditState.Preview,
-						onDidChangeState: Event.None,
-					})]
-				});
-			}
-		}();
+		const notebookEditor = upcastPartial<INotebookEditor>({
+			changeCellOverlays: () => { },
+			getViewModel: () => upcastPartial<INotebookViewModel>({
+				viewCells: [upcastPartial<ICellViewModel>({
+					handle: 1,
+					cellKind: CellKind.Markup,
+					getEditState: () => CellEditState.Preview,
+					onDidChangeState: Event.None,
+				})]
+			}),
+		});
 		const notebookModel = upcastPartial<NotebookTextModel>({ cells: [upcastPartial<NotebookCellTextModel>({ handle: 1 })] });
 		const decorator = store.add(new OverlayToolbarDecorator(notebookEditor, notebookModel, instantiationService, upcastPartial<IAccessibilitySignalService>({})));
+		const change = upcastPartial<ICellDiffInfo>({ type: 'modified', originalCellIndex: 0, modifiedCellIndex: 0 });
 
 		const counts: { services: number; toolbars: number }[] = [];
-		const decorate = async (changes: ICellDiffInfo[]) => {
-			decorator.decorate(changes);
+		for (let i = 0; i < 2; i++) {
+			decorator.decorate([change]);
 			await timeout(200);
 			counts.push({ services, toolbars });
-		};
-		const change = upcastPartial<ICellDiffInfo>({ type: 'modified', originalCellIndex: 0, modifiedCellIndex: 0 });
-		await decorate([change]);
-		await decorate([change]);
-		await decorate([]);
+		}
+		decorator.dispose();
+		counts.push({ services, toolbars });
 
 		assert.deepStrictEqual(counts, [
 			{ services: 1, toolbars: 1 },
