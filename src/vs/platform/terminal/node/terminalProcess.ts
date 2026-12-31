@@ -163,8 +163,8 @@ export class TerminalProcess extends Disposable implements ITerminalChildProcess
 		this._ptyOptions = {
 			name,
 			cwd,
-			// TODO: When node-pty is updated this cast can be removed
-			env: env as { [key: string]: string },
+			// Shell integration modifies the PTY environment, but revival needs the original launch environment.
+			env: { ...env },
 			cols,
 			rows,
 			useConpty,

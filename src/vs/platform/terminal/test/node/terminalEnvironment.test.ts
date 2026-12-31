@@ -191,6 +191,21 @@ suite('platform - terminalEnvironment', async () => {
 							deepStrictEqual(result1?.newArgs, ['-i']);
 							assertIsEnabled(result1, customZdotdir);
 						});
+						test('recovers the user directory from a previously injected environment', async () => {
+							const shell = { executable: 'zsh' };
+							const first = await getShellIntegrationInjection(shell, enabledProcessOptions, { ZDOTDIR: customZdotdir }, logService, productService, true);
+							ok(first.type === 'injection' && first.envMixin);
+							const revived = await getShellIntegrationInjection(shell, enabledProcessOptions, first.envMixin, logService, productService, true);
+							ok(revived.type === 'injection');
+							assertIsEnabled(revived, customZdotdir);
+						});
+						test('falls back to home when both saved directories point to shell integration', async () => {
+							const zdotdir = join(realpathSync(tmpdir()), `${username}-${productService.applicationName}-zsh`);
+							const env = { VSCODE_INJECTION: '1', ZDOTDIR: zdotdir, USER_ZDOTDIR: zdotdir };
+							const revived = await getShellIntegrationInjection({ executable: 'zsh' }, enabledProcessOptions, env, logService, productService, true);
+							ok(revived.type === 'injection');
+							assertIsEnabled(revived);
+						});
 						test('when undefined', async () => {
 							const result1 = await getShellIntegrationInjection({ executable: 'zsh', args: [] }, enabledProcessOptions, undefined, logService, productService, true) as IShellIntegrationConfigInjection;
 							deepStrictEqual(result1?.newArgs, ['-i']);

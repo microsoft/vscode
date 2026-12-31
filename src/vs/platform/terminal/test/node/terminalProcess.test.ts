@@ -5,11 +5,15 @@
 
 import assert from 'assert';
 import type { IPty } from 'node-pty';
+import { tmpdir } from 'os';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
 import { isWindows } from '../../../../base/common/platform.js';
 import { hasKey } from '../../../../base/common/types.js';
+import { findExecutable } from '../../../../base/node/processes.js';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { getRandomTestPath } from '../../../../base/test/node/testUtils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { IShellLaunchConfig, ITerminalProcessOptions } from '../../common/terminal.js';
@@ -149,6 +153,27 @@ suite('TerminalProcess startup disposal', () => {
 			assert.deepStrictEqual(fixture.observe(), { spawnAttempts: 1, nativePtyPresent: false, titlePolling: false });
 		} finally {
 			fixture.cleanup();
+		}
+	});
+
+	test('shell integration leaves the launch environment intact for revival', async function () {
+		const bash = !isWindows && await findExecutable('bash');
+		if (!bash) {
+			this.skip();
+		}
+		const home = getRandomTestPath(tmpdir(), 'terminal-process');
+		const env = { HOME: home };
+		const terminal = store.add(new TerminalProcess(
+			{ executable: bash }, process.cwd(), 80, 24, env, process.env,
+			{ ...options, shellIntegration: { ...options.shellIntegration, enabled: true } },
+			store.add(new NullLogService()), upcastPartial<IProductService>({ applicationName: 'vscode' })
+		));
+		try {
+			const result = await terminal.start();
+			assert.ok(result && hasKey(result, { injectedArgs: true }));
+			assert.deepStrictEqual(env, { HOME: home });
+		} finally {
+			await shutdown(terminal);
 		}
 	});
 
