@@ -790,7 +790,8 @@ export function createStaticIPCHandle(directoryPath: string, type: string, versi
 
 	const scopeForSocket = createHash('sha256').update(directoryPath).digest('hex').slice(0, 8);
 	if (process.platform === 'win32') {
-		return `\\\\.\\pipe\\${scopeForSocket}-${version}-${type}-sock`;
+		const sessionName = process.env.SESSIONNAME;
+		return `\\\\.\\pipe\\${scopeForSocket}-${sessionName}-${version}-${type}-sock`;
 	}
 
 	const result = process.platform !== 'darwin' && runtimeDir && !portable
