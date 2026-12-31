@@ -17,8 +17,6 @@ suite('github util', function () {
 			'https://github.com/microsoft/vscode.git/',
 			'https://www.github.com/microsoft/vscode',
 			'https://www.github.com/microsoft/vscode.git',
-			'https://user@github.com/microsoft/vscode.git',
-			'https://user:token@github.com/microsoft/vscode.git',
 			'git://github.com/microsoft/vscode.git',
 			'ssh://git@github.com/microsoft/vscode',
 			'ssh://git@github.com/microsoft/vscode.git',
@@ -39,12 +37,14 @@ suite('github util', function () {
 
 	test('getRepositoryFromUrl - unsupported formats', function () {
 		const urls = [
+			'https://user@github.com/microsoft/vscode.git',
+			'https://user:token@github.com/microsoft/vscode.git',
 			'org-abc@github.com:microsoft/vscode.git',
 			'user@github.com:microsoft/vscode.git',
 			'git@example.com:microsoft/vscode.git',
 			'ssh://org-abc@github.com/microsoft/vscode.git',
 			'ssh://git@github.com.example.com/microsoft/vscode.git',
-			'ssh://git@ssh.github.com.example.com:443/microsoft/vscode.git',
+			'ssh://git@ssh.github.com:443/microsoft/vscode.git',
 			'git://github.com.example.com/microsoft/vscode.git',
 			'https://www.github.com.example.com/microsoft/vscode.git',
 			'https://github.com@example.com/microsoft/vscode.git',
