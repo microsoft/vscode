@@ -4,7 +4,7 @@
 		"If you want to provide a fix or improvement, please create a pull request against the original repository.",
 		"Once accepted there, we are happy to receive an update request."
 	],
-	"version": "https://github.com/microsoft/vscode-markdown-tm-grammar/commit/6b13b9f42f5abb2b141871b0d1cbb514c620bca9",
+	"version": "https://github.com/microsoft/vscode-markdown-tm-grammar/commit/ab457609b2b2ecd69681c66875126dcdcbfdb8d5",
 	"name": "Markdown",
 	"scopeName": "text.html.markdown",
 	"injections": {
@@ -103,16 +103,43 @@
 			]
 		},
 		"blockquote": {
-			"begin": "(^|\\G)[ ]{0,3}(>)(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+",
-			"captures": {
-				"2": {
-					"name": "punctuation.definition.quote.begin.markdown"
-				}
-			},
-			"name": "markup.quote.markdown",
 			"patterns": [
 				{
-					"begin": "\\G(?=[ ]{0,3}(?:[*+-]|[0-9]{1,9}[.)])\\s)(?<=(?:(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}|(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>[ ]{0,3}\\t))",
+					"begin": "\\G(?!^)[ ]{0,3}(>)(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+",
+					"while": "\\G(?:\\s*(>)(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+|^(?![ \\t]*+$|[ ]{0,3}(?:>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$))))",
+					"captures": {
+						"1": {
+							"name": "punctuation.definition.quote.begin.markdown"
+						}
+					},
+					"name": "markup.quote.markdown",
+					"patterns": [
+						{
+							"include": "#quote-body"
+						}
+					]
+				},
+				{
+					"begin": "^[ ]{0,3}(>)(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+",
+					"while": "^(?:\\s*(>)(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+|\\G(?![ \\t]*+$|[ ]{0,3}(?:>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$))))",
+					"captures": {
+						"1": {
+							"name": "punctuation.definition.quote.begin.markdown"
+						}
+					},
+					"name": "markup.quote.markdown",
+					"patterns": [
+						{
+							"include": "#quote-body"
+						}
+					]
+				}
+			]
+		},
+		"quote-body": {
+			"patterns": [
+				{
+					"begin": "\\G(?=[ ]{0,3}(?:(?:[*+-]|[0-9]{1,9}[.)])\\s|(\\[)(\\^[^\\s\\[\\]]+)(\\])(:)))(?<=(?:(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}|(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>[ ]{0,3}\\t))",
 					"while": "\\G(?:(?<=\\t)|[ ]{0,2}\\t|(?=[ \\t]|$))",
 					"patterns": [
 						{
@@ -121,7 +148,7 @@
 					]
 				},
 				{
-					"begin": "\\G(?=[ ]{0,3}(?:[*+-]|[0-9]{1,9}[.)])\\s)(?<=(?:(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}|(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>[ ]{0,2}\\t))",
+					"begin": "\\G(?=[ ]{0,3}(?:(?:[*+-]|[0-9]{1,9}[.)])\\s|(\\[)(\\^[^\\s\\[\\]]+)(\\])(:)))(?<=(?:(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}|(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>[ ]{0,2}\\t))",
 					"while": "\\G(?:(?<=\\t)|[ ]{0,1}\\t|(?=[ \\t]|$))",
 					"patterns": [
 						{
@@ -130,7 +157,7 @@
 					]
 				},
 				{
-					"begin": "\\G(?=[ ]{0,3}(?:[*+-]|[0-9]{1,9}[.)])\\s)(?<=(?:(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}|(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>[ ]{0,1}\\t))",
+					"begin": "\\G(?=[ ]{0,3}(?:(?:[*+-]|[0-9]{1,9}[.)])\\s|(\\[)(\\^[^\\s\\[\\]]+)(\\])(:)))(?<=(?:(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}|(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>[ ]{0,1}\\t))",
 					"while": "\\G(?:(?<=\\t)|[ ]{0,0}\\t|(?=[ \\t]|$))",
 					"patterns": [
 						{
@@ -139,7 +166,7 @@
 					]
 				},
 				{
-					"begin": "\\G(?=[ ]{0,3}(?:[*+-]|[0-9]{1,9}[.)])\\s)(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0})",
+					"begin": "\\G(?=[ ]{0,3}(?:(?:[*+-]|[0-9]{1,9}[.)])\\s|(\\[)(\\^[^\\s\\[\\]]+)(\\])(:)))(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0})",
 					"while": "\\G(?:(?<=>)\\t|(?=[ \\t]|$))",
 					"patterns": [
 						{
@@ -150,8 +177,7 @@
 				{
 					"include": "#block"
 				}
-			],
-			"while": "(^|\\G)\\s*(>)(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+|^\\G(?![ \\t]*+$|[ ]{0,3}(?:>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))"
+			]
 		},
 		"quoted-paragraph": {
 			"begin": "(^|\\G)[ ]{0,3}(>)(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+(?!(?:[ ]{0,3}>(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+)*+(?:(?:[ ]{4}|[ ]{0,3}\\t)|[ ]{0,3}(?:(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:=+|-+)[ \\t]*$|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)|(?i:<(?:/[a-z][a-z0-9-]*+[ \\t]*+|[a-z][a-z0-9-]*+(?:[ \\t]++[a-z_:][\\w.:-]*+(?:[ \\t]*+=[ \\t]*+(?:[^ \\t\"'=<>\\x60]++|\"[^\"]*+\"|'[^']*+'))?+)*+[ \\t]*+/?)>)[ \\t]*$|\\[\\^[^\\s\\[\\]]+\\]:|(\\[)(?![ \\t]*\\])((?:[^\\[\\]\\\\]|\\\\.)++)(\\])(:)[ \\t]*(?:(<)((?:\\\\[<>]|[^<>\\n])*)(>)|(\\S+?))[ \\t]*(?:((\\().+?(\\)))|((\").+?(\"))|((').+?(')))?\\s*$)))",
@@ -2018,7 +2044,7 @@
 					"include": "#html-tags"
 				},
 				{
-					"begin": "(?:^|\\G)(?=.*<!--)(?![ ]{0,3}<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$)))((?:\\G(?=\\[)(?<=(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})\\[[ xX]\\](?=\\s)[ \\t]*+)?+(?:[[:alnum:]]++(?:[ \\t]++|$))*+)((?:[^\\x60\\\\<\\]]++|\\\\.|(?:(?<ticks>`++)(?:[^`]++|(?!\\k<ticks>(?!`))`++)*+\\k<ticks>|`++)|(?i:<(?:/[a-z][a-z0-9-]*+[ \\t]*+|[a-z][a-z0-9-]*+(?:[ \\t]++[a-z_:][\\w.:-]*+(?:[ \\t]*+=[ \\t]*+(?:[^ \\t\"'=<>\\x60]++|\"[^\"]*+\"|'[^']*+'))?+)*+[ \\t]*+/?)>)|<!--.*?-->|<(?:[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^<>\\s]*+|[^<>\\s@]++@[^<>\\s@]++)>|\\]\\([ \\t]*+(?:<(?:[^<>\\\\\\n]++|\\\\.)*+>|(?:[^\\s()\\\\]++|\\\\.|(?<paren>\\((?:[^\\s()\\\\]++|\\\\.|\\g<paren>)*+\\)))*+)(?:[ \\t]++(?:\"(?:[^\"\\\\]++|\\\\.)*+\"|'(?:[^'\\\\]++|\\\\.)*+'|\\((?:[^()\\\\]++|\\\\.)*+\\)))?+[ \\t]*+\\)|\\]|(?!<[a-zA-Z][\\w-]*(?:[ \\t](?:[^<>\"']++|\"[^\"]*+\"?|'[^']*+'?)*+)?$)<(?!!--))*+)(<!--)(?!.*-->)",
+					"begin": "(?:^|\\G)(?=.*<!--)(?![ ]{0,3}<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$)))((?:\\G(?=\\[)(?<=(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})\\[[ xX]\\](?=\\s)[ \\t]*+)?+)((?:[^\\x60\\\\<\\]]++|\\\\.|(?:(?<ticks>`++)(?:[^`]++|(?!\\k<ticks>(?!`))`++)*+\\k<ticks>|`++)|(?i:<(?:/[a-z][a-z0-9-]*+[ \\t]*+|[a-z][a-z0-9-]*+(?:[ \\t]++[a-z_:][\\w.:-]*+(?:[ \\t]*+=[ \\t]*+(?:[^ \\t\"'=<>\\x60]++|\"[^\"]*+\"|'[^']*+'))?+)*+[ \\t]*+/?)>)|<!--.*?-->|<(?:[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^<>\\s]*+|[^<>\\s@]++@[^<>\\s@]++)>|\\]\\([ \\t]*+(?:<(?:[^<>\\\\\\n]++|\\\\.)*+>|(?:[^\\s()\\\\]++|\\\\.|(?<paren>\\((?:[^\\s()\\\\]++|\\\\.|\\g<paren>)*+\\)))*+)(?:[ \\t]++(?:\"(?:[^\"\\\\]++|\\\\.)*+\"|'(?:[^'\\\\]++|\\\\.)*+'|\\((?:[^()\\\\]++|\\\\.)*+\\)))?+[ \\t]*+\\)|\\]|(?!<[a-zA-Z][\\w-]*(?:[ \\t](?:[^<>\"']++|\"[^\"]*+\"?|'[^']*+'?)*+)?$)<(?!!--))*+)(<!--)(?!.*-->)",
 					"beginCaptures": {
 						"1": {
 							"name": "meta.paragraph.markdown"
@@ -2125,7 +2151,7 @@
 					"while": "(?:^|\\G)(?!\\s*$)"
 				},
 				{
-					"begin": "(?:^|\\G)[ ]{0,3}(?=.*<[a-zA-Z])(?:\\G(?=\\[)(?<=(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})\\[[ xX]\\](?=\\s)[ \\t]*+)?+(?:[[:alnum:]]++(?:[ \\t]++|$))*+(?=(?:[^\\x60\\\\<\\]]++|\\\\.|(?:(?<ticks>`++)(?:[^`]++|(?!\\k<ticks>(?!`))`++)*+\\k<ticks>|`++)|(?i:<(?:/[a-z][a-z0-9-]*+[ \\t]*+|[a-z][a-z0-9-]*+(?:[ \\t]++[a-z_:][\\w.:-]*+(?:[ \\t]*+=[ \\t]*+(?:[^ \\t\"'=<>\\x60]++|\"[^\"]*+\"|'[^']*+'))?+)*+[ \\t]*+/?)>)|<!--.*?-->|<(?:[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^<>\\s]*+|[^<>\\s@]++@[^<>\\s@]++)>|\\]\\([ \\t]*+(?:<(?:[^<>\\\\\\n]++|\\\\.)*+>|(?:[^\\s()\\\\]++|\\\\.|(?<paren>\\((?:[^\\s()\\\\]++|\\\\.|\\g<paren>)*+\\)))*+)(?:[ \\t]++(?:\"(?:[^\"\\\\]++|\\\\.)*+\"|'(?:[^'\\\\]++|\\\\.)*+'|\\((?:[^()\\\\]++|\\\\.)*+\\)))?+[ \\t]*+\\)|\\]|(?!<[a-zA-Z][\\w-]*(?:[ \\t](?:[^<>\"']++|\"[^\"]*+\"?|'[^']*+'?)*+)?$)<(?!!--))*+<[a-zA-Z][\\w-]*(?:[ \\t](?:[^<>\"']++|\"[^\"]*+\"?|'[^']*+'?)*+)?$)",
+					"begin": "(?:^|\\G)[ ]{0,3}(?=.*<[a-zA-Z])(?:\\G(?=\\[)(?<=(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})\\[[ xX]\\](?=\\s)[ \\t]*+)?+(?=(?:[^\\x60\\\\<\\]]++|\\\\.|(?:(?<ticks>`++)(?:[^`]++|(?!\\k<ticks>(?!`))`++)*+\\k<ticks>|`++)|(?i:<(?:/[a-z][a-z0-9-]*+[ \\t]*+|[a-z][a-z0-9-]*+(?:[ \\t]++[a-z_:][\\w.:-]*+(?:[ \\t]*+=[ \\t]*+(?:[^ \\t\"'=<>\\x60]++|\"[^\"]*+\"|'[^']*+'))?+)*+[ \\t]*+/?)>)|<!--.*?-->|<(?:[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^<>\\s]*+|[^<>\\s@]++@[^<>\\s@]++)>|\\]\\([ \\t]*+(?:<(?:[^<>\\\\\\n]++|\\\\.)*+>|(?:[^\\s()\\\\]++|\\\\.|(?<paren>\\((?:[^\\s()\\\\]++|\\\\.|\\g<paren>)*+\\)))*+)(?:[ \\t]++(?:\"(?:[^\"\\\\]++|\\\\.)*+\"|'(?:[^'\\\\]++|\\\\.)*+'|\\((?:[^()\\\\]++|\\\\.)*+\\)))?+[ \\t]*+\\)|\\]|(?!<[a-zA-Z][\\w-]*(?:[ \\t](?:[^<>\"']++|\"[^\"]*+\"?|'[^']*+'?)*+)?$)<(?!!--))*+<[a-zA-Z][\\w-]*(?:[ \\t](?:[^<>\"']++|\"[^\"]*+\"?|'[^']*+'?)*+)?$)",
 					"while": "(?:^|\\G)(?![ \\t]*+$|[ ]{0,3}(?:>(?![ \\t]*$)|(?:$|#{1,6}\\s|(?:[*+-]|0{0,8}1[.)])(?=[ \\t]++\\S)|(?:=+|-+)[ \\t]*$|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
 					"name": "meta.paragraph.markdown",
 					"patterns": [
@@ -2163,10 +2189,120 @@
 					"while": "(?:^|\\G)(?=(?:[ ]{4}|[ ]{0,3}\\t))",
 					"patterns": [
 						{
-							"include": "#raw_block"
+							"match": ".+",
+							"name": "markup.raw.block.markdown"
 						}
 					]
 				},
+				{
+					"include": "#footnote-content"
+				}
+			]
+		},
+		"footnote-def-1": {
+			"begin": "(?:^|\\G)[ ]{0,3}(\\[)(\\^[^\\s\\[\\]]+)(\\])(:)",
+			"while": "\\G(?:[ \\t]*$|(?:(?<=\\t)|[ ]{0,2}\\t|[ ]{3})(?:[ ]{0,3}\\t|[ ]{1}))",
+			"name": "meta.link.reference.def.markdown",
+			"beginCaptures": {
+				"1": {
+					"name": "punctuation.definition.constant.markdown"
+				},
+				"2": {
+					"name": "constant.other.reference.link.markdown"
+				},
+				"3": {
+					"name": "punctuation.definition.constant.markdown"
+				},
+				"4": {
+					"name": "punctuation.separator.key-value.markdown"
+				}
+			},
+			"patterns": [
+				{
+					"begin": "(?:^|\\G)[ \\t]*$",
+					"while": "\\G(?=(?:(?<=\\t)|[ ]{0,2}\\t|[ ]{3})(?:[ ]{0,3}\\t|[ ]{1}))",
+					"patterns": [
+						{
+							"match": ".+",
+							"name": "markup.raw.block.markdown"
+						}
+					]
+				},
+				{
+					"include": "#footnote-content"
+				}
+			]
+		},
+		"footnote-def-2": {
+			"begin": "(?:^|\\G)[ ]{0,3}(\\[)(\\^[^\\s\\[\\]]+)(\\])(:)",
+			"while": "\\G(?:[ \\t]*$|(?:(?<=\\t)|[ ]{0,1}\\t|[ ]{2})(?:[ ]{0,3}\\t|[ ]{2}))",
+			"name": "meta.link.reference.def.markdown",
+			"beginCaptures": {
+				"1": {
+					"name": "punctuation.definition.constant.markdown"
+				},
+				"2": {
+					"name": "constant.other.reference.link.markdown"
+				},
+				"3": {
+					"name": "punctuation.definition.constant.markdown"
+				},
+				"4": {
+					"name": "punctuation.separator.key-value.markdown"
+				}
+			},
+			"patterns": [
+				{
+					"begin": "(?:^|\\G)[ \\t]*$",
+					"while": "\\G(?=(?:(?<=\\t)|[ ]{0,1}\\t|[ ]{2})(?:[ ]{0,3}\\t|[ ]{2}))",
+					"patterns": [
+						{
+							"match": ".+",
+							"name": "markup.raw.block.markdown"
+						}
+					]
+				},
+				{
+					"include": "#footnote-content"
+				}
+			]
+		},
+		"footnote-def-3": {
+			"begin": "(?:^|\\G)[ ]{0,3}(\\[)(\\^[^\\s\\[\\]]+)(\\])(:)",
+			"while": "\\G(?:[ \\t]*$|(?:(?<=\\t)|[ ]{0,0}\\t|[ ]{1})(?:[ ]{0,3}\\t|[ ]{3}))",
+			"name": "meta.link.reference.def.markdown",
+			"beginCaptures": {
+				"1": {
+					"name": "punctuation.definition.constant.markdown"
+				},
+				"2": {
+					"name": "constant.other.reference.link.markdown"
+				},
+				"3": {
+					"name": "punctuation.definition.constant.markdown"
+				},
+				"4": {
+					"name": "punctuation.separator.key-value.markdown"
+				}
+			},
+			"patterns": [
+				{
+					"begin": "(?:^|\\G)[ \\t]*$",
+					"while": "\\G(?=(?:(?<=\\t)|[ ]{0,0}\\t|[ ]{1})(?:[ ]{0,3}\\t|[ ]{3}))",
+					"patterns": [
+						{
+							"match": ".+",
+							"name": "markup.raw.block.markdown"
+						}
+					]
+				},
+				{
+					"include": "#footnote-content"
+				}
+			]
+		},
+		"footnote-content": {
+			"patterns": [
 				{
 					"include": "#fenced_code_block"
 				},
@@ -3279,6 +3415,9 @@
 					"include": "#lists-1"
 				},
 				{
+					"include": "#footnote-def-1"
+				},
+				{
 					"include": "#other-block"
 				},
 				{
@@ -3635,6 +3774,9 @@
 				},
 				{
 					"include": "#lists-2"
+				},
+				{
+					"include": "#footnote-def-2"
 				},
 				{
 					"include": "#other-block"
@@ -3995,6 +4137,9 @@
 					"include": "#lists-3"
 				},
 				{
+					"include": "#footnote-def-3"
+				},
+				{
 					"include": "#other-block"
 				},
 				{
@@ -4091,7 +4236,7 @@
 			]
 		},
 		"paragraph": {
-			"begin": "(^|\\G)[ ]{0,3}(?=[^ \\t\\n])(?:\\G(?=\\[)(?<=(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})\\[[ xX]\\](?=\\s)[ \\t]*+)?+(?:[[:alnum:]]++(?:[ \\t]++|$))*+",
+			"begin": "(^|\\G)[ ]{0,3}(?=[^ \\t\\n])(?:\\G(?=\\[)(?<=(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})\\[[ xX]\\](?=\\s)[ \\t]*+)?+",
 			"name": "meta.paragraph.markdown",
 			"patterns": [
 				{
@@ -4107,7 +4252,7 @@
 			"while": "(^|\\G)((?=[ ]{0,3}(?:={3,}|-{3,})[ \\t]*$)|(?:[ ]{4}|[ ]{0,3}\\t)[ \\t]*+(?=\\S))"
 		},
 		"container-paragraph": {
-			"begin": "(^|\\G)[ ]{0,3}(?=[^ \\t\\n])(?:\\G(?=\\[)(?<=(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})\\[[ xX]\\](?=\\s)[ \\t]*+)?+(?:[[:alnum:]]++(?:[ \\t]++|$))*+",
+			"begin": "(^|\\G)[ ]{0,3}(?=[^ \\t\\n])(?:\\G(?=\\[)(?<=(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})\\[[ xX]\\](?=\\s)[ \\t]*+)?+",
 			"name": "meta.paragraph.markdown",
 			"patterns": [
 				{
@@ -4193,7 +4338,7 @@
 					}
 				},
 				{
-					"match": "(?:^|\\G|(?<=\\|))[ \\t]*+(?=\\S)((?:\\\\.|[^\\\\|\\n]|\\\\$)+?)(?<=\\S)[ \\t]*+(?=\\||$)",
+					"match": "(?:^|\\G|(?<=\\|))[ \\t]*+(?=\\S)((?:\\\\[\\\\|]?+|[^\\\\|\\n])+?)(?<=\\S)[ \\t]*+(?=\\||$)",
 					"captures": {
 						"1": {
 							"patterns": [

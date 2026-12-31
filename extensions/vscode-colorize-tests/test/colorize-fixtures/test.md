@@ -115,3 +115,14 @@ Pop
 __outer __inner__ tail__
 
 *outer ***inner*** tail*
+
+> [^n]: note
+>
+> 	    **six**
+>
+> 		  **eight**
+
+| A | B |
+| --- | --- |
+| **bold** \ | plain |
+| [link](url) `code` \ | **next** |
