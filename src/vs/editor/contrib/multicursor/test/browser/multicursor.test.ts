@@ -79,6 +79,71 @@ suite('Multicursor', () => {
 		});
 	});
 
+	test('issue #234513: adding cursors repeatedly does not multiply existing cursors', () => {
+		withTestCodeEditor(['abc', 'abc', 'abc', 'abc'], { multiCursorMergeOverlapping: false }, (editor, viewModel) => {
+			editor.setSelection(new Selection(4, 3, 4, 1));
+			const above = new InsertCursorAbove();
+			for (let i = 0; i < 4; i++) {
+				above.run(null!, editor, {});
+			}
+			assert.deepStrictEqual(viewModel.getSelections(), [4, 3, 2, 1].map(line => new Selection(line, 3, line, 1)));
+		});
+	});
+
+	test('issue #234513: keep distinct preferred columns across short lines', () => {
+		withTestCodeEditor(['abcdef', 'a', 'abcdef', 'a'], { multiCursorMergeOverlapping: false }, (editor, viewModel) => {
+			editor.setSelections([new Selection(1, 3, 1, 3), new Selection(1, 6, 1, 6)]);
+			const below = new InsertCursorBelow();
+			for (let i = 0; i < 4; i++) {
+				below.run(null!, editor, {});
+			}
+			assert.deepStrictEqual(viewModel.getSelections().map(s => [s.positionLineNumber, s.positionColumn]), [
+				[1, 3], [2, 2], [3, 3], [4, 2],
+				[1, 6], [2, 2], [3, 6], [4, 2]
+			]);
+		});
+	});
+
+	test('issue #234513: repeated additions use the entire cursor limit', () => {
+		withTestCodeEditor(['a'.repeat(60)], { wordWrap: 'wordWrapColumn', wordWrapColumn: 10, multiCursorLimit: 5 }, (editor, viewModel) => {
+			const below = new InsertCursorBelow();
+			for (let i = 0; i < 5; i++) {
+				below.run(null!, editor, { logicalLine: false });
+			}
+			assert.deepStrictEqual(viewModel.getCursorStates().map(c => c.viewState.position.lineNumber), [1, 2, 3, 4, 5]);
+		});
+	});
+
+	test('issue #234513: keep existing selections when only one new cursor fits', () => {
+		withTestCodeEditor(Array(8).fill('abc'), { multiCursorLimit: 4 }, (editor, viewModel) => {
+			editor.setSelections([1, 4, 7].map(line => new Selection(line, 1, line, 1)));
+			const below = new InsertCursorBelow();
+			below.run(null!, editor, {});
+			below.run(null!, editor, {});
+			assert.deepStrictEqual(viewModel.getSelections().map(s => s.positionLineNumber), [1, 2, 4, 7]);
+		});
+	});
+
+	test('keep the preferred column of the first cursor when merging on a short line', () => {
+		withTestCodeEditor(['abcdef', 'a', 'abcdef'], {}, (editor, viewModel) => {
+			editor.setSelections([new Selection(1, 6, 1, 6), new Selection(2, 2, 2, 2)]);
+			const below = new InsertCursorBelow();
+			below.run(null!, editor, {});
+			below.run(null!, editor, {});
+			assert.deepStrictEqual(viewModel.getSelections().map(s => [s.positionLineNumber, s.positionColumn]), [
+				[1, 6], [2, 2], [3, 6], [3, 2]
+			]);
+		});
+	});
+
+	test('adding a cursor preserves intentional overlaps when merging is off', () => {
+		withTestCodeEditor(['abc', 'abc'], { multiCursorMergeOverlapping: false }, (editor, viewModel) => {
+			editor.setSelections([new Selection(1, 1, 1, 1), new Selection(1, 1, 1, 1)]);
+			new InsertCursorBelow().run(null!, editor, {});
+			assert.deepStrictEqual(viewModel.getSelections().map(s => s.positionLineNumber), [1, 2, 1]);
+		});
+	});
+
 });
 
 function fromRange(rng: Range): number[] {
