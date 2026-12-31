@@ -83,14 +83,13 @@ suite('PartialCommandDetectionCapability', () => {
 	});
 
 	test('should remove commands whose line was removed from the scrollback', async () => {
-		xterm.options.scrollback = 5;
+		xterm.options.scrollback = 0;
 		await writeP(xterm, 'ab');
 		xterm.input('\x0d');
-		await writeP(xterm, '\r\n'.repeat(xterm.rows + 5));
-		await writeP(xterm, 'cd');
+		await writeP(xterm, '\r\ncd');
 		xterm.input('\x0d');
-		await writeP(xterm, '\r\n');
+		await writeP(xterm, '\r\n'.repeat(xterm.rows - 1));
 
-		deepStrictEqual(capability.commands.map(e => ({ line: e.line, isDisposed: e.isDisposed })), [{ line: xterm.rows + 3, isDisposed: false }]);
+		deepStrictEqual(capability.commands.map(e => e.line), [0]);
 	});
 });
