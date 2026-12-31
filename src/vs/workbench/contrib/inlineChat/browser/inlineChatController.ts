@@ -835,7 +835,7 @@ export class InlineChatController implements IEditorContribution {
 
 			if (!arg?.resolveOnResponse) {
 				// DEFAULT: wait for the session to be accepted or rejected
-				await Event.toPromise(session.editingSession.onDidDispose);
+				await waitForState(isClosed, closed => closed);
 				const rejected = session.editingSession.getEntry(uri)?.state.get() === ModifiedFileEntryState.Rejected;
 				return !rejected;
 

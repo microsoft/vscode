@@ -29,7 +29,7 @@ import { IFileService } from '../../../../../platform/files/common/files.js';
 import { ISharedWebContentExtractorService } from '../../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { IEditorIdentifier, IUntypedEditorInput } from '../../../../common/editor.js';
 import { IEditorService, ISaveEditorsResult } from '../../../../services/editor/common/editorService.js';
-import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ChatAttachmentModel } from '../../../chat/browser/attachments/chatAttachmentModel.js';
 import { IChatAttachmentResolveService } from '../../../chat/browser/attachments/chatAttachmentResolveService.js';
 import { ChatWidget } from '../../../chat/browser/widget/chatWidget.js';
@@ -175,11 +175,10 @@ suite('InlineChatController', () => {
 		assert.deepStrictEqual({ handled, saves }, { handled: false, saves: [] });
 	});
 
-	test('resolveOnResponse finishes when the file is edited or the session is closed', async () => {
-		// Has a listener as long as the run observes the selected model
-		const modelChanges = store.add(new Emitter<void>());
-
-		const run = async (event: 'edited' | 'closed' | 'closedBeforeSending' | 'closedWhileSending') => {
+	test('run finishes when the file is edited or the session is closed', async () => {
+		const run = async (event: 'edited' | 'closed' | 'closedBeforeSending', resolveOnResponse = true) => {
+			// Has a listener as long as the run observes the selected model
+			const modelChanges = store.add(new Emitter<void>());
 			const onDidDispose = store.add(new Emitter<void>());
 			const entry = observableValue<IModifiedFileEntry | undefined>('entry', undefined);
 			let sent = false;
@@ -199,9 +198,6 @@ suite('InlineChatController', () => {
 						setInput: () => { },
 						acceptInput: async () => {
 							sent = true;
-							if (event === 'closedWhileSending') {
-								onDidDispose.fire();
-							}
 							return undefined;
 						},
 					}),
@@ -219,7 +215,7 @@ suite('InlineChatController', () => {
 					onDidChangeSessions: Event.None,
 					getSessionByTextModel: () => undefined,
 					createSession: async () => upcastPartial<IInlineChatSession>({
-						editingSession: upcastPartial<IChatEditReviewSession>({ onDidDispose: onDidDispose.event, readEntry: (_uri, reader) => entry.read(reader) }),
+						editingSession: upcastPartial<IChatEditReviewSession>({ onDidDispose: onDidDispose.event, getEntry: () => entry.get(), readEntry: (_uri, reader) => entry.read(reader) }),
 					}),
 				}),
 				upcastPartial<ICodeEditorService>({}),
@@ -228,12 +224,12 @@ suite('InlineChatController', () => {
 				upcastPartial<IEditorService>({ visibleEditorPanes: [] }),
 				upcastPartial<IMarkerDecorationsService>({}),
 				upcastPartial<ILanguageModelsService>({}),
-				new NullLogService(),
+				upcastPartial<ILogService>({}),
 				upcastPartial<IChatEditingService>({ editingSessionsObs: constObservable([]) }),
 				upcastPartial<IChatService>({}),
 			));
 			let result: boolean | undefined;
-			void controller.run({ message: 'question', autoSend: true, resolveOnResponse: true, attachDiagnostics: false }).then(value => result = value);
+			void controller.run({ message: 'question', autoSend: true, resolveOnResponse, attachDiagnostics: false }).then(value => result = value);
 			await timeout(0);
 			const waiting = modelChanges.hasListeners();
 			if (event === 'edited') {
@@ -249,12 +245,14 @@ suite('InlineChatController', () => {
 			edited: await run('edited'),
 			closed: await run('closed'),
 			closedBeforeSending: await run('closedBeforeSending'),
-			closedWhileSending: await run('closedWhileSending'),
+			closedByDefault: await run('closed', false),
+			closedBeforeSendingByDefault: await run('closedBeforeSending', false),
 		}, {
 			edited: { sent: true, waiting: true, result: true, listening: false },
 			closed: { sent: true, waiting: true, result: false, listening: false },
 			closedBeforeSending: { sent: false, waiting: false, result: false, listening: false },
-			closedWhileSending: { sent: true, waiting: false, result: false, listening: false },
+			closedByDefault: { sent: true, waiting: true, result: true, listening: false },
+			closedBeforeSendingByDefault: { sent: false, waiting: false, result: true, listening: false },
 		});
 	});
 });
