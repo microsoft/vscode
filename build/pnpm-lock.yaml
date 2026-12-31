@@ -283,9 +283,6 @@ importers:
       '@types/through':
         specifier: ^0.0.29
         version: 0.0.29
-      '@types/through2':
-        specifier: ^2.0.36
-        version: 2.0.36
       '@types/vinyl':
         specifier: ^2.0.12
         version: 2.0.12
@@ -346,9 +343,6 @@ importers:
       through:
         specifier: ^2.3.8
         version: 2.3.8
-      through2:
-        specifier: ^4.0.2
-        version: 4.0.2
       vinyl:
         specifier: ^2.2.1
         version: 2.2.1
@@ -2441,9 +2435,6 @@ packages:
 
   through2@3.0.2:
     resolution: {integrity: sha512-enaDQ4MUyP2W6ZyT6EsMzqBPZaM/avg8iuo+l2d3QCs0J+6RaqkHV/2/lOwDTueBHeJ/2LG9lrLW3d5rWPucuQ==}
-
-  through2@4.0.2:
-    resolution: {integrity: sha512-iOqSav00cVxEEICeD7TjLB1sueEL+81Wpzp2bY17uZjZN0pWZPuo4suZ/61VujxmqSGFfgOcNuTZ85QJwNZQpw==}
 
   through@2.3.8:
     resolution: {integrity: sha512-w89qg7PI8wAdvX60bMDP+bFoD5Dvhm9oLheFp5O4a2QF0cSBGsBX4qZmadPMvVqlLJBBci+WqGGOAPvcDeNSVg==}
@@ -4616,10 +4607,6 @@ snapshots:
   through2@3.0.2:
     dependencies:
       inherits: 2.0.4
-      readable-stream: 3.6.0
-
-  through2@4.0.2:
-    dependencies:
       readable-stream: 3.6.0
 
   through@2.3.8: {}

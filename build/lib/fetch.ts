@@ -8,7 +8,6 @@ import VinylFile from 'vinyl';
 import log from 'fancy-log';
 import ansiColors from 'ansi-colors';
 import crypto from 'crypto';
-import through2 from 'through2';
 import { Readable, Stream, type Duplex } from 'stream';
 
 export interface IFetchOptions {
@@ -175,21 +174,17 @@ export function fetchGithub(repo: string, options: IGitHubAssetOptions): Stream 
 		base: 'https://api.github.com',
 		verbose: options.verbose,
 		nodeFetchOptions: { headers: ghApiHeaders }
-	}).pipe(through2.obj(async function (file, _enc, callback) {
+	}).map(async (file: VinylFile.BufferFile) => {
 		const release = JSON.parse(file.contents.toString()) as IGitHubRelease;
 		const assetFilter = typeof options.name === 'string' ? (name: string) => name === options.name : options.name;
 		const asset = release.assets.find(a => assetFilter(a.name));
 		if (!asset) {
-			return callback(new Error(`Could not find asset in release of ${repo} @ ${options.version}`));
+			throw new Error(`Could not find asset in release of ${repo} @ ${options.version}`);
 		}
-		try {
-			callback(null, await fetchUrl(asset.url, {
-				nodeFetchOptions: { headers: ghDownloadHeaders },
-				verbose: options.verbose,
-				checksumSha256: options.checksumSha256
-			}));
-		} catch (error) {
-			callback(error);
-		}
-	}));
+		return fetchUrl(asset.url, {
+			nodeFetchOptions: { headers: ghDownloadHeaders },
+			verbose: options.verbose,
+			checksumSha256: options.checksumSha256
+		});
+	});
 }
