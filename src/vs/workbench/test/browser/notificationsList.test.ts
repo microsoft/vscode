@@ -22,7 +22,7 @@ import { legacyExtensionLinkParsing } from '../../../platform/notification/commo
 import { mock } from '../../../base/test/common/mock.js';
 import { IOpenerService } from '../../../platform/opener/common/opener.js';
 import { URI } from '../../../base/common/uri.js';
-import { addDisposableListener, Dimension, getWindow } from '../../../base/browser/dom.js';
+import { Dimension, getWindow } from '../../../base/browser/dom.js';
 import { ConfigureNotificationsPositionAction } from '../../browser/parts/notifications/notificationsActions.js';
 
 suite('NotificationsList row height', () => {
@@ -544,8 +544,6 @@ suite('NotificationRenderer', () => {
 
 	test('removes the listeners of previous links when the message changes', () => {
 		const container = document.createElement('div');
-		document.body.appendChild(container);
-		store.add(toDisposable(() => container.remove()));
 		const opened: string[] = [];
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(IOpenerService, new class extends mock<IOpenerService>() {
@@ -561,8 +559,7 @@ suite('NotificationRenderer', () => {
 		store.add(toDisposable(() => notification.close()));
 		renderer.renderElement(notification, 0, template);
 		const previousLink = template.message.querySelector('a')!;
-		// Without its listeners, the link would be opened by the browser
-		store.add(addDisposableListener(previousLink, 'click', e => e.preventDefault()));
+		previousLink.removeAttribute('href'); // without its listeners, the link would be opened by the browser
 
 		notification.updateMessage(NotificationText.link('Second', 'command:second'));
 		previousLink.click();
