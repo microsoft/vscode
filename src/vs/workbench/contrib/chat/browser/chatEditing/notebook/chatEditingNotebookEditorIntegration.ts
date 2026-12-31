@@ -138,7 +138,7 @@ class ChatEditingNotebookEditorWidgetIntegration extends Disposable implements I
 				return;
 			}
 			if (isReadOnly) {
-				originalReadonly ??= notebookEditor.isReadOnly;
+				originalReadonly = notebookEditor.isReadOnly;
 				notebookEditor.setOptions({ isReadOnly: true });
 			} else if (originalReadonly === false) {
 				notebookEditor.setOptions({ isReadOnly: false });

@@ -10,7 +10,6 @@ import { Schemas } from '../../../../../base/common/network.js';
 import { clamp } from '../../../../../base/common/numbers.js';
 import { autorun, derived, IObservable, ITransaction, observableValue, observableValueOpts, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { getIEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { TextEdit } from '../../../../../editor/common/languages.js';
 import { EditDeltaInfo } from '../../../../../editor/common/textModelEditSource.js';
 import { localize } from '../../../../../nls.js';
@@ -341,12 +340,12 @@ export abstract class AbstractChatEditingModifiedFileEntry extends Disposable im
 		let value = this._editorIntegrations.get(pane);
 		if (!value) {
 			const integration = this._createEditorIntegration(pane);
-			// The editor is disposed when its group is closed, which can happen while this entry is still under review
-			const listener = getIEditor(pane.getControl())?.onDidDispose(() => this._editorIntegrations.deleteAndDispose(pane));
+			// The pane is disposed when its group is closed, which can happen while this entry is still under review
+			const listener = pane.group.onWillDispose(() => this._editorIntegrations.deleteAndDispose(pane));
 			value = {
 				integration,
 				dispose: () => {
-					listener?.dispose();
+					listener.dispose();
 					integration.dispose();
 				}
 			};

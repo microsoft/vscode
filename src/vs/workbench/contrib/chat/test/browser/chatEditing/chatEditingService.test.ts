@@ -25,11 +25,11 @@ import { ICommandService } from '../../../../../../platform/commands/common/comm
 import { NullCommandService } from '../../../../../../platform/commands/test/common/nullCommandService.js';
 import { SyncDescriptor } from '../../../../../../platform/instantiation/common/descriptors.js';
 import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
-import { createTestCodeEditor } from '../../../../../../editor/test/browser/testCodeEditor.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IEditorPane } from '../../../../../common/editor.js';
 import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
 import { NullWorkbenchAssignmentService } from '../../../../../services/assignment/test/common/nullAssignmentService.js';
+import { IEditorGroup } from '../../../../../services/editor/common/editorGroupsService.js';
 import { nullExtensionDescription } from '../../../../../services/extensions/common/extensions.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { IWorkspaceEditingService } from '../../../../../services/workspaces/common/workspaceEditing.js';
@@ -316,7 +316,7 @@ suite('ChatEditingService', function () {
 		return entry;
 	}
 
-	test('disposes the editor integration when the editor of a closed group is disposed', async () => {
+	test('disposes the editor integration when the group of the editor is closed', () => runWithFakedTimers({}, async () => {
 		const uri = URI.from({ scheme: 'test', path: 'HelloWorld' });
 		const modelRef = store.add(chatService.startNewLocalSession(ChatAgentLocation.Chat));
 		const model = modelRef.object as ChatModel;
@@ -329,31 +329,28 @@ suite('ChatEditingService', function () {
 		Object.assign(entry, {
 			_createEditorIntegration: () => {
 				created++;
-				return new class extends mock<IModifiedFileEntryEditorIntegration>() {
-					override dispose(): void { disposed++; }
-				};
+				return upcastPartial<IModifiedFileEntryEditorIntegration>({ dispose: () => { disposed++; } });
 			}
 		});
 		const createPane = () => {
-			const editor = store.add(createTestCodeEditor(undefined));
-			return { editor, pane: upcastPartial<IEditorPane>({ getControl: () => editor }) };
+			const onWillDispose = store.add(new Emitter<void>());
+			const group = upcastPartial<IEditorGroup>({ onWillDispose: onWillDispose.event });
+			return { closeGroup: () => onWillDispose.fire(), pane: upcastPartial<IEditorPane>({ group }) };
 		};
 		const first = createPane();
 		const second = createPane();
 
-		const integration = entry.getEditorIntegration(first.pane);
-		assert.strictEqual(entry.getEditorIntegration(first.pane), integration);
+		entry.getEditorIntegration(first.pane);
 		entry.getEditorIntegration(second.pane);
-		const opened = { created, disposed };
-		second.editor.dispose();
+		second.closeGroup();
 		const closed = { created, disposed };
-		await entry.reject();
+		entry.getEditorIntegration(first.pane);
+		const kept = created;
+		entry.getEditorIntegration(second.pane);
+		const recreated = created;
 
-		assert.deepStrictEqual({ opened, closed }, {
-			opened: { created: 2, disposed: 0 },
-			closed: { created: 2, disposed: 1 },
-		});
-	});
+		assert.deepStrictEqual({ closed, kept, recreated }, { closed: { created: 2, disposed: 1 }, kept: 2, recreated: 3 });
+	}));
 
 	test('queued edits retain their originating request and tier snapshots', async () => {
 		await runWithFakedTimers({}, async () => {
