@@ -9,7 +9,7 @@ import { importAMDNodeModule } from '../../../../../../amdX.js';
 import { timeout } from '../../../../../../base/common/async.js';
 import { Color, RGBA } from '../../../../../../base/common/color.js';
 import { Emitter } from '../../../../../../base/common/event.js';
-import { IDisposable, ImmortalReference, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { ImmortalReference, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../../../../base/common/platform.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
@@ -671,26 +671,14 @@ suite('XtermTerminal', () => {
 	test('removes the image listener when the image addon is disposed', async () => {
 		await runWithFakedTimers({}, async () => {
 			let listeners = 0;
-			const loaded: boolean[] = [];
 			class TestImageAddon {
 				activate(): void { }
 				dispose(): void { }
-				onImageAdded(): IDisposable {
+				onImageAdded() {
 					listeners++;
 					return toDisposable(() => listeners--);
 				}
 			}
-			const setGpuAcceleration = async (gpuAcceleration: 'on' | 'off') => {
-				await configurationService.setUserConfiguration('terminal.integrated', { ...defaultTerminalConfig, enableImages: true, gpuAcceleration });
-				configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
-					override affectsConfiguration(section: string): boolean {
-						return section.startsWith('terminal.integrated');
-					}
-				});
-				// loading the image addon is debounced
-				await timeout(200);
-				loaded.push(xterm.isImageAddonLoaded);
-			};
 			xterm = store.add(instantiationService.createInstance(XtermTerminal, undefined, XTermBaseCtor, {
 				cols: 80,
 				rows: 30,
@@ -706,13 +694,25 @@ suite('XtermTerminal', () => {
 			const container = document.createElement('div');
 			document.body.appendChild(container);
 			store.add(toDisposable(() => container.remove()));
-			await setGpuAcceleration('on');
 			xterm.attachToElement(container);
 
-			await setGpuAcceleration('on');
-			await setGpuAcceleration('off');
-			await setGpuAcceleration('on');
-			deepStrictEqual({ loaded: loaded.slice(1), listeners }, { loaded: [true, false, true], listeners: 1 });
+			const states: { loaded: boolean; listeners: number }[] = [];
+			for (const gpuAcceleration of ['on', 'off', 'on'] as const) {
+				await configurationService.setUserConfiguration('terminal.integrated', { ...defaultTerminalConfig, enableImages: true, gpuAcceleration });
+				configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+					override affectsConfiguration(section: string): boolean {
+						return section.startsWith('terminal.integrated');
+					}
+				});
+				// loading the image addon is debounced
+				await timeout(200);
+				states.push({ loaded: xterm.isImageAddonLoaded, listeners });
+			}
+			deepStrictEqual(states, [
+				{ loaded: true, listeners: 1 },
+				{ loaded: false, listeners: 0 },
+				{ loaded: true, listeners: 1 },
+			]);
 		});
 	});
 
