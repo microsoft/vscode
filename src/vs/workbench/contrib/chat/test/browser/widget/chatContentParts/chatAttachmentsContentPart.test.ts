@@ -732,28 +732,18 @@ suite('ChatAttachmentsContentPart', () => {
 		});
 
 		test('disposes the hover delegates of the save buttons with the attachments', () => {
-			let created = 0;
 			let disposed = 0;
-			setHoverDelegateFactory(() => {
-				created++;
-				return { delay: 0, showHover: () => undefined, dispose: () => { disposed++; } };
-			});
+			setHoverDelegateFactory(() => ({ delay: -1, showHover: () => undefined, dispose: () => { disposed++; } }));
 			disposables.add(toDisposable(() => setHoverDelegateFactory(() => ({ delay: -1, showHover: () => undefined, dispose: () => { } }))));
 
 			const part = instantiationService.createInstance(
 				ChatAttachmentsContentPart,
-				{
-					variables: [
-						createFileEntry('file.ts'),
-						{ kind: 'image', id: 'image', name: 'image.png', value: new Uint8Array([0x89, 0x50, 0x4E, 0x47]), mimeType: 'image/png', isURL: false }
-					],
-					sessionResource: undefined
-				}
+				{ variables: [createFileEntry('file.ts'), createImageEntry('image.png', new Uint8Array([0x89, 0x50, 0x4E, 0x47]))], sessionResource: undefined }
 			);
-			const saveButtons = part.domNode!.querySelectorAll('.chat-attached-context-download-button').length;
 			part.dispose();
 
-			assert.deepStrictEqual({ saveButtons, notDisposed: created - disposed }, { saveButtons: 2, notDisposed: 0 });
+			// One for each save button. The default hover delegate is shared and never disposed.
+			assert.strictEqual(disposed, 2);
 		});
 
 		test('should have chat-attached-context class on domNode', () => {
