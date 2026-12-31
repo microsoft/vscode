@@ -46,6 +46,7 @@ suite('Date', () => {
 			const future = Date.now() + 5000;
 			strictEqual(fromNow(future), 'now');
 			strictEqual(fromNow(future, true, true, true), 'in 5 seconds');
+			strictEqual(fromNow(future, false, false, true), 'in 5 secs');
 		});
 		test('disallowNow', () => {
 			strictEqual(fromNow(Date.now() - 5000), 'now');
