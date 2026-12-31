@@ -361,6 +361,42 @@ suite('Webview shell messaging', () => {
 		assert.deepStrictEqual(results, [[], ['focus window', 'selectAll']]);
 	});
 
+	test('leaves context menus to the browser on touch-primary web devices, except for a mouse right-click', () => {
+		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
+		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');
+		const html = readFileSync(join(sourceDir, '../../browser/pre/index.html'), 'utf8');
+		const handler = html.match(/contentWindow\.addEventListener\('contextmenu', (?<handler>e => \{[\s\S]*?\r?\n\t{5}\})\);/)?.groups?.handler;
+		assert.ok(handler);
+		const dispatchContextMenu = (onElectron: boolean, touchOnly: boolean, button: number, defaultPrevented = false) => {
+			let posted = false;
+			let prevented = false;
+			new Function('onElectron', 'touchOnly', 'hostMessaging', `return ${handler};`)(onElectron, { matches: touchOnly }, { postMessage: () => { posted = true; } })(
+				{ defaultPrevented, button, clientX: 0, clientY: 0, target: null, preventDefault: () => { prevented = true; } });
+			return { posted, prevented };
+		};
+
+		assert.deepStrictEqual({
+			// A long-press, a selection-handle release and a keyboard menu all report `button: -1`.
+			touchDeviceLongPressOrHandleRelease: dispatchContextMenu(false, true, -1),
+			touchDevicePrimaryButton: dispatchContextMenu(false, true, 0),
+			touchDeviceMiddleButton: dispatchContextMenu(false, true, 1),
+			touchDeviceRightClick: dispatchContextMenu(false, true, 2),
+			desktopBrowserRightClick: dispatchContextMenu(false, false, 2),
+			desktopBrowserKeyboardOrTouch: dispatchContextMenu(false, false, -1),
+			electronOnTouchDevice: dispatchContextMenu(true, true, -1),
+			handledByContent: dispatchContextMenu(false, false, 2, true),
+		}, {
+			touchDeviceLongPressOrHandleRelease: { posted: false, prevented: false },
+			touchDevicePrimaryButton: { posted: false, prevented: false },
+			touchDeviceMiddleButton: { posted: false, prevented: false },
+			touchDeviceRightClick: { posted: true, prevented: true },
+			desktopBrowserRightClick: { posted: true, prevented: true },
+			desktopBrowserKeyboardOrTouch: { posted: true, prevented: true },
+			electronOnTouchDevice: { posted: true, prevented: true },
+			handledByContent: { posted: false, prevented: false },
+		});
+	});
+
 	test('forwards wheel ticks alongside pixel deltas unless the frame is scrolling', () => {
 		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
 		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');

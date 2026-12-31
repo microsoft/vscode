@@ -121,7 +121,8 @@ export function setup(context: TestContext) {
 
 				const url = context.getWebServerUrl(port, token, wslWorkspaceDir).toString();
 				// WSL2 forwards localhost to the distribution with a short delay after the server starts listening.
-				await context.fetchNoErrors(new URL('version', context.getWebServerUrl(port)).toString());
+				const response = await context.fetchNoErrors(new URL('version', context.getWebServerUrl(port)).toString());
+				await response.body?.cancel();
 				const browser = await context.launchBrowser();
 				try {
 					const page = await context.getPage(browser.newPage());

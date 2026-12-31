@@ -2087,9 +2087,6 @@ importers:
       mocha-junit-reporter:
         specifier: ^2.2.1
         version: 2.2.1(mocha@11.8.0)
-      node-fetch:
-        specifier: ^3.3.2
-        version: 3.3.2
       playwright:
         specifier: ^1.57.0
         version: 1.57.0
