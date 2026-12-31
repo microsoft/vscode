@@ -31,48 +31,69 @@ suite('markdown.engine', () => {
 		test('Renders math in HTML without interpreting jQuery in a table as math', async () => {
 			const markdown = '<div>$x$ and $$y$$</div>\n\n| Calls |\n|---|\n| $("#dialog").show() / $.getJSON |';
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
-			assert.strictEqual(html.match(/class="katex"/g)?.length, 2);
-			assert.match(html, /class="katex-display"/);
-			assert.doesNotMatch(html, /katex-error/);
-			assert.ok(html.includes('$.getJSON'));
+			assert.deepStrictEqual({
+				formulas: html.match(/class="katex"/g)?.length,
+				hasDisplay: html.includes('class="katex-display"'),
+				hasError: html.includes('katex-error'),
+				hasJQuery: html.includes('$.getJSON'),
+			}, { formulas: 2, hasDisplay: true, hasError: false, hasJQuery: true });
 		});
 
 		test('Renders a compact inequality without opening a bold tag', async () => {
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b>c$ `</b>`');
-			assert.match(html, /class="katex"/);
-			assert.doesNotMatch(html, /<b>/);
+			assert.deepStrictEqual({
+				hasMath: html.includes('class="katex"'),
+				hasBold: html.includes('<b>'),
+			}, { hasMath: true, hasBold: false });
 		});
 
 		test('Recognizes matching HTML tags across nested markup next to math', async () => {
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b>c$<i>note</i></b> then $x$');
-			assert.ok(html.includes('$a<b>c$<i>note</i></b> then '));
-			assert.strictEqual(html.match(/class="katex"/g)?.length, 1);
+			assert.deepStrictEqual({
+				hasMarkup: html.includes('$a<b>c$<i>note</i></b> then '),
+				formulas: html.match(/class="katex"/g)?.length,
+			}, { hasMarkup: true, formulas: 1 });
+		});
+
+		test('Renders a compact inequality inside formatting opened in a previous paragraph', async () => {
+			const markdown = 'Before <b>\n\n$a<b>c$<i>note</i></b> after';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual({
+				hasInequality: html.includes('<annotation encoding="application/x-tex">a&lt;b&gt;c</annotation>'),
+				hasTrailingMarkup: html.includes('<i>note</i></b> after'),
+			}, { hasInequality: true, hasTrailingMarkup: true });
 		});
 
 		test('Renders HTML entities in inline and display math', async () => {
 			const markdown = '<div>$a &lt; b$ and $$c &#62; d$$</div>';
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
-			assert.doesNotMatch(html, /katex-error/);
-			assert.ok(html.includes('<annotation encoding="application/x-tex">a &lt; b</annotation>'));
-			assert.ok(html.includes('<annotation encoding="application/x-tex">c &gt; d</annotation>'));
-			assert.match(html, /class="katex-display"/);
+			assert.deepStrictEqual({
+				hasError: html.includes('katex-error'),
+				hasInlineEntity: html.includes('<annotation encoding="application/x-tex">a &lt; b</annotation>'),
+				hasDisplayEntity: html.includes('<annotation encoding="application/x-tex">c &gt; d</annotation>'),
+				hasDisplay: html.includes('class="katex-display"'),
+			}, { hasError: false, hasInlineEntity: true, hasDisplayEntity: true, hasDisplay: true });
 		});
 
 		test('Decodes math entities across blank lines inside HTML formatting', async () => {
 			const markdown = 'Before <span>\n\n$a &lt; b$\n\n$$c &gt; d$$\n\n</span> after';
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
-			assert.doesNotMatch(html, /katex-error/);
-			assert.strictEqual(html.match(/class="katex"/g)?.length, 2);
-			assert.match(html, /class="katex-display"/);
+			assert.deepStrictEqual({
+				hasError: html.includes('katex-error'),
+				formulas: html.match(/class="katex"/g)?.length,
+				hasDisplay: html.includes('class="katex-display"'),
+			}, { hasError: false, formulas: 2, hasDisplay: true });
 		});
 
 		test('Keeps one source marker outside an HTML paragraph containing math', async () => {
 			const markdown = '# Heading\n\n<p>before $x$ between $$y$$ after</p>';
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
-			assert.strictEqual(html.match(/<div\b/g)?.length, 1);
-			assert.match(html, /<div\s+data-line="2" class="code-line"[^>]*><\/div>\s*<p>before /);
-			assert.ok(html.includes('</span> between <span '));
-			assert.ok(html.includes('</span> after</p>'));
+			assert.deepStrictEqual({
+				markers: html.match(/<div\b/g)?.length,
+				markerBeforeParagraph: /<div\s+data-line="2" class="code-line"[^>]*><\/div>\s*<p>before /.test(html),
+				textBetweenFormulas: html.includes('</span> between <span '),
+				textAfterDisplay: html.includes('</span> after</p>'),
+			}, { markers: 1, markerBeforeParagraph: true, textBetweenFormulas: true, textAfterDisplay: true });
 		});
 	});
 
