@@ -514,6 +514,13 @@ export interface IEditorPart extends IEditorGroupsContainer {
 	 */
 	readonly isTransient?: boolean;
 
+	/** Hosts that can expand the editor area in place, independently of individual editor groups. */
+	readonly areaMaximization?: {
+		readonly onDidChange: Event<void>;
+		isMaximized(): boolean;
+		toggle(): Promise<void>;
+	};
+
 	/**
 	 * An event for when the editor part receives focus.
 	 */

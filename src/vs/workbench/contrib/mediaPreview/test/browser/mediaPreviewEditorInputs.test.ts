@@ -32,7 +32,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { IOpenerService, OpenOptions } from '../../../../../platform/opener/common/opener.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IEditorGroup, IEditorGroupsService, IModalEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroup, IEditorGroupsService, IEditorPart, IModalEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService, MODAL_GROUP, PreferredGroup, USE_MODAL_EDITOR_SETTING } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IOverlayWebview, IWebviewService, WebviewMessageReceivedEvent } from '../../../webview/browser/webview.js';
@@ -262,7 +262,7 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 		webview.onMessage.fire({ message: { type: 'cancel-fullscreen' } });
 		const layout = await webview.message.p;
 		const awaitingLayout = webview.container.classList.contains('media-player-transition');
-		webview.onMessage.fire({ message: { type: 'video-layout', id: 1, width: 0, height: 0 } });
+		webview.onMessage.fire({ message: { type: 'video-layout', id: 1 } });
 		assert.deepStrictEqual({
 			prepared, awaitingLayout, layout,
 			revealed: !webview.container.classList.contains('media-player-transition'),
@@ -290,7 +290,7 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 		});
 	});
 
-	test('offers dialog fullscreen for desktop video in both window types when modal editors are enabled', async () => {
+	test('offers fullscreen for desktop video in both window types when modal editors are enabled', async () => {
 		const results = [];
 		for (const [kind, sessionsWindow, useModal] of [
 			['video', true, 'some'],
@@ -372,6 +372,61 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 		assert.deepStrictEqual(claims, [isNative, false, isNative]);
 	});
 
+	(isNative ? test : test.skip)('expands the video in place and tracks editor area changes made outside the player', async () => {
+		const disposables = store.add(new DisposableStore());
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const container = append(mainWindow.document.body, $('.part'));
+		disposables.add(toDisposable(() => container.remove()));
+		const anchor = append(container, $('.video-anchor'));
+		const overlay = disposables.add(new OverlayLayoutElement());
+		append(container, overlay.root);
+		overlay.setAnchorElement(anchor);
+		const onDidChange = disposables.add(new Emitter<void>());
+		let maximized = false;
+		const part = upcastPartial<IEditorPart>({
+			areaMaximization: {
+				onDidChange: onDidChange.event,
+				isMaximized: () => maximized,
+				toggle: async () => {
+					maximized = !maximized;
+					onDidChange.fire();
+				},
+			},
+		});
+		instantiationService.stub(IEditorGroupsService, { mainPart: part, getPart: () => part });
+		const onMessage = disposables.add(new Emitter<WebviewMessageReceivedEvent>());
+		const messages: object[] = [];
+		const focused = new DeferredPromise<void>();
+		instantiationService.stub(IEditorService, { get visibleEditorPanes() { return [source]; } });
+		const input = disposables.add(instantiationService.createInstance(MediaPlayerEditorInput, 'video', URI.file('/media/clip.webm'), new class extends mock<IOverlayWebview>() {
+			override readonly container = overlay.content;
+			override readonly onMessage = onMessage.event;
+			override async postMessage(message: { type: string }) {
+				messages.push(message);
+				if (message.type === 'focus-video') {
+					focused.complete();
+				}
+				return true;
+			}
+			override dispose() { }
+		}));
+		const source = upcastPartial<IVisibleEditorPane>({ input, group: upcastPartial<IEditorGroup>({ id: 1 }) });
+		onMessage.fire({ message: { type: 'prepare-fullscreen' } });
+		onMessage.fire({ message: { type: 'toggle-fullscreen' } });
+		await focused.p;
+		maximized = false;
+		onDidChange.fire();
+		assert.deepStrictEqual({ messages, visible: !overlay.content.classList.contains('media-player-transition') }, {
+			messages: [
+				{ type: 'exit-native-fullscreen' },
+				{ type: 'fullscreen', expanded: true },
+				{ type: 'focus-video' },
+				{ type: 'fullscreen', expanded: false },
+			],
+			visible: true,
+		});
+	});
+
 	(isNative ? test : test.skip)('closes the containing modal diff and reveals the player if closing is vetoed', async () => {
 		const disposables = store.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
@@ -413,12 +468,7 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 		onMessage.fire({ message: { type: 'prepare-fullscreen' } });
 		onMessage.fire({ message: { type: 'toggle-fullscreen' } });
 		await layoutRequested.p;
-		onMessage.fire({
-			message: {
-				type: 'video-layout', id: 1,
-				width: overlay.content.clientWidth, height: overlay.content.clientHeight,
-			}
-		});
+		onMessage.fire({ message: { type: 'video-layout', id: 1 } });
 		assert.deepStrictEqual({
 			closedContainingDiff: closedInput === diffInput,
 			revealed: !overlay.content.classList.contains('media-player-transition'),
@@ -441,7 +491,9 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 		const modalAnchor = append(modalElement, $('.modal-anchor'));
 		modalAnchor.style.cssText = 'width: 640px; height: 360px;';
 		let headerFocused = false;
+		const mainPart = upcastPartial<IEditorPart>({});
 		instantiationService.stub(IEditorGroupsService, {
+			mainPart, getPart: () => mainPart,
 			activeModalEditorPart: upcastPartial<IModalEditorPart>({ focusToolbar: () => { headerFocused = true; } }),
 		});
 		const overlay = disposables.add(new OverlayLayoutElement());
@@ -511,19 +563,20 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 		await opened.p;
 		const transitionOpacity = () => mainWindow.getComputedStyle(overlay.content).opacity;
 		const transitionStates = [transitionOpacity()];
-		onMessage.fire({ message: { type: 'video-layout', id: 0, width: 640, height: 360 } });
+		onMessage.fire({ message: { type: 'video-layout', id: 0 } });
 		transitionStates.push(transitionOpacity());
-		onMessage.fire({ message: { type: 'video-layout', id: 1, width: 640, height: 360 } });
+		onMessage.fire({ message: { type: 'video-layout', id: 1 } });
 		transitionStates.push(transitionOpacity());
 		modalAnchor.querySelector<HTMLElement>('[tabindex="0"]')!.dispatchEvent(new FocusEvent('focus'));
 		overlay.content.querySelector<HTMLElement>('span[tabindex="0"]')!.dispatchEvent(new FocusEvent('focus'));
 		onMessage.fire({ message: { type: 'toggle-fullscreen' } });
 		transitionStates.push(transitionOpacity());
-		onMessage.fire({ message: { type: 'video-layout', id: 1, width: 320, height: 180 } });
+		onMessage.fire({ message: { type: 'video-layout', id: 1 } });
 		transitionStates.push(transitionOpacity());
-		onMessage.fire({ message: { type: 'video-layout', id: 2, width: 319, height: 180 } });
+		anchor.style.width = '319px';
+		onMessage.fire({ message: { type: 'video-layout', id: 2 } });
 		transitionStates.push(transitionOpacity());
-		onMessage.fire({ message: { type: 'video-layout', id: 3, width: 320, height: 180 } });
+		onMessage.fire({ message: { type: 'video-layout', id: 3 } });
 		transitionStates.push(transitionOpacity());
 		assert.deepStrictEqual({
 			openCount, messages, transitionStates, restoredOwner: claims[0] === source,

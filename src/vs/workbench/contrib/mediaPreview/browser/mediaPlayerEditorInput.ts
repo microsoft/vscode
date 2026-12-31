@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, append, EventType, getWindow, prepend } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, Dimension, EventType, getClientArea, getWindow, prepend } from '../../../../base/browser/dom.js';
 import { findOverlayAnchorOf } from '../../../../base/browser/overlayLayoutElement.js';
 import { CodeWindow, isAuxiliaryWindow } from '../../../../base/browser/window.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
@@ -111,6 +111,7 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 	private _openingFullscreen = false;
 	private _fullscreenGroup: IEditorGroup | undefined;
 	private _videoLayoutRequest = 0;
+	private _videoLayoutSize = Dimension.None;
 	private readonly _fullscreenListener = this._register(new MutableDisposable());
 
 	private readonly _onDidChangeFileSize = this._register(new Emitter<void>());
@@ -131,6 +132,11 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 		@IEditorGroupsService private readonly _editorGroupsService: IEditorGroupsService,
 	) {
 		super({ viewType: getMediaPlayerEditorId(kind), providedId: undefined, name: basename(_resource), iconPath: undefined }, webview, themeService);
+
+		const area = this._editorGroupsService.mainPart.areaMaximization;
+		if (kind === 'video' && area) {
+			this._register(area.onDidChange(() => this._postFullscreenState()));
+		}
 
 		this._register(webview.onMessage(e => {
 			if (e.message?.type === 'reopen-as-text') {
@@ -157,18 +163,26 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 					this._layoutVideo();
 				}
 			} else if (e.message?.type === 'get-fullscreen') {
-				void webview.postMessage({ type: 'fullscreen', expanded: !!this._fullscreenGroup || !!findOverlayAnchorOf(webview.container)?.closest('.modal-editor-part') });
+				this._postFullscreenState();
 				if (webview.container.classList.contains('media-player-transition')) {
 					this._layoutVideo();
 				}
 			} else if (e.message?.type === 'video-layout' && e.message.id === this._videoLayoutRequest) {
-				if (e.message.width === webview.container.clientWidth && e.message.height === webview.container.clientHeight) {
+				// At fractional zoom the iframe viewport and its host can round to different CSS pixels.
+				if (Dimension.equals(this._videoLayoutSize, getClientArea(webview.container))) {
 					webview.container.classList.remove('media-player-transition');
 				} else {
 					this._layoutVideo();
 				}
 			}
 		}));
+	}
+
+	private _postFullscreenState(): void {
+		const anchor = findOverlayAnchorOf(this.webview.container);
+		const expanded = !!this._fullscreenGroup || !!anchor?.closest('.modal-editor-part')
+			|| !!(anchor && this._editorGroupsService.getPart(anchor).areaMaximization?.isMaximized());
+		void this.webview.postMessage({ type: 'fullscreen', expanded });
 	}
 
 	private _canOpenFullscreen(): boolean {
@@ -205,6 +219,22 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 			} finally {
 				if (!this.isDisposed()) {
 					this._layoutVideo();
+				}
+			}
+			return;
+		}
+		const area = this._editorGroupsService.getPart(source.group).areaMaximization;
+		if (area) {
+			this._openingFullscreen = true;
+			try {
+				await area.toggle();
+				if (!this.isDisposed() && area.isMaximized()) {
+					void this.webview.postMessage({ type: 'focus-video' });
+				}
+			} finally {
+				this._openingFullscreen = false;
+				if (!this.isDisposed()) {
+					this.webview.container.classList.remove('media-player-transition');
 				}
 			}
 			return;
@@ -253,6 +283,7 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 	}
 
 	private _layoutVideo(): void {
+		this._videoLayoutSize = getClientArea(this.webview.container);
 		void this.webview.postMessage({
 			type: 'layout-video',
 			id: ++this._videoLayoutRequest,
@@ -520,7 +551,7 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 			const autoPlay = this._configurationService.getValue<boolean>(VIDEO_PREVIEW_AUTO_PLAY_SETTING) === true;
 			const loop = this._configurationService.getValue<boolean>(VIDEO_PREVIEW_LOOP_SETTING) === true;
 			const fullscreen = this._canOpenFullscreen();
-			media = `<video src="${escapeDoubleQuotes(escape(src.toString()))}" controls playsinline${fullscreen ? ` data-fullscreen-dialog aria-description="${escapeDoubleQuotes(escape(localize('videoPreview.fullscreenDescription', "Use the player's fullscreen control to view the video in a floating dialog. Press Escape to return to the inline player.")))}"` : ''}${autoPlay ? ' autoplay muted' : ''}${loop ? ' loop' : ''}></video>`;
+			media = `<video src="${escapeDoubleQuotes(escape(src.toString()))}" controls playsinline${fullscreen ? ` data-fullscreen-dialog aria-description="${escapeDoubleQuotes(escape(localize('videoPreview.fullscreenDescription', "Use the player's fullscreen control to expand the video. Press Escape to return to the inline player.")))}"` : ''}${autoPlay ? ' autoplay muted' : ''}${loop ? ' loop' : ''}></video>`;
 			errorMessage = isGitLfs
 				? localize('videoPreview.gitLfs', "The video file is stored with Git LFS and is not available for preview.")
 				: localize('videoPreview.loadError', "An error occurred while loading the video file.");
@@ -650,7 +681,7 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 						if (version !== videoLayoutVersion) {
 							return;
 						}
-						vscode.postMessage({ type: 'video-layout', id, width: innerWidth, height: innerHeight });
+						vscode.postMessage({ type: 'video-layout', id });
 					});
 				});
 			};
