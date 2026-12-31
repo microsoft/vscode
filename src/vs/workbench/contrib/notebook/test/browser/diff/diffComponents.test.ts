@@ -35,9 +35,11 @@ suite('Notebook diff components', () => {
 		const modelService = services.get(IModelService);
 		const elementStore = store.add(new DisposableStore());
 		let modelsAtWidgetDispose: number | undefined;
+		let editorModel: unknown;
 		let viewModelDisposed = false;
+		const viewModel = toDisposable(() => viewModelDisposed = true);
 
-		const element: { _buildOutputRendererContainer(): void } = Object.assign(Object.create(ModifiedElement.prototype), {
+		const element: ModifiedElement = Object.assign(Object.create(ModifiedElement.prototype), {
 			_store: elementStore,
 			_outputInfoContainer: document.createElement('div'),
 			languageService: services.get(ILanguageService),
@@ -54,8 +56,8 @@ suite('Notebook diff components', () => {
 			instantiationService: {
 				createInstance: (ctor: unknown) => ctor === DiffEditorWidget
 					? Object.assign(toDisposable(() => modelsAtWidgetDispose = modelService.getModels().length), {
-						createViewModel: () => toDisposable(() => viewModelDisposed = true),
-						setModel: () => { },
+						createViewModel: () => viewModel,
+						setModel: (model: unknown) => editorModel = model,
 						getContentHeight: () => 0,
 						onDidContentSizeChange: Event.None
 					})
@@ -67,6 +69,9 @@ suite('Notebook diff components', () => {
 		assert.deepStrictEqual(modelService.getModels().map(model => model.getValue()), ['{\n\t"version": 1\n}', '{\n\t"version": 2\n}']);
 
 		elementStore.dispose();
-		assert.deepStrictEqual({ modelsAtWidgetDispose, viewModelDisposed, models: modelService.getModels().length }, { modelsAtWidgetDispose: 2, viewModelDisposed: true, models: 0 });
+		assert.deepStrictEqual(
+			{ modelsAtWidgetDispose, usesViewModel: editorModel === viewModel, viewModelDisposed, models: modelService.getModels().length },
+			{ modelsAtWidgetDispose: 2, usesViewModel: true, viewModelDisposed: true, models: 0 }
+		);
 	});
 });
