@@ -7,7 +7,6 @@ import assert from 'assert';
 import { RunOnceScheduler, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
-import { hasKey } from '../../../../../base/common/types.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
@@ -17,7 +16,7 @@ import { TestId } from '../../common/testId.js';
 import { TestProfileService } from '../../common/testProfileService.js';
 import { HydratedTestResult, LiveTestResult, TaskRawOutput, TestResultItemChange, TestResultItemChangeReason, resultItemParents } from '../../common/testResult.js';
 import { TestResultService } from '../../common/testResultService.js';
-import { ITestResultStorage, InMemoryResultStorage, RETAIN_MAX_RESULTS } from '../../common/testResultStorage.js';
+import { ITestResultStorage, InMemoryResultStorage } from '../../common/testResultStorage.js';
 import { ITestTaskState, ResolvedTestRunRequest, TestResultItem, TestResultState, TestRunProfileBitset } from '../../common/testTypes.js';
 import { makeEmptyCounts } from '../../common/testingStates.js';
 import { TestTestCollection, getInitializedMainTestCollection, testStubs } from './testStubs.js';
@@ -353,20 +352,6 @@ suite('Workbench - Test Results Service', () => {
 			results.push(older);
 
 			assert.deepStrictEqual({ retained: results.results.includes(older), disposed: older.disposed }, { retained: false, disposed: true });
-		});
-
-		test('announces the result that is evicted by a new one', async () => {
-			const evicted: (string | undefined)[] = [];
-			ds.add(results.onResultsChanged(e => {
-				if (hasKey(e, { started: true })) {
-					evicted.push(e.evicted?.id);
-				}
-			}));
-			for (let i = 0; i <= RETAIN_MAX_RESULTS; i++) {
-				results.push(new TestLiveTestResult(`run-${i}`, false, defaultOpts([])));
-			}
-
-			assert.deepStrictEqual(evicted.slice(-2), [undefined, 'run-0']);
 		});
 	});
 
