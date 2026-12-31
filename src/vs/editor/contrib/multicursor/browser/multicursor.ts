@@ -5,6 +5,7 @@
 
 import { status } from '../../../../base/browser/ui/aria/aria.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { groupByMap } from '../../../../base/common/collections.js';
 import { KeyChord, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { Constants } from '../../../../base/common/uint.js';
@@ -30,7 +31,11 @@ import { getSelectionHighlightDecorationOptions } from '../../wordHighlighter/br
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 
 function announceCursorChange(previousCursorState: CursorState[], cursorState: CursorState[]): void {
-	const cursorDiff = cursorState.filter(cs => !previousCursorState.find(pcs => pcs.equals(cs)));
+	const previousBySelection = groupByMap(previousCursorState, cursor => cursor.modelState.getSelectionKey());
+	const cursorDiff = cursorState.filter(cursor => {
+		const candidates = previousBySelection.get(cursor.modelState.getSelectionKey());
+		return !candidates?.some(previous => previous.equals(cursor));
+	});
 	if (cursorDiff.length >= 1) {
 		const cursorPositions = cursorDiff.map(cs => `line ${cs.viewState.position.lineNumber} column ${cs.viewState.position.column}`).join(', ');
 		const msg = cursorDiff.length === 1 ? nls.localize('cursorAdded', "Cursor added: {0}", cursorPositions) : nls.localize('cursorsAdded', "Cursors added: {0}", cursorPositions);
