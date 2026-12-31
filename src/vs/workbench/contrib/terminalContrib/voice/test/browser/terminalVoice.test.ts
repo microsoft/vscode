@@ -18,7 +18,7 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ChatSpeechToTextState, IChatDictationTranscript, IChatSpeechToTextService } from '../../../../chat/browser/speechToText/chatSpeechToTextService.js';
-import { ISpeechService, ISpeechToTextEvent, SpeechToTextStatus } from '../../../../speech/common/speechService.js';
+import { ISpeechService } from '../../../../speech/common/speechService.js';
 import { ITerminalContribution, ITerminalInstance, ITerminalService } from '../../../../terminal/browser/terminal.js';
 import { postProcessTerminalDictation, TerminalVoiceSession } from '../../browser/terminalVoice.js';
 
@@ -149,22 +149,15 @@ suite('TerminalVoiceSession', () => {
 		session.dispose();
 	});
 
-	test('removes the hover of the microphone icon when dictation stops', async () => {
-		const hovers = new Set<HTMLElement>();
-		instantiationService.stub(IHoverService, 'setupManagedHover', (_delegate: unknown, element: HTMLElement) => {
-			hovers.add(element);
-			return toDisposable(() => hovers.delete(element));
+	test('leaves nothing behind when dictation stops before a word is recognized', async () => {
+		let hovers = 0;
+		instantiationService.stub(IHoverService, 'setupManagedHover', () => {
+			hovers++;
+			return toDisposable(() => hovers--);
 		});
-		const speechEmitter = store.add(new Emitter<ISpeechToTextEvent>());
-		instantiationService.stub(ISpeechService, new class extends mock<ISpeechService>() {
-			override async createSpeechToTextSession() { return { onDidChange: speechEmitter.event }; }
-		});
-		instantiationService.stub(IChatSpeechToTextService, new class extends mock<IChatSpeechToTextService>() {
-			override readonly isConfigured = false;
-		});
-		const terminal = instantiationService.get(ITerminalService).activeInstance!;
+		stubBuiltinEngine(store.add(new Emitter<IChatDictationTranscript>()), store.add(new Emitter<ChatSpeechToTextState>()), async () => undefined);
 		const disposable = { dispose: () => { } };
-		Object.assign(terminal, {
+		Object.assign(instantiationService.get(ITerminalService).activeInstance!, {
 			registerMarker: () => disposable,
 			xterm: {
 				raw: {
@@ -176,18 +169,16 @@ suite('TerminalVoiceSession', () => {
 				},
 			},
 		});
+		const session = TerminalVoiceSession.getInstance(instantiationService);
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Inspect session-owned registrations without exposing test-only API.
+		const registrations = session['_store']['_toDispose'];
+		const initialRegistrations = registrations.size;
 
-		const session = TerminalVoiceSession.getInstance(instantiationService as unknown as IInstantiationService);
-		const counts: number[] = [];
-		for (let i = 0; i < 2; i++) {
-			await session.start();
-			speechEmitter.fire({ status: SpeechToTextStatus.Started });
-			counts.push(hovers.size);
-			session.stop();
-			counts.push(hovers.size);
-		}
+		await session.start();
+		const hoversWhileDictating = hovers;
+		session.stop();
 
-		assert.deepStrictEqual(counts, [1, 0, 1, 0]);
+		assert.deepStrictEqual({ hoversWhileDictating, hovers, registrations: registrations.size }, { hoversWhileDictating: 1, hovers: 0, registrations: initialRegistrations });
 		session.dispose();
 	});
 });
