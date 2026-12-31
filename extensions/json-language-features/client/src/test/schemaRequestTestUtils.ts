@@ -57,7 +57,7 @@ async function getUri(): Promise<typeof Uri> {
 	return createRequire(__filename)(uriModule).URI;
 }
 
-function createLoader(mocks: Record<string, object>, globals: Record<string, object> = {}) {
+export function createLoader(mocks: Record<string, object>, globals: Record<string, object> = {}) {
 	const context = createContext({ URL, TextDecoder, console, ...globals });
 	const cache = new Map<string, { exports: object }>();
 	return function load<T extends object>(filename: string): T {
