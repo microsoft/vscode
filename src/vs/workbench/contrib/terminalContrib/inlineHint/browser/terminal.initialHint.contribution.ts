@@ -119,7 +119,6 @@ export class TerminalInitialHintContribution extends Disposable implements ITerm
 	private _disposeHint(): void {
 		this._hintWidget?.remove();
 		this._hintWidget = undefined;
-		this._hintDisposables.clear();
 		this._decoration.clear();
 		this._marker.clear();
 	}
@@ -151,6 +150,7 @@ export class TerminalInitialHintContribution extends Disposable implements ITerm
 			});
 		}
 
+		// Cleared here and not in _disposeHint, so that a key press between two hints still prevents the next one
 		this._hintDisposables.clear();
 		this._hintDisposables.add(this._xterm.raw.onKey(() => this.dispose()));
 
@@ -187,6 +187,7 @@ export class TerminalInitialHintContribution extends Disposable implements ITerm
 				this._addon?.dispose();
 				this._hintWidget = widget.getDomNode();
 				if (!this._hintWidget) {
+					this._hintDisposables.delete(widget);
 					return;
 				}
 				e.appendChild(this._hintWidget);
