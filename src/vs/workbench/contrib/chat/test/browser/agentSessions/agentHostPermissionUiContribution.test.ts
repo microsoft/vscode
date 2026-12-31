@@ -45,6 +45,7 @@ class FakePermissionService extends Disposable implements IAgentHostResourceServ
 	pendingFor = () => this.pending;
 	findPending = (id: string) => this.pending.get().find(r => r.id === id);
 	grantImplicitRead = () => Disposable.None;
+	retainSyncedCustomization = () => undefined;
 	connectionClosed = () => { /* */ };
 }
 
@@ -63,6 +64,7 @@ class FakeNotificationService implements IChatInputNotificationService {
 	}
 	dismissNotification(_id: string): void { /* */ }
 	getActiveNotification(): IChatInputNotification | undefined { return undefined; }
+	refresh(): void { /* */ }
 	handleMessageSent(): void { /* */ }
 	announceRendered(): void { /* */ }
 }

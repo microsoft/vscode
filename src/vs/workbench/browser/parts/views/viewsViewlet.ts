@@ -53,6 +53,13 @@ export abstract class FilterViewPaneContainer extends ViewPaneContainer {
 		this._register(this.viewContainerModel.onDidChangeActiveViewDescriptors(() => {
 			this.updateAllViews(this.viewContainerModel.activeViewDescriptors);
 		}));
+
+		// A stored state of the views that applies, such as when the window switches named layouts, can show views of other targets
+		this._register(this.viewContainerModel.onDidChangeVisibleViewDescriptorStates(() => {
+			if (this.filterValue) {
+				this.onFilterChanged(this.filterValue);
+			}
+		}));
 	}
 
 	private updateAllViews(viewDescriptors: ReadonlyArray<IViewDescriptor>) {

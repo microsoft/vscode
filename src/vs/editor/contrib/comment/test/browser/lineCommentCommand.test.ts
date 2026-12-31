@@ -704,6 +704,61 @@ suite('Editor Contrib - Line Comment Command', () => {
 			new Selection(1, 1, 1, 1)
 		);
 	});
+
+	test('#352537: comment token ending with a space does not get a second space', () => {
+		const testLineCommentCommand = createTestCommandHelper(
+			{ lineComment: '@REM ' },
+			(accessor, sel) => new LineCommentCommand(accessor.get(ILanguageConfigurationService), sel, 4, Type.Toggle, true, true)
+		);
+
+		testLineCommentCommand(
+			[
+				'echo hello'
+			],
+			new Selection(1, 1, 1, 1),
+			[
+				'@REM echo hello'
+			],
+			new Selection(1, 6, 1, 6)
+		);
+
+		testLineCommentCommand(
+			[
+				'@REM echo hello'
+			],
+			new Selection(1, 6, 1, 6),
+			[
+				'echo hello'
+			],
+			new Selection(1, 1, 1, 1)
+		);
+
+		testLineCommentCommand(
+			[
+				'echo first',
+				'    echo second'
+			],
+			new Selection(1, 1, 2, 16),
+			[
+				'@REM echo first',
+				'@REM     echo second'
+			],
+			new Selection(1, 6, 2, 21)
+		);
+
+		testLineCommentCommand(
+			[
+				'@REM echo first',
+				'@REM     echo second'
+			],
+			new Selection(1, 1, 2, 21),
+			[
+				'echo first',
+				'    echo second'
+			],
+			new Selection(1, 1, 2, 16)
+		);
+	});
 });
 
 suite('ignoreEmptyLines false', () => {

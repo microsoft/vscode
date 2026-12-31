@@ -28,7 +28,7 @@ export class TestColorTheme implements IColorTheme {
 	}
 
 	defines(color: string): boolean {
-		throw new Error('Method not implemented.');
+		return this.colors[color] !== undefined;
 	}
 
 	getTokenStyleMetadata(type: string, modifiers: string[], modelLanguage: string): ITokenStyle | undefined {
@@ -91,6 +91,11 @@ export class TestThemeService implements IThemeService {
 
 	getFileIconTheme(): IFileIconTheme {
 		return this._fileIconTheme;
+	}
+
+	setFileIconTheme(theme: IFileIconTheme): void {
+		this._fileIconTheme = theme;
+		this._onFileIconThemeChange.fire(theme);
 	}
 
 	public get onDidFileIconThemeChange(): Event<IFileIconTheme> {

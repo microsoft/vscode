@@ -45,6 +45,12 @@ export interface IBaseSerializableStorageRequest {
 export interface ISerializableUpdateRequest extends IBaseSerializableStorageRequest {
 	insert?: Item[];
 	delete?: Key[];
+
+	/**
+	 * If `true`, the change event for this update is sent to the
+	 * listeners immediately. Otherwise it is sent after a short delay.
+	 */
+	notifyImmediately?: boolean;
 }
 
 export interface ISerializableGetValueRequest extends IBaseSerializableStorageRequest {
@@ -90,7 +96,7 @@ abstract class BaseStorageDatabaseClient extends Disposable implements IStorageD
 	}
 
 	updateItems(request: IUpdateRequest): Promise<void> {
-		const serializableRequest: ISerializableUpdateRequest = { profile: this.profile, workspace: this.workspace, applicationShared: this.applicationShared };
+		const serializableRequest: ISerializableUpdateRequest = { profile: this.profile, workspace: this.workspace, applicationShared: this.applicationShared, notifyImmediately: request.notifyImmediately };
 
 		if (request.insert) {
 			serializableRequest.insert = Array.from(request.insert.entries());

@@ -10,8 +10,7 @@ import { URI } from '../../../util/vs/base/common/uri';
 import { ExcludeSettingOptions } from '../../../vscodeTypes';
 import { IAuthenticationService } from '../../authentication/common/authentication';
 import { ICAPIClientService } from '../../endpoint/common/capiClient';
-import { IFileSystemService } from '../../filesystem/common/fileSystemService';
-import { RelativePattern } from '../../filesystem/common/fileTypes';
+import { IFileSystemService, isFileNotFoundError } from '../../filesystem/common/fileSystemService';
 import { IGitService } from '../../git/common/gitService';
 import { ILogService } from '../../log/common/logService';
 import { IRequestLogger } from '../../requestLogger/common/requestLogger';
@@ -107,7 +106,7 @@ export class BaseIgnoreService implements IIgnoreService {
 		return this._remoteContentExclusions?.isRegexContextExclusionsEnabled ?? false;
 	}
 
-	public async isCopilotIgnored(file: URI, token?: CancellationToken): Promise<boolean> {
+	public async isCopilotIgnored(file: URI, token?: CancellationToken, contents?: string): Promise<boolean> {
 		this.syncEnablement();
 		if (!this._copilotIgnoreEnabled) {
 			return false;
@@ -116,7 +115,7 @@ export class BaseIgnoreService implements IIgnoreService {
 		// report every file as allowed for the whole of extension startup.
 		await this.init();
 		const localCopilotIgnored = this._copilotIgnoreFiles.isIgnored(file);
-		return localCopilotIgnored || await (this._remoteContentExclusions?.isIgnored(file, token) ?? false);
+		return localCopilotIgnored || await (this._remoteContentExclusions?.isIgnored(file, token, contents) ?? false);
 	}
 
 
@@ -209,10 +208,20 @@ export class BaseIgnoreService implements IIgnoreService {
 			return;
 		}
 
-		const files: URI[] = await this.searchService.findFilesWithDefaultExcludes(new RelativePattern(workspaceUri, `${COPILOT_IGNORE_FILE_NAME}`), undefined, CancellationToken.None);
-		for (const file of files) {
-			const contents = new TextDecoder().decode(await this.fs.readFile(file));
-			this.trackIgnoreFile(workspaceUri, file, contents);
+		// Only the folder root is honored, so read it directly: a workspace search would enumerate
+		// the whole tree just to find this one file.
+		const ignoreFile = URI.joinPath(workspaceUri, COPILOT_IGNORE_FILE_NAME);
+		let contents: Uint8Array;
+		try {
+			contents = await this.fs.readFile(ignoreFile);
+		} catch (err) {
+			// A folder without an ignore file has been fully scanned, so it must not count as a
+			// failure that keeps retrying.
+			if (isFileNotFoundError(err)) {
+				return;
+			}
+			throw err;
 		}
+		this.trackIgnoreFile(workspaceUri, ignoreFile, new TextDecoder().decode(contents));
 	}
 }

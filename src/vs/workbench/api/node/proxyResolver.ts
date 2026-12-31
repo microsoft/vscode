@@ -15,10 +15,11 @@ import { LogLevel, createHttpPatch, createProxyAuthorizationLookup, createProxyR
 import { systemCertificatesNodeDefault } from '../../../platform/request/common/request.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
 import { createRequire } from 'node:module';
-import type * as undiciType from 'undici-types';
+import type * as undiciType from 'undici';
 import type * as tlsType from 'tls';
 import { lookupKerberosAuthorization } from '../../../platform/request/node/requestService.js';
 import * as proxyAgent from '@vscode/proxy-agent';
+import { dropUnreachableLoopbackProxies } from '../../../platform/request/node/loopbackProxies.js';
 
 const require = createRequire(import.meta.url);
 const http = require('http');
@@ -46,7 +47,8 @@ export function connectProxyResolver(
 	const isUseHostProxyEnabled = () => !isRemote || configProvider.getConfiguration('http').get<boolean>('useLocalProxyConfiguration', useHostProxyDefault);
 	const timedResolveProxy = createTimedResolveProxy(extHostWorkspace, mainThreadTelemetry);
 	const params: ProxyAgentParams = {
-		resolveProxy: timedResolveProxy,
+		// A remote extension host resolves through the local machine, whose loopback proxies it may not reach.
+		resolveProxy: isRemote ? dropUnreachableLoopbackProxies(timedResolveProxy, extHostLogService) : timedResolveProxy,
 		lookupProxyAuthorization: createProxyAuthorizationLookup({
 			log: extHostLogService,
 			lookupKerberosAuthorization: async proxyURL => {
@@ -102,6 +104,7 @@ export function connectProxyResolver(
 			return intervalSeconds * 1000;
 		},
 		loadAdditionalCertificates: async () => {
+			const start = Date.now();
 			const useNodeSystemCerts = getExtHostConfigValue<boolean>(configProvider, isRemote, 'http.systemCertificatesNode', systemCertificatesNodeDefault);
 			const promises: Promise<string[]>[] = [];
 			if (isRemote) {
@@ -126,6 +129,7 @@ export function connectProxyResolver(
 			const result = (await Promise.all(promises)).flat();
 			mainThreadTelemetry.$publicLog2<AdditionalCertificatesEvent, AdditionalCertificatesClassification>('additionalCertificates', {
 				count: result.length,
+				duration: Date.now() - start,
 				isRemote,
 				loadLocalCertificates,
 				useNodeSystemCerts,
@@ -299,8 +303,9 @@ function recordFetchFeatureUse(mainThreadTelemetry: MainThreadTelemetryShape, fe
 
 type AdditionalCertificatesClassification = {
 	owner: 'chrmarti';
-	comment: 'Tracks the number of additional certificates loaded for TLS connections';
+	comment: 'Tracks loading additional certificates for TLS connections';
 	count: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of additional certificates loaded' };
+	duration: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Time in milliseconds spent loading additional certificates' };
 	isRemote: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether this is a remote extension host' };
 	loadLocalCertificates: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether local certificates are loaded' };
 	useNodeSystemCerts: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether Node.js system certificates are used' };
@@ -308,6 +313,7 @@ type AdditionalCertificatesClassification = {
 
 type AdditionalCertificatesEvent = {
 	count: number;
+	duration: number;
 	isRemote: boolean;
 	loadLocalCertificates: boolean;
 	useNodeSystemCerts: boolean;

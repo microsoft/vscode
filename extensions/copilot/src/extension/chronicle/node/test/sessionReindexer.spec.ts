@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { IChatDebugFileLoggerService, IDebugLogEntry } from '../../../../platform/chat/common/chatDebugFileLoggerService';
 import type { ISessionStore, SessionRow, TurnRow, FileRow, RefRow } from '../../../../platform/chronicle/common/sessionStore';
-import { CancellationTokenSource } from '../../../../util/vs/base/common/cancellation';
+import { CancellationToken, CancellationTokenSource } from '../../../../util/vs/base/common/cancellation';
 import { MAX_ASSISTANT_RESPONSE_LENGTH, MAX_USER_MESSAGE_LENGTH } from '../../common/sessionStoreTracking';
 import { reindexSessions, reindexCloudSessions } from '../sessionReindexer';
 import type { CloudSessionApiClient } from '../cloudSessionApiClient';
@@ -407,9 +407,9 @@ describe('reindexCloudSessions', () => {
 
 		expect(result.created).toBe(1);
 		expect(result.eventsUploaded).toBeGreaterThan(0);
-		expect(cloudClient.createSession).toHaveBeenCalledWith(123, 456, 'session-1', 'user');
+		expect(cloudClient.createSession).toHaveBeenCalledWith(123, 456, 'session-1', 'user', CancellationToken.None);
 		expect(cloudStore.set).toHaveBeenCalledWith('session-1', { cloudSessionId: 'cloud-session-1', cloudTaskId: 'task-1' });
-		expect(cloudClient.backfillAnalytics).toHaveBeenCalledWith('user');
+		expect(cloudClient.backfillAnalytics).toHaveBeenCalledWith('user', CancellationToken.None);
 		expect(result.backfillQueued).toBe(5);
 	});
 
@@ -435,6 +435,35 @@ describe('reindexCloudSessions', () => {
 
 		expect(result.created).toBe(0);
 		expect(cloudClient.createSession).not.toHaveBeenCalled();
+	});
+
+	it.each([true, false])('keeps the cloud IDs when interrupted during creation (consent revoked: %s)', async consentRevoked => {
+		const cts = new CancellationTokenSource();
+		try {
+			const cloudClient = createMockCloudClient({
+				createSession: async () => {
+					cts.cancel();
+					return { ok: true, response: { id: 'cloud-session-1', task_id: 'task-1' } };
+				},
+			});
+			const cloudStore = createMockCloudSessionIdStore();
+			const debugLog = createMockDebugLogService(['session-1'], new Map([
+				['session-1', [makeEntry({ type: 'session_start', name: 'session_start', sid: 'session-1' })]],
+			]));
+
+			await reindexCloudSessions(
+				cloudClient, cloudStore, debugLog, 123, 456, 'user', vi.fn(),
+				consentRevoked ? CancellationToken.None : cts.token, undefined, consentRevoked ? cts.token : CancellationToken.None,
+			);
+
+			expect({
+				ids: cloudStore.get('session-1'),
+				uploaded: vi.mocked(cloudClient.submitSessionEvents).mock.calls.length,
+				backfills: vi.mocked(cloudClient.backfillAnalytics).mock.calls.length,
+			}).toEqual({ ids: { cloudSessionId: 'cloud-session-1', cloudTaskId: 'task-1' }, uploaded: consentRevoked ? 0 : 1, backfills: 0 });
+		} finally {
+			cts.dispose();
+		}
 	});
 
 	it('handles cloud session creation failure', async () => {

@@ -11,6 +11,8 @@ import { TextFileEditorModel } from '../../common/textFileEditorModel.js';
 import { FileOperation } from '../../../../../platform/files/common/files.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { EncodingMode } from '../../common/textfiles.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { Schemas } from '../../../../../base/common/network.js';
 
 suite('Files - TextFileService', () => {
 
@@ -215,6 +217,22 @@ suite('Files - TextFileService', () => {
 		assert.strictEqual(accessor.textFileService.getEncoding(untitled.resource), 'utf8');
 		await untitled.setEncoding('utf16');
 		assert.strictEqual(accessor.textFileService.getEncoding(untitled.resource), 'utf16');
+	});
+
+	test('the settings files of named layouts are read and written as UTF-8, also with another configured encoding', async function () {
+		await accessor.testConfigurationService.setUserConfiguration('files.encoding', 'utf16le');
+		const encodings = async (resource: URI) => ({
+			read: (await accessor.textFileService.encoding.getPreferredReadEncoding(resource)).encoding,
+			write: (await accessor.textFileService.encoding.getPreferredWriteEncoding(resource)).encoding,
+		});
+
+		assert.deepStrictEqual({
+			layoutSettings: await encodings(URI.from({ scheme: Schemas.vscodeLayoutSettings, path: '/debug/settings.json' })),
+			file: await encodings(toResource.call(this, '/path/file.txt')),
+		}, {
+			layoutSettings: { read: 'utf8', write: 'utf8' },
+			file: { read: 'utf16le', write: 'utf16le' },
+		});
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();

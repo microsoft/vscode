@@ -186,7 +186,7 @@ export function getInheritIndentForLine(
 				} else if (processedIndentRulesSupport.shouldIndentNextLine(i)) {
 					let stopLine = 0;
 					for (let j = i - 1; j > 0; j--) {
-						if (processedIndentRulesSupport.shouldIndentNextLine(i)) {
+						if (processedIndentRulesSupport.shouldIndentNextLine(j)) {
 							continue;
 						}
 						stopLine = j;
@@ -407,7 +407,7 @@ export function getIndentActionForType(
 	}
 
 	const previousLineNumber = range.startLineNumber - 1;
-	if (previousLineNumber > 0) {
+	if (range.isEmpty() && previousLineNumber > 0) {
 		const previousLine = model.getLineContent(previousLineNumber);
 		if (indentRulesSupport.shouldIndentNextLine(previousLine) && indentRulesSupport.shouldIncrease(textAroundRangeWithCharacter)) {
 			const inheritedIndentationData = getInheritIndentForLine(autoIndent, model, range.startLineNumber, false, languageConfigurationService);

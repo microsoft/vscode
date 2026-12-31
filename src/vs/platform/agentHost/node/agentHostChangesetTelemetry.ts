@@ -3,11 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { URI } from '../../../base/common/uri.js';
 import type { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AgentSession } from '../common/agent.js';
 import type { IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
-import { toInitiatorTelemetry, type IAgentHostInitiatorClassification, type IAgentHostInitiatorTelemetry } from './agentHostTelemetryReporter.js';
+import { toInitiatorTelemetry, type IAgentHostEventClassification, type IAgentHostEventTelemetry } from './agentHostTelemetryReporter.js';
 
 /** The static changeset slot a compute was for. */
 export type StaticChangesetTelemetryKind = 'branch' | 'session' | 'uncommitted';
@@ -16,11 +15,12 @@ export type StaticChangesetTelemetryKind = 'branch' | 'session' | 'uncommitted';
  * The result of a static changeset compute.
  * - `computed`: diffs were published.
  * - `preserved`: git was unavailable and the cached branch changeset was kept.
+ * - `unchanged`: the branch's HEAD, merge base and working tree matched the last compute, so its result was kept without diffing.
  * - `gitUnavailable`: git produced no diff and there is no fallback (uncommitted).
  * - `dbOpenFailed`: the session database could not be opened.
  * - `error`: the compute threw.
  */
-export type StaticChangesetOutcome = 'computed' | 'preserved' | 'gitUnavailable' | 'dbOpenFailed' | 'error';
+export type StaticChangesetOutcome = 'computed' | 'preserved' | 'unchanged' | 'gitUnavailable' | 'dbOpenFailed' | 'error';
 
 export interface IStaticChangesetTelemetryData {
 	readonly kind: StaticChangesetTelemetryKind;
@@ -43,8 +43,8 @@ export interface IStaticChangesetTelemetryData {
  * turn. Conditional fields are omitted when not applicable rather than sent as
  * fabricated defaults.
  */
-export function reportAgentHostStaticChangesetComputed(telemetryService: ITelemetryService, session: string, turnId: string | undefined, data: IStaticChangesetTelemetryData, clientContext?: IAgentHostClientTelemetryContext): void {
-	reportChangesetComputed(telemetryService, session, turnId, {
+export function reportAgentHostStaticChangesetComputed(telemetryService: ITelemetryService, provider: string, session: string, turnId: string | undefined, data: IStaticChangesetTelemetryData, clientContext?: IAgentHostClientTelemetryContext): void {
+	reportChangesetComputed(telemetryService, provider, session, turnId, {
 		kind: data.kind,
 		outcome: data.outcome,
 		durationMs: data.durationMs,
@@ -92,8 +92,8 @@ export interface ITurnChangesetTelemetryData {
  * The multi-root fan-out fields are only sent for multi-root turns; `fileCount`
  * only when computed.
  */
-export function reportAgentHostTurnChangesetComputed(telemetryService: ITelemetryService, session: string, turnId: string, data: ITurnChangesetTelemetryData, clientContext?: IAgentHostClientTelemetryContext): void {
-	reportChangesetComputed(telemetryService, session, turnId, {
+export function reportAgentHostTurnChangesetComputed(telemetryService: ITelemetryService, provider: string, session: string, turnId: string, data: ITurnChangesetTelemetryData, clientContext?: IAgentHostClientTelemetryContext): void {
+	reportChangesetComputed(telemetryService, provider, session, turnId, {
 		kind: 'turn',
 		outcome: data.outcome,
 		durationMs: data.durationMs,
@@ -114,7 +114,7 @@ export type ChangesetComputedKind = StaticChangesetTelemetryKind | 'turn';
 /** The union of static and per-turn compute outcomes. */
 export type ChangesetComputedOutcome = StaticChangesetOutcome | TurnChangesetOutcome;
 
-type ChangesetComputedEvent = IAgentHostInitiatorTelemetry & {
+type ChangesetComputedEvent = IAgentHostEventTelemetry & {
 	provider: string;
 	agentSessionId: string;
 	turnId?: string;
@@ -131,12 +131,12 @@ type ChangesetComputedEvent = IAgentHostInitiatorTelemetry & {
 	trackedEditFallbackFolderCount?: number;
 };
 
-type ChangesetComputedClassification = IAgentHostInitiatorClassification & {
+type ChangesetComputedClassification = IAgentHostEventClassification & {
 	provider: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The provider handling the agent host session.' };
 	agentSessionId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The agent host session identifier.' };
 	turnId?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'For a turn changeset, the turn whose changeset was computed; for a static changeset, the turn that drove the recompute when one did (absent for truncation/refresh recomputes).' };
 	kind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The changeset computed: a static slot (branch, session, or uncommitted) or a per-turn diff (turn).' };
-	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The result of the compute. Static kinds: computed, preserved, gitUnavailable, dbOpenFailed, or error. Turn kind: computed, dbOpenFailed, resolveFailed, or error.' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The result of the compute. Static kinds: computed, preserved, unchanged (a Branch changeset found current without diffing), gitUnavailable, dbOpenFailed, or error. Turn kind: computed, dbOpenFailed, resolveFailed, or error.' };
 	durationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Wall-clock time to compute the changeset, in milliseconds.' };
 	isMultiRoot: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the session spans more than one working directory.' };
 	folderCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total effective working directories for the session.' };
@@ -150,14 +150,11 @@ type ChangesetComputedClassification = IAgentHostInitiatorClassification & {
 	comment: 'Tracks how long the agent host takes to compute a changeset (branch/session/uncommitted static slots or a per-turn diff) and its outcome, to monitor multi-root changeset performance and health.';
 };
 
-/**
- * Shared emitter for `agentHost.changesetComputed`. Correlation (`provider`,
- * `agentSessionId`) is derived from `session`; `turnId` is included when set.
- */
-function reportChangesetComputed(telemetryService: ITelemetryService, session: string, turnId: string | undefined, fields: Omit<ChangesetComputedEvent, 'provider' | 'agentSessionId' | 'turnId' | keyof IAgentHostInitiatorTelemetry>, clientContext?: IAgentHostClientTelemetryContext): void {
+/** Emits changeset telemetry with the owning session's explicit provider. */
+function reportChangesetComputed(telemetryService: ITelemetryService, provider: string, session: string, turnId: string | undefined, fields: Omit<ChangesetComputedEvent, 'provider' | 'agentSessionId' | 'turnId' | keyof IAgentHostEventTelemetry>, clientContext?: IAgentHostClientTelemetryContext): void {
 	telemetryService.publicLog2<ChangesetComputedEvent, ChangesetComputedClassification>('agentHost.changesetComputed', {
 		...toInitiatorTelemetry(clientContext),
-		provider: URI.parse(session).scheme,
+		provider,
 		agentSessionId: AgentSession.id(session),
 		...(turnId !== undefined ? { turnId } : {}),
 		...fields,

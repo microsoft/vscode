@@ -81,6 +81,7 @@ export class QuickInputTreeController extends Disposable {
 		container: HTMLElement,
 		hoverDelegate: IHoverDelegate | undefined,
 		styles: IQuickInputStyles,
+		minimumItemHeight = 0,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 	) {
 		super();
@@ -100,7 +101,7 @@ export class QuickInputTreeController extends Disposable {
 			WorkbenchObjectTree<IQuickTreeItem, IQuickTreeFilterData>,
 			'QuickInputTree',
 			this._container,
-			new QuickInputTreeDelegate(),
+			new QuickInputTreeDelegate(minimumItemHeight),
 			[this._renderer],
 			{
 				accessibilityProvider: new QuickTreeAccessibilityProvider(this.onDidChangeCheckboxState),
@@ -301,9 +302,10 @@ export class QuickInputTreeController extends Disposable {
 		}));
 
 		this._register(this._checkboxStateHandler.onDidChangeCheckboxState(e => {
-			this.updateCheckboxState(e.item, e.checked === true, true);
+			// Checkbox listeners can replace the tree items, so establish focus before notifying them.
 			this._tree.setFocus([e.item]);
 			this._tree.setSelection([e.item]);
+			this.updateCheckboxState(e.item, e.checked === true, true);
 		}));
 	}
 

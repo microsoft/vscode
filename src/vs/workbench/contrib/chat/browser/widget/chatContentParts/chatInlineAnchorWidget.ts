@@ -7,6 +7,8 @@ import './media/chatInlineAnchorWidget.css';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../../../base/browser/mouseEvent.js';
 import { getDefaultHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
+import { disposableTimeout, raceCancellation } from '../../../../../../base/common/async.js';
+import { cancelOnDispose } from '../../../../../../base/common/cancellation.js';
 import { KeyCode, KeyMod } from '../../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -21,6 +23,8 @@ import { DefinitionAction } from '../../../../../../editor/contrib/gotoSymbol/br
 import * as nls from '../../../../../../nls.js';
 import { getFlatContextMenuActions } from '../../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { Action2, IMenuService, MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
+import { AGENT_HOST_SCHEME } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { STREAMING_TOOL_DISPLAY_INTERVAL_MS } from '../../../../../../platform/agentHost/common/streamingToolCallDisplay.js';
 import { IClipboardService } from '../../../../../../platform/clipboard/common/clipboardService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IContextKey, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -32,7 +36,7 @@ import { IHoverService } from '../../../../../../platform/hover/browser/hover.js
 import { IInstantiationService, ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
-import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
+import { IOpenerService, OPEN_LINKS_IN_MODAL_ON_MIDDLE_CLICK_SETTING } from '../../../../../../platform/opener/common/opener.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { FolderThemeIcon, IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { fillEditorsDragData } from '../../../../../browser/dnd.js';
@@ -44,6 +48,8 @@ import { IWorkspaceSymbol } from '../../../../search/common/search.js';
 import { IChatContentInlineReference } from '../../../common/chatService/chatService.js';
 import { IChatWidgetService } from '../../chat.js';
 import { IChatImageCarouselService } from '../../chatImageCarouselService.js';
+import { ChatPetAchievementIds } from '../../chatPetAchievements.js';
+import { IChatPetService } from '../../chatPetService.js';
 import { chatAttachmentResourceContextKey, hookUpSymbolAttachmentDragAndContextMenu } from '../../attachments/chatAttachmentWidgets.js';
 import { IChatMarkdownAnchorService } from './chatMarkdownAnchorService.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -69,7 +75,11 @@ type InlineAnchorWidgetMetadata = {
 };
 
 export interface IRenderFileWidgetsOptions {
-	readonly openResource?: (resource: URI, editorOptions: ITextEditorOptions) => Promise<boolean>;
+	readonly openResource?: (resource: URI, editorOptions: ITextEditorOptions, openToSide?: boolean, openInModal?: boolean) => Promise<boolean>;
+	/** Avoid probing transient paths while a streaming message replaces its links. */
+	readonly deferAgentHostStat?: boolean;
+	/** When provided, only render links carrying one of these metadata types. */
+	readonly linkTypes?: readonly string[];
 
 	/**
 	 * Wraps opening the resource so that callers can observe which editors a click on the
@@ -79,51 +89,59 @@ export interface IRenderFileWidgetsOptions {
 }
 
 export function renderFileWidgets(element: HTMLElement, instantiationService: IInstantiationService, chatMarkdownAnchorService: IChatMarkdownAnchorService, disposables: DisposableStore, options?: IRenderFileWidgetsOptions) {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	const links = element.querySelectorAll('a');
 	links.forEach(a => {
-		// Empty link text -> render file widget
-		// Also support metadata format: [linkText](file:///...uri?vscodeLinkType=...)
-		const linkText = a.textContent?.trim();
-		let shouldRenderWidget = false;
-		let metadata: InlineAnchorWidgetMetadata | undefined;
-
-		const href = a.getAttribute('data-href');
-		let uri: URI | undefined;
-		if (href) {
-			try {
-				uri = URI.parse(href);
-			} catch {
-				// Invalid URI, skip rendering widget
-			}
-		}
-
-		if (!linkText) {
-			shouldRenderWidget = true;
-		} else if (uri) {
-			// Check for vscodeLinkType in query parameters
-			const searchParams = new URLSearchParams(uri.query);
-			const vscodeLinkType = searchParams.get('vscodeLinkType');
-			if (vscodeLinkType) {
-				metadata = {
-					vscodeLinkType,
-					linkText
-				};
-				shouldRenderWidget = true;
-
-				// Strip vscodeLinkType from the URI once we've extracted the metadata for better compatibility with different FS
-				searchParams.delete('vscodeLinkType');
-				const remainingQuery = searchParams.toString();
-				uri = uri.with({ query: remainingQuery });
-			}
-		}
-
-		if (shouldRenderWidget && uri?.scheme) {
-			const widget = instantiationService.createInstance(InlineAnchorWidget, a, { kind: 'inlineReference', inlineReference: uri }, metadata, options);
-			disposables.add(chatMarkdownAnchorService.register(widget));
-			disposables.add(widget);
-		}
+		renderFileAnchor(a, instantiationService, chatMarkdownAnchorService, disposables, options);
 	});
+}
+
+/** Returns whether the anchor is handled by a file widget, including an already-rendered widget. */
+export function renderFileAnchor(anchor: HTMLAnchorElement, instantiationService: IInstantiationService, chatMarkdownAnchorService: IChatMarkdownAnchorService, disposables: DisposableStore, options?: IRenderFileWidgetsOptions): boolean {
+	if (anchor.classList.contains(InlineAnchorWidget.className)) {
+		return true;
+	}
+
+	const href = anchor.getAttribute('data-href');
+	if (!href || (options?.linkTypes && !href.includes('?'))) {
+		return false;
+	}
+
+	let uri: URI;
+	try {
+		uri = URI.parse(href);
+	} catch {
+		return false;
+	}
+	if (!uri.scheme) {
+		return false;
+	}
+
+	const linkText = anchor.textContent?.trim();
+	let metadata: InlineAnchorWidgetMetadata | undefined;
+	if (linkText && uri.query) {
+		const searchParams = new URLSearchParams(uri.query);
+		const vscodeLinkType = searchParams.get('vscodeLinkType');
+		if (vscodeLinkType) {
+			metadata = { vscodeLinkType, linkText };
+
+			// Strip the presentation field without reserializing the resource's own query.
+			const queryParts = uri.query.split('&');
+			queryParts.splice(queryParts.findIndex(part => new URLSearchParams(part).has('vscodeLinkType')), 1);
+			uri = uri.with({ query: queryParts.join('&') });
+		}
+	}
+
+	if (options?.linkTypes && (!metadata || !options.linkTypes.includes(metadata.vscodeLinkType))) {
+		return false;
+	}
+	if (linkText && !metadata) {
+		return false;
+	}
+
+	const widget = disposables.add(instantiationService.createInstance(InlineAnchorWidget, anchor, { kind: 'inlineReference', inlineReference: uri }, metadata, options));
+	disposables.add(chatMarkdownAnchorService.register(widget));
+	return true;
 }
 
 export class InlineAnchorWidget extends Disposable {
@@ -153,6 +171,7 @@ export class InlineAnchorWidget extends Disposable {
 		@INotebookDocumentService private readonly notebookDocumentService: INotebookDocumentService,
 		@IOpenerService private readonly openerService: IOpenerService,
 		@IEditorService private readonly editorService: IEditorService,
+		@IChatPetService private readonly chatPetService: IChatPetService,
 	) {
 		super();
 
@@ -163,6 +182,7 @@ export class InlineAnchorWidget extends Disposable {
 				: { uri: inlineReference.inlineReference };
 
 		element.classList.add(InlineAnchorWidget.className, 'show-file-icons');
+		element.classList.toggle('chat-markdown-preview-link', metadata?.vscodeLinkType === 'markdown-preview');
 
 		let iconText: Array<string | HTMLElement>;
 		let iconClasses: string[];
@@ -210,16 +230,30 @@ export class InlineAnchorWidget extends Disposable {
 				iconEl.classList.add(...iconClasses);
 			};
 
-			let isDirectory = false;
-			fileService.stat(location.uri)
-				.then(stat => {
+			const isAgentHost = location.uri.scheme === AGENT_HOST_SCHEME;
+			const deferStat = isAgentHost && !!options?.deferAgentHostStat;
+			let isDirectory = deferStat && fileKind === FileKind.FOLDER;
+			const resolveFileKind = () => {
+				// A pending remote stat must not keep a disposed widget and its DOM alive.
+				const stat = fileService.stat(location.uri);
+				const lookup = isAgentHost ? raceCancellation(stat, cancelOnDispose(this._store)) : stat;
+				lookup.then(stat => {
+					if (!stat || this._store.isDisposed) {
+						return;
+					}
 					isDirectory = stat.isDirectory;
 					if (stat.isDirectory) {
 						fileKind = FileKind.FOLDER;
 						refreshIconClasses();
 					}
-				})
-				.catch(() => { });
+				}, () => { /* A file being created may not exist yet. */ });
+			};
+
+			if (deferStat) {
+				disposableTimeout(resolveFileKind, 2 * STREAMING_TOOL_DISPLAY_INTERVAL_MS, this._store);
+			} else {
+				resolveFileKind();
+			}
 
 			// Context menu (context key service created lazily on first context menu open)
 			let contextKeyService: IContextKeyService | undefined;
@@ -235,7 +269,7 @@ export class InlineAnchorWidget extends Disposable {
 				return contextKeyService;
 			};
 
-			this._register(dom.addDisposableListener(element, dom.EventType.CONTEXT_MENU, async domEvent => {
+			this._register(dom.addDisposableListener(element, dom.EventType.CONTEXT_MENU, domEvent => {
 				const event = new StandardMouseEvent(dom.getWindow(domEvent), domEvent);
 				dom.EventHelper.stop(domEvent, true);
 
@@ -272,7 +306,7 @@ export class InlineAnchorWidget extends Disposable {
 			}
 		}
 
-		const iconEl = dom.$('span.icon');
+		const iconEl = dom.$('span.icon.monaco-file-icon-wrapper', { 'aria-hidden': 'true' }, dom.$('span.monaco-file-icon'));
 		iconEl.classList.add(...iconClasses);
 		element.replaceChildren(iconEl, dom.$('span.icon-label', {}, ...iconText));
 
@@ -281,6 +315,7 @@ export class InlineAnchorWidget extends Disposable {
 
 		// Hover
 		const relativeLabel = labelService.getUriLabel(location.uri, { relative: true });
+		element.removeAttribute('title');
 		this._register(hoverService.setupManagedHover(getDefaultHoverDelegate('element'), element, relativeLabel));
 
 		// Drag and drop
@@ -299,17 +334,24 @@ export class InlineAnchorWidget extends Disposable {
 		}
 
 		// Click handler to open with custom editor association from chat.editorAssociations setting
-		this._register(dom.addDisposableListener(element, 'click', async (e) => {
+		const handleActivate = async (e: MouseEvent) => {
 			dom.EventHelper.stop(e, true);
 
-			const editorOverride = getEditorOverrideForChatResource(location.uri, this.configurationService);
+			const openInModal = e.button === 1 && this.configurationService.getValue<boolean>(OPEN_LINKS_IN_MODAL_ON_MIDDLE_CLICK_SETTING);
+			const openToSide = !openInModal && e.altKey;
+
+			const editorOverride = this.metadata?.vscodeLinkType === 'markdown-preview'
+				? 'vscode.markdown.preview.editor'
+				: getEditorOverrideForChatResource(location.uri, this.configurationService);
 			const editorOptions: ITextEditorOptions = {
 				override: editorOverride,
 				selection: location.range,
 			};
 
+			let opened = false;
 			const open = async () => {
-				if (this.options?.openResource && await this.options.openResource(location.uri, editorOptions)) {
+				if (this.options?.openResource && await this.options.openResource(location.uri, editorOptions, openToSide, openInModal)) {
+					opened = true;
 					return;
 				}
 
@@ -317,12 +359,15 @@ export class InlineAnchorWidget extends Disposable {
 				const mimeType = getMediaMime(location.uri.path);
 				if (mimeType?.startsWith('image/') && this.configurationService.getValue<boolean>(ChatConfiguration.ImageCarouselEnabled)) {
 					await this.chatImageCarouselService.openCarouselAtResource(location.uri);
+					opened = true;
 					return;
 				}
 
-				await this.openerService.open(location.uri, {
+				opened = await this.openerService.open(location.uri, {
 					fromUserGesture: true,
-					editorOptions
+					editorOptions,
+					...(openToSide ? { openToSide: true } : undefined),
+					...(openInModal ? { openInModal: true } : undefined),
 				});
 			};
 
@@ -331,7 +376,30 @@ export class InlineAnchorWidget extends Disposable {
 			} else {
 				await open();
 			}
+			if (opened) {
+				this.chatPetService.unlockAchievement(ChatPetAchievementIds.ChatReferenceOpened);
+			}
+		};
+		this._register(dom.addDisposableListener(element, 'mousedown', (e) => {
+			if (e.button === 1) {
+				e.preventDefault();
+			}
 		}));
+		this._register(dom.addDisposableListener(element, 'click', handleActivate));
+		this._register(dom.addDisposableListener(element, 'auxclick', (e) => {
+			if (e.button === 1) {
+				void handleActivate(e);
+			}
+		}));
+
+		if (this.metadata?.vscodeLinkType === 'markdown-preview') {
+			this._register(dom.addStandardDisposableListener(element, 'keydown', event => {
+				if (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space)) {
+					dom.EventHelper.stop(event, true);
+					element.click();
+				}
+			}));
+		}
 	}
 
 	getHTMLElement(): HTMLElement {

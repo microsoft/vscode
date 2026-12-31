@@ -3,43 +3,31 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
+import type { IToolSearchCandidate } from '../../common/meta/agentToolCallMeta.js';
 
 export { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../common/toolSearchConstants.js';
 
 /**
- * Non-deferred client tools, mirroring the Copilot extension allowlist entries
- * that are actually forwarded to Agent Host.
+ * Non-deferred client tools. Every entry is sent to the model on every request;
+ * see the eager-slot criteria in `src/vs/platform/agentHost/AGENTS.md` section 9.
  */
-export const NON_DEFERRED_CLIENT_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
-	'runTests',
-	'rename',
-	'usages',
-	SEMANTIC_SEARCH_TOOL_NAME,
-]);
+export const NON_DEFERRED_CLIENT_TOOL_NAMES: ReadonlySet<string> = new Set<string>([]);
 
-/**
- * Follows the Copilot extension's string-form `modelSupportsToolSearch`, minus
- * the GPT families — see the deliberate divergence below before re-syncing this
- * with the extension.
- */
-export function agentHostModelSupportsToolSearch(modelId: string | undefined): boolean {
-	if (!modelId) {
-		return false;
+/** Tool count above which MCP and external tools are deferred behind tool search, so any extra tool defers. */
+export const TOOL_SEARCH_DEFER_THRESHOLD = 1;
+
+/** Most tools one request to an OpenAI-compatible API may carry; the API rejects larger requests. */
+export const OPENAI_COMPATIBLE_MAX_TOOLS = 128;
+
+const CLIENT_TOOLS_UNAVAILABLE = 'No client is connected, so client tools are unavailable.';
+
+/** Describes a search to the model. `candidates` must exclude the client tools that `clientToolsUnavailable` reports. */
+export function describeToolSearchResult(toolNames: readonly string[], candidates: readonly IToolSearchCandidate[], clientToolsUnavailable: boolean): string {
+	if (toolNames.length > 0) {
+		return clientToolsUnavailable ? `${CLIENT_TOOLS_UNAVAILABLE} Loaded: ${toolNames.join(', ')}.` : JSON.stringify(toolNames);
 	}
-	const id = modelId.toLowerCase();
-	const normalizedId = id.replace(/\./g, '-');
-	// GPT-5.4 / 5.5 / 5.6 supported tool search and were turned off pending
-	// microsoft/vscode-copilot-evaluation#6323; re-enabling them requires restoring
-	// the GPT-5.4/5.5 exact checks and the `isGpt56Model` import/check.
-	if (!normalizedId.startsWith('claude')) {
-		return false;
-	}
-	const isPre45 =
-		normalizedId.startsWith('claude-1') ||
-		normalizedId.startsWith('claude-2') ||
-		normalizedId.startsWith('claude-3') ||
-		normalizedId === 'claude-sonnet-4' || normalizedId.startsWith('claude-sonnet-4-2') ||
-		normalizedId === 'claude-opus-4' || normalizedId.startsWith('claude-opus-4-1') || normalizedId.startsWith('claude-opus-4-2');
-	return !isPre45;
+	const outcome = candidates.length === 0
+		? 'No other deferred tools can be loaded.'
+		: `No tool matched. Search again with the exact name of one of these tools: ${candidates.map(candidate => candidate.name).join(', ')}.`;
+	return clientToolsUnavailable ? `${CLIENT_TOOLS_UNAVAILABLE} ${outcome}` : outcome;
 }

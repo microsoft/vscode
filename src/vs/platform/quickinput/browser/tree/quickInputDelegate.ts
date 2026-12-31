@@ -12,8 +12,10 @@ import { QuickInputTreeRenderer } from './quickInputTreeRenderer.js';
  * Delegate for QuickInputTree that provides height and template information.
  */
 export class QuickInputTreeDelegate<T extends IQuickTreeItem> implements IListVirtualDelegate<T> {
+	constructor(private readonly minimumItemHeight = 0) { }
+
 	getHeight(_element: T): number {
-		return QUICK_INPUT_ITEM_HEIGHT;
+		return Math.max(QUICK_INPUT_ITEM_HEIGHT, this.minimumItemHeight);
 	}
 
 	getTemplateId(_element: T): string {

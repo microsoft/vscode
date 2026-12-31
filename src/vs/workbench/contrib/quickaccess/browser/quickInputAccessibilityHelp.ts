@@ -54,7 +54,7 @@ export class QuickInputAccessibilityHelp implements IAccessibleViewImplementatio
 				quickInputService.focus();
 			},
 			AccessibilityVerbositySettingId.QuickInput,
-			() => quickInput.ignoreFocusOut = true
+			() => { quickInput.ignoreFocusOut = true; }
 		);
 	}
 }

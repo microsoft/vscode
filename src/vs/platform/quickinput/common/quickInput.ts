@@ -56,7 +56,7 @@ export interface IQuickItem {
 	 * directly.
 	 */
 	iconClass?: string;
-	/** Theme color applied to the quick item's icon. */
+	/** Theme color applied to the quick item's icon when the item is not focused. */
 	iconColor?: ThemeColor;
 	highlights?: IQuickItemHighlights;
 	buttons?: readonly IQuickInputButton[];
@@ -78,6 +78,11 @@ export interface IQuickPickItem extends IQuickItem {
 	 * The detail text of the quick pick item. Shown as the second line.
 	 */
 	detail?: string;
+	/**
+	 * Whether icon syntax such as `$(zap)` in the texts of the item renders as an icon. Defaults to true.
+	 * Set it to false when the texts are not under your control, such as file names.
+	 */
+	supportIcons?: boolean;
 	/**
 	 * The tooltip for the quick pick item.
 	 */
@@ -216,7 +221,7 @@ export interface IPickOptions<T extends IQuickPickItem> {
 	 * `'overlay'` positions the input box directly on top of the anchor (which must be an HTMLElement)
 	 * and auto-sizes its width to match. Defaults to `'above'`.
 	 */
-	anchorPosition?: 'above' | 'overlay';
+	anchorPosition?: 'above' | 'below' | 'overlay';
 
 	onKeyMods?: (keyMods: IKeyMods) => void;
 	onDidFocus?: (entry: T) => void;
@@ -265,6 +270,18 @@ export interface IInputOptions {
 	 * an optional function that is used to validate user input.
 	 */
 	validateInput?: (input: string) => Promise<string | null | undefined | { content: string; severity: Severity }>;
+
+	/**
+	 * an optional anchor for the input.
+	 */
+	anchor?: unknown /* HTMLElement */ | { x: number; y: number };
+
+	/**
+	 * Placement of the quick input relative to {@link anchor}.
+	 * `'overlay'` positions the input box directly on top of the anchor (which must be an HTMLElement)
+	 * and auto-sizes its width to match. Defaults to `'above'`.
+	 */
+	anchorPosition?: 'above' | 'overlay';
 }
 
 export enum QuickInputHideReason {
@@ -303,7 +320,6 @@ export const enum QuickInputType {
  * Represents a quick input control that allows users to make selections or provide input quickly.
  */
 export interface IQuickInput extends IDisposable {
-
 	/**
 	 * The type of the quick input.
 	 */
@@ -375,7 +391,8 @@ export interface IQuickInput extends IDisposable {
 	ignoreFocusOut: boolean;
 
 	/**
-	 * An optional anchor for the quick input.
+	 * An optional anchor for the quick input. Anchored placement is sized for pickers and input boxes:
+	 * show custom content beside a control in a context view rather than in an anchored quick widget.
 	 */
 	anchor?: unknown /* HTMLElement */ | { x: number; y: number };
 
@@ -384,7 +401,7 @@ export interface IQuickInput extends IDisposable {
 	 * `'overlay'` positions the input box directly on top of the anchor (which must be an HTMLElement)
 	 * and auto-sizes its width to match. Defaults to `'above'`.
 	 */
-	anchorPosition?: 'above' | 'overlay';
+	anchorPosition?: 'above' | 'below' | 'overlay';
 
 	/**
 	 * Shows the quick input.
@@ -510,7 +527,6 @@ export enum QuickPickFocus {
  * Represents a quick pick control that allows the user to select an item from a list of options.
  */
 export interface IQuickPick<T extends IQuickPickItem, O extends { useSeparators: boolean } = { useSeparators: false }> extends IQuickInput {
-
 	/**
 	 * The type of the quick input.
 	 */
@@ -991,6 +1007,11 @@ export interface IQuickInputService {
 	 * The current alignment of the quick input widget.
 	 */
 	readonly alignment: IObservable<QuickInputAlignment>;
+
+	/**
+	 * Runs an operation so that the next quick pick it opens inherits the provided anchor.
+	 */
+	withQuickInputAnchor<T>(anchor: IQuickInput['anchor'], anchorPosition: IQuickInput['anchorPosition'], operation: () => Promise<T>): Promise<T>;
 
 	/**
 	 * Opens the quick input box for selecting items and returns a promise

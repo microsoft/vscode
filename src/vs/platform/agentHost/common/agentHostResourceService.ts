@@ -31,9 +31,14 @@ export const enum AgentHostAccessMode {
 
 /**
  * Persisted shape of {@link AgentHostLocalFilePermissionsSettingId}:
- * `{ [normalizedAddress]: { [uriString]: 'r' | 'rw' } }`.
+ * `{ [normalizedAddress]: { [canonicalUriString]: 'r' | 'rw' | { mode, lexicalUri } } }`.
  */
-export type AgentHostPermissionsSetting = Record<string, Record<string, AgentHostAccessMode>>;
+export type AgentHostPermissionGrant = AgentHostAccessMode | {
+	readonly mode: AgentHostAccessMode;
+	readonly lexicalUri: string;
+};
+
+export type AgentHostPermissionsSetting = Record<string, Record<string, AgentHostPermissionGrant>>;
 
 /**
  * Capability a request needs from the user. The protocol-level `read` and
@@ -155,6 +160,9 @@ export interface IAgentHostResourceService {
 	 * given identity.
 	 */
 	grantImplicitRead(identity: AgentHostResourceIdentity, uri: URI): IDisposable;
+
+	/** Keep an existing client-served bundle available without granting read access. */
+	retainSyncedCustomization(root: URI): IDisposable | undefined;
 
 	/** Drops grants and pending requests owned by a closed connection. */
 	connectionClosed(identity: AgentHostResourceIdentity): void;
