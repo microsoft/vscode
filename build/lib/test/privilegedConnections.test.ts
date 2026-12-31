@@ -299,6 +299,26 @@ test('web and mobile jobs only retain checkout credentials for release branch pu
 	});
 });
 
+test('only the macOS keychain import receives the developer certificate and password', () => {
+	const consumers: YamlObject[] = [];
+	for (const [file, document] of files) {
+		visit(document, step => {
+			const env = step.env as YamlObject | undefined;
+			if (!env || !Object.values(env).some(value => typeof value === 'string' && value.includes('$(macos-developer-certificate'))) {
+				return;
+			}
+			const script = String(step.script);
+			assert.match(script, /\bsecurity import\b/, file);
+			assert.doesNotMatch(script, /\bnode\b/, file);
+			consumers.push(env);
+		});
+	}
+	assert.deepStrictEqual(consumers, [{
+		MACOS_DEVELOPER_CERTIFICATE: '$(macos-developer-certificate)',
+		MACOS_DEVELOPER_CERTIFICATE_KEY: '$(macos-developer-certificate-key)',
+	}]);
+});
+
 test('the Windows package step gets the job access token only when it signs', async () => {
 	const document = load(await readFile(new URL('../../azure-pipelines/win32/steps/product-build-win32-package.yml', import.meta.url), 'utf8')) as { steps: YamlObject[] };
 	const step = document.steps.find(step => String(step.powershell).includes('win32/package.ts'));
