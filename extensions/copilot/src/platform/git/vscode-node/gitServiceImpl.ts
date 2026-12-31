@@ -124,10 +124,7 @@ export class GitServiceImpl extends Disposable implements IGitService {
 			}
 
 			// Wait for all discovered repositories to be initialized
-			await Promise.all(gitAPI.repositories.map(repository => {
-				const HEAD = observableFromEvent(this, repository.state.onDidChange as Event<void>, () => repository.state.HEAD);
-				return waitForState(HEAD, state => state !== undefined, undefined, cancelOnDispose(this._store));
-			}));
+			await Promise.all(gitAPI.repositories.map(repository => this.waitForRepositoryState(repository)));
 
 			this._isInitialized.set(true, undefined);
 			this._onDidFinishInitialRepositoryDiscovery.fire();
@@ -650,8 +647,14 @@ export class GitServiceImpl extends Disposable implements IGitService {
 			return;
 		}
 
+		// The store is removed after the wait, so that finished waits do not stay in the store of the service.
+		const store = this._register(new DisposableStore());
 		const HEAD = observableFromEvent(this, repository.state.onDidChange as Event<void>, () => repository.state.HEAD);
-		await waitForState(HEAD, state => state !== undefined, undefined, cancelOnDispose(this._store));
+		try {
+			await waitForState(HEAD, state => state !== undefined, undefined, cancelOnDispose(store));
+		} finally {
+			this._store.delete(store);
+		}
 	}
 
 	private static repoToRepoContext(repo: Repository): RepoContext;
