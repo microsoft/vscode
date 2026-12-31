@@ -90,6 +90,8 @@ import { getSubagentEditorResource, OpenSubagentChatActionViewItem } from '../..
 import { ChatThinkingContentPart } from '../../../browser/widget/chatContentParts/chatThinkingContentPart.js';
 import { IChatThinkingTitleRequest, IChatThinkingTitleService } from '../../../common/chatThinkingTitleService.js';
 import { ChatMarkdownContentPart } from '../../../browser/widget/chatContentParts/chatMarkdownContentPart.js';
+import { ExtensionsList } from '../../../../extensions/browser/extensionsViewer.js';
+import { IExtensionsWorkbenchService } from '../../../../extensions/common/extensions.js';
 import { ChatTurnPillsContentPart } from '../../../browser/widget/chatContentParts/chatTurnPillsPart.js';
 import { aggregateChatEditDiffs } from '../../../browser/widget/chatContentParts/chatEditStatsButton.js';
 import { IChatOutputPartStateCache, IOutputPartState } from '../../../browser/widget/chatContentParts/chatOutputPartStateCache.js';
@@ -13629,6 +13631,49 @@ suite('ChatListRenderer', () => {
 			request.response?.complete();
 		});
 	}
+
+	test('the response header follows mounted extension cards, not staged or detached ones', async () => {
+		const { disposables, instantiationService, container, model, request, renderer, template, node } = await createExpandedPersistentPreview('thinking', { reducedMotion: true });
+		instantiationService.stub(IExtensionsWorkbenchService, { local: [], getExtensions: async () => [] });
+		instantiationService.stubInstance(ExtensionsList, { setModel() { }, layout() { }, dispose() { } });
+		const thinking = template.renderedParts?.find(part => part instanceof ChatThinkingContentPart);
+		assert.ok(thinking instanceof ChatThinkingContentPart);
+		const collapse = new DeferredPromise<void>();
+		const animation = sinon.stub(thinking, 'getPendingCollapseAnimation').returns(collapse.p);
+		disposables.add(toDisposable(() => animation.restore()));
+		const headerDisplay = () => mainWindow.getComputedStyle(template.header!).display;
+
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('```vscode-extensions\ntest.first\n```') });
+		model.acceptResponseProgress(request, { kind: 'extensions', extensions: ['test.second'] });
+		renderer.renderElement(node, 0, template);
+		const staged = headerDisplay();
+		await collapse.complete();
+		await timeout(0);
+
+		const [first, second] = template.value.querySelectorAll('.chat-extensions-content-part');
+		const both = headerDisplay();
+		first.remove();
+		const one = headerDisplay();
+		second.remove();
+		const none = headerDisplay();
+		template.value.append(first);
+		const remounted = headerDisplay();
+		container.remove();
+		first.remove();
+		mainWindow.document.body.appendChild(container);
+		const recycled = headerDisplay();
+		template.value.append(second);
+		container.remove();
+		mainWindow.document.body.appendChild(container);
+		const reattached = headerDisplay();
+		const directCard = template.renderedParts?.find(part => part.domNode === second);
+		assert.ok(directCard);
+		directCard.dispose();
+		second.remove();
+		assert.deepStrictEqual({ staged, both, one, none, remounted, recycled, reattached, disposed: headerDisplay() }, {
+			staged: 'flex', both: 'block', one: 'block', none: 'flex', remounted: 'block', recycled: 'flex', reattached: 'block', disposed: 'flex',
+		});
+	});
 
 	test('persistent progress keeps a single tool staged and ordered during a preceding collapse', async () => {
 		const { model, request, renderer, template, node, animationContainer } = await createExpandedPersistentPreview('thinking', { incremental: true });

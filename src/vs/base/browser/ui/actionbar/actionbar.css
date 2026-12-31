@@ -171,7 +171,7 @@ primary label: its divider fills the split's full height and its dropdown is a c
 geometry, such as the Extensions list, override it with more specific rules. */
 
 .monaco-action-bar .actions-container .action-item .action-label.filled-label,
-.monaco-action-bar .action-item.action-dropdown-item:where(:has(> .action-label.filled-label)) > .action-dropdown-item-separator {
+.monaco-action-bar .action-item.action-dropdown-item > :where(.action-label.filled-label) ~ .action-dropdown-item-separator {
 	background-color: var(--vscode-extensionButton-background);
 	border: 1px solid var(--vscode-extensionButton-border, transparent);
 }
@@ -186,18 +186,18 @@ geometry, such as the Extensions list, override it with more specific rules. */
 	overflow: hidden;
 }
 
-.monaco-action-bar .action-item.action-dropdown-item:where(:has(> .action-label.filled-label)) > .action-dropdown-item-separator {
+.monaco-action-bar .action-item.action-dropdown-item > :where(.action-label.filled-label) ~ .action-dropdown-item-separator {
 	align-self: stretch;
 	border-left-width: 0;
 	border-right-width: 0;
 }
 
-.monaco-action-bar .action-item.action-dropdown-item:where(:has(> .action-label.filled-label)) > .action-dropdown-item-separator > div {
+.monaco-action-bar .action-item.action-dropdown-item > :where(.action-label.filled-label) ~ .action-dropdown-item-separator > div {
 	height: var(--vscode-spacing-size160);
 	background-color: var(--vscode-extensionButton-separator, var(--vscode-extensionButton-border));
 }
 
-.vscode-high-contrast .monaco-action-bar .action-item.action-dropdown-item:where(:has(> .action-label.filled-label)) > .action-dropdown-item-separator > div {
+.vscode-high-contrast .monaco-action-bar .action-item.action-dropdown-item > :where(.action-label.filled-label) ~ .action-dropdown-item-separator > div {
 	background-color: var(--vscode-button-border);
 }
 
@@ -205,7 +205,7 @@ geometry, such as the Extensions list, override it with more specific rules. */
 	border-right-width: 1px;
 }
 
-.monaco-action-bar .action-item.action-dropdown-item.empty:where(:has(> .action-label.filled-label)) > .action-dropdown-item-separator {
+.monaco-action-bar .action-item.action-dropdown-item.empty > :where(.action-label.filled-label) ~ .action-dropdown-item-separator {
 	display: none;
 }
 
@@ -218,7 +218,7 @@ geometry, such as the Extensions list, override it with more specific rules. */
 }
 
 .monaco-action-bar .actions-container .action-item .action-label.filled-label.prominent,
-.monaco-action-bar .action-item.action-dropdown-item:where(:has(> .action-label.filled-label)) > .action-dropdown-item-separator.prominent {
+.monaco-action-bar .action-item.action-dropdown-item > :where(.action-label.filled-label) ~ .action-dropdown-item-separator.prominent {
 	background-color: var(--vscode-extensionButton-prominentBackground);
 }
 
