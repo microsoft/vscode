@@ -789,7 +789,7 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 	private layoutEmptyMessage(visible = !this.getActiveComposite()): void {
 		this.element.classList.toggle('empty', visible);
 		if (visible) {
-			this.titleLabel?.updateTitle('', '');
+			this.titleLabel?.updateTitle(undefined, '');
 		}
 	}
 
