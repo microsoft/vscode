@@ -7,6 +7,14 @@ import * as strings from '../../common/strings.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from './utils.js';
 
 suite('Strings', () => {
+	test('compareSubstringIgnoreCase preserves Unicode casing context', () => {
+		assert.strictEqual(strings.compareIgnoreCase('A\u03A3', 'A\u03C2'), 0);
+		assert.strictEqual(strings.compareIgnoreCase('A\u03C2', 'A\u03A3'), 0);
+		assert.strictEqual(strings.compareSubstringIgnoreCase('!A\u03A3?', '#a\u03C2!', 1, 3, 1, 3), 0);
+		assert.strictEqual(strings.compareSubstringIgnoreCase('A\u03A3', '\u03C2', 1, 2, 0, 1), 1);
+		assert.strictEqual(strings.compareIgnoreCase('A\u03A3[', 'A\u03A3Z'), -1);
+	});
+	
 	test('equalsIgnoreCase', () => {
 		assert(strings.equalsIgnoreCase('', ''));
 		assert(!strings.equalsIgnoreCase('', '1'));
