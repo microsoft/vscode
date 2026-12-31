@@ -130,10 +130,15 @@ export class MainThreadNotebookDocuments implements MainThreadNotebookDocumentsS
 		if (options.content) {
 			const ref = await this._notebookEditorModelResolverService.resolve({ untitledResource: undefined }, options.viewType);
 
+			// unsaved changes keep their own reference. without them nothing disposes
+			// the notebook when its editor is closed, so don't hold it forever
+			this._modelReferenceCollection.add(ref.object.resource, ref);
+
 			// untitled notebooks are disposed when they get saved. we should not hold a reference
 			// to such a disposed notebook and therefore dispose the reference as well
 			Event.once(ref.object.notebook.onWillDispose)(() => {
 				ref.dispose();
+				this._modelReferenceCollection.remove(ref.object.resource);
 			});
 
 			// untitled notebooks with content are dirty by default
@@ -144,10 +149,6 @@ export class MainThreadNotebookDocuments implements MainThreadNotebookDocumentsS
 				const data = NotebookDto.fromNotebookDataDto(options.content);
 				ref.object.notebook.reset(data.cells, data.metadata, ref.object.notebook.transientOptions);
 			}
-
-			// unsaved changes keep their own reference. without them nothing disposes
-			// the notebook when its editor is closed, so don't hold it forever
-			this._modelReferenceCollection.add(ref.object.resource, ref);
 			return ref.object.notebook.uri;
 		} else {
 			// If we aren't adding content, we don't need to resolve the full editor model yet.

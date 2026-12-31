@@ -5,8 +5,10 @@
 
 import assert from 'assert';
 import { Emitter, Event } from '../../../../base/common/event.js';
+import { createSingleCallFunction } from '../../../../base/common/functional.js';
 import { extUri } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { timeout } from '../../../../base/common/async.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -14,78 +16,52 @@ import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uri
 import { NotebookTextModel } from '../../../contrib/notebook/common/model/notebookTextModel.js';
 import { IResolvedNotebookEditorModel } from '../../../contrib/notebook/common/notebookCommon.js';
 import { INotebookEditorModelResolverService } from '../../../contrib/notebook/common/notebookEditorModelResolverService.js';
-import { mock } from '../../../test/common/workbenchTestServices.js';
 import { MainThreadNotebookDocuments } from '../../browser/mainThreadNotebookDocuments.js';
-import { ExtHostNotebookDocumentsShape } from '../../common/extHost.protocol.js';
 import { SingleProxyRPCProtocol } from '../common/testRPCProtocol.js';
 
 suite('MainThreadNotebookDocuments', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createService() {
-		const state = { references: 0 };
+	async function createNotebookWithContent() {
+		const references = { acquired: 0, released: 0 };
 		const onWillDispose = store.add(new Emitter<void>());
-		const resource = URI.from({ scheme: 'untitled', path: 'Untitled-1.test' });
-		const notebook = new class extends mock<NotebookTextModel>() {
-			override readonly uri = resource;
-			override readonly onWillDispose = onWillDispose.event;
-			override reset() { }
-		};
-		const model = new class extends mock<IResolvedNotebookEditorModel>() {
-			override readonly resource = resource;
-			override readonly notebook = notebook;
-		};
-		const resolverService = new class extends mock<INotebookEditorModelResolverService>() {
-			override readonly onDidChangeDirty = Event.None;
-			override readonly onDidSaveNotebook = Event.None;
-			override readonly onWillFailWithConflict = Event.None;
-			override async resolve() {
-				state.references++;
-				let disposed = false;
-				return {
-					object: model,
-					dispose: () => {
-						if (!disposed) {
-							disposed = true;
-							state.references--;
-							if (state.references === 0) {
-								// the last reference disposes the notebook
-								onWillDispose.fire();
-							}
-						}
-					}
-				};
-			}
-		};
 		const service = store.add(new MainThreadNotebookDocuments(
-			SingleProxyRPCProtocol(new class extends mock<ExtHostNotebookDocumentsShape>() {
-				override $acceptDirtyStateChanged() { }
+			SingleProxyRPCProtocol({ $acceptDirtyStateChanged() { } }),
+			upcastPartial<INotebookEditorModelResolverService>({
+				onDidChangeDirty: Event.None,
+				onDidSaveNotebook: Event.None,
+				onWillFailWithConflict: Event.None,
+				async resolve() {
+					references.acquired++;
+					return {
+						object: upcastPartial<IResolvedNotebookEditorModel>({
+							resource: URI.parse('untitled:Untitled-1.test'),
+							notebook: upcastPartial<NotebookTextModel>({ onWillDispose: onWillDispose.event, reset() { } })
+						}),
+						dispose: createSingleCallFunction(() => {
+							references.released++;
+							onWillDispose.fire(); // the last reference disposes the notebook
+						})
+					};
+				}
 			}),
-			resolverService,
-			new class extends mock<IUriIdentityService>() {
-				override readonly extUri = extUri;
-			},
+			upcastPartial<IUriIdentityService>({ extUri })
 		));
-		return { service, state, onWillDispose };
+		await service.$tryCreateNotebook({ viewType: 'test', content: { cells: [], metadata: {} } });
+		return { references, onWillDispose };
 	}
 
-	const options = { viewType: 'test', content: { cells: [], metadata: {} } };
-
 	test('releases a notebook created with content after some time', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-		const { service, state } = createService();
-		await service.$tryCreateNotebook(options);
-		assert.strictEqual(state.references, 1);
+		const { references } = await createNotebookWithContent();
+		assert.deepStrictEqual(references, { acquired: 1, released: 0 });
 
 		await timeout(1000 * 60 * 4);
-		assert.strictEqual(state.references, 0);
+		assert.deepStrictEqual(references, { acquired: 1, released: 1 });
 	}));
 
 	test('releases a notebook created with content when it is disposed', async () => {
-		const { service, state, onWillDispose } = createService();
-		await service.$tryCreateNotebook(options);
-		assert.strictEqual(state.references, 1);
-
+		const { references, onWillDispose } = await createNotebookWithContent();
 		onWillDispose.fire();
-		assert.strictEqual(state.references, 0);
+		assert.deepStrictEqual(references, { acquired: 1, released: 1 });
 	});
 });
