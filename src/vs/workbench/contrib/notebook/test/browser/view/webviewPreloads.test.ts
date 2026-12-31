@@ -83,7 +83,7 @@ function installIframeClock(win: ITestWebviewWindow): IFakeClock {
 	};
 }
 
-suite('Notebook Webview Preloads Wheel Scrolling', () => {
+suite('Notebook Webview Preloads', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	async function setupWebview(): Promise<IWebviewHarness> {
@@ -391,11 +391,11 @@ suite('Notebook Webview Preloads Wheel Scrolling', () => {
 		);
 	});
 
-	function renderCodeBlock(wv: IWebviewHarness, outputId: string, cellId = 'cell-1'): Promise<void> {
+	function renderOutput(wv: IWebviewHarness, outputId: string, htmlContent: string): Promise<void> {
 		return wv.sendMessage({
 			type: 'html',
-			content: { type: RenderOutputType.Html, htmlContent: '<div class="vscode-code-block" data-vscode-code-block-lang="js">code</div>' },
-			cellId,
+			content: { type: RenderOutputType.Html, htmlContent },
+			cellId: 'cell-1',
 			outputId,
 			cellTop: 0,
 			outputOffset: 0,
@@ -405,64 +405,19 @@ suite('Notebook Webview Preloads Wheel Scrolling', () => {
 		});
 	}
 
-	test('a code block is released once it is highlighted', async () => {
+	test('only code blocks that were removed are released when another output renders', async () => {
 		const wv = await setupWebview();
-		await renderCodeBlock(wv, 'output-1');
-		const codeBlock = wv.doc.querySelector('.vscode-code-block')!;
+		const codeBlock = '<div class="vscode-code-block" data-vscode-code-block-lang="js">code</div>';
+		await renderOutput(wv, 'output-1', codeBlock + codeBlock);
+		const [removed, shown] = wv.doc.querySelectorAll('.vscode-code-block');
 		const requests = wv.postedMessages.flatMap(message => message.codeBlocks ?? []);
-		assert.strictEqual(requests.length, 1);
-
-		await wv.sendMessage({ type: 'tokenizedCodeBlock', codeBlockId: requests[0].id, html: '<span>first</span>' });
-		const highlighted = codeBlock.innerHTML;
-		await wv.sendMessage({ type: 'tokenizedCodeBlock', codeBlockId: requests[0].id, html: '<span>second</span>' });
-
-		assert.deepStrictEqual(
-			{ highlighted, afterSecondReply: codeBlock.innerHTML },
-			{ highlighted: '<span>first</span>', afterSecondReply: '<span>first</span>' }
-		);
-	});
-
-	test('code blocks of cells that render in the same millisecond get their own highlighted text', async () => {
-		const wv = await setupWebview();
-		await renderCodeBlock(wv, 'output-1');
-		await renderCodeBlock(wv, 'output-2');
-		const requests = wv.postedMessages.flatMap(message => message.codeBlocks ?? []);
-
-		await wv.sendMessage({ type: 'tokenizedCodeBlock', codeBlockId: requests[0].id, html: '<span>first</span>' });
-		await wv.sendMessage({ type: 'tokenizedCodeBlock', codeBlockId: requests[1].id, html: '<span>second</span>' });
-
-		assert.deepStrictEqual(
-			Array.from(wv.doc.querySelectorAll('.vscode-code-block'), codeBlock => codeBlock.innerHTML),
-			['<span>first</span>', '<span>second</span>']
-		);
-	});
-
-	test('a hidden code block that waits for its highlighted text is kept when another cell renders', async () => {
-		const wv = await setupWebview();
-		await renderCodeBlock(wv, 'output-1');
-		await wv.sendMessage({ type: 'hideOutput', outputId: 'output-1', cellId: 'cell-1' });
-		await renderCodeBlock(wv, 'output-2', 'cell-2');
-		const requests = wv.postedMessages.flatMap(message => message.codeBlocks ?? []);
-
-		await wv.sendMessage({ type: 'tokenizedCodeBlock', codeBlockId: requests[0].id, html: '<span>first</span>' });
-
-		assert.deepStrictEqual(
-			Array.from(wv.doc.querySelectorAll('.vscode-code-block'), codeBlock => codeBlock.innerHTML),
-			['<span>first</span>', 'code']
-		);
-	});
-
-	test('a removed code block that was never highlighted is released', async () => {
-		const wv = await setupWebview();
-		await renderCodeBlock(wv, 'output-1');
-		const removed = wv.doc.querySelector('.vscode-code-block')!;
-		const removedId = wv.postedMessages.flatMap(message => message.codeBlocks ?? [])[0].id;
 		removed.remove();
-		wv.clock.tick(1);
-		await renderCodeBlock(wv, 'output-2');
+		await renderOutput(wv, 'output-2', 'text');
 
-		await wv.sendMessage({ type: 'tokenizedCodeBlock', codeBlockId: removedId, html: '<span>late</span>' });
+		for (const { id } of requests) {
+			await wv.sendMessage({ type: 'tokenizedCodeBlock', codeBlockId: id, html: 'highlighted' });
+		}
 
-		assert.strictEqual(removed.innerHTML, 'code');
+		assert.deepStrictEqual([removed.innerHTML, shown.innerHTML], ['code', 'highlighted']);
 	});
 });

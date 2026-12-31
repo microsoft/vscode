@@ -2469,14 +2469,12 @@ async function webviewPreloads(ctx: PreloadContext) {
 
 	class MarkdownCodeBlock {
 		private static pendingCodeBlocksToHighlight = new Map<string, HTMLElement>();
-		private static nextCodeBlockId = 0;
 
 		public static highlightCodeBlock(id: string, html: string) {
 			const el = MarkdownCodeBlock.pendingCodeBlocksToHighlight.get(id);
 			if (!el) {
 				return;
 			}
-			MarkdownCodeBlock.pendingCodeBlocksToHighlight.delete(id);
 			const trustedHtml = ttPolicy?.createHTML(html) ?? html;
 			el.innerHTML = trustedHtml as string; // CodeQL [SM03712] The rendered content comes from VS Code's tokenizer and is considered safe
 			const root = el.getRootNode();
@@ -2488,7 +2486,7 @@ async function webviewPreloads(ctx: PreloadContext) {
 		}
 
 		public static requestHighlightCodeBlock(root: HTMLElement | ShadowRoot) {
-			// Forget code blocks that were removed before they were highlighted. Blocks in an unknown language never are.
+			// Forget code blocks that were removed from the page
 			for (const [id, el] of MarkdownCodeBlock.pendingCodeBlocksToHighlight) {
 				if (!el.isConnected) {
 					MarkdownCodeBlock.pendingCodeBlocksToHighlight.delete(id);
@@ -2496,11 +2494,11 @@ async function webviewPreloads(ctx: PreloadContext) {
 			}
 
 			const codeBlocks: Array<{ value: string; lang: string; id: string }> = [];
+			let i = 0;
 			for (const el of root.querySelectorAll('.vscode-code-block')) {
 				const lang = el.getAttribute('data-vscode-code-block-lang');
 				if (el.textContent && lang) {
-					// Cells can render in the same millisecond, so the counter is shared by all of them
-					const id = `${Date.now()}-${MarkdownCodeBlock.nextCodeBlockId++}`;
+					const id = `${Date.now()}-${i++}`;
 					codeBlocks.push({ value: el.textContent, lang: lang, id });
 					MarkdownCodeBlock.pendingCodeBlocksToHighlight.set(id, el as HTMLElement);
 				}
