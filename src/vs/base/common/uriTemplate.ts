@@ -136,9 +136,12 @@ export class UriTemplate {
 		for (const v of varSpecs) {
 			const value = variables[v.name];
 			const defined = Object.prototype.hasOwnProperty.call(variables, v.name);
-			if (value === undefined || value === null || (Array.isArray(value) && value.length === 0)) {
+			if (Array.isArray(value) && value.length === 0) {
+				continue;
+			}
+			if (value === undefined || value === null) {
 				if (isParam) {
-					if (defined && (value === null || value === undefined)) {
+					if (defined) {
 						vals.push(v.name);
 					}
 					continue;
