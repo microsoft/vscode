@@ -168,7 +168,7 @@ function validateBracketPairs(data: unknown): CharacterPair[] | undefined {
 		return undefined;
 	}
 	return data.map(pair => {
-		if (!Array.isArray(pair) || pair.length !== 2) {
+		if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string') {
 			return undefined;
 		}
 		return [pair[0], pair[1]] as CharacterPair;
