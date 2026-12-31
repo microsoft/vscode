@@ -58,6 +58,14 @@ suite('markdown.engine', () => {
 			assert.match(html, /class="katex-display"/);
 		});
 
+		test('Decodes math entities across blank lines inside HTML formatting', async () => {
+			const markdown = 'Before <span>\n\n$a &lt; b$\n\n$$c &gt; d$$\n\n</span> after';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.doesNotMatch(html, /katex-error/);
+			assert.strictEqual(html.match(/class="katex"/g)?.length, 2);
+			assert.match(html, /class="katex-display"/);
+		});
+
 		test('Keeps one source marker outside an HTML paragraph containing math', async () => {
 			const markdown = '# Heading\n\n<p>before $x$ between $$y$$ after</p>';
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
