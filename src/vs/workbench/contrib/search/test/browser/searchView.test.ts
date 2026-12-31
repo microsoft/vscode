@@ -7,7 +7,7 @@ import assert from 'assert';
 import * as sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
-import { IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -116,6 +116,15 @@ suite('Search View - folder location change', () => {
 			onQueryTriggered,
 			changedWhileHidden: false,
 			searchedFolders,
+			progressService: { withProgress: () => { } },
+			getProgressLocation: () => 'workbench.view.search',
+			_refreshResultsScheduler: { schedule: () => { } },
+			_onSearchResultChangedDisposable: store.add(new MutableDisposable()),
+			searchViewModelWorkbenchService: {},
+			tree: { setInput: () => { } },
+			refreshInputs: () => { },
+			onSearchComplete: async () => { },
+			expandIfSingularResult: async () => { },
 		});
 		const setVisible = (value: boolean) => {
 			state.visible = value;
@@ -187,18 +196,6 @@ suite('Search View - folder location change', () => {
 
 	test('reruns results opened from Quick Search after the location changes', async () => {
 		const { view, triggerQueryChange, moveTo } = createView({ neverSearched: true, currentFolder: worktree });
-		Object.assign(view, {
-			progressService: { withProgress: () => { } },
-			getProgressLocation: () => 'workbench.view.search',
-			_refreshResultsScheduler: { schedule: () => { } },
-			_onSearchResultChangedDisposable: store.add(new MutableDisposable()),
-			searchViewModelWorkbenchService: {},
-			tree: { setInput: () => { } },
-			onSearchResultsChanged: async () => { },
-			refreshInputs: () => { },
-			onSearchComplete: async () => { },
-			expandIfSingularResult: async () => { },
-		});
 		const quickSearchModel = { searchResult: { query: { folderQueries: [{ folder: worktree }] } }, onSearchResultChanged: () => ({ dispose: () => { } }) };
 
 		await view.replaceSearchModel(quickSearchModel, Promise.resolve({ results: [], messages: [] }));
@@ -208,31 +205,16 @@ suite('Search View - folder location change', () => {
 	});
 
 	test('keeps only the listener of the current search model', async () => {
-		const { view } = createView({ neverSearched: true, currentFolder: worktree });
-		const registered: IDisposable[] = [];
-		Object.assign(view, {
-			progressService: { withProgress: () => { } },
-			getProgressLocation: () => 'workbench.view.search',
-			_refreshResultsScheduler: { schedule: () => { } },
-			_onSearchResultChangedDisposable: store.add(new MutableDisposable()),
-			_register: <T extends IDisposable>(disposable: T) => {
-				registered.push(disposable);
-				return store.add(disposable);
-			},
-			searchViewModelWorkbenchService: {},
-			tree: { setInput: () => { } },
-			onSearchResultsChanged: async () => { },
-			refreshInputs: () => { },
-			onSearchComplete: async () => { },
-			expandIfSingularResult: async () => { },
-		});
+		const { view } = createView({});
+		const register = sinon.spy(<T>(disposable: T) => disposable);
+		Object.assign(view, { _register: register });
 		const emitters = [store.add(new Emitter<void>()), store.add(new Emitter<void>())];
 
 		for (const emitter of emitters) {
-			await view.replaceSearchModel({ searchResult: { query: null }, isReplaceActive: () => false, onSearchResultChanged: emitter.event }, Promise.resolve({ results: [], messages: [] }));
+			await view.replaceSearchModel({ searchResult: {}, isReplaceActive: () => false, onSearchResultChanged: emitter.event }, Promise.resolve({ results: [], messages: [] }));
 		}
 
-		assert.deepStrictEqual({ listeners: emitters.map(emitter => emitter.hasListeners()), registered: registered.length }, { listeners: [false, true], registered: 0 });
+		assert.deepStrictEqual({ listeners: emitters.map(emitter => emitter.hasListeners()), registrations: register.callCount }, { listeners: [false, true], registrations: 0 });
 	});
 
 	test('the rerun neither runs AI search on empty results nor requests keyword suggestions', async () => {
