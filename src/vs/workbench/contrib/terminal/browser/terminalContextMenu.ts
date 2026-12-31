@@ -50,7 +50,7 @@ export class TerminalContextActionRunner extends ActionRunner {
 	}
 }
 
-const appearanceCommandIds: ReadonlySet<string> = new Set([TerminalCommandId.ChangeColorActiveTab, TerminalCommandId.ChangeColor, TerminalCommandId.ChangeIconActiveTab, TerminalCommandId.ChangeIcon]);
+const appearanceCommandIds: ReadonlySet<string> = new Set([TerminalCommandId.ChangeColorActiveTab, TerminalCommandId.ChangeColor, TerminalCommandId.ChangeIconActiveTab, TerminalCommandId.ChangeIcon, TerminalCommandId.RenameActiveTab, TerminalCommandId.Rename]);
 
 /**
  * Replaces the adjacent Change Color... and Change Icon... items of a terminal tab or terminal editor tab context menu

@@ -28,21 +28,7 @@ export interface JsonRpcParseErrorResponse {
 	readonly error: JsonRpcErrorResponse['error'];
 }
 
-// Typed message unions
-export type {
-	AhpClientNotification,
-	AhpNotification,
-	AhpRequest,
-	AhpResponse,
-	AhpServerNotification,
-	AhpSuccessResponse,
-	CommandMap,
-	ClientNotificationMap,
-	ProtocolMessage,
-	ServerNotificationMap,
-} from './protocol/messages.js';
-
-// Command params and results
+// Command params and results (non-widened protocol re-exports)
 export type {
 	AuthenticateTarget,
 	CreateSessionParams,
@@ -78,7 +64,6 @@ export type {
 	ResourceWriteParams,
 	ResourceWriteResult,
 	SubscribeParams,
-	SubscribeResult,
 	UnsubscribeParams,
 } from './protocol/commands.js';
 
@@ -86,6 +71,17 @@ export type {
 	CreateResourceWatchParams,
 	CreateResourceWatchResult,
 } from './protocol/channels-resource-watch/commands.js';
+
+// Adopted extension commands (`ext-model-responses`)
+export {
+	CREATE_MODEL_RESPONSE_METHOD,
+	ModelRequesterKind,
+	ModelToolMode,
+	type CreateModelResponseParams,
+	type CreateModelResponseResult,
+	type ModelRequester,
+	type ModelResponseCommandMap,
+} from './protocol/extensions/ext-model-responses/commands.js';
 
 export { AuthenticateTargetKind, ContentEncoding, ReconnectResultType, ResourceType, ResourceWriteMode } from './protocol/commands.js';
 export { ResourceChangeType } from './protocol/channels-resource-watch/state.js';
@@ -95,10 +91,73 @@ export type { ResourceChange, ResourceWatchState } from './protocol/channels-res
 export { AhpErrorCodes, JsonRpcErrorCodes } from './protocol/errors.js';
 export type { AhpErrorCode, JsonRpcErrorCode } from './protocol/errors.js';
 
-// Snapshot type (re-exported from state). The generated `Snapshot.state`
-// union now includes `ChatState`, so per-chat snapshots type-check directly.
+// Adopted extension merges: VS Code treats adopted extensions as first-class
+// members of CommandMap, IStateSnapshot, SubscribeResult, ServerNotificationMap,
+// and ProtocolMessage so server handlers and protocol clients remain fully typed
+// without weakly-typed custom request plumbing.
+import { AuthenticateTargetKind as ProtocolAuthenticateTargetKind, type AuthenticateTarget as ProtocolAuthenticateTarget, type McpServerAuthenticateTarget as ProtocolMcpServerAuthenticateTarget, type ModelSourceAuthenticateTarget as ProtocolModelSourceAuthenticateTarget, type SubscribeParams, type SubscribeResult as ProtocolSubscribeResult } from './protocol/commands.js';
+import type {
+	AhpClientNotification,
+	AhpServerRequest,
+	ClientNotificationMap,
+	CommandMap as ProtocolCommandMap,
+	JsonRpcErrorResponse,
+	ServerNotificationMap as ProtocolServerNotificationMap,
+} from './protocol/messages.js';
+import type { ChannelSnapshotParams } from './protocol/notifications.js';
 import type { Snapshot as ProtocolSnapshot } from './protocol/state.js';
-export type IStateSnapshot = ProtocolSnapshot;
+import type { ModelResponseCommandMap } from './protocol/extensions/ext-model-responses/commands.js';
+import type { ModelResponseState } from './protocol/extensions/ext-model-responses/state.js';
+import type { ActionEnvelope, INotification } from './sessionActions.js';
+
+export type { AhpClientNotification, ClientNotificationMap };
+
+export type IStateSnapshot = Omit<ProtocolSnapshot, 'state'> & {
+	state: ProtocolSnapshot['state'] | ModelResponseState;
+};
+
+export type SubscribeResult = Omit<ProtocolSubscribeResult, 'snapshot'> & {
+	snapshot?: IStateSnapshot;
+};
+
+export type CommandMap = Omit<ProtocolCommandMap, 'subscribe'> & {
+	'subscribe': { params: SubscribeParams; result: SubscribeResult };
+} & ModelResponseCommandMap;
+
+export type ServerNotificationMap = Omit<ProtocolServerNotificationMap, 'action' | 'channel/snapshot'> & {
+	'action': { params: ActionEnvelope };
+	'channel/snapshot': { params: Omit<ChannelSnapshotParams, 'snapshot'> & { snapshot: IStateSnapshot } };
+};
+
+export type AhpRequest<M extends keyof CommandMap = keyof CommandMap> =
+	M extends unknown ? {
+		readonly jsonrpc: '2.0';
+		readonly id: number;
+		readonly method: M;
+		readonly params: CommandMap[M]['params'];
+	} : never;
+
+export type AhpSuccessResponse<M extends keyof CommandMap = keyof CommandMap> =
+	M extends unknown ? {
+		readonly jsonrpc: '2.0';
+		readonly id: number;
+		readonly result: CommandMap[M]['result'];
+	} : never;
+
+export type AhpResponse<M extends keyof CommandMap = keyof CommandMap> =
+	| AhpSuccessResponse<M>
+	| JsonRpcErrorResponse;
+
+export type AhpServerNotification<M extends keyof ServerNotificationMap = keyof ServerNotificationMap> =
+	M extends unknown ? {
+		readonly jsonrpc: '2.0';
+		readonly method: M;
+		readonly params: ServerNotificationMap[M]['params'];
+	} : never;
+
+export type AhpNotification = AhpClientNotification | AhpServerNotification;
+
+export type ProtocolMessage = AhpRequest | AhpServerRequest | AhpResponse | AhpNotification;
 
 // ---- Backward-compatible error code aliases ---------------------------------
 
@@ -119,9 +178,6 @@ export const AHP_AUTH_REQUIRED = -32007 as const;
 export const AHP_NOT_FOUND = -32008 as const;
 
 // ---- Type guards -----------------------------------------------------------
-
-import type { AhpRequest, AhpNotification, AhpSuccessResponse, ProtocolMessage, JsonRpcErrorResponse } from './protocol/messages.js';
-import { AuthenticateTargetKind as ProtocolAuthenticateTargetKind, type AuthenticateTarget as ProtocolAuthenticateTarget, type McpServerAuthenticateTarget as ProtocolMcpServerAuthenticateTarget, type ModelSourceAuthenticateTarget as ProtocolModelSourceAuthenticateTarget } from './protocol/commands.js';
 
 /** Whether an `authenticate` target names an MCP server. */
 export function isMcpServerAuthenticateTarget(target: ProtocolAuthenticateTarget | undefined): target is ProtocolMcpServerAuthenticateTarget {
@@ -179,8 +235,6 @@ export interface ISetAuthTokenParams {
 }
 
 // ---- Server → Client notification param aliases (backward compat) -----------
-
-import type { INotification } from './sessionActions.js';
 
 export interface INotificationBroadcastParams {
 	readonly notification: INotification;

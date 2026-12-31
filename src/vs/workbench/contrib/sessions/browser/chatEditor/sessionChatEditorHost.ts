@@ -91,7 +91,7 @@ export abstract class SessionChatEditorEntry extends Disposable implements ISess
 	readonly title: IObservable<string>;
 
 	private readonly _onDidEnd = this._register(new Emitter<void>());
-	/** Fires once the chat ends, such as once it is deleted: its host then closes its editor. */
+	/** Fires when the chat ends so its host can close its editor. */
 	readonly onDidEnd: Event<void> = this._onDidEnd.event;
 	private _ended = false;
 	private _disposed = false;
@@ -298,7 +298,7 @@ export abstract class SessionChatEditorEntry extends Disposable implements ISess
 	}
 
 	private _update(reader: IReader): void {
-		if (this._ended || this._composer.read(reader)) {
+		if (this._composer.read(reader)) {
 			return;
 		}
 		const chatResource = this.chat.read(reader);
@@ -318,6 +318,8 @@ export abstract class SessionChatEditorEntry extends Disposable implements ISess
 				this._end();
 				return;
 			}
+			// A vetoed window close can leave an archived chat open for Restore.
+			this._ended = false;
 			const shown = this._shown.get();
 			if (shown?.session !== owner.session || shown.chat !== owner.chat) {
 				const sessionChanged = shown?.session.sessionId !== owner.session.sessionId;

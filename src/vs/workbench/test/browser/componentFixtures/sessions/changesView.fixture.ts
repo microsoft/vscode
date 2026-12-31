@@ -269,6 +269,7 @@ class FixtureViewContainerModel extends mock<IViewContainerModel>() {
 	override readonly onDidAddVisibleViewDescriptors = Event.None;
 	override readonly onDidRemoveVisibleViewDescriptors = Event.None;
 	override readonly onDidMoveVisibleViewDescriptors = Event.None;
+	override readonly onDidChangeVisibleViewDescriptorStates = Event.None;
 
 	override isVisible(): boolean { return true; }
 	override setVisible(): void { }

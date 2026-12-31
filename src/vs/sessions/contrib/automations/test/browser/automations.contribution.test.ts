@@ -34,6 +34,8 @@ import { ILogService, NullLogService } from '../../../../../platform/log/common/
 import { INotificationHandle, INotificationService, IPromptChoice, Severity } from '../../../../../platform/notification/common/notification.js';
 import { IQuickInputHideEvent, IQuickInputService, IQuickPick, IQuickPickDidAcceptEvent, IQuickPickItem, QuickInputHideReason } from '../../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { IAutomationDescriptor, IAutomationRun } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { IAutomationRunDispatch, IAutomationRunner } from '../../../../../workbench/contrib/chat/common/automations/automationRunner.js';
@@ -256,6 +258,7 @@ suite('Automations Contribution', () => {
 				showCustomView: id => { state.openedViews.push(id); },
 				hideCustomView: () => { },
 			}));
+			instantiationService.stub(ITelemetryService, NullTelemetryService);
 			instantiationService.stub(ICommandService, {
 				executeCommand: async (id, ...args) => { await instantiationService.invokeFunction(CommandsRegistry.getCommand(id)!.handler, ...args); return undefined; },
 			});
@@ -454,7 +457,7 @@ suite('Automations Contribution', () => {
 		}
 
 		test('dismisses the notification after exactly ten seconds', async () => {
-			const clock = useFakeTimers();
+			const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 			store.add(toDisposable(() => clock.restore()));
 			const { state, run } = setup();
 			await run();
@@ -465,7 +468,7 @@ suite('Automations Contribution', () => {
 		});
 
 		test('closing the notification cancels its dismissal timer', async () => {
-			const clock = useFakeTimers();
+			const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 			store.add(toDisposable(() => clock.restore()));
 			const { state, notification, run } = setup();
 			await run();

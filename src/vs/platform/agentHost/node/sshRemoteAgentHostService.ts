@@ -85,6 +85,7 @@ import { removeAnsiEscapeCodes } from '../../../base/common/strings.js';
 import { expandSSHProxyCommand, quoteSSHProxyCommandProgram, SSHProxyCommand } from './sshProxyCommand.js';
 import { resolveSSHKnownHostsFiles, SSHKnownHostsResolutionError } from './sshConfigPaths.js';
 import { createSSHProxyJump, rememberSSHProxyJump, SSHProxyJump } from './sshProxyJump.js';
+import { findHostSshAgent, NodeClientForwardingHost, type IClientForwardingHost } from './clientForwardingHost.js';
 
 /** Minimal subset of ssh2.ClientChannel used by this module (duplex stream). */
 interface SSHChannel extends NodeJS.ReadWriteStream {
@@ -240,7 +241,7 @@ function describeAuthAttempt(attempt: SSHAuthAttempt): string {
 	switch (attempt.type) {
 		case 'none': return 'none';
 		case 'publickey': return `publickey ${attempt.keyPath}`;
-		case 'agent': return 'agent';
+		case 'agent': return `agent ${attempt.agent}`;
 		case 'password': return 'password';
 		case 'keyboard-interactive': return 'keyboard-interactive';
 	}
@@ -1699,7 +1700,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 		};
 
 		if (config.agentForward) {
-			const agentSock = this._getAgentSocket(config);
+			const agentSock = await this._getAgentSocket(config);
 			if (agentSock) {
 				// ssh2 needs `connectConfig.agent` set so it knows which local
 				// agent socket to forward to. Without it, agent forwarding is a
@@ -1859,6 +1860,11 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 			});
 
 			client.on('error', (err: Error & ClientErrorExtensions) => {
+				if (err.level === 'agent') {
+					// Like ssh, ssh2 continues with the next agent key or authentication method.
+					this._logService.warn(`${LOG_PREFIX} SSH agent error: ${err.message}`);
+					return;
+				}
 				const failureCode = getSSHClientFailureCode(err, viaProxy);
 				setSSHConnectFailureCode(err, failureCode);
 				if (err instanceof AggregateError && !err.message) {
@@ -1973,7 +1979,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 					// matches OpenSSH's IdentityAgent semantics and avoids an
 					// unnecessary passphrase prompt when an encrypted key file is
 					// configured but the agent already holds its unlocked copy.
-					const agentSock = this._getAgentSocket(config);
+					const agentSock = await this._getAgentSocket(config);
 					if (agentSock) {
 						attempts.push({ type: 'agent', username, agent: agentSock });
 					}
@@ -2052,29 +2058,39 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 		return SSHRemoteAgentHostMainService._defaultKeyPaths.some(p => SSHRemoteAgentHostMainService._normalizeKeyPath(p) === normalized);
 	}
 
-	/** Test seam: returns the SSH agent socket path, or undefined when no agent is available. */
-	protected _isAgentAvailable(): string | undefined {
-		return process.env['SSH_AUTH_SOCK'];
+	/** Test seam: the machine whose SSH agent is used. */
+	protected _getAgentHost(): Pick<IClientForwardingHost, 'platform' | 'environment' | 'exists'> {
+		return new NodeClientForwardingHost(process.env);
 	}
 
-	protected _getAgentSocket(config: ISSHAgentHostConfig): string | undefined {
+	/**
+	 * Returns the SSH agent socket or pipe to use, or undefined when no agent is available.
+	 * Like Windows' `ssh.exe`, falls back to the Windows OpenSSH agent's pipe when
+	 * `SSH_AUTH_SOCK` is not set.
+	 */
+	protected async _getAgentSocket(config: ISSHAgentHostConfig): Promise<string | undefined> {
+		const host = this._getAgentHost();
 		if (config.identityAgent !== undefined) {
-			return this._resolveIdentityAgent(config.identityAgent);
+			return this._resolveIdentityAgent(host, config.identityAgent);
 		}
-		return this._isAgentAvailable();
+		return findHostSshAgent(host);
 	}
 
-	private _resolveIdentityAgent(identityAgent: string): string | undefined {
+	private async _resolveIdentityAgent(host: Pick<IClientForwardingHost, 'platform' | 'environment' | 'exists'>, identityAgent: string): Promise<string | undefined> {
 		const trimmed = identityAgent.trim();
 		if (!trimmed || trimmed.toLowerCase() === 'none') {
 			return undefined;
 		}
 		if (trimmed === 'SSH_AUTH_SOCK') {
-			return this._isAgentAvailable();
+			return findHostSshAgent(host);
 		}
 		if (trimmed.startsWith('$')) {
 			const envMatch = /^\$\{(?<braced>[A-Za-z_][A-Za-z0-9_]*)\}$|^\$(?<plain>[A-Za-z_][A-Za-z0-9_]*)$/.exec(trimmed);
-			return envMatch?.groups ? process.env[envMatch.groups.braced ?? envMatch.groups.plain] || undefined : undefined;
+			const name = envMatch?.groups?.braced ?? envMatch?.groups?.plain;
+			if (name === 'SSH_AUTH_SOCK') {
+				return findHostSshAgent(host);
+			}
+			return name ? host.environment[name] || undefined : undefined;
 		}
 		return trimmed.replace(/^~/, os.homedir());
 	}

@@ -39,10 +39,7 @@ export function setup(options?: { skipSuite: boolean }) {
 		});
 
 		it('should update color of the tab with Appearance customization enabled', async () => {
-			await settingsEditor.addUserSettings([
-				['workbench.appearanceCustomization.enabled', 'true'],
-				['workbench.appearanceCustomization.layout', '"combined"']
-			]);
+			await settingsEditor.addUserSetting('workbench.appearanceCustomization.enabled', 'true');
 			await app.workbench.quickaccess.runCommand('workbench.action.closeAllEditors');
 			try {
 				await terminal.runCommand(TerminalCommandId.CreateNewEditor);

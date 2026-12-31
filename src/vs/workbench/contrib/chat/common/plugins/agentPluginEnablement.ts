@@ -319,6 +319,8 @@ function getMarketplaceCanonicalIdentity(plugin: IMarketplacePlugin | undefined)
 			}
 			return `marketplace:${plugin.marketplaceReference.canonicalId}|${normalizedName}`;
 		}
+		case PluginSourceKind.Archive:
+			return `marketplace:${plugin.marketplaceReference.canonicalId}|${normalizedName}`;
 		case PluginSourceKind.GitHub: {
 			const github = source as IGitHubPluginSource;
 			return `github:${github.repo.toLowerCase()}|${normalizedName}`;

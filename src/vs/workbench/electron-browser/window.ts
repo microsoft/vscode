@@ -35,7 +35,7 @@ import { IMainProcessService } from '../../platform/ipc/common/mainProcessServic
 import { ProxyChannel } from '../../base/parts/ipc/common/ipc.js';
 import { IWorkspaceFolderCreationData } from '../../platform/workspaces/common/workspaces.js';
 import { IIntegrityService } from '../services/integrity/common/integrity.js';
-import { isWindows, isMacintosh, isLinux } from '../../base/common/platform.js';
+import { isWindows, isMacintosh } from '../../base/common/platform.js';
 import { IProductService } from '../../platform/product/common/productService.js';
 import { INotificationService, NeverShowAgainScope, NotificationPriority, Severity } from '../../platform/notification/common/notification.js';
 import { IKeybindingService } from '../../platform/keybinding/common/keybinding.js';
@@ -785,7 +785,7 @@ export class NativeWindow extends BaseWindow {
 			]);
 
 			if (eolReleases.has(majorVersion)) {
-				const message = localize('macoseolmessage', "{0} on {1} will soon stop receiving updates. Consider upgrading your macOS version.", this.productService.nameLong, eolReleases.get(majorVersion));
+				const message = localize('macoseolmessage', "{0} on {1} no longer receives updates. Consider upgrading your macOS version.", this.productService.nameLong, eolReleases.get(majorVersion));
 
 				this.notificationService.prompt(
 					Severity.Warning,
@@ -801,25 +801,6 @@ export class NativeWindow extends BaseWindow {
 					}
 				);
 			}
-		}
-
-		// Linux arm32 warning
-		if (isLinux && this.nativeEnvironmentService.os.arch === 'arm') {
-			const message = localize('linuxarm32eolmessage', "{0} on 32-bit ARM Linux will soon stop receiving updates. Consider using a 64-bit version of {0} and a 64-bit operating system.", this.productService.nameLong);
-
-			this.notificationService.prompt(
-				Severity.Warning,
-				message,
-				[{
-					label: localize('learnMore', "Learn More"),
-					run: () => this.openerService.open(URI.parse('https://aka.ms/vscode-linux-arm-32-eol'))
-				}],
-				{
-					neverShowAgain: { id: 'linuxarm32eol', isSecondary: true, scope: NeverShowAgainScope.APPLICATION },
-					priority: NotificationPriority.URGENT,
-					sticky: true
-				}
-			);
 		}
 
 		// Slow shell environment progress indicator

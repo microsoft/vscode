@@ -53,6 +53,12 @@ class RecordingTelemetryService extends NullTelemetryServiceShape {
 		this.onEvent?.(event);
 	}
 
+	readonly onDidChangeExperimentProperty = Event.None;
+
+	getExperimentProperty(): string | undefined {
+		return undefined;
+	}
+
 	updateTelemetryLevel(): void { }
 
 	sendGHTelemetryEvent(name: string, properties?: TelemetryProps, measurements?: TelemetryMeasurements): void {

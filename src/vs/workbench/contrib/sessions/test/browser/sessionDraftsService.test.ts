@@ -273,6 +273,44 @@ suite('Saved session draft lifecycle', () => {
 		});
 	}
 
+	test('reopening an untouched scheduled preview after initial configuration resolves creates no saved drafts', async () => {
+		const { service, storage } = create();
+		const composer = service.createComposer();
+		const target = { providerId: 'local-agent-host', modelId: 'model', configuration: { modelId: 'model', sessionTemplate: { modelId: 'model' } } };
+		const scheduled = { request: constObservable(upcastPartial<IChatScheduledRequest>({ description: 'Cancelled' })), save: async () => { }, sendNow: async () => { }, reschedule: async () => { } };
+		disposables.add(service.registerComposer(composer, async draft => {
+			composer.updateInput(draft.input);
+			composer.updateTarget(target);
+		}, () => { }));
+		for (let i = 0; i < 3; i++) {
+			await service.preview({ inputText: 'Scheduled input', attachments: [] }, target, scheduled);
+			composer.updateTarget({ ...target, configuration: { ...target.configuration, mode: 'interactive' } }, true);
+		}
+		service.stowAndClear(composer);
+		await storage.flush();
+		assert.deepStrictEqual(disposables.add(new SavedSessionDrafts(storage)).drafts.get(), []);
+	});
+
+	for (const [name, edit] of [
+		['model', { modelId: 'other', configuration: { modelId: 'other', sessionTemplate: { modelId: 'other' } } }],
+		['model option', { configuration: { modelId: 'model', sessionTemplate: { modelId: 'model', modelConfiguration: { reasoningEffort: 'high' } } } }],
+		['agent', { modeId: 'test:/agent', configuration: { modelId: 'model', sessionTemplate: { modelId: 'model', agent: { uri: 'test:/agent' } } } }],
+	] as const) {
+		test(`scheduled preview retains ${name} edits during initial configuration`, async () => {
+			const { service } = create();
+			const composer = service.createComposer();
+			disposables.add(service.registerComposer(composer, async draft => composer.updateInput(draft.input), () => { }));
+			const target = { modelId: 'model', configuration: { modelId: 'model', sessionTemplate: { modelId: 'model' } } };
+			await service.preview({ inputText: 'Scheduled input', attachments: [] }, target, { request: constObservable(undefined), save: async () => { }, sendNow: async () => { }, reschedule: async () => { } });
+			composer.updateTarget({ ...target, ...edit });
+			const resolved = { ...target, ...edit, configuration: { ...edit.configuration, mode: 'interactive' } };
+			composer.updateTarget(resolved, true);
+			service.stowAndClear(composer);
+			await service.open(service.sections.get()[0].items[0].id);
+			assert.deepStrictEqual(composer.target, resolved);
+		});
+	}
+
 	test('opening an ordinary draft exits a scheduled preview', async () => {
 		const { service } = create();
 		const composer = service.createComposer();
@@ -395,6 +433,7 @@ suite('Saved session draft lifecycle', () => {
 			await service.preview({ inputText: 'Scheduled input', attachments: [] }, target, { request, save: async () => { }, sendNow: async () => { }, reschedule: async () => { } });
 			const edited = { inputText: 'Keep my edits', attachments: [{ kind: 'file' as const, id: 'file', name: 'file.ts', value: URI.file('/workspace/file.ts') }] };
 			composer.updateInput(edited);
+			composer.updateTarget({ ...target, configuration: { mode: 'interactive' } }, true);
 			request.set(navigation === 'new session' ? undefined : upcastPartial<IChatScheduledRequest>({ description: 'Cancelled' }), undefined);
 			if (navigation === 'new session') {
 				service.stowAndClear(composer);
@@ -406,7 +445,7 @@ suite('Saved session draft lifecycle', () => {
 			await service.open(recovered.id);
 			assert.deepStrictEqual({ afterLeaving, input: composer.input, target: composer.target }, {
 				afterLeaving: { preview: undefined, input: navigation === 'new session' ? '' : 'Other draft' },
-				input: { ...edited, references: undefined }, target,
+				input: { ...edited, references: undefined }, target: { ...target, configuration: { mode: 'interactive' } },
 			});
 		});
 	}

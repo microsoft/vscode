@@ -16,6 +16,7 @@ export class NullGitHubEnvironmentDevTunnelService implements IGitHubEnvironment
 	getSharingAvailability(): undefined { return undefined; }
 	getTunnel(): IAgentHostDevTunnel | undefined { return undefined; }
 	share(): Promise<IAgentHostDevTunnel> { return Promise.reject(new Error('Dev Tunnel sharing is unavailable')); }
+	requestSignIn(): Promise<void> { return Promise.reject(new Error('Dev Tunnel sharing is unavailable')); }
 	async confirmDisconnect(): Promise<boolean> { return true; }
 	registerKeepTunnelHandler(_handler: (address: string, tunnelId: string) => void): IDisposable { return Disposable.None; }
 }

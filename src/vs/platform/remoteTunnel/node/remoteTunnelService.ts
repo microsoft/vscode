@@ -74,6 +74,8 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 
 	private readonly _logger: ILogger;
 	private readonly _startTunnelProcessDelayer = this._register(new Delayer<void>(100));
+	/** Starts whose tunnel process hasn't been updated yet, while the status can still be the previous tunnel's. */
+	private _pendingStarts = 0;
 	private _mode: TunnelMode = INACTIVE_TUNNEL_MODE;
 	private _tunnelStatus: TunnelStatus = TunnelStates.uninitialized;
 	private _initialized = false;
@@ -128,10 +130,13 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 			return this._tunnelStatus;
 		}
 		this.setMode(mode);
+		this._pendingStarts++;
 		try {
 			await this._startTunnelProcessDelayer.trigger(() => this.updateTunnelProcess());
 		} catch (error) {
 			this._logger.error(error);
+		} finally {
+			this._pendingStarts--;
 		}
 		return this._tunnelStatus;
 	}
@@ -165,9 +170,11 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 		return this._mode;
 	}
 
-	async stopSecondaryTunnel(options?: { readonly unlessConnected?: boolean }): Promise<void> {
+	async stopSecondaryTunnel(options?: { readonly unlessConnected?: boolean; readonly onlyIfDisconnected?: boolean }): Promise<void> {
 		// Decided on the current mode and status, so a tunnel that was promoted, or that a client got, keeps running.
-		if (this._mode.active && this._mode.secondary && !(options?.unlessConnected && this._tunnelStatus.type === 'connected')) {
+		if (this._mode.active && this._mode.secondary
+			&& !(options?.unlessConnected && this._tunnelStatus.type === 'connected')
+			&& !(options?.onlyIfDisconnected && (this._tunnelStatus.type !== 'disconnected' || this._pendingStarts > 0))) {
 			await this.stopTunnel();
 		}
 	}

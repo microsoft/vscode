@@ -593,7 +593,7 @@ export class ChatToolInvocationPart extends Disposable implements IChatContentPa
 		this._onDidRemount.fire();
 	}
 
-	hasSameContent(other: IChatRendererContent, followingContent: IChatRendererContent[], element: ChatTreeItem): boolean {
+	hasSameContent(other: IChatRendererContent, content: readonly IChatRendererContent[], element: ChatTreeItem, contentIndex: number): boolean {
 		if (this.imageGenerationProgressSuppressed !== this.shouldSuppressImageGenerationProgress()) {
 			return false;
 		}
@@ -613,7 +613,7 @@ export class ChatToolInvocationPart extends Disposable implements IChatContentPa
 		if ((other.kind === 'toolInvocation' || other.kind === 'toolInvocationSerialized')
 			&& !other.subAgentInvocationId
 			&& this.renderedGeneratedImageResult
-			&& this.renderedLastGeneratedImageToolCallId !== getLastGeneratedImageToolCallId(getImageGenerationBatch([other, ...followingContent], other.toolCallId))) {
+			&& this.renderedLastGeneratedImageToolCallId !== getLastGeneratedImageToolCallId(getImageGenerationBatch(content, other.toolCallId, contentIndex))) {
 			return false;
 		}
 		if (this.renderedGeneratedImageResult && this.renderedLastGeneratedImageToolCallId === this.toolInvocation.toolCallId && isResponseVM(element)

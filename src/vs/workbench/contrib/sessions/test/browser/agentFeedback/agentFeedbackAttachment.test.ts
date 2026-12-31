@@ -11,9 +11,13 @@ import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle
 import { URI } from '../../../../../../base/common/uri.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { ILanguageService } from '../../../../../../editor/common/languages/language.js';
+import { IClipboardService } from '../../../../../../platform/clipboard/common/clipboardService.js';
+import { TestClipboardService } from '../../../../../../platform/clipboard/test/common/testClipboardService.js';
 import { IContextViewDelegate, IContextViewService, IOpenContextView } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../common/agentHostSessionsProvider.js';
 import { ISession, SessionStatus } from '../../../../../services/sessions/common/session.js';
@@ -146,7 +150,7 @@ suite('AgentFeedbackAttachmentContribution', () => {
 		});
 	});
 
-	test('single comment uses a preview label and reveals directly', () => {
+	test('single comment uses a preview label, copies the full comment and reveals directly', async () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		const sessionResource = URI.parse('agent-host-copilot:/session-1');
 		const revealedFeedbackIds: string[] = [];
@@ -157,6 +161,12 @@ suite('AgentFeedbackAttachmentContribution', () => {
 		};
 		const hoverService = new TestHoverService();
 		const contextViewService = new TestContextViewService();
+		const clipboardService = new TestClipboardService();
+		const errors: string[] = [];
+		instantiationService.stub(INotificationService, new class extends mock<INotificationService>() {
+			override error(message: string): void { errors.push(message); }
+		}());
+		instantiationService.stub(IClipboardService, clipboardService);
 		instantiationService.stub(IAgentFeedbackService, feedbackService);
 		instantiationService.stub(IHoverService, hoverService);
 		instantiationService.stub(IContextViewService, contextViewService);
@@ -185,14 +195,21 @@ suite('AgentFeedbackAttachmentContribution', () => {
 		widget.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
 
 		const hoverOptions = typeof hoverService.hoverOptions === 'function' ? hoverService.hoverOptions() : hoverService.hoverOptions;
+		await hoverOptions?.actions?.[0].run(widget.element);
+		clipboardService.writeText = async () => { throw new Error('Clipboard unavailable'); };
+		await hoverOptions?.actions?.[0].run(widget.element);
 		assert.deepStrictEqual({
 			label: widget.element.textContent,
 			hoverContent: hoverOptions?.content,
+			copied: await clipboardService.readText(),
+			errors,
 			contextViewShowCount: contextViewService.showCount,
 			revealedFeedbackIds,
 		}, {
 			label: 'abcdefghijklmnopqrstuvwxy…',
 			hoverContent: 'View comments',
+			copied: 'abcdefghijklmnopqrstuvwxyz (a.ts:1:1-1:1)',
+			errors: ['Could not copy comments to the clipboard: Clipboard unavailable'],
 			contextViewShowCount: 0,
 			revealedFeedbackIds: ['comment-1', 'comment-1'],
 		});
@@ -208,6 +225,8 @@ suite('AgentFeedbackAttachmentContribution', () => {
 			}
 		};
 		const contextViewService = new TestContextViewService();
+		instantiationService.stub(IClipboardService, new TestClipboardService());
+		instantiationService.stub(INotificationService, new TestNotificationService());
 		instantiationService.stub(IAgentFeedbackService, feedbackService);
 		instantiationService.stub(IHoverService, new TestHoverService());
 		instantiationService.stub(IContextViewService, contextViewService);

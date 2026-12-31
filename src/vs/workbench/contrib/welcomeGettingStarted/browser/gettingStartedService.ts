@@ -38,7 +38,7 @@ import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser
 import { extensionDefaultIcon } from '../../../services/extensionManagement/common/extensionsIcons.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { GettingStartedInput } from './gettingStartedInput.js';
-import { resetAgentsWindowGraphicHidden } from '../../chat/browser/agentSessions/agentsWindowGraphic.js';
+import { resetAgentsWindowGraphicState } from '../../chat/browser/agentSessions/agentsWindowGraphic.js';
 import { resetWelcomeSignInCardHidden } from '../../chat/browser/agentSessions/welcomeSignInCard.js';
 
 export const HasMultipleNewFileEntries = new RawContextKey<boolean>('hasMultipleNewFileEntries', false);
@@ -65,8 +65,8 @@ export interface IWalkthrough {
 	/** Runs with the {@link commandArgs} instead of showing steps, for a walkthrough that is its own editor. It is new until it's first opened. */
 	command?: string;
 	commandArgs?: readonly unknown[];
-	/** Labels of the levels that a walkthrough with a {@link command} goes through, from first to last. */
-	levels?: readonly string[];
+	/** For a walkthrough with a {@link command}, returns the labels of the levels it goes through, from first to last, each time its card renders. */
+	levels?: (accessor: ServicesAccessor) => readonly string[];
 	icon:
 	| { type: 'icon'; icon: ThemeIcon }
 	| { type: 'image'; path: string };
@@ -124,6 +124,16 @@ export interface IWalkthroughsService {
 // Show walkthrough as "new" for 7 days after first install
 const DAYS = 24 * 60 * 60 * 1000;
 const NEW_WALKTHROUGH_TIME = 7 * DAYS;
+
+/**
+ * Whether a walkthrough's steps differ from the step IDs saved when it was first seen or last opened, so that it shows as "Updated".
+ * Extension walkthroughs used to save the IDs of their steps without the walkthrough's ID as prefix when first seen, so those still match.
+ */
+export function walkthroughStepsChanged(walkthroughId: string, savedStepIds: readonly string[], currentStepIds: readonly string[]): boolean {
+	const prefix = walkthroughId + '#';
+	const unqualified = (id: string) => id.startsWith(prefix) ? id.slice(prefix.length) : id;
+	return savedStepIds.length !== currentStepIds.length || savedStepIds.some((id, index) => unqualified(id) !== unqualified(currentStepIds[index]));
+}
 
 export class WalkthroughsService extends Disposable implements IWalkthroughsService {
 	declare readonly _serviceBrand: undefined;
@@ -340,7 +350,7 @@ export class WalkthroughsService extends Disposable implements IWalkthroughsServ
 
 			const isNewlyInstalled = !this.metadata.get(categoryID);
 			if (isNewlyInstalled) {
-				this.metadata.set(categoryID, { firstSeen: +new Date(), stepIDs: walkthrough.steps?.map(s => s.id) ?? [], manaullyOpened: false });
+				this.metadata.set(categoryID, { firstSeen: +new Date(), stepIDs: walkthrough.steps?.map(s => categoryID + '#' + s.id) ?? [], manaullyOpened: false });
 			}
 
 			const override = await Promise.race([
@@ -535,7 +545,7 @@ export class WalkthroughsService extends Disposable implements IWalkthroughsServ
 
 		const currentStepIds: string[] = rawCategory.steps.map(s => s.id);
 
-		const hasNewSteps = lastStepIDs && (currentStepIds.length !== lastStepIDs.length || currentStepIds.some((id, index) => id !== lastStepIDs[index]));
+		const hasNewSteps = lastStepIDs && walkthroughStepsChanged(category.id, lastStepIDs, currentStepIds);
 
 		let recencyBonus = 0;
 		if (firstSeenDate) {
@@ -763,7 +773,7 @@ registerAction2(class extends Action2 {
 			JSON.stringify([]),
 			StorageScope.PROFILE,
 			StorageTarget.USER);
-		resetAgentsWindowGraphicHidden(storageService);
+		resetAgentsWindowGraphicState(storageService);
 		resetWelcomeSignInCardHidden(storageService);
 
 		storageService.store(

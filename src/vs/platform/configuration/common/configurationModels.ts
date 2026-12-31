@@ -13,7 +13,7 @@ import * as objects from '../../../base/common/objects.js';
 import { IExtUri } from '../../../base/common/resources.js';
 import * as types from '../../../base/common/types.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
-import { addToValueTree, ConfigurationTarget, getConfigurationValue, IConfigurationChange, IConfigurationChangeEvent, IConfigurationCompareResult, IConfigurationData, IConfigurationModel, IConfigurationOverrides, IConfigurationUpdateOverrides, IConfigurationValue, IInspectValue, IOverrides, removeFromValueTree, toValuesTree } from './configuration.js';
+import { addToValueTree, ConfigurationTarget, getConfigurationValue, IConfigurationChange, IConfigurationChangeEvent, IConfigurationCompareResult, IConfigurationData, IConfigurationInspectOverrides, IConfigurationModel, IConfigurationOverrides, IConfigurationUpdateOverrides, IConfigurationValue, IInspectValue, IOverrides, removeFromValueTree, toValuesTree } from './configuration.js';
 import { ConfigurationScope, Extensions, IConfigurationPropertySchema, IConfigurationRegistry, overrideIdentifiersFromKey, OVERRIDE_PROPERTY_REGEX, IRegisteredConfigurationPropertySchema } from './configurationRegistry.js';
 import { FileOperation, IFileService } from '../../files/common/files.js';
 import { ILogService } from '../../log/common/log.js';
@@ -94,22 +94,22 @@ export class ConfigurationModel implements IConfigurationModel {
 		return section ? getConfigurationValue<V>(this.contents, section) : this.contents as V;
 	}
 
-	inspect<V>(section: string | undefined, overrideIdentifier?: string | null): InspectValue<V> {
-		const that = this;
+	inspect<V>(section: string | undefined, overrideIdentifier?: string | null, includeFiltered = true): InspectValue<V> {
+		const model = includeFiltered ? this.rawConfiguration : this;
 		return {
 			get value() {
-				return freeze(that.rawConfiguration.getValue<V>(section));
+				return freeze(model.getValue<V>(section));
 			},
 			get override() {
-				return overrideIdentifier ? freeze(that.rawConfiguration.getOverrideValue<V>(section, overrideIdentifier)) : undefined;
+				return overrideIdentifier ? freeze(model.getOverrideValue<V>(section, overrideIdentifier)) : undefined;
 			},
 			get merged() {
-				return freeze(overrideIdentifier ? that.rawConfiguration.override(overrideIdentifier).getValue<V>(section) : that.rawConfiguration.getValue<V>(section));
+				return freeze(overrideIdentifier ? model.override(overrideIdentifier).getValue<V>(section) : model.getValue<V>(section));
 			},
 			get overrides() {
 				const overrides: { readonly identifiers: string[]; readonly value: V }[] = [];
-				for (const { contents, identifiers, keys } of that.rawConfiguration.overrides) {
-					const value = new ConfigurationModel(contents, keys, [], undefined, that.logService).getValue<V>(section);
+				for (const { contents, identifiers, keys } of model.overrides) {
+					const value = new ConfigurationModel(contents, keys, [], undefined, model.logService).getValue<V>(section);
 					if (value !== undefined) {
 						overrides.push({ identifiers, value });
 					}
@@ -618,9 +618,9 @@ class ConfigurationInspectValue<V> implements IConfigurationValue<V> {
 
 	constructor(
 		private readonly key: string,
-		private readonly overrides: IConfigurationOverrides,
+		private readonly overrides: IConfigurationInspectOverrides,
 		private readonly _value: V | undefined,
-		readonly overrideIdentifiers: string[] | undefined,
+		private readonly consolidatedConfiguration: ConfigurationModel,
 		private readonly defaultConfiguration: ConfigurationModel,
 		private readonly policyConfiguration: ConfigurationModel | undefined,
 		private readonly applicationConfiguration: ConfigurationModel | undefined,
@@ -636,6 +636,23 @@ class ConfigurationInspectValue<V> implements IConfigurationValue<V> {
 
 	get value(): V | undefined {
 		return freeze(this._value);
+	}
+
+	private _overrideIdentifiers: string[] | null | undefined;
+	get overrideIdentifiers(): string[] | undefined {
+		if (this._overrideIdentifiers === undefined) {
+			// Resolving a language's overrides merges its settings. Most callers only inspect a value.
+			const identifiers = new Set<string>();
+			for (const override of this.consolidatedConfiguration.overrides) {
+				for (const identifier of override.identifiers) {
+					if (this.consolidatedConfiguration.getOverrideValue(this.key, identifier) !== undefined) {
+						identifiers.add(identifier);
+					}
+				}
+			}
+			this._overrideIdentifiers = identifiers.size ? [...identifiers] : null;
+		}
+		return this._overrideIdentifiers ?? undefined;
 	}
 
 	private toInspectValue(inspectValue: IInspectValue<V> | undefined | null): IInspectValue<V> | undefined {
@@ -741,7 +758,7 @@ class ConfigurationInspectValue<V> implements IConfigurationValue<V> {
 	private _workspaceInspectValue: InspectValue<V> | undefined | null;
 	private get workspaceInspectValue(): InspectValue<V> | null {
 		if (this._workspaceInspectValue === undefined) {
-			this._workspaceInspectValue = this.workspaceConfiguration ? this.workspaceConfiguration.inspect<V>(this.key, this.overrides.overrideIdentifier) : null;
+			this._workspaceInspectValue = this.workspaceConfiguration?.inspect<V>(this.key, this.overrides.overrideIdentifier, this.overrides.includeFilteredWorkspaceSettings) ?? null;
 		}
 		return this._workspaceInspectValue;
 	}
@@ -757,7 +774,7 @@ class ConfigurationInspectValue<V> implements IConfigurationValue<V> {
 	private _workspaceFolderInspectValue: InspectValue<V> | undefined | null;
 	private get workspaceFolderInspectValue(): InspectValue<V> | null {
 		if (this._workspaceFolderInspectValue === undefined) {
-			this._workspaceFolderInspectValue = this.folderConfigurationModel ? this.folderConfigurationModel.inspect<V>(this.key, this.overrides.overrideIdentifier) : null;
+			this._workspaceFolderInspectValue = this.folderConfigurationModel?.inspect<V>(this.key, this.overrides.overrideIdentifier, this.overrides.includeFilteredWorkspaceSettings) ?? null;
 		}
 		return this._workspaceFolderInspectValue;
 	}
@@ -857,24 +874,15 @@ export class Configuration {
 		}
 	}
 
-	inspect<C>(key: string, overrides: IConfigurationOverrides, workspace: Workspace | undefined): IConfigurationValue<C> {
+	inspect<C>(key: string, overrides: IConfigurationInspectOverrides, workspace: Workspace | undefined): IConfigurationValue<C> {
 		const consolidateConfigurationModel = this.getConsolidatedConfigurationModel(key, overrides, workspace);
 		const folderConfigurationModel = this.getFolderConfigurationModelForResource(overrides.resource, workspace);
 		const memoryConfigurationModel = overrides.resource ? this._memoryConfigurationByResource.get(overrides.resource) || this._memoryConfiguration : this._memoryConfiguration;
-		const overrideIdentifiers = new Set<string>();
-		for (const override of consolidateConfigurationModel.overrides) {
-			for (const overrideIdentifier of override.identifiers) {
-				if (consolidateConfigurationModel.getOverrideValue(key, overrideIdentifier) !== undefined) {
-					overrideIdentifiers.add(overrideIdentifier);
-				}
-			}
-		}
-
 		return new ConfigurationInspectValue<C>(
 			key,
 			overrides,
 			consolidateConfigurationModel.getValue<C>(key),
-			overrideIdentifiers.size ? [...overrideIdentifiers] : undefined,
+			consolidateConfigurationModel,
 			this._defaultConfiguration,
 			this._policyConfiguration.isEmpty() ? undefined : this._policyConfiguration,
 			this.applicationConfiguration.isEmpty() ? undefined : this.applicationConfiguration,

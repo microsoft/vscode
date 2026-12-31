@@ -56,9 +56,11 @@ export interface IEarlyStagingDiagnosticSnapshot {
 	readonly stateFileStatus: ShipItStateFileStatus;
 	readonly preparedFileStatus: ShipItPreparedFileStatus;
 	readonly shipItJobState: ShipItJobState;
+	readonly otherShipItJobState: ShipItJobState;
 	readonly shipItLastExitCode: number;
 	readonly shipItRuns: number;
 	readonly shipItLogStage: ShipItLogStage;
+	readonly shipItLogErrorCode: number;
 }
 
 type EarlyStagingDiagnosticEvent = IEarlyStagingDiagnosticSnapshot & {
@@ -82,13 +84,23 @@ type EarlyStagingDiagnosticClassification = {
 	targetAppHasSymlink: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the target app bundle path traverses a symbolic link.' };
 	stateFileStatus: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'State of ShipItState.plist on disk: missing, earlyStagingOn, earlyStagingOff, or unreadable.' };
 	preparedFileStatus: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'State of ShipItState.plist.prepared relative to ShipItState.plist: missing, matched, mismatched, hasError, or unreadable.' };
-	shipItJobState: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'launchd job state for ShipIt: notFound, running, waiting, spawnScheduled, notRunning, probeError, or unknown.' };
+	shipItJobState: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'launchd job state for ShipIt in the expected domain: notFound, running, waiting, spawnScheduled, notRunning, probeError, or unknown.' };
+	otherShipItJobState: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'launchd job state for ShipIt in the alternate domain (gui vs system), detecting dual-ShipIt coexistence.' };
 	shipItLastExitCode: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Last launchd exit code reported for the ShipIt job, or -1 if unavailable.' };
 	shipItRuns: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Number of launchd runs reported for the ShipIt job, or -1 if unavailable.' };
 	shipItLogStage: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Latest classified ShipIt_stderr.log milestone written during this download attempt.' };
+	shipItLogErrorCode: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Deepest numeric error code logged in the latest ShipIt_stderr.log error entry, or -1 if unavailable.' };
 };
 
 const MAX_EARLY_STAGING_DIAGNOSTICS_PER_SESSION = 3;
+const MAX_SHIPIT_STATE_FILE_BYTES = 64 * 1024;
+const MAX_SHIPIT_LOG_TAIL_BYTES = 16 * 1024;
+const MAX_LAUNCHCTL_OUTPUT_BYTES = 64 * 1024;
+
+const LAUNCHCTL_STATE_REGEX = /^\tstate = (?<state>.+)$/m;
+const LAUNCHCTL_RUNS_REGEX = /^\truns = (?<runs>\d+)/m;
+const LAUNCHCTL_EXIT_CODE_REGEX = /^\tlast exit code = (?<exitCode>-?\d+)/m;
+const SHIPIT_ERROR_CODE_REGEX = /(?:code:\s*|Code=)(?<code>-?\d+)/g;
 
 const DARWIN_ERROR_DOMAIN_CATEGORY: Readonly<Record<string, UpdateErrorCategory | undefined>> = {
 	RACSignalErrorDomain: undefined,
@@ -134,9 +146,9 @@ export function classifyDarwinUpdateError(domain: string | undefined, code: numb
 }
 
 export function parseLaunchctlPrintOutput(output: string): { readonly shipItJobState: ShipItJobState; readonly shipItLastExitCode: number; readonly shipItRuns: number } {
-	const rawState = /^\tstate = (?<state>.+)$/m.exec(output)?.groups?.state.trim().toLowerCase();
-	const runs = /^\truns = (?<runs>\d+)/m.exec(output)?.groups?.runs;
-	const exitCode = /^\tlast exit code = (?<exitCode>-?\d+)/m.exec(output)?.groups?.exitCode;
+	const rawState = LAUNCHCTL_STATE_REGEX.exec(output)?.groups?.state.trim().toLowerCase();
+	const runs = LAUNCHCTL_RUNS_REGEX.exec(output)?.groups?.runs;
+	const exitCode = LAUNCHCTL_EXIT_CODE_REGEX.exec(output)?.groups?.exitCode;
 
 	return {
 		shipItJobState: rawState && Object.hasOwn(LAUNCHCTL_STATE_MAP, rawState) ? LAUNCHCTL_STATE_MAP[rawState] : 'unknown',
@@ -174,6 +186,23 @@ export function classifyShipItLogTail(tail: string): ShipItLogStage {
 		return 'exited';
 	}
 	return lastInstallIndex >= 0 ? 'detectedInstall' : 'other';
+}
+
+export function extractShipItLogErrorCode(tail: string, stage: ShipItLogStage): number {
+	if (stage !== 'writeStatusFailed' && stage !== 'preparationFailed' && stage !== 'installError' && stage !== 'aborted') {
+		return -1;
+	}
+	const lastInstallIndex = tail.lastIndexOf('Detected this as an install request');
+	const relevant = lastInstallIndex >= 0 ? tail.slice(lastInstallIndex) : tail;
+	SHIPIT_ERROR_CODE_REGEX.lastIndex = 0;
+	let deepestCode = -1;
+	let match: RegExpExecArray | null;
+	while ((match = SHIPIT_ERROR_CODE_REGEX.exec(relevant)) !== null) {
+		if (match.groups?.code !== undefined) {
+			deepestCode = Number.parseInt(match.groups.code, 10);
+		}
+	}
+	return deepestCode;
 }
 
 interface IParsedShipItRequest {
@@ -253,6 +282,10 @@ async function isPathWritable(targetPath: string): Promise<boolean> {
 async function readJsonFileStatus(filePath: string): Promise<IParsedShipItRequest | null | undefined> {
 	let raw: string;
 	try {
+		const info = await stat(filePath);
+		if (!info.isFile() || info.size > MAX_SHIPIT_STATE_FILE_BYTES) {
+			return null;
+		}
 		raw = await readFile(filePath, 'utf8');
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException | undefined)?.code;
@@ -266,12 +299,12 @@ async function readJsonFileStatus(filePath: string): Promise<IParsedShipItReques
 	}
 }
 
-async function readShipItLogStage(stateDir: string, sinceWallMs: number): Promise<ShipItLogStage> {
+async function readShipItLogDiagnostic(stateDir: string, sinceWallMs: number): Promise<{ readonly shipItLogStage: ShipItLogStage; readonly shipItLogErrorCode: number }> {
 	let entries: string[];
 	try {
 		entries = await readdir(stateDir);
 	} catch {
-		return 'noLog';
+		return { shipItLogStage: 'noLog', shipItLogErrorCode: -1 };
 	}
 
 	let latestPath: string | undefined;
@@ -295,29 +328,30 @@ async function readShipItLogStage(stateDir: string, sinceWallMs: number): Promis
 	}
 
 	if (!latestPath) {
-		return 'noLog';
+		return { shipItLogStage: 'noLog', shipItLogErrorCode: -1 };
 	}
 	if (latestMtimeMs < sinceWallMs - 2000) {
-		return 'staleLog';
+		return { shipItLogStage: 'staleLog', shipItLogErrorCode: -1 };
 	}
 
-	const maxBytes = 16 * 1024;
-	const readLength = Math.min(latestSize, maxBytes);
+	const readLength = Math.min(latestSize, MAX_SHIPIT_LOG_TAIL_BYTES);
 	if (readLength <= 0) {
-		return 'other';
+		return { shipItLogStage: 'other', shipItLogErrorCode: -1 };
 	}
 	const offset = latestSize - readLength;
 	try {
 		const handle = await open(latestPath, 'r');
 		try {
-			const buffer = Buffer.alloc(readLength);
+			const buffer = Buffer.allocUnsafe(readLength);
 			const { bytesRead } = await handle.read(buffer, 0, readLength, offset);
-			return classifyShipItLogTail(buffer.toString('utf8', 0, bytesRead));
+			const tail = buffer.toString('utf8', 0, bytesRead);
+			const shipItLogStage = classifyShipItLogTail(tail);
+			return { shipItLogStage, shipItLogErrorCode: extractShipItLogErrorCode(tail, shipItLogStage) };
 		} finally {
 			await handle.close();
 		}
 	} catch {
-		return 'other';
+		return { shipItLogStage: 'other', shipItLogErrorCode: -1 };
 	}
 }
 
@@ -328,7 +362,7 @@ function probeLaunchctlJob(jobLabel: string, privileged: boolean): Promise<{ rea
 		return Promise.resolve({ shipItJobState: 'probeError', shipItLastExitCode: -1, shipItRuns: -1 });
 	}
 	return new Promise(resolve => {
-		execFile('/bin/launchctl', ['print', target], { encoding: 'utf8', timeout: 2000, maxBuffer: 256 * 1024 }, (err, stdout, stderr) => {
+		execFile('/bin/launchctl', ['print', target], { encoding: 'utf8', timeout: 2000, maxBuffer: MAX_LAUNCHCTL_OUTPUT_BYTES }, (err, stdout, stderr) => {
 			if (err) {
 				const combined = `${stdout ?? ''}\n${stderr ?? ''}`;
 				if (combined.includes('Could not find service')) {
@@ -360,9 +394,11 @@ async function collectEarlyStagingDiagnosticSnapshot(bundleIdentifier: string | 
 			stateFileStatus: 'missing',
 			preparedFileStatus: 'missing',
 			shipItJobState: 'probeError',
+			otherShipItJobState: 'probeError',
 			shipItLastExitCode: -1,
 			shipItRuns: -1,
 			shipItLogStage: 'noLog',
+			shipItLogErrorCode: -1,
 		};
 	}
 
@@ -371,12 +407,13 @@ async function collectEarlyStagingDiagnosticSnapshot(bundleIdentifier: string | 
 	const statePath = path.join(stateDir, 'ShipItState.plist');
 	const preparedPath = `${statePath}.prepared`;
 
-	const [stateDirHasSymlink, stateObj, preparedObj, launchctl, shipItLogStage] = await Promise.all([
+	const [stateDirHasSymlink, stateObj, preparedObj, launchctl, otherLaunchctl, shipItLog] = await Promise.all([
 		pathTraversesSymlink(stateDir),
 		readJsonFileStatus(statePath),
 		readJsonFileStatus(preparedPath),
 		probeLaunchctlJob(jobLabel, privilegedInstall),
-		readShipItLogStage(stateDir, downloadStartWallMs),
+		probeLaunchctlJob(jobLabel, !privilegedInstall),
+		readShipItLogDiagnostic(stateDir, downloadStartWallMs),
 	]);
 
 	const { stateFileStatus, preparedFileStatus } = classifyShipItStateObjects(stateObj, preparedObj);
@@ -387,9 +424,11 @@ async function collectEarlyStagingDiagnosticSnapshot(bundleIdentifier: string | 
 		stateFileStatus,
 		preparedFileStatus,
 		shipItJobState: launchctl.shipItJobState,
+		otherShipItJobState: otherLaunchctl.shipItJobState,
 		shipItLastExitCode: launchctl.shipItLastExitCode,
 		shipItRuns: launchctl.shipItRuns,
-		shipItLogStage,
+		shipItLogStage: shipItLog.shipItLogStage,
+		shipItLogErrorCode: shipItLog.shipItLogErrorCode,
 	};
 }
 

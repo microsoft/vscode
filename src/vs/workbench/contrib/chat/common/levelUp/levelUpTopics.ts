@@ -4,40 +4,30 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../../../nls.js';
+import { AGENT_HOST_ENABLED_CONTEXT_KEY } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
+import { AgentHostComputerUseEnabledSettingId } from '../../../../../platform/agentHost/common/agentService.js';
 import { ContextKeyExpr, ContextKeyExpression } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IsWebContext } from '../../../../../platform/contextkey/common/contextkeys.js';
+import { RemoteNameContext } from '../../../../common/contextkeys.js';
 import { RUN_ONBOARDING_TRYOUT_COMMAND_ID } from '../../../onboarding/common/onboardingTryout.js';
+import { ChatContextKeys } from '../actions/chatContextKeys.js';
 import { AICustomizationManagementCommands, AICustomizationManagementSection, IAICustomizationMarketplaceOpenTarget } from '../aiCustomizationWorkspaceService.js';
-import { ChatModeKind, OPEN_AGENTS_WINDOW_PRECONDITION, SHOW_AGENTS_WINDOW_ENTRY_POINT_COMMAND_ID } from '../constants.js';
+import { ChatModeKind, ENABLE_COMPUTER_USE_COMMAND_ID, OPEN_AGENTS_WINDOW_PRECONDITION, SHOW_AGENTS_WINDOW_ENTRY_POINT_COMMAND_ID, TURN_ON_COMPUTER_USE_COMMAND_ID } from '../constants.js';
 import { AgentsWindowTryout } from '../onboarding/agentsWindowTryouts.js';
 import agentsWindowIllustration from './illustrations/agentsWindow.js';
 import automationsIllustration from './illustrations/automations.js';
 import browserIllustration from './illustrations/browser.js';
 import chatEditorsIllustration from './illustrations/chatEditors.js';
 import checkpointsIllustration from './illustrations/checkpoints.js';
+import computerUseIllustration from './illustrations/computerUse.js';
 import connectorsIllustration from './illustrations/connectors.js';
 import { ILevelUpIllustration } from './illustrations/illustrationKit.js';
 import instructionsIllustration from './illustrations/instructions.js';
 import queueAndSteerIllustration from './illustrations/queueAndSteer.js';
 import skillsIllustration from './illustrations/skills.js';
 import worktreesIllustration from './illustrations/worktrees.js';
+import { ILevelUpTopicGroups, LevelUpGoal, LevelUpLevel, LevelUpStage } from './levelUpGroupings.js';
 import { IDetectedWorkspaceConnector, ILevelUpConnector } from './levelUpWorkspaceConnectors.js';
-
-export const enum LevelUpLevel {
-	Beginner = 'beginner',
-	Intermediate = 'intermediate',
-	Advanced = 'advanced',
-}
-
-export const LEVEL_UP_LEVELS: readonly LevelUpLevel[] = [LevelUpLevel.Beginner, LevelUpLevel.Intermediate, LevelUpLevel.Advanced];
-
-export function getLevelUpLevelLabel(level: LevelUpLevel): string {
-	switch (level) {
-		case LevelUpLevel.Beginner: return localize('levelUp.beginner', "Beginner");
-		case LevelUpLevel.Intermediate: return localize('levelUp.intermediate', "Intermediate");
-		case LevelUpLevel.Advanced: return localize('levelUp.advanced', "Advanced");
-	}
-}
 
 /** Runs an existing command with fixed arguments. */
 export interface ILevelUpAction {
@@ -50,6 +40,8 @@ export interface ILevelUpAction {
 	readonly connector?: string;
 	/** Whether the {@link connector} is suggested because the workspace uses its service. */
 	readonly suggestedForWorkspace?: boolean;
+	/** When the action applies. Actions that don't apply are not shown. */
+	readonly when?: ContextKeyExpression;
 }
 
 /** A step of how to use a technique, optionally starting with an emphasized term. */
@@ -58,9 +50,9 @@ export interface ILevelUpStep {
 	readonly text: string;
 }
 
-export interface ILevelUpTopic {
+/** A technique, which belongs to one group in each grouping. Within a group, topics keep their order in the list of topics. */
+export interface ILevelUpTopic extends ILevelUpTopicGroups {
 	readonly id: string;
-	readonly level: LevelUpLevel;
 	/** The short name in the list of topics. */
 	readonly keyword: string;
 	readonly title: string;
@@ -81,6 +73,9 @@ export interface ILevelUpTopic {
 }
 
 const agentsWindowAvailable = ContextKeyExpr.and(IsWebContext.negate(), OPEN_AGENTS_WINDOW_PRECONDITION);
+
+/** The window has a local Agent Host, whose Copilot chats can offer Computer Use. */
+const localAgentHost = ContextKeyExpr.and(AGENT_HOST_ENABLED_CONTEXT_KEY, IsWebContext.negate(), RemoteNameContext.isEqualTo(''));
 
 /** Opens chat in Agent mode with a prompt for the user to finish, without sending it. */
 function startPrompt(id: string, label: string, prompt: string): ILevelUpAction {
@@ -141,6 +136,8 @@ export function getLevelUpTopics(options?: ILevelUpTopicsOptions): readonly ILev
 		{
 			id: 'checkpoints',
 			level: LevelUpLevel.Beginner,
+			goal: LevelUpGoal.StayInControl,
+			stage: LevelUpStage.QuickWins,
 			keyword: localize('levelUp.checkpoints.keyword', "Checkpoints"),
 			title: localize('levelUp.checkpoints.title', "Undo agent changes with checkpoints"),
 			summary: localize('levelUp.checkpoints.summary', "Every request you send saves a checkpoint: a snapshot of your files right before the agent starts working. If a change goes the wrong way, you don't have to undo it by hand. Restore the checkpoint, and your files go back to how they were."),
@@ -157,6 +154,8 @@ export function getLevelUpTopics(options?: ILevelUpTopicsOptions): readonly ILev
 		{
 			id: 'queueAndSteer',
 			level: LevelUpLevel.Beginner,
+			goal: LevelUpGoal.StayInControl,
+			stage: LevelUpStage.QuickWins,
 			keyword: localize('levelUp.queueAndSteer.keyword', "Queue and Steer"),
 			title: localize('levelUp.queueAndSteer.title', "Keep talking while the agent works"),
 			summary: localize('levelUp.queueAndSteer.summary', "You don't have to wait for a request to finish before you send the next message. Type it while the agent works, and decide whether it should change what the agent is doing now or wait for its turn."),
@@ -171,6 +170,8 @@ export function getLevelUpTopics(options?: ILevelUpTopicsOptions): readonly ILev
 		{
 			id: 'chatEditors',
 			level: LevelUpLevel.Beginner,
+			goal: LevelUpGoal.WorkInParallel,
+			stage: LevelUpStage.QuickWins,
 			keyword: localize('levelUp.chatEditors.keyword', "Chat Editors"),
 			title: localize('levelUp.chatEditors.title', "Follow several chats side by side"),
 			summary: localize('levelUp.chatEditors.summary', "A chat doesn't have to stay in the side bar. Move it into the editor area, and it becomes a tab like any file. Start another chat next to it, and follow both while they work, side by side."),
@@ -187,6 +188,8 @@ export function getLevelUpTopics(options?: ILevelUpTopicsOptions): readonly ILev
 		{
 			id: 'instructions',
 			level: LevelUpLevel.Intermediate,
+			goal: LevelUpGoal.CustomizeAgent,
+			stage: LevelUpStage.MakeItYours,
 			keyword: localize('levelUp.instructions.keyword', "Instructions"),
 			title: localize('levelUp.instructions.title', "Teach the agent your project's rules"),
 			summary: localize('levelUp.instructions.summary', "Instructions are files that tell the agent how you want it to work. The agent reads them with every request, so you stop repeating yourself and get results that fit from the start."),
@@ -203,6 +206,8 @@ export function getLevelUpTopics(options?: ILevelUpTopicsOptions): readonly ILev
 		{
 			id: 'skills',
 			level: LevelUpLevel.Intermediate,
+			goal: LevelUpGoal.CustomizeAgent,
+			stage: LevelUpStage.MakeItYours,
 			keyword: localize('levelUp.skills.keyword', "Skills"),
 			title: localize('levelUp.skills.title', "Turn repeated requests into skills"),
 			summary: localize('levelUp.skills.summary', "A skill teaches the agent how to do one task well, such as writing release notes or adding an API endpoint. Unlike instructions, the agent loads a skill only when a request needs it. So you can have many skills, and a short request is enough to use one."),
@@ -219,6 +224,8 @@ export function getLevelUpTopics(options?: ILevelUpTopicsOptions): readonly ILev
 		{
 			id: 'connectors',
 			level: LevelUpLevel.Intermediate,
+			goal: LevelUpGoal.CustomizeAgent,
+			stage: LevelUpStage.MakeItYours,
 			keyword: localize('levelUp.connectors.keyword', "Connectors"),
 			title: localize('levelUp.connectors.title', "Connect the tools you use every day"),
 			summary: localize('levelUp.connectors.summary', "Connectors bring what lives in your other tools into chat. Connect a tool once, and the agent can look up your meetings and emails, read designs, and talk to your team for you, instead of you copying things over."),
@@ -236,6 +243,8 @@ export function getLevelUpTopics(options?: ILevelUpTopicsOptions): readonly ILev
 		{
 			id: 'browser',
 			level: LevelUpLevel.Intermediate,
+			goal: LevelUpGoal.Automate,
+			stage: LevelUpStage.QuickWins,
 			keyword: localize('levelUp.browser.keyword', "Browser"),
 			title: localize('levelUp.browser.title', "Let the agent test its own work"),
 			summary: localize('levelUp.browser.summary', "You don't have to test everything the agent builds. When it works on something for the web, such as a website, have it check every change in the integrated browser. It opens the page, clicks through it, finds what's broken, and fixes it before it hands the result back to you."),
@@ -252,6 +261,8 @@ export function getLevelUpTopics(options?: ILevelUpTopicsOptions): readonly ILev
 		{
 			id: 'agentsWindow',
 			level: LevelUpLevel.Advanced,
+			goal: LevelUpGoal.WorkInParallel,
+			stage: LevelUpStage.ScaleUp,
 			keyword: localize('levelUp.agentsWindow.keyword', "Agents Window"),
 			title: localize('levelUp.agentsWindow.title', "Run several agents at once"),
 			summary: localize('levelUp.agentsWindow.summary', "The Agents window is made for working with many agents at once, across all your projects. Instead of waiting for the agent to finish a task, start the next one right away. Every task gets its own session that keeps running in the background, and you step in only when one needs you."),
@@ -268,6 +279,8 @@ export function getLevelUpTopics(options?: ILevelUpTopicsOptions): readonly ILev
 		{
 			id: 'worktrees',
 			level: LevelUpLevel.Advanced,
+			goal: LevelUpGoal.WorkInParallel,
+			stage: LevelUpStage.ScaleUp,
 			keyword: localize('levelUp.worktrees.keyword', "Worktrees"),
 			title: localize('levelUp.worktrees.title', "Give each agent its own copy of your code"),
 			summary: localize('levelUp.worktrees.summary', "Get more done by running several tasks at the same time, without them getting in each other's way. With a worktree, an agent works in its own copy of your code, on its own branch, while your main folder stays as it is. As soon as a task is ready, merge it, while the others keep working."),
@@ -282,8 +295,34 @@ export function getLevelUpTopics(options?: ILevelUpTopicsOptions): readonly ILev
 			when: agentsWindowAvailable,
 		},
 		{
+			id: 'computerUse',
+			level: LevelUpLevel.Advanced,
+			goal: LevelUpGoal.Automate,
+			stage: LevelUpStage.ScaleUp,
+			keyword: localize('levelUp.computerUse.keyword', "Computer Use"),
+			title: localize('levelUp.computerUse.title', "Let the agent use your other apps"),
+			summary: localize('levelUp.computerUse.summary', "Some work happens outside VS Code, in apps without a connector, such as a phone simulator or the desktop app you're building. With Computer Use, the agent sees and controls the apps on your computer like you do: it takes screenshots, clicks, and types."),
+			steps: [
+				{ term: localize('levelUp.computerUse.turnOn', "Turn it on:"), text: localize('levelUp.computerUse.turnOnText', "use the button below, or type /computer on in a Copilot chat. It stays on until you type /computer off.") },
+				{ term: localize('levelUp.computerUse.ask', "Ask for it:"), text: localize('levelUp.computerUse.askText', "\"Run the app in the simulator, and check that signing in works.\"") },
+				{ term: localize('levelUp.computerUse.approve', "Approve each app:"), text: localize('levelUp.computerUse.approveText', "the agent uses an app only after you allow it.") },
+			],
+			tip: localize('levelUp.computerUse.tip', "On macOS, Computer Use needs the Accessibility and Screen Recording permissions to control apps and capture their windows. The first time, it shows you how to grant them."),
+			actions: [
+				// Offered only once the host says that the organization allows it. The setting hides the button as soon as it changes.
+				{ id: 'enableComputerUse', label: localize('levelUp.computerUse.enable', "Enable Computer Use"), commandId: ENABLE_COMPUTER_USE_COMMAND_ID, when: ContextKeyExpr.and(ChatContextKeys.computerUseAvailability.isEqualTo('disabled'), ContextKeyExpr.not(`config.${AgentHostComputerUseEnabledSettingId}`)) },
+				{ id: 'turnOnComputerUse', label: localize('levelUp.computerUse.open', "Turn On Computer Use"), commandId: TURN_ON_COMPUTER_USE_COMMAND_ID, when: ChatContextKeys.computerUseAvailability.isEqualTo('off') },
+			],
+			illustration: computerUseIllustration,
+			illustrationLabel: localize('levelUp.computerUse.illustration', "The user asks the agent to run the app in the simulator and check that signing in works, and turns on Computer Use when the agent asks. The agent takes a screenshot of the simulator, fills in the sign-in form, signs in, and reports that signing in works."),
+			// An organization that turned Computer Use off hides it. While the host can't tell, as while it switches Computer Use on, the topic stays without its buttons.
+			when: ContextKeyExpr.and(localAgentHost, ChatContextKeys.computerUseAvailability.notEqualsTo('blocked')),
+		},
+		{
 			id: 'automations',
 			level: LevelUpLevel.Advanced,
+			goal: LevelUpGoal.Automate,
+			stage: LevelUpStage.ScaleUp,
 			keyword: localize('levelUp.automations.keyword', "Automations"),
 			title: localize('levelUp.automations.title', "Put recurring work on autopilot"),
 			summary: localize('levelUp.automations.summary', "Automations start a session on a schedule, with a prompt you write once. Use them for the work that comes back every day or week, such as a summary of what you did this week to share with your team, and find the results waiting for you."),

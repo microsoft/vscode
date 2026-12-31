@@ -11,7 +11,8 @@ import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, WorkbenchMode } from '../../../../../../platform/workspace/common/workspace.js';
 import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../testSessionWorkspacesService.js';
 import { EditorWindowComposerFoldersService } from '../../../browser/editorWindow/editorWindowComposerFolders.js';
 
 suite('EditorWindowComposerFoldersService', () => {
@@ -30,7 +31,7 @@ suite('EditorWindowComposerFoldersService', () => {
 			onDidChange: Event.None,
 			windowFolders: ownFolders,
 			getWindowWorkspace: () => own ? { id: 'multi', configPath: own.workspaceFile } : undefined,
-		}), upcastPartial<ISessionWorkspacesService>({ workspaces: constObservable(own?.workspaces ?? []) }));
+		}), new TestSessionWorkspacesService(own?.workspaces));
 	}
 
 	test('offers the window\'s folders, or those of the provider set last, until each provider is disposed, also one set twice', () => {

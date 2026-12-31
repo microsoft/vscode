@@ -46,7 +46,7 @@ import { IMenuActionOptions, IMenuService, MenuId, MenuItemAction } from '../../
 import { IContextKeyService } from '../../../../../../../platform/contextkey/common/contextkey.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../../platform/commands/common/commands.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatConfiguration, ChatProgressAnimation } from '../../../../common/constants.js';
-import { formatCompactSubagentDuration, getSubagentEditorResource, IOpenSubagentChatContext, OpenSubagentChatActionViewItem, shouldAnimateSubagentToolTransition, shouldShowSubagentModel } from '../../../../browser/widget/chatContentParts/chatSubagentOpenChat.js';
+import { formatCompactSubagentDuration, getSubagentEditorResource, IOpenSubagentChatContext, OpenSubagentChatActionViewItem, shouldAnimateSubagentToolTransition } from '../../../../browser/widget/chatContentParts/chatSubagentOpenChat.js';
 import { FusionPhasePillActionViewItem, ISubagentPhaseContext } from '../../../../browser/widget/chatContentParts/fusionPhasePillActionViewItem.js';
 import { ACTIVE_GROUP, SIDE_GROUP } from '../../../../../../services/editor/common/editorService.js';
 import { ActionBar } from '../../../../../../../base/browser/ui/actionbar/actionbar.js';
@@ -551,7 +551,7 @@ suite('ChatSubagentContentPart', () => {
 			}));
 			const context: ISubagentPhaseContext = {
 				presentation: 'phase', phaseStatus: 'running', title: 'Main pass',
-				isActive: true, modelName: 'model-a', parentModelName: 'model-a',
+				isActive: true, modelName: 'model-a',
 			};
 			const action = store.add(new Action('phase', 'Phase'));
 			const item = store.add(instantiationService.createInstance(TestFusionPhasePillActionViewItem, context, action, { draggable: true }, true));
@@ -925,7 +925,7 @@ suite('ChatSubagentContentPart', () => {
 			const context: IOpenSubagentChatContext = {
 				chatResource: 'ahp-chat://subagent/Y29waWxvdGNsaTovc2Vzc2lvbg/tool-call',
 				parentSessionResource: 'agent-host-copilotcli:/session',
-				title: 'Review code', modelId: 'child-model', modelName: 'Child Model', parentModelId: 'parent-model',
+				title: 'Review code', modelId: 'child-model', modelName: 'Child Model',
 				isActive: true,
 			};
 			const item = store.add(instantiationService.createInstance(TestOpenSubagentChatActionViewItem, context, action, { draggable: true }, false));
@@ -1364,15 +1364,13 @@ suite('ChatSubagentContentPart', () => {
 			assert.deepStrictEqual({ before, after, recreated: duration(restoredContainer) }, { before: expected, after: expected, recreated: expected });
 		}));
 
-		test('shows a differing model as soon as it is known while the agent is running', () => {
+		test('shows a concrete model as soon as it is known while the agent is running', () => {
 			const context: IOpenSubagentChatContext = {
 				chatResource: 'ahp-chat://subagent/Y29waWxvdGNsaTovc2Vzc2lvbg/tool-call',
 				parentSessionResource: 'agent-host-copilotcli:/session',
 				title: 'Review changes',
 				isChatAvailable: true,
 				isActive: true,
-				parentModelId: 'agent-host-copilotcli:gpt-5.5',
-				parentModelName: 'GPT-5.5',
 			};
 			const action = store.add(new Action('openSubagent', 'Open Subagent'));
 			const viewItem = store.add(instantiationService.createInstance(OpenSubagentChatActionViewItem, context, action, {}, true));
@@ -1387,15 +1385,15 @@ suite('ChatSubagentContentPart', () => {
 			});
 			const unknown = snapshot();
 
+			viewItem.setActionContext({ ...context, modelName: 'Auto' });
+			const auto = snapshot();
 			viewItem.setActionContext({ ...context, modelName: 'Claude Sonnet 4.6' });
-			const differing = snapshot();
 			const accessibleModel = getPillButton(container).getAttribute('aria-label')?.includes('Model Claude Sonnet 4.6');
-			viewItem.setActionContext({ ...context, modelName: 'GPT-5.5' });
 
-			assert.deepStrictEqual({ unknown, differing, matching: snapshot(), accessibleModel }, {
+			assert.deepStrictEqual({ unknown, auto, concrete: snapshot(), accessibleModel }, {
 				unknown: { running: true, hidden: true, label: '' },
-				differing: { running: true, hidden: false, label: 'Claude Sonnet 4.6' },
-				matching: { running: true, hidden: true, label: '' },
+				auto: { running: true, hidden: true, label: '' },
+				concrete: { running: true, hidden: false, label: 'Claude Sonnet 4.6' },
 				accessibleModel: true,
 			});
 		});
@@ -1422,8 +1420,6 @@ suite('ChatSubagentContentPart', () => {
 				chatResource: 'ahp-chat://subagent/Y29waWxvdGNsaTovc2Vzc2lvbg/tool-call',
 				parentSessionResource: 'agent-host-copilotcli:/session',
 				isActive: true,
-				parentModelId: 'agent-host-copilotcli:gpt-5.5',
-				parentModelName: 'GPT-5.5',
 			};
 			const action = store.add(new Action('openSubagent', 'Open Subagent'));
 			const viewItem = store.add(instantiationService.createInstance(OpenSubagentChatActionViewItem, context, action, {}, true));
@@ -1451,49 +1447,6 @@ suite('ChatSubagentContentPart', () => {
 				withoutModelLogos: { logo: 'chat-model-provider-logo hidden', label: 'Preview 1' },
 			});
 		});
-
-		for (const [label, modelId, parentModelName, modelName] of [
-			['BYOK', 'agent-host-copilotcli:openrouter/amazon/nova-micro-v1', 'Amazon: Nova Micro 1.0 (amazon/nova-micro-v1)', 'OpenRouter/Amazon: Nova Micro 1.0'],
-			['subscription', 'agent-host-codex:chatgpt/gpt-5.4', 'GPT-5.4', 'GPT-5.4 (ChatGPT)'],
-		]) {
-			test(`compares ${label} model identity independently of its display name`, () => {
-				const context: IOpenSubagentChatContext = {
-					chatResource: 'ahp-chat://subagent/Y29waWxvdGNsaTovc2Vzc2lvbg/tool-call',
-					parentSessionResource: 'agent-host-copilotcli:/session',
-					isActive: true,
-					parentModelId: modelId,
-					parentModelName,
-					modelId,
-					modelName,
-				};
-				const action = store.add(new Action('openSubagent', 'Open Subagent'));
-				const viewItem = store.add(instantiationService.createInstance(OpenSubagentChatActionViewItem, context, action, {}, true));
-				const container = mainWindow.document.createElement('div');
-				viewItem.render(container);
-				const model = container.querySelector<HTMLElement>('.chat-subagent-pill-model');
-				assert.ok(model);
-				const matchingHidden = model.classList.contains('hidden');
-				viewItem.setActionContext({ ...context, modelId: 'different-provider:model', modelName: parentModelName });
-
-				assert.deepStrictEqual({
-					matchingHidden,
-					differentIdentityHidden: model.classList.contains('hidden'),
-					differentIdentityName: model.textContent,
-					autoParentShowsConcrete: shouldShowSubagentModel(modelName, 'agent-host-copilotcli:auto', 'Auto', undefined, modelId),
-					autoChildHidden: !shouldShowSubagentModel('Auto', modelId, parentModelName, undefined, 'agent-host-copilotcli:auto'),
-					legacySameNameHidden: !shouldShowSubagentModel(parentModelName, modelId, parentModelName, undefined),
-					distinctCaseSensitiveIdentity: shouldShowSubagentModel(parentModelName, modelId, parentModelName, undefined, modelId.toUpperCase()),
-				}, {
-					matchingHidden: true,
-					differentIdentityHidden: false,
-					differentIdentityName: parentModelName,
-					autoParentShowsConcrete: true,
-					autoChildHidden: true,
-					legacySameNameHidden: true,
-					distinctCaseSensitiveIdentity: true,
-				});
-			});
-		}
 
 		test('should retain the named activity row through confirmation transitions', () => {
 			const action = store.add(new Action('openSubagent', 'Open Subagent'));
@@ -1681,11 +1634,12 @@ suite('ChatSubagentContentPart', () => {
 		}
 
 		for (const completedLaunch of [false, true]) {
-			test(`refreshes canonical model identity when the display name is unchanged (completedLaunch=${completedLaunch})`, async () => {
+			test(`keeps the model name and logo through completion even when the parent uses the same model (completedLaunch=${completedLaunch})`, async () => {
+				(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(ChatConfiguration.ModelLogos, true);
 				actionViewItemService.actionViewItemFactory = (action, options, service) =>
 					service.createInstance(OpenSubagentChatActionViewItem, undefined, action, options, true);
-				const parentModelId = 'agent-host-copilotcli:provider-a/model';
-				const otherModelId = 'agent-host-copilotcli:provider-b/model';
+				const parentModelId = 'agent-host-copilotcli:openai/model';
+				const otherModelId = 'agent-host-copilotcli:google/model';
 				const data: IChatSubagentToolInvocationData = {
 					kind: 'subagent', description: 'Review changes',
 					chatResource: 'ahp-chat://subagent/Y29waWxvdGNsaTovc2Vzc2lvbg/tool-call',
@@ -1714,27 +1668,39 @@ suite('ChatSubagentContentPart', () => {
 				});
 				const pill = part.domNode.querySelector('.chat-subagent-pill-widget');
 				assert.ok(pill);
-				const snapshot = () => ({
-					modelId: getOpenChatContext(part)?.modelId,
-					modelName: getOpenChatContext(part)?.modelName,
-					inlineModel: pill.querySelector('.chat-subagent-pill-model')?.textContent,
-				});
+				const snapshot = () => {
+					const model = pill.querySelector('.chat-subagent-pill-model:not(.hidden)');
+					return {
+						running: pill.classList.contains('chat-subagent-running'),
+						label: model?.textContent,
+						logo: model?.querySelector('.chat-model-provider-logo:not(.hidden)')?.className,
+					};
+				};
 				const initial = snapshot();
 				data.modelId = otherModelId;
 				invocation.notifyToolSpecificDataChanged();
 				const differentIdentity = snapshot();
 				data.modelId = parentModelId;
 				invocation.notifyToolSpecificDataChanged();
+				const matchingIdentity = snapshot();
+				data.isActive = false;
+				if (!completedLaunch) {
+					await invocation.didExecuteTool(undefined);
+				}
+				invocation.notifyToolSpecificDataChanged();
 
+				const matching = { running: true, label: 'Shared display name', logo: 'chat-model-provider-logo codicon codicon-chat-model-provider-openai' };
 				assert.deepStrictEqual({
 					initial,
 					differentIdentity,
-					matchingIdentity: snapshot(),
+					matchingIdentity,
+					completed: snapshot(),
 					samePill: part.domNode.querySelector('.chat-subagent-pill-widget') === pill,
 				}, {
-					initial: { modelId: parentModelId, modelName: 'Shared display name', inlineModel: '' },
-					differentIdentity: { modelId: otherModelId, modelName: 'Shared display name', inlineModel: 'Shared display name' },
-					matchingIdentity: { modelId: parentModelId, modelName: 'Shared display name', inlineModel: '' },
+					initial: matching,
+					differentIdentity: { running: true, label: 'Shared display name', logo: 'chat-model-provider-logo codicon codicon-chat-model-provider-gemini' },
+					matchingIdentity: matching,
+					completed: { ...matching, running: false },
 					samePill: true,
 				});
 			});
@@ -1877,7 +1843,7 @@ suite('ChatSubagentContentPart', () => {
 					chatResource: 'vendor-chat:/workers/reviewer',
 					parentSessionResource: 'agent-host-copilotcli:/session',
 					title: 'Review code',
-					modelId: 'child-model', modelName: 'Shared Model', parentModelId: 'child-model',
+					modelId: 'child-model', modelName: 'Shared Model',
 					modelConfiguration: { thinkingLevel: 'high', contextSize: 1000000 },
 				};
 				const item = store.add(instantiationService.createInstance(TestOpenSubagentChatActionViewItem, context, store.add(new Action('openSubagent', 'Open Subagent')), {}, openInEditor));
@@ -1903,27 +1869,27 @@ suite('ChatSubagentContentPart', () => {
 					beforeMetadata: {
 						tooltip: 'Open subagent chat: Review code\nModel: Shared Model',
 						ariaLabel: 'Open subagent chat: Review code. Model Shared Model',
-						inlineModelHidden: true,
+						inlineModelHidden: false,
 					},
 					configured: {
 						tooltip: 'Open subagent chat: Review code\nModel: Shared Model\nReasoning effort: High, Context window: 1M',
 						ariaLabel: 'Open subagent chat: Review code. Model Shared Model. Reasoning effort: High, Context window: 1M',
-						inlineModelHidden: true,
+						inlineModelHidden: false,
 					},
 					updated: {
 						tooltip: 'Open subagent chat: Review code\nModel: Shared Model\nReasoning effort: Low, Context window: 200K',
 						ariaLabel: 'Open subagent chat: Review code. Model Shared Model. Reasoning effort: Low, Context window: 200K',
-						inlineModelHidden: true,
+						inlineModelHidden: false,
 					},
 					runtime: {
 						tooltip: 'Open subagent chat: Review code\nModel: Shared Model\nReasoning effort: Extra High, Context window: 1M',
 						ariaLabel: 'Open subagent chat: Review code. Model Shared Model. Reasoning effort: Extra High, Context window: 1M',
-						inlineModelHidden: true,
+						inlineModelHidden: false,
 					},
 					withoutMetadata: {
 						tooltip: 'Open subagent chat: Review code\nModel: Shared Model\nReasoning effort: Extra High, Context window: Long context',
 						ariaLabel: 'Open subagent chat: Review code. Model Shared Model. Reasoning effort: Extra High, Context window: Long context',
-						inlineModelHidden: true,
+						inlineModelHidden: false,
 					},
 				});
 			});

@@ -82,7 +82,7 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 						document.body.dataset.vscodeThemeKind = themes[name].kind;
 						document.body.dataset.vscodeThemeId = themes[name].id;
 					},
-					dispose: () => { view.dispose(); factory.dispose(); },
+					dispose: () => { view.dispose(); factory.dispose(); model.dispose(); },
 				};
 			`,
 		},
@@ -121,7 +121,7 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 		}
 		return route.fulfill({
 			contentType: 'text/html',
-			body: `<html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-task-progress-test'; style-src 'unsafe-inline'; frame-src 'self';"><style>${editorCss} ${themeCss} body { background: var(--vscode-editor-background); }</style></head><body><div id="editor"></div><script nonce="task-progress-test" src="/test.js"></script></body></html>`,
+			body: `<html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-task-progress-test' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; frame-src 'self';"><style>${editorCss} ${themeCss} body { background: var(--vscode-editor-background); }</style></head><body><div id="editor"></div><script nonce="task-progress-test" src="/test.js"></script></body></html>`,
 		});
 	});
 	try {

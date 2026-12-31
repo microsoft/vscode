@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { constObservable } from '../../../../../../base/common/observable.js';
 import { extUriIgnorePathCase } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -18,6 +18,7 @@ import { IUriIdentityService } from '../../../../../../platform/uriIdentity/comm
 import { ISession, ISessionWorkspace } from '../../../../../services/sessions/common/session.js';
 import { ISessionSectionOrderService } from '../../../../../services/sessions/browser/sessionSectionOrderService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../testSessionWorkspacesService.js';
 import { ISessionGroupPlacement, ISessionGroupsService } from '../../../browser/sessionGroupsService.js';
 import { ISessionsListModelService } from '../../../browser/sessionsListModelService.js';
 import { SessionWorkspaceRenamePlacementContribution } from '../../../browser/workspaceEditor/sessionWorkspaceRenamePlacement.js';
@@ -34,16 +35,14 @@ suite('SessionWorkspaceRenamePlacementContribution', () => {
 	 * @param options.onDidChangeGroups Runs as a group placement changes, as a visible Sessions list rebuilds then.
 	 */
 	function setup(initial: readonly IRecentSessionWorkspace[], options: { readonly enabled?: boolean; readonly sessions?: readonly ISession[]; readonly sectionGroups?: ReadonlyMap<string, string>; readonly onDidChangeGroups?: (storageService: IStorageService) => void } = {}) {
-		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', initial);
+		const workspacesService = new TestSessionWorkspacesService(initial, true, { extUri: extUriIgnorePathCase });
+		const workspaces = workspacesService.managedWorkspaces;
 		const calls: string[] = [];
 		const configurationService = new TestConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: options.enabled ?? true });
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
 		const storageService = disposables.add(new InMemoryStorageService());
 		const instantiationService = disposables.add(new TestInstantiationService());
-		instantiationService.stub(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
-			override readonly workspaces = workspaces;
-			override getWorkspace(uri: URI) { return workspaces.get().find(workspace => [workspace.uri, ...workspace.previousUris ?? []].some(candidate => extUriIgnorePathCase.isEqual(candidate, uri))); }
-		});
+		instantiationService.stub(ISessionWorkspacesService, workspacesService);
 		instantiationService.stub(ISessionGroupsService, new class extends mock<ISessionGroupsService>() {
 			override getGroupOfSection(sectionId: string) { return options.sectionGroups?.get(sectionId); }
 			override renameSection(sectionId: string, newSectionId: string) {

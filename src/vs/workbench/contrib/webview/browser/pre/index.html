@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-zF/4Petz5KOqNoKwzhNOcYCVksE1kUEQm7q3y14NaE0=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-J/ufGUfVYT4xW7b/2Tddi3qXL0tEdb9df2trDER+LhM=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -28,6 +28,8 @@
 			navigator.userAgent &&
 			navigator.userAgent.indexOf('Firefox') >= 0
 		);
+
+		const touchOnly = window.matchMedia('(hover: none) and (pointer: coarse)');
 
 		const searchParams = new URL(location.toString()).searchParams;
 		const ID = searchParams.get('id');
@@ -748,19 +750,20 @@
 		}
 
 		// #region Mouse activity forwarding
-		const handleMouseMove = (() => {
-			/** @type {{ x: number; y: number } | undefined} */
-			let lastPosition;
+		// Presses and releases are forwarded as well, so that the host knows which buttons are held.
+		const handleMouseActivity = (() => {
+			/** @type {import('../webviewMessages').FromWebviewMessage['did-mouse-move'] | undefined} */
+			let lastActivity;
 			/** @type {import('../webviewMessages').FromWebviewMessage['did-mouse-move'] | undefined} */
 			let pendingEvent;
 			let scheduled = false;
 
 			return (/** @type {MouseEvent} */ event) => {
-				if (!event.isTrusted || (lastPosition?.x === event.screenX && lastPosition.y === event.screenY)) {
+				if (!event.isTrusted || (lastActivity?.screenX === event.screenX && lastActivity.screenY === event.screenY && lastActivity.buttons === event.buttons)) {
 					return;
 				}
-				lastPosition = { x: event.screenX, y: event.screenY };
-				pendingEvent = { screenX: event.screenX, screenY: event.screenY };
+				lastActivity = { screenX: event.screenX, screenY: event.screenY, buttons: event.buttons };
+				pendingEvent = lastActivity;
 				if (scheduled) {
 					return;
 				}
@@ -775,6 +778,7 @@
 					hostMessaging.postMessage('did-mouse-move', {
 						screenX: event.screenX,
 						screenY: event.screenY,
+						buttons: event.buttons,
 					});
 				});
 			};
@@ -784,18 +788,24 @@
 		let isHandlingScroll = false;
 
 		/**
-		 * @param {WheelEvent} event
+		 * @param {WheelEvent & { wheelDelta?: number; wheelDeltaX?: number; wheelDeltaY?: number }} event
 		 */
 		const handleWheel = (event) => {
 			if (isHandlingScroll) {
 				return;
 			}
 
+			// The legacy wheel deltas are in ticks of 120, which the host prefers over the pixel deltas, as for its own wheel events
 			hostMessaging.postMessage('did-scroll-wheel', {
+				shiftKey: event.shiftKey,
+				altKey: event.altKey,
 				deltaMode: event.deltaMode,
 				deltaX: event.deltaX,
 				deltaY: event.deltaY,
 				deltaZ: event.deltaZ,
+				wheelDelta: event.wheelDelta,
+				wheelDeltaX: event.wheelDeltaX,
+				wheelDeltaY: event.wheelDeltaY,
 				detail: event.detail,
 				type: event.type
 			});
@@ -962,7 +972,9 @@
 		// Also forward events before the contents of the webview have loaded
 		window.addEventListener('keydown', handleInnerKeydown);
 		window.addEventListener('keyup', handleInnerKeyup);
-		window.addEventListener('mousemove', handleMouseMove, true);
+		window.addEventListener('mousemove', handleMouseActivity, true);
+		window.addEventListener('mousedown', handleMouseActivity, true);
+		window.addEventListener('mouseup', handleMouseActivity, true);
 		window.addEventListener('dragenter', handleInnerDragStartEvent);
 		window.addEventListener('dragover', handleInnerDragEvent);
 		window.addEventListener('drag', handleInnerDragEvent);
@@ -999,6 +1011,11 @@
 
 			// propagate focus
 			hostMessaging.onMessage('focus', () => {
+				// Focus may have moved elsewhere since the workbench sent this message.
+				if (!document.hasFocus()) {
+					return;
+				}
+
 				const activeFrame = getActiveFrame();
 				if (!activeFrame || !activeFrame.contentWindow) {
 					// Focus the top level webview instead
@@ -1266,10 +1283,21 @@
 					contentWindow.addEventListener('auxclick', handleAuxClick);
 					contentWindow.addEventListener('keydown', handleInnerKeydown);
 					contentWindow.addEventListener('keyup', handleInnerKeyup);
-					contentWindow.addEventListener('mousemove', handleMouseMove, true);
+					contentWindow.addEventListener('mousemove', handleMouseActivity, true);
+					contentWindow.addEventListener('mousedown', handleMouseActivity, true);
+					contentWindow.addEventListener('mouseup', handleMouseActivity, true);
 					contentWindow.addEventListener('contextmenu', e => {
 						if (e.defaultPrevented) {
 							// Extension code has already handled this event
+							return;
+						}
+
+						if (!onElectron && touchOnly.matches && e.button !== 2) {
+							// On touch-primary devices in the browser, keep the platform's
+							// native text-selection menu. This covers both a long-press and
+							// the `contextmenu` Chrome for Android fires when a dragged
+							// selection handle is released. A right-click from an attached
+							// mouse (`button === 2`) still shows the workbench menu.
 							return;
 						}
 

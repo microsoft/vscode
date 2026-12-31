@@ -611,11 +611,15 @@ suite('AgentHostAutomationStore', () => {
 		assert.deepStrictEqual([
 			project({ status: AutomationRunStatus.Running, createdAt: at, startedAt: at }),
 			project({ status: AutomationRunStatus.Running, createdAt: at, startedAt: at }, 'ahp-session:/once'),
+			project({ status: AutomationRunStatus.Cancelled, createdAt: at, startedAt: at, completedAt: at }, 'ahp-session:/once'),
+			project({ status: AutomationRunStatus.Cancelled, createdAt: at, startedAt: at, completedAt: at }),
 			project({ status: AutomationRunStatus.Failed, createdAt: at, startedAt: at, completedAt: at, error }),
 			project({ status: AutomationRunStatus.Failed, createdAt: at, startedAt: at, completedAt: at, error }, 'ahp-session:/once'),
 		], [
 			{ run: true, dispatchedAt: undefined, rejectedAt: undefined },
 			{ run: true, dispatchedAt: at, rejectedAt: undefined },
+			{ run: true, dispatchedAt: at, rejectedAt: undefined },
+			{ run: true, dispatchedAt: undefined, rejectedAt: undefined },
 			{ run: true, dispatchedAt: undefined, rejectedAt: at },
 			{ run: true, dispatchedAt: undefined, rejectedAt: undefined },
 		]);
@@ -3444,5 +3448,103 @@ suite('AgentHostAutomationStore', () => {
 			remoteMutations: [ActionType.AutomationUpdateRequested, ActionType.AutomationUpdateRequested, ActionType.AutomationRemoved],
 			remaining: ['local:ahp-automation:/review', 'local:ahp-automation:/nested/review'],
 		});
+	});
+
+	test('runsFor does not notify observers of automation B when automation A runs update, while preserving updates to B', async () => {
+		const connection = disposables.add(new TestAutomationConnection());
+		const storage = disposables.add(new InMemoryStorageService());
+		const store = disposables.add(new AgentHostAutomationStore('host', connection, undefined, new NullLogService(), storage, activeClientService));
+
+		const autoA = await store.createAutomation({ ...createOptions(), name: 'Automation A' });
+		const autoB = await store.createAutomation({ ...createOptions(), name: 'Automation B' });
+		const runB = await store.runAutomation(autoB.id);
+		assert.strictEqual(runB.kind, 'dispatched');
+		const runBResource = connection.lastRunResource;
+
+		let notificationsA = 0;
+		let notificationsB = 0;
+		let observedBStatuses: string[] = [];
+		let canRunBHistory: boolean[] = [];
+		disposables.add(autorun(reader => {
+			store.runsFor(autoA.id).read(reader);
+			notificationsA++;
+		}));
+		disposables.add(autorun(reader => {
+			observedBStatuses = store.runsFor(autoB.id).read(reader).map(run => run.status);
+			notificationsB++;
+		}));
+		disposables.add(autorun(reader => {
+			store.automations.read(reader);
+			canRunBHistory.push(store.canRunAutomation(autoB.id));
+		}));
+		assert.ok(store.runsFor(autoB.id).get()[0]?.sessionResource);
+		assert.deepStrictEqual({ notificationsA, notificationsB, observedBStatuses }, { notificationsA: 1, notificationsB: 1, observedBStatuses: ['running'] });
+
+		// Starting and completing a run on automation A must not notify observers of runsFor(B), even when B's run has a URI sessionResource.
+		const runA = await store.runAutomation(autoA.id);
+		assert.strictEqual(runA.kind, 'dispatched');
+		connection.completeRun(connection.lastRunResource);
+		await runA.whenCompleted;
+		assert.strictEqual(notificationsB, 1);
+		assert.ok(notificationsA > 1);
+
+		// Completing automation B's run must notify observers of runsFor(B).
+		connection.completeRun(runBResource);
+		await runB.whenCompleted;
+		assert.deepStrictEqual({ notificationsB, observedBStatuses }, { notificationsB: 2, observedBStatuses: ['completed'] });
+
+		// Operations changes on non-empty automations must still invalidate automations observers for capability queries.
+		canRunBHistory = [];
+		const autoBResource = autoB.id.slice('host:'.length);
+		connection.setOperations(autoBResource, [AutomationOperation.Update, AutomationOperation.Remove]);
+		assert.deepStrictEqual(canRunBHistory, [false]);
+	});
+
+	test('ReconnectableAgentHostAutomationStore deduplicates empty transitions and cross-automation runsFor updates', async () => {
+		const { store } = reconnectable();
+		let automationNotifications = 0;
+		let runNotifications = 0;
+		disposables.add(autorun(reader => {
+			store.automations.read(reader);
+			automationNotifications++;
+		}));
+		disposables.add(autorun(reader => {
+			store.runs.read(reader);
+			runNotifications++;
+		}));
+		assert.deepStrictEqual({ automationNotifications, runNotifications }, { automationNotifications: 1, runNotifications: 1 });
+
+		// Connecting to an empty host and disconnecting must not spuriously re-emit [] -> [].
+		const emptyConnection = disposables.add(new TestAutomationConnection());
+		store.setConnection(emptyConnection);
+		store.clearConnection();
+		assert.deepStrictEqual({ automationNotifications, runNotifications }, { automationNotifications: 1, runNotifications: 1 });
+
+		// With two automations connected, updating automation A's runs must not notify runsFor(B).
+		const connection = disposables.add(new TestAutomationConnection());
+		store.setConnection(connection);
+		const autoA = await store.createAutomation({ ...createOptions(), name: 'Reconnect A' });
+		const autoB = await store.createAutomation({ ...createOptions(), name: 'Reconnect B' });
+		const runB = await store.runAutomation(autoB.id);
+		assert.strictEqual(runB.kind, 'dispatched');
+		const runBResource = connection.lastRunResource;
+
+		let notificationsB = 0;
+		let observedBStatuses: string[] = [];
+		disposables.add(autorun(reader => {
+			observedBStatuses = store.runsFor(autoB.id).read(reader).map(run => run.status);
+			notificationsB++;
+		}));
+		assert.deepStrictEqual({ notificationsB, observedBStatuses }, { notificationsB: 1, observedBStatuses: ['running'] });
+
+		const runA = await store.runAutomation(autoA.id);
+		assert.strictEqual(runA.kind, 'dispatched');
+		connection.completeRun(connection.lastRunResource);
+		await runA.whenCompleted;
+		assert.strictEqual(notificationsB, 1);
+
+		connection.completeRun(runBResource);
+		await runB.whenCompleted;
+		assert.deepStrictEqual({ notificationsB, observedBStatuses }, { notificationsB: 2, observedBStatuses: ['completed'] });
 	});
 });

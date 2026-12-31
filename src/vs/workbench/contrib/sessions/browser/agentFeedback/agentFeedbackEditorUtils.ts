@@ -3,10 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { URI } from '../../../../../base/common/uri.js';
-import { ResourceSet } from '../../../../../base/common/map.js';
+import { ResourceMap, ResourceSet } from '../../../../../base/common/map.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { derived, IReader, observableSignalFromEvent } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { isDefined } from '../../../../../base/common/types.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { ICodeEditor, IDiffEditor, IOverlayWidgetPosition } from '../../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../../editor/browser/services/codeEditorService.js';
 import { EditorOption } from '../../../../../editor/common/config/editorOptions.js';
@@ -14,7 +16,8 @@ import { IPosition } from '../../../../../editor/common/core/position.js';
 import { IRange } from '../../../../../editor/common/core/range.js';
 import { localize } from '../../../../../nls.js';
 import { DetailedLineRangeMapping } from '../../../../../editor/common/diff/rangeMapping.js';
-import { EditorResourceAccessor, SideBySideEditor } from '../../../../common/editor.js';
+import { EditorResourceAccessor, isDiffEditorInput, SideBySideEditor } from '../../../../common/editor.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { MultiDiffEditorInput } from '../../../multiDiffEditor/browser/multiDiffEditorInput.js';
 import { ISessionFileChange, IGitHubPullRequestRef } from '../../../../services/sessions/common/session.js';
 import { SessionChangesEditorInput } from '../../../sessionChanges/browser/sessionChangesEditorInput.js';
@@ -42,6 +45,39 @@ export function getPRCommentPullRequests(
 		return [];
 	}
 	return codeReviewService.getPRReviewCommentPullRequests(sessionResource, resource);
+}
+
+/** The empty model that stands in for a missing side of a multi-diff. */
+export function isSyntheticDiffResource(resource: URI): boolean {
+	return resource.scheme === Schemas.inMemory && resource.path.startsWith('/synthetic/');
+}
+
+/** Index open diffs, including background tabs. A null target excludes the original side of a non-deletion. */
+export function observeDiffFiles(editorService: IEditorService) {
+	const editorsChanged = observableSignalFromEvent(editorService, editorService.onDidEditorsChange);
+	return derived(editorService, reader => {
+		editorsChanged.read(reader);
+		const files = new ResourceMap<URI | null>();
+		const addDiff = (original: URI | undefined, modified: URI | undefined, file?: URI) => {
+			if (original && modified && !isSyntheticDiffResource(modified) && !isEqual(original, modified) && !files.has(original)) {
+				files.set(original, null);
+			}
+			const target = modified ?? original;
+			if (target && file) {
+				files.set(target, file);
+			}
+		};
+		for (const input of editorService.editors) {
+			if (isDiffEditorInput(input)) {
+				addDiff(input.original.resource, input.modified.resource);
+			} else if (input instanceof SessionChangesEditorInput || input instanceof MultiDiffEditorInput) {
+				for (const item of getMultiDiffResources(input, reader)) {
+					addDiff(item.originalUri, item.modifiedUri, item.goToFileUri);
+				}
+			}
+		}
+		return files;
+	});
 }
 
 /** The files that a change is of: the file, and the original and modified sides of its diff. */
@@ -377,17 +413,17 @@ function renderHunkGroup(
 	return result.join('\n');
 }
 
+function getMultiDiffResources(input: SessionChangesEditorInput | MultiDiffEditorInput, reader?: IReader) {
+	return input.resources.read(reader) ?? (input instanceof MultiDiffEditorInput ? input.initialResources : undefined) ?? [];
+}
+
 export function getActiveResourceCandidates(input: Parameters<typeof EditorResourceAccessor.getOriginalUri>[0]): URI[] {
 	const result: URI[] = [];
 
-	const multiDiffInput = input instanceof SessionChangesEditorInput ? input.multiDiffInput : input;
-	if (multiDiffInput instanceof MultiDiffEditorInput) {
-		const items = multiDiffInput.resources.get();
-		if (items) {
-			for (const item of items) {
-				if (item.originalUri) { result.push(item.originalUri); }
-				if (item.modifiedUri) { result.push(item.modifiedUri); }
-			}
+	if (input instanceof SessionChangesEditorInput || input instanceof MultiDiffEditorInput) {
+		for (const item of getMultiDiffResources(input)) {
+			if (item.originalUri) { result.push(item.originalUri); }
+			if (item.modifiedUri) { result.push(item.modifiedUri); }
 		}
 		return result;
 	}

@@ -742,20 +742,22 @@ export class AgentHostSandboxNotification extends Disposable {
 			}
 		}
 		const requiredButUnavailable = reasons !== undefined && required;
-		const repairHost = canRepair ? this._connectionsService.resolveSessionResource(this._sessionResource)?.connection : undefined;
-		const repairHostName = repairHost && !this._isLocalCertificateHost(repairHost) ? this._getHostName(repairHost) : undefined;
+		const host = requiredButUnavailable || canRepair ? this._connectionsService.resolveSessionResource(this._sessionResource)?.connection : undefined;
+		const hostName = host && !this._isLocalCertificateHost(host) ? this._getHostName(host) : undefined;
 		this._notificationService.setNotification({
 			id: this._id,
 			severity: localNetworkMessage ? ChatInputNotificationSeverity.Info : ChatInputNotificationSeverity.Warning,
 			message: localNetworkMessage ?? (requiredButUnavailable
-				? localize('agentHost.sandboxRequiredUnavailable', "Sandboxing is required by your organization but isn't available on this machine")
+				? hostName
+					? localize('agentHost.sandboxRequiredUnavailableRemote', "Sandboxing can't be enabled for this session as {0} doesn't meet the requirements.", hostName)
+					: localize('agentHost.sandboxRequiredUnavailable', "Sandboxing can't be enabled for this session as this machine doesn't meet the requirements.")
 				: canRepair
-					? repairHostName
-						? localize('agentHost.sandboxMissingDependenciesRemote', "Sandboxing isn't set up on {0}", repairHostName)
+					? hostName
+						? localize('agentHost.sandboxMissingDependenciesRemote', "Sandboxing isn't set up on {0}", hostName)
 						: localize('agentHost.sandboxMissingDependencies', "Sandboxing isn't set up on this machine")
 					: localize('agentHost.sandboxMayNotWorkAsExpected', "Sandboxing might not work as expected")),
 			description: requiredButUnavailable
-				? localize('agentHost.sandboxRequiredUnavailableDetail', "Terminal commands can't run until this machine meets the sandbox requirements or your admin changes the policy. {0}", reasons[0])
+				? undefined
 				: canRepair
 					? localize('agentHost.sandboxRepairDetail', "Terminal commands can't run in the sandbox until this is fixed. Repair checks what's missing and shows you each change before it makes it.")
 					: reasons?.[0],

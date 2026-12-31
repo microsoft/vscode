@@ -28,7 +28,7 @@
 
 .session-header-bar > .chat-composite-bar-header {
 	width: 100%;
-	max-width: var(--session-view-centered-content-max-width, 950px);
+	max-width: var(--session-view-centered-content-max-width, var(--chat-max-content-width, 950px));
 	margin: 0 auto;
 	padding: 0 var(--vscode-spacing-size60);
 	box-sizing: border-box;

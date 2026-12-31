@@ -259,7 +259,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'enum': ['fit', 'shrink', 'fixed'],
 				'default': 'fit',
 				'enumDescriptions': [
-					localize('workbench.editor.tabSizing.fit', "Always keep tabs large enough to show the full editor label."),
+					localize('workbench.editor.tabSizing.fit', "Size tabs to fit their editor labels, up to a maximum width of 400 pixels."),
 					localize('workbench.editor.tabSizing.shrink', "Allow tabs to get smaller when the available space is not enough to show all tabs at once."),
 					localize('workbench.editor.tabSizing.fixed', "Make all tabs the same size, while allowing them to get smaller when the available space is not enough to show all tabs at once.")
 				],
@@ -344,6 +344,17 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'type': 'boolean',
 				'default': true,
 				'markdownDescription': localize('dragToOpenWindowModifier', "Controls if editors can be dragged out of the window to open them in a new window. Press and hold the `{0}` key while dragging to toggle this dynamically.", isMacintosh ? 'Option' : 'Alt')
+			},
+			'workbench.editor.newWindowDimensions': {
+				'type': 'string',
+				'enum': ['default', 'maximized'],
+				'enumDescriptions': [
+					localize('workbench.editor.newWindowDimensions.default', "Open new editor windows at a default size in the center of the active window."),
+					localize('workbench.editor.newWindowDimensions.maximized', "Open new editor windows maximized.")
+				],
+				'default': 'default',
+				'included': isNative,
+				'markdownDescription': localize({ key: 'editorNewWindowDimensions', comment: ['{0} is a placeholder for a setting identifier.'] }, "Controls the dimensions of editor windows opened with commands such as **Move Editor into New Window**. Editors dragged out of the window open where they are dropped. Use {0} to control the dimensions of new VS Code windows.", '`#window.newWindowDimensions#`')
 			},
 			'workbench.editor.focusRecentEditorAfterClose': {
 				'type': 'boolean',
@@ -489,6 +500,11 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 					localize('workbench.editor.doubleClickTabToToggleEditorGroupSizes.off', "No editor group is resized when double clicking on a tab.")
 				],
 				agentsWindow: { default: 'maximize', readOnly: true },
+			},
+			'workbench.editor.autoExpandMinimizedGroups': {
+				'type': 'boolean',
+				'default': true,
+				'description': localize('autoExpandMinimizedGroups', "Controls whether an editor group that is at its minimum size automatically expands when it becomes active or an editor is opened in it, for example when clicking into it. When disabled, the group keeps its size.")
 			},
 			'workbench.editor.limit.enabled': {
 				'type': 'boolean',
@@ -868,18 +884,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				default: false,
 				tags: ['experimental'],
 				experiment: { mode: 'auto' },
-				description: localize('appearanceCustomization.enabled', "Controls whether context menus of session groups and terminals offer an Appearance item that changes the color and the icon together, in place of their separate color and icon pickers."),
-			},
-			[AppearanceCustomizationSettings.LAYOUT]: {
-				type: 'string',
-				enum: ['combined', 'separate'],
-				enumDescriptions: [
-					localize('appearanceCustomization.layout.combined', "Context menus offer one Appearance item that changes the color and the icon."),
-					localize('appearanceCustomization.layout.separate', "Context menus offer separate Change Color and Change Icon items."),
-				],
-				default: 'combined',
-				tags: ['experimental', 'advanced'],
-				description: localize('appearanceCustomization.layout', "Controls how context menus of session groups and terminals offer changing the color and icon."),
+				description: localize('appearanceCustomization.enabled', "Controls whether session groups and terminals use combined color and icon customization controls, in place of their separate color and icon pickers."),
 			},
 			[LayoutSettings.SHADOWS]: {
 				'type': 'boolean',

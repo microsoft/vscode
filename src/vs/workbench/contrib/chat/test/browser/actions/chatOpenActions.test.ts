@@ -93,7 +93,14 @@ suite('Open Chat', () => {
 			get viewModel() { return viewModel; },
 			onDidChangeViewModel: onDidChangeViewModel.event,
 			input: upcastPartial<IChatWidget['input']>({ currentModeKind: ChatModeKind.Agent, setChatMode: () => { }, showScrollbarUntilAccept: () => { } }),
-			setInput: (query?: string) => { calls.push(`input: ${query}`); },
+			attachmentModel: upcastPartial<IChatWidget['attachmentModel']>({
+				addContext: (...entries) => { calls.push(`attach: ${entries.map(entry => entry.name).join(', ')}`); },
+				resolveFile: async uri => {
+					calls.push(`resolve: ${uri.path}`);
+					return { kind: 'file', id: uri.toString(), name: 'notes.md', value: uri };
+				},
+			}),
+			setInput: (query, options) => { calls.push(`${options?.undoable ? 'prefill' : 'reset'}: ${query}`); },
 			focusInput: () => { calls.push('focus'); },
 		});
 		const instantiationService = disposables.add(new TestInstantiationService());
@@ -103,11 +110,15 @@ suite('Open Chat', () => {
 		for (const service of unrelatedServices) {
 			instantiationService.stub(service, {});
 		}
-		const openChat = async (query: string) => {
+		instantiationService.stub(IFileService, 'exists', async (uri: URI) => {
+			calls.push(`check: ${uri.path}`);
+			return true;
+		});
+		const openChat = async (query: string, attachFiles?: URI[]) => {
 			const start = Date.now();
 			await instantiationService.invokeFunction(accessor => new class extends ModeOpenChatGlobalAction {
 				constructor() { super(ChatMode.Agent); }
-			}().run(accessor, { query, isPartialQuery: true }));
+			}().run(accessor, { query, isPartialQuery: true, attachFiles }));
 			calls.push(`done after ${Date.now() - start}ms`);
 		};
 
@@ -117,7 +128,7 @@ suite('Open Chat', () => {
 
 		// The chat is still being shown, as when the Chat view opens for the first time
 		viewModel = undefined;
-		const opening = openChat('opening');
+		const opening = openChat('opening', [URI.file('/notes.md')]);
 		await Promise.race([waiting.p, opening]);
 		calls.push('chat shown');
 		viewModel = upcastPartial<IChatViewModel>({});
@@ -130,9 +141,9 @@ suite('Open Chat', () => {
 		await openChat('never shown');
 
 		assert.deepStrictEqual(calls, [
-			'input: shown', 'focus', 'done after 0ms',
-			'chat shown', 'input: opening', 'focus', 'done after 0ms',
-			'input: never shown', 'focus', 'done after 5000ms',
+			'prefill: shown', 'focus', 'done after 0ms',
+			'chat shown', 'check: /notes.md', 'resolve: /notes.md', 'prefill: opening', 'attach: notes.md', 'focus', 'done after 0ms',
+			'prefill: never shown', 'focus', 'done after 5000ms',
 		]);
 	}));
 

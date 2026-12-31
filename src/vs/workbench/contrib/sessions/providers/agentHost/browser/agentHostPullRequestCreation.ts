@@ -7,8 +7,7 @@ import { renderAsPlaintext } from '../../../../../../base/browser/markdownRender
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { vArray, vObj, vOptionalProp, vString, vUnknown } from '../../../../../../base/common/validation.js';
-import { isAuthRequiredError } from '../../../../../../platform/agentHost/common/agentHostCredentials.js';
+import { isAuthRequiredError, readAuthRequiredResources } from '../../../../../../platform/agentHost/common/agentHostCredentials.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { createPullRequestChatMeta, createPullRequestConversationMeta, createPullRequestOperationMeta, createPullRequestValidationMeta, PREPARE_PULL_REQUEST_OPERATION_ID, readPullRequestDetailsResult } from '../../../../../../platform/agentHost/common/meta/agentPullRequestOperationMeta.js';
 import { InvokeChangesetOperationResult } from '../../../../../../platform/agentHost/common/state/protocol/channels-changeset/commands.js';
@@ -16,19 +15,6 @@ import type { ProtectedResourceMetadata } from '../../../../../../platform/agent
 import { ISessionChangesetOperation } from '../../../../../services/sessions/common/session.js';
 import { ISendRequestOptions } from '../../../common/sessionsProvider.js';
 import { ISessionPullRequestChatOptions, ISessionPullRequestCreation, ISessionPullRequestDetails, ISessionPullRequestOperation, ISessionPullRequestOptions, SessionPullRequestSignInRequiredError } from '../../../common/pullRequestCreation.js';
-
-const authRequiredErrorDataValidator = vObj({ resources: vArray(vUnknown()) });
-const protectedResourceValidator = vObj({
-	resource: vString(),
-	authorization_servers: vOptionalProp(vArray(vString())),
-	scopes_supported: vOptionalProp(vArray(vString())),
-});
-
-/** The protected resources an `AuthRequired` error names. VS Code hosts used to send them as a bare array. */
-function readAuthRequiredResources(data: unknown): ProtectedResourceMetadata[] {
-	const resources = Array.isArray(data) ? data : authRequiredErrorDataValidator.validate(data).content?.resources ?? [];
-	return resources.filter((resource): resource is ProtectedResourceMetadata => !protectedResourceValidator.validate(resource).error);
-}
 
 export class AgentHostPullRequestCreation implements ISessionPullRequestCreation {
 	readonly operationId = 'create-pr';

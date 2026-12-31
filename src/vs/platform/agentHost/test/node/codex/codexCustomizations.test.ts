@@ -17,10 +17,7 @@ import { createInMemoryFileService } from '../../../../files/test/common/inMemor
 import { NullLogService } from '../../../../log/common/log.js';
 import { CustomizationLoadStatus, CustomizationType } from '../../../common/state/protocol/channels-session/state.js';
 import { codexHooksToContainers, codexSelectedCapabilityRootCandidates, codexSkillsToContainers, discoverCodexWorkspaceAgents, discoverCodexWorkspaceInstructions, discoverCodexWorkspaceSkills } from '../../../node/codex/codexCustomizations.js';
-import type { HookMetadata } from '../../../node/codex/protocol/generated/v2/HookMetadata.js';
-import type { SkillMetadata } from '../../../node/codex/protocol/generated/v2/SkillMetadata.js';
-import type { SkillScope } from '../../../node/codex/protocol/generated/v2/SkillScope.js';
-import type { SkillsListResponse } from '../../../node/codex/protocol/generated/v2/SkillsListResponse.js';
+import type { HookMetadata, SkillMetadata, SkillScope, SkillsListResponse } from '../../../node/codex/protocol/generated/codexProtocol.js';
 
 suite('codexCustomizations', () => {
 

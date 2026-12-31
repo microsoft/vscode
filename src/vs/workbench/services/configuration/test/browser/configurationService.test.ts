@@ -2800,6 +2800,8 @@ suite('WorkspaceConfigurationService - Folder', () => {
 		assert.strictEqual(actual.workspaceValue, 'workspaceRestrictedValue');
 		assert.strictEqual(actual.workspaceFolderValue, undefined);
 		assert.strictEqual(actual.value, 'userRestrictedValue');
+		const filtered = testObject.inspect('configurationService.folder.restrictedSetting', { includeFilteredWorkspaceSettings: false });
+		assert.deepStrictEqual([filtered.userValue, filtered.workspaceValue, filtered.value], ['userRestrictedValue', undefined, 'userRestrictedValue']);
 
 		await fileService.writeFile(joinPath(workspaceService.getWorkspace().folders[0].uri, '.vscode', 'tasks.json'), VSBuffer.fromString('{ "configurationService.tasks.testSetting": "tasksValue" }'));
 		await testObject.reloadConfiguration();
@@ -4064,6 +4066,14 @@ suite('WorkspaceConfigurationService-Multiroot', () => {
 		assert.strictEqual(actual.workspaceFolderValue, 'workspaceFolderRestrictedValue');
 		assert.strictEqual(actual.value, 'isSet');
 
+		const inspectFilteredLayers = () => {
+			const { workspaceValue, workspaceFolderValue } = testObject.inspect('configurationService.workspace.testRestrictedSetting1', {
+				resource: workspaceContextService.getWorkspace().folders[0].uri,
+				includeFilteredWorkspaceSettings: false,
+			});
+			return { workspaceValue, workspaceFolderValue };
+		};
+		const untrusted = inspectFilteredLayers();
 		testObject.updateWorkspaceTrust(true);
 		await testObject.reloadConfiguration();
 		actual = testObject.inspect('configurationService.workspace.testRestrictedSetting1', { resource: workspaceContextService.getWorkspace().folders[0].uri });
@@ -4073,6 +4083,10 @@ suite('WorkspaceConfigurationService-Multiroot', () => {
 		assert.strictEqual(actual.workspaceValue, 'workspaceRestrictedValue');
 		assert.strictEqual(actual.workspaceFolderValue, 'workspaceFolderRestrictedValue');
 		assert.strictEqual(actual.value, 'workspaceFolderRestrictedValue');
+		assert.deepStrictEqual({ untrusted, trusted: inspectFilteredLayers() }, {
+			untrusted: { workspaceValue: undefined, workspaceFolderValue: undefined },
+			trusted: { workspaceValue: 'workspaceRestrictedValue', workspaceFolderValue: 'workspaceFolderRestrictedValue' },
+		});
 	}));
 
 	test('inspect restricted settings after change', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {

@@ -44,6 +44,9 @@ export class ChatAttachmentsContentPart extends Disposable {
 
 	private readonly _onDidChangeVisibility = this._register(new Emitter<boolean>());
 	private readonly _contextResourceLabels: ResourceLabels;
+	private readonly _onDidShowAll = this._register(new Emitter<void>());
+	/** Fires once the attachments beyond the limit are rendered too. */
+	public readonly onDidShowAll = this._onDidShowAll.event;
 	private _showingAll = false;
 
 	private _variables: readonly IChatRequestVariableEntry[];
@@ -97,8 +100,20 @@ export class ChatAttachmentsContentPart extends Disposable {
 	public updateVariables(variables: readonly IChatRequestVariableEntry[]): void {
 		this._variables = variables;
 		if (this.domNode) {
+			// Rendering replaces the attachments, so keep the keyboard position of a focused one
+			const focused = this.domNode.ownerDocument.activeElement;
+			const focusedIndex = Array.from(this.domNode.children).findIndex(child => child.contains(focused));
 			this.initAttachedContext(this.domNode);
+			const replacement = focusedIndex >= 0 ? this.domNode.children[Math.min(focusedIndex, this.domNode.childElementCount - 1)] : undefined;
+			if (dom.isHTMLElement(replacement)) {
+				replacement.focus({ preventScroll: true });
+			}
 		}
+	}
+
+	/** The attachments that are rendered, which leaves out the ones beyond the limit until they are shown. */
+	public getRenderedAttachments(): readonly IChatRequestVariableEntry[] {
+		return this.getVisibleAttachments(this.getRenderableAttachments());
 	}
 
 	private initAttachedContext(container: HTMLElement) {
@@ -224,6 +239,7 @@ export class ChatAttachmentsContentPart extends Disposable {
 		const clickHandler = () => {
 			this._showingAll = true;
 			this.initAttachedContext(container);
+			this._onDidShowAll.fire();
 		};
 
 		this.attachedContextDisposables.add(dom.addDisposableListener(showMoreButton, 'click', clickHandler));

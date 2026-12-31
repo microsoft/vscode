@@ -27,6 +27,7 @@ import { MissionControlAuthentication, MissionControlSealing, resolveMissionCont
 import { MissionControlSessionMirror } from './missionControlSessionMirror.js';
 import type { AhpJsonlLogger } from '../../common/ahpJsonlLogger.js';
 import { MissionControlOwnerMismatchError, MissionControlPolicyDisabledError } from '../../common/missionControlEnvironment.js';
+import { evaluateRemoteControlPolicy, type IRemoteControlAuthContext } from '../../common/missionControlRemoteControlPolicy.js';
 import { CategorizedConnectionError, type CategorizedConnectionErrorCode } from '../../common/connectionTelemetry.js';
 
 interface IEnvironmentResponse {
@@ -73,8 +74,8 @@ export interface IMissionControlEnvironmentHost {
 	readonly getSessionCount?: () => Promise<number>;
 	/** Effective device and account remote-control policy for the registering credential; rejects when it cannot be established. */
 	readonly getRemoteControlPolicy?: (credential: string) => Promise<Record<string, unknown> | undefined>;
-	/** Whether account policy prohibits GitHub environments for the registering account. */
-	readonly isDisabledByAccountPolicy?: (apiBase: string, accountId: string, credential: string) => Promise<boolean>;
+	/** Auth context (organization logins and GHE.com host) used to evaluate `requireSSO` locally. */
+	readonly getRemoteControlAuth?: (credential: string) => Promise<IRemoteControlAuthContext | undefined>;
 	readonly onReady?: (environmentId: string) => void;
 	readonly getIdentityApiBase?: () => string;
 	readonly onDidChangeIdentityAuthority?: Event<void>;
@@ -335,36 +336,42 @@ export class MissionControlEnvironment extends Disposable {
 		};
 	}
 
-	/** Returns the remote-control policy to forward, or throws when either policy prohibits this registration. */
+	/** Returns the remote-control policy to forward, or throws when it prohibits this registration. */
 	private async _enforcePolicy(options: IMissionControlOptions): Promise<Record<string, unknown> | undefined> {
 		if (!this._host.getRemoteControlPolicy) {
 			throw new CategorizedConnectionError('AgentHostUnavailable', 'Cannot register before reading remote-control policy');
 		}
-		const [remoteControl, account] = await Promise.allSettled([
-			this._boundedRegistrationWork(this._host.getRemoteControlPolicy(options.credential), 'remote-control policy'),
-			this._boundedRegistrationWork(this._host.isDisabledByAccountPolicy?.(this._identityApiBase ?? this._getIdentityApiBase(), options.accountId, options.credential) ?? Promise.resolve(false), 'account policy'),
-		]);
+		let remoteControl: Record<string, unknown> | undefined;
+		try {
+			remoteControl = await this._boundedRegistrationWork(this._host.getRemoteControlPolicy(options.credential), 'remote-control policy');
+		} catch (error) {
+			if (this._options !== options || this._store.isDisposed) {
+				return undefined;
+			}
+			throw error;
+		}
 		if (this._options !== options || this._store.isDisposed) {
 			return undefined;
 		}
-		// An explicit denial from either source takes precedence over the other source failing.
-		const reason = account.status === 'fulfilled' && account.value
-			? 'GitHub environments are disabled because your organization has disabled preview features'
-			: remoteControl.status === 'fulfilled' && remoteControl.value?.mode === 'disabled'
-				? 'GitHub environments are disabled by your organization\'s remote-control policy'
-				: undefined;
+		let reason = remoteControl?.mode === 'disabled'
+			? 'GitHub environments are disabled by your organization\'s remote-control policy'
+			: undefined;
+		if (remoteControl?.mode === 'requireSSO' && this._host.getRemoteControlAuth) {
+			const auth = await this._boundedRegistrationWork(this._host.getRemoteControlAuth(options.credential), 'remote-control SSO auth');
+			if (this._options !== options || this._store.isDisposed) {
+				return undefined;
+			}
+			const evaluation = evaluateRemoteControlPolicy(remoteControl, auth);
+			if (evaluation === 'requireSSOUnsatisfied') {
+				reason = 'GitHub environments require an account in an organization approved by your administrator';
+			}
+		}
 		if (reason) {
 			this._withdrawForPolicy(reason);
 			throw new MissionControlPolicyDisabledError(reason);
 		}
-		if (remoteControl.status === 'rejected') {
-			throw remoteControl.reason;
-		}
-		if (account.status === 'rejected') {
-			throw account.reason;
-		}
 		// Mission Control enforces the other remote-control modes.
-		return remoteControl.value;
+		return remoteControl;
 	}
 
 	private _withdrawForPolicy(reason: string): void {

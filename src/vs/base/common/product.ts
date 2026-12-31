@@ -211,6 +211,8 @@ export interface IProductConfiguration {
 	readonly exeBasedExtensionTips?: IStringDictionary<IExeBasedExtensionTip>;
 	readonly remoteExtensionTips?: IStringDictionary<IRemoteExtensionTip>;
 	readonly virtualWorkspaceExtensionTips?: IStringDictionary<IVirtualWorkspaceExtensionTip>;
+	/** Lowercase binary suffix (without the dot) to a viewer extension ID or `none`. Omitted suffixes offer search if a viewer is available. */
+	readonly binaryFileViewerRecommendations?: IStringDictionary<string>;
 	readonly extensionKeywords?: IStringDictionary<string[]>;
 	readonly keymapExtensionTips?: readonly string[];
 	readonly webExtensionTips?: readonly string[];

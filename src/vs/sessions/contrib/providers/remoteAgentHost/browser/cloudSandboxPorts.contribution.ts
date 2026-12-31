@@ -4,10 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { isWeb } from '../../../../../base/common/platform.js';
+import { ICloudSandboxPortRelayService } from '../../../../../platform/agentHost/common/cloudSandboxPortRelay.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../workbench/common/contributions.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
-import { ISessionPortsService } from '../../../../../workbench/contrib/sessions/common/sessionPorts.js';
+import { ISessionPortsService } from '../../../../../workbench/services/sessions/common/sessionPorts.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { CloudSandboxPortsProvider, createCloudSandboxEnvironmentResolver } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/cloudSandboxPorts.js';
 
@@ -21,10 +23,11 @@ class CloudSandboxPortsContribution extends Disposable implements IWorkbenchCont
 		@ISessionPortsService portsService: ISessionPortsService,
 		@ISessionsManagementService sessionsManagementService: ISessionsManagementService,
 		@ISessionsProvidersService providersService: ISessionsProvidersService,
+		@ICloudSandboxPortRelayService relay: ICloudSandboxPortRelayService,
 	) {
 		super();
 		const resolveEnvironment = createCloudSandboxEnvironmentResolver(sessionsManagementService, providersService, this);
-		const provider = this._register(instantiationService.createInstance(CloudSandboxPortsProvider, resolveEnvironment));
+		const provider = this._register(instantiationService.createInstance(CloudSandboxPortsProvider, resolveEnvironment, isWeb ? undefined : relay));
 		this._register(portsService.registerProvider(provider));
 	}
 }

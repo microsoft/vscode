@@ -256,6 +256,19 @@ export function isDevContainerEngineErrorCode(value: string): boolean {
 	return value === 'unknown' || value === 'timeout' || value.length <= 200 && devContainerEngineErrorCodeRegExp.test(value);
 }
 
+/**
+ * Which step of installing the VS Code CLI in the container failed: preparing its directory, downloading it in the
+ * container, downloading it outside the container or copying it in when that failed, extracting it, or running it.
+ */
+const devContainerCliInstallSteps = ['prepare', 'download', 'localDownload', 'upload', 'extract', 'verify'] as const;
+
+/** Which step of installing the VS Code CLI failed, a fixed identifier, for telemetry. */
+export type DevContainerCliInstallStep = typeof devContainerCliInstallSteps[number];
+
+export function isDevContainerCliInstallStep(value: unknown): value is DevContainerCliInstallStep {
+	return devContainerCliInstallSteps.includes(value as DevContainerCliInstallStep);
+}
+
 /** A connection attempt failed, for telemetry. Not reported for cancelled attempts. */
 export interface IDevContainerAgentHostConnectFailure {
 	readonly connectionId: string;
@@ -270,6 +283,8 @@ export interface IDevContainerAgentHostConnectFailure {
 	 * `timeout` if it did not answer.
 	 */
 	readonly engineErrorCode?: string;
+	/** Which step failed if the cause is `cliInstall`; optional for older hosts. */
+	readonly cliInstallStep?: DevContainerCliInstallStep;
 }
 
 export const IDevContainerAgentHostMainService = createDecorator<IDevContainerAgentHostMainService>('devContainerAgentHostMainService');

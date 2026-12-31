@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { isLinux } from '../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { Position } from '../../../common/core/position.js';
 import { Range } from '../../../common/core/range.js';
@@ -322,6 +323,36 @@ suite('ViewModel', () => {
 			const actual = viewModel.getPlainTextToCopy([new Range(2, 1, 5, 1)], true, true);
 			assert.deepStrictEqual(actual.sourceText, 'line2\r\nline3\r\nline4\r\n');
 		});
+	});
+
+	(isLinux ? test : test.skip)('rich copy preserves ordinary spaces and blank lines in preformatted HTML', () => {
+		const lines = ['', '', '\tif (a  < b) {', '    return "a  b";', '}', '', ''];
+		let copiedText: string | null | undefined;
+		testViewModel(lines, {}, (viewModel, model) => {
+			model.setLanguage('javascript');
+			model.updateOptions({ tabSize: 4 });
+			const richText = viewModel.getRichTextToCopy([model.getFullModelRange()], false)!;
+			const document = new DOMParser().parseFromString(richText.html, 'text/html');
+			copiedText = document.querySelector('pre')?.textContent;
+		});
+		assert.strictEqual(copiedText, lines.join('\n').replace('\t', '    '));
+	});
+
+	(isLinux ? test : test.skip)('rich copy preserves a single blank line with and without a selection', () => {
+		const copied: Record<string, string | null> = {};
+		testViewModel(['one', '', 'two'], {}, (viewModel, model) => {
+			model.setLanguage('javascript');
+			const copy = (range: Range, emptySelectionClipboard: boolean) => {
+				const richText = viewModel.getRichTextToCopy([range], emptySelectionClipboard);
+				return richText && new DOMParser().parseFromString(richText.html, 'text/html').body.textContent;
+			};
+			const cursor = new Range(2, 1, 2, 1);
+			copied.blankLine = copy(cursor, true);
+			copied.disabled = copy(cursor, false);
+			copied.selectedBreak = copy(new Range(2, 1, 3, 1), true);
+			copied.partialLine = copy(new Range(3, 2, 3, 4), true);
+		});
+		assert.deepStrictEqual(copied, { blankLine: '\n', disabled: null, selectedBreak: '\n', partialLine: 'wo' });
 	});
 
 	test('issue #40926: Incorrect spacing when inserting new line after multiple folded blocks of code', () => {

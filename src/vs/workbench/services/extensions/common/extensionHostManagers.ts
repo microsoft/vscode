@@ -20,6 +20,13 @@ export interface IExtensionHostManager {
 	readonly friendyName: string;
 	readonly onDidExit: Event<[number, string | null]>;
 	readonly onDidChangeResponsiveState: Event<ResponsiveState>;
+	/**
+	 * Gives the tasks that hold an extension lock the time to finish while the window still
+	 * serves their requests, e.g. to store a secret. The extension host limits that time itself.
+	 * To be called before `disconnect`, because an extension host that was told to terminate
+	 * can no longer reach the window.
+	 */
+	drainExtensionLocks(): Promise<void>;
 	disconnect(): Promise<void>;
 	dispose(): void;
 	readonly isReady: boolean;

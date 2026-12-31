@@ -29,7 +29,7 @@ export class AgentFeedbackOverviewRulerContribution extends Disposable implement
 	static readonly ID = 'agentFeedback.overviewRulerContribution';
 
 	private readonly _decorations: IEditorDecorationsCollection;
-	private _sessionResource: URI | undefined;
+	private _renderedSessionResource: URI | undefined;
 
 	constructor(
 		private readonly _editor: ICodeEditor,
@@ -40,50 +40,38 @@ export class AgentFeedbackOverviewRulerContribution extends Disposable implement
 
 		this._decorations = this._editor.createDecorationsCollection();
 
-		this._store.add(this._agentFeedbackService.onDidChangeFeedback(() => this._updateDecorations()));
-		this._store.add(this._agentFeedbackService.onDidChangeFeedbackVisibility(() => this._updateDecorations()));
-		this._store.add(this._agentFeedbackService.onDidChangeFeedbackScope(() => {
-			this._resolveSession();
-			this._updateDecorations();
-		}));
+		this._store.add(this._agentFeedbackService.onDidChangeFeedback(e => this._updateDecorations(e.sessionResource)));
+		this._store.add(this._agentFeedbackService.onDidChangeFeedbackVisibility(session => this._updateDecorations(session)));
+		this._store.add(this._agentFeedbackService.onDidChangeFeedbackScope(() => this._updateDecorations()));
 		this._store.add(this._configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING)) {
-				this._resolveSession();
 				this._updateDecorations();
 			}
 		}));
-		this._store.add(this._editor.onDidChangeModel(() => {
-			this._resolveSession();
-			this._updateDecorations();
-		}));
+		this._store.add(this._editor.onDidChangeModel(() => this._updateDecorations()));
 
-		this._resolveSession();
 		this._updateDecorations();
 	}
 
-	private _resolveSession(): void {
+	private _updateDecorations(changedSession?: URI): void {
 		const model = this._editor.getModel();
-		if (!model || this._configurationService.getValue<boolean>(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING)) {
-			this._sessionResource = undefined;
+		const sessionResource = model && !this._configurationService.getValue<boolean>(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING)
+			? this._agentFeedbackService.getFeedbackSessionResource(model.uri)
+			: undefined;
+
+		// A file can move without a scope change, so either the rendered or the new owner can trigger the refresh.
+		if (changedSession && !isEqual(changedSession, this._renderedSessionResource) && !isEqual(changedSession, sessionResource)) {
 			return;
 		}
-		this._sessionResource = this._agentFeedbackService.getFeedbackSessionResource(model.uri);
-	}
 
-	private _updateDecorations(): void {
-		if (!this._sessionResource) {
+		this._renderedSessionResource = sessionResource;
+		if (!model || !sessionResource) {
 			this._decorations.clear();
 			return;
 		}
 
-		const model = this._editor.getModel();
-		if (!model) {
-			this._decorations.clear();
-			return;
-		}
-
-		const feedbackItems = this._agentFeedbackService.getFeedback(this._sessionResource);
-		const visibleResolvedFeedbackIds = this._agentFeedbackService.getVisibleResolvedFeedbackIds(this._sessionResource);
+		const feedbackItems = this._agentFeedbackService.getFeedback(sessionResource);
+		const visibleResolvedFeedbackIds = this._agentFeedbackService.getVisibleResolvedFeedbackIds(sessionResource);
 
 		this._decorations.set(
 			feedbackItems

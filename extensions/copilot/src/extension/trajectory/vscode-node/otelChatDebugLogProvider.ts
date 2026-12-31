@@ -8,6 +8,7 @@ import * as vscode from 'vscode';
 import { IChatDebugFileLoggerService, IDebugLogEntry, sessionResourceToId } from '../../../platform/chat/common/chatDebugFileLoggerService';
 import { ConfigKey, IConfigurationService } from '../../../platform/configuration/common/configurationService';
 import { ILogService } from '../../../platform/log/common/logService';
+import { CopilotChatAttr, GenAiAttr } from '../../../platform/otel/common/genAiAttributes';
 import { IExperimentationService } from '../../../platform/telemetry/common/nullExperimentationService';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry';
 import { Disposable, type IDisposable } from '../../../util/vs/base/common/lifecycle';
@@ -771,6 +772,15 @@ function entryToExportSpan(entry: IDebugLogEntry): ICompletedSpanData {
 
 	// Map entry type back to OTel operation name
 	switch (entry.type) {
+		case 'user_message':
+			attributes[GenAiAttr.OPERATION_NAME] = entry.type;
+			if (typeof entry.attrs.content === 'string') { attributes[CopilotChatAttr.USER_REQUEST] = entry.attrs.content; }
+			break;
+		case 'agent_response':
+			attributes[GenAiAttr.OPERATION_NAME] = entry.type;
+			if (typeof entry.attrs.response === 'string') { attributes[GenAiAttr.OUTPUT_MESSAGES] = entry.attrs.response; }
+			if (typeof entry.attrs.reasoning === 'string') { attributes[CopilotChatAttr.REASONING_CONTENT] = entry.attrs.reasoning; }
+			break;
 		case 'tool_call':
 			attributes['gen_ai.operation.name'] = 'execute_tool';
 			attributes['gen_ai.tool.name'] = entry.name;
@@ -846,7 +856,7 @@ function deriveSessionTitleFromSpans(spans: readonly ICompletedSpanData[]): stri
  * Convert an imported OTel span into an IDebugLogEntry for in-memory import cache.
  */
 function spanToImportEntry(span: ICompletedSpanData, sessionId: string): IDebugLogEntry {
-	const opName = (span.attributes['gen_ai.operation.name'] as string) ?? '';
+	const opName = span.attributes[GenAiAttr.OPERATION_NAME];
 	const duration = span.endTime - span.startTime;
 	const isError = span.status.code === 2;
 
@@ -854,6 +864,20 @@ function spanToImportEntry(span: ICompletedSpanData, sessionId: string): IDebugL
 	const attrs: Record<string, string | number | boolean | undefined> = {};
 
 	switch (opName) {
+		case 'user_message': {
+			type = opName;
+			const content = span.attributes[CopilotChatAttr.USER_REQUEST];
+			if (typeof content === 'string') { attrs.content = content; }
+			break;
+		}
+		case 'agent_response': {
+			type = opName;
+			const response = span.attributes[GenAiAttr.OUTPUT_MESSAGES];
+			const reasoning = span.attributes[CopilotChatAttr.REASONING_CONTENT];
+			if (typeof response === 'string') { attrs.response = response; }
+			if (typeof reasoning === 'string') { attrs.reasoning = reasoning; }
+			break;
+		}
 		case 'execute_tool':
 			type = 'tool_call';
 			if (span.attributes['gen_ai.tool.call.arguments'] !== undefined) { attrs.args = String(span.attributes['gen_ai.tool.call.arguments']); }

@@ -6,10 +6,12 @@
 import assert from 'assert';
 import { $, append } from '../../../../../base/browser/dom.js';
 import { setFullscreen } from '../../../../../base/browser/browser.js';
+import { getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { CodeWindow, mainWindow } from '../../../../../base/browser/window.js';
+import { toAction } from '../../../../../base/common/actions.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -29,6 +31,8 @@ import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/
 import { IUpdateService, StateType } from '../../../../../platform/update/common/update.js';
 import { isMacintosh, isWeb } from '../../../../../base/common/platform.js';
 import { getMenuBarVisibility, hasNativeMenu } from '../../../../../platform/window/common/window.js';
+import { DEFAULT_EDITOR_PART_OPTIONS } from '../../../../browser/parts/editor/editor.js';
+import { CommandCenterControl } from '../../../../browser/parts/titlebar/commandCenterControl.js';
 import { CustomMenubarControl } from '../../../../browser/parts/titlebar/menubarControl.js';
 import { BrowserTitlebarPart } from '../../../../browser/parts/titlebar/titlebarPart.js';
 import { WindowTitle } from '../../../../browser/parts/titlebar/windowTitle.js';
@@ -36,7 +40,7 @@ import { IEditorPartOptions } from '../../../../common/editor.js';
 import { MODERN_UI_INACTIVE_SHELL_BACKGROUND, MODERN_UI_SHELL_BACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND } from '../../../../common/theme.js';
 import { IActivityService } from '../../../../services/activity/common/activity.js';
 import { ACCOUNTS_ACTIVITY_ID, GLOBAL_ACTIVITY_ID } from '../../../../common/activity.js';
-import { IEditorGroupsContainer } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroupsContainer, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { ActivityBarPosition, EditorActionsLocation, EditorTabsMode, isCompactMenuInTitlebar, IWorkbenchLayoutService, Parts, shouldShowCustomTitleBar } from '../../../../services/layout/browser/layoutService.js';
 import { TestContextMenuService, TestHostService, TestLayoutService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
@@ -67,6 +71,55 @@ function stubMenubarServices(instantiationService: TestInstantiationService): vo
 
 suite('TitlebarPart layout', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('uses the centered search layout when AI features are disabled despite compact agent status', () => {
+		const configurationService = new TestConfigurationService({ chat: { disableAIFeatures: true, agentsControl: { enabled: 'compact' } } });
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, store);
+		instantiationService.stub(IEditorGroupsService, upcastPartial<IEditorGroupsService>({ partOptions: DEFAULT_EDITOR_PART_OPTIONS, onDidChangeEditorPartOptions: Event.None }));
+		const quickOpen = toAction({ id: 'workbench.action.quickOpenWithModes', label: 'Quick Open', run: () => { } });
+		const submenu = new SubmenuItemAction({ submenu: MenuId.CommandCenterCenter, title: 'Command Center' }, undefined, [quickOpen]);
+		instantiationService.stub(IMenuService, new class extends TestMenuService {
+			override createMenu(): IMenu {
+				return { onDidChange: Event.None, dispose: () => { }, getActions: () => [['', [submenu]]] };
+			}
+		}());
+		const title = upcastPartial<WindowTitle>({ onDidChange: Event.None, getCommandCenterLabel: () => 'Project' });
+		const control = store.add(instantiationService.createInstance(CommandCenterControl, title, getDefaultHoverDelegate('mouse')));
+		const search = control.element.querySelector('.command-center-quick-pick');
+		assert.deepStrictEqual({
+			compact: search?.classList.contains('compact-mode'),
+			icon: !!search?.querySelector('.search-icon'),
+			label: search?.querySelector('.search-label')?.textContent
+		}, { compact: false, icon: true, label: 'Project' });
+	});
+
+	test('keeps web title actions as far from the window edge as on macOS desktop', () => {
+		const workbench = append(document.body, $('.monaco-workbench'));
+		store.add(toDisposable(() => workbench.remove()));
+		workbench.style.setProperty('--vscode-spacing-size80', '8px');
+		const titlebar = append(workbench, $('.part.titlebar'));
+		const container = append(titlebar, $('.titlebar-container.has-center'));
+		append(container, $('.titlebar-left'));
+		append(container, $('.titlebar-center'));
+		const right = append(container, $('.titlebar-right'));
+		const toolbar = append(right, $('.action-toolbar-container'));
+		const action = append(toolbar, $('.action-item'));
+		action.style.width = '22px';
+
+		const insets = () => [1200, 480].map(width => {
+			workbench.style.width = `${width}px`;
+			return titlebar.getBoundingClientRect().right - action.getBoundingClientRect().right;
+		});
+
+		workbench.classList.add('mac');
+		const desktop = insets();
+		workbench.classList.add('web');
+		append(right, $('.window-controls-container'));
+		const web = insets();
+		workbench.classList.replace('mac', 'windows');
+		container.classList.remove('has-center');
+		assert.deepStrictEqual({ web, webWithoutCenter: insets() }, { web: desktop, webWithoutCenter: desktop });
+	});
 
 	test('spaces center-adjacent actions like navigation actions beside the command center', () => {
 		const measure = (inputClass: string) => {
@@ -224,6 +277,38 @@ suite('TitlebarPart colors', () => {
 		assert.deepStrictEqual({ active, inactive }, {
 			active: 'rgb(17, 34, 51)',
 			inactive: 'rgb(68, 85, 102)',
+		});
+	});
+
+	test('uses the command center inactive foreground for its labels and search icon', () => {
+		const workbench = append(document.body, $('.monaco-workbench'));
+		workbench.style.setProperty('--vscode-titleBar-inactiveForeground', '#112233');
+		workbench.style.setProperty('--vscode-commandCenter-inactiveForeground', '#445566');
+		store.add(toDisposable(() => workbench.remove()));
+
+		const titlebar = append(workbench, $('.part.titlebar.inactive'));
+		const container = append(titlebar, $('.titlebar-container.has-center'));
+		const titlebarCenter = append(container, $('.titlebar-center'));
+		const windowTitle = append(titlebarCenter, $('.window-title'));
+		const commandCenter = append(windowTitle, $('.command-center'));
+		const toolbar = append(commandCenter, $('.monaco-toolbar'));
+		const actionBar = append(toolbar, $('.monaco-action-bar'));
+		const actions = append(actionBar, $('ul.actions-container'));
+		const action = append(actions, $('li.action-item'));
+		const actionLabel = append(action, $('.action-label'));
+		const center = append(actions, $('li.action-item.command-center-center'));
+		const quickPick = append(center, $('.action-item.command-center-quick-pick'));
+		const searchLabel = append(quickPick, $('.search-label'));
+		const searchIcon = append(quickPick, $('.search-icon.codicon.codicon-search'));
+
+		assert.deepStrictEqual({
+			searchLabel: mainWindow.getComputedStyle(searchLabel).color,
+			actionLabel: mainWindow.getComputedStyle(actionLabel).color,
+			searchIcon: mainWindow.getComputedStyle(searchIcon).color,
+		}, {
+			searchLabel: 'rgb(68, 85, 102)',
+			actionLabel: 'rgb(68, 85, 102)',
+			searchIcon: 'rgb(68, 85, 102)',
 		});
 	});
 
@@ -507,6 +592,27 @@ suite('Workbench - Titlebar Part', () => {
 		const menubars = container.querySelectorAll('.menubar');
 		return { count: menubars.length, compact: menubars.length === 1 && menubars[0].classList.contains('compact') };
 	}
+
+	test('keeps the menu layer opaque when the title bar changes color or recreates the menu', function () {
+		const config = new TestConfigurationService({ window: { menuBarVisibility: 'classic' } });
+		if (hasNativeMenu(config)) {
+			this.skip();
+		}
+		const theme = new TestThemeService(new TestColorTheme({ [TITLE_BAR_ACTIVE_BACKGROUND]: '#112233' }));
+		const { part, container } = createTitlebar(config, BrowserTitlebarPart, service => service.stub(IThemeService, theme));
+		store.add(part);
+		const background = () => container.querySelector<HTMLElement>('.menubar')?.style.backgroundColor;
+		const initial = background();
+		theme.setTheme(new TestColorTheme({ [TITLE_BAR_ACTIVE_BACKGROUND]: '#22334480' }));
+		const updated = background();
+		setConfiguration(config, 'compact', ActivityBarPosition.DEFAULT);
+		setConfiguration(config, 'classic', ActivityBarPosition.DEFAULT);
+		assert.deepStrictEqual({ initial, updated, recreated: background() }, {
+			initial: 'rgb(17, 34, 51)',
+			updated: container.style.backgroundColor,
+			recreated: container.style.backgroundColor,
+		});
+	});
 
 	test('installs, recreates and removes the menu bar as compact ownership changes', () => {
 		const configurationService = new TestConfigurationService({

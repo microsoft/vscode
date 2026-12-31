@@ -182,8 +182,12 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			default: false,
 			included: false,
+			tags: ['experimental'],
 			scope: ConfigurationScope.MACHINE,
-			description: localize('chat.automations.modal', "Opens Automations in an alternative modal catalogue. The default cards and history view is unchanged when disabled."),
+			description: localize('chat.automations.modal', "Changes the Automations layout to a modal, with Session history and Templates in a sidebar and your automations in a table you can sort and filter. Each row has Run Now and Edit, and the details beside the list show the latest run's status and results. When disabled, Automations uses the cards and history view."),
+			// Startup, so a changed assignment can't close an open modal and its form, or replace the cards view, mid-session.
+			// Changing the setting yourself still switches in place.
+			experiment: { mode: 'startup' },
 		},
 	},
 });

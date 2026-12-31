@@ -6,12 +6,12 @@
 import assert from 'assert';
 import { $, append, getWindow } from '../../../../browser/dom.js';
 import { Button, unthemedButtonStyles } from '../../../../browser/ui/button/button.js';
-import { Dialog, IDialogOptions, IDialogResult, IDialogStyles } from '../../../../browser/ui/dialog/dialog.js';
+import { Dialog, DialogContentsAlignment, IDialogOptions, IDialogResult, IDialogStyles } from '../../../../browser/ui/dialog/dialog.js';
 import { unthemedInboxStyles } from '../../../../browser/ui/inputbox/inputBox.js';
 import { ICheckboxStyles } from '../../../../browser/ui/toggle/toggle.js';
 import { timeout } from '../../../../common/async.js';
 import { toDisposable } from '../../../../common/lifecycle.js';
-import { isMacintosh } from '../../../../common/platform.js';
+import { isLinux, isMacintosh, isWindows } from '../../../../common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
 const unthemedDialogStyles: IDialogStyles = {
@@ -35,6 +35,37 @@ const unthemedCheckboxStyles: ICheckboxStyles = {
 
 suite('Dialog', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('places Cancel at the platform edge and returns the original button indices', async () => {
+		const container = append(document.body, $('.test-dialog-container'));
+		disposables.add(toDisposable(() => container.remove()));
+
+		async function assertButtonOrder(labels: string[], cancelId: number, expectedOrder: number[], alignment = DialogContentsAlignment.Horizontal) {
+			const clicks = [];
+			for (let position = 0; position < labels.length; position++) {
+				const dialog = disposables.add(new Dialog(container, 'Message', labels, {
+					cancelId,
+					alignment,
+					buttonStyles: unthemedButtonStyles,
+					checkboxStyles: unthemedCheckboxStyles,
+					inputBoxStyles: unthemedInboxStyles,
+					dialogStyles: unthemedDialogStyles,
+				}));
+				const result = dialog.show();
+				const button = container.querySelectorAll<HTMLElement>('.dialog-buttons .monaco-button')[position];
+				button.click();
+				clicks.push([button.textContent, (await result).button]);
+				dialog.dispose();
+			}
+			assert.deepStrictEqual(clicks, expectedOrder.map(index => [labels[index], index]));
+		}
+
+		const cancelFirst = isMacintosh || isLinux;
+		await assertButtonOrder(['Save', 'Discard', 'Cancel'], 2, cancelFirst ? [2, 1, 0] : [0, 1, 2]);
+		await assertButtonOrder(['Save', 'Cancel', 'Discard'], 1, cancelFirst ? [1, 2, 0] : isWindows ? [0, 2, 1] : [0, 1, 2]);
+		await assertButtonOrder(['Save', 'Cancel'], 1, cancelFirst ? [1, 0] : [0, 1]);
+		await assertButtonOrder(['Save', 'Discard', 'Cancel'], 2, [0, 1, 2], DialogContentsAlignment.Vertical);
+	});
 
 	test('keeps horizontal arrow keys in editable custom body controls', async () => {
 		const container = append(document.body, $('.test-dialog-container'));

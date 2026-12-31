@@ -25,6 +25,7 @@ import { IWorkbenchAssignmentService } from '../../../../../workbench/services/a
 import { AppearanceCustomizationSettings } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IVoicePlaybackService } from '../../../../../workbench/contrib/chat/common/voicePlaybackService.js';
+import { IChatSessionAttentionService } from '../../../../../workbench/contrib/chat/common/sessionObserver/chatSessionObserver.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
@@ -292,6 +293,7 @@ export interface IListHarness {
 	readonly instantiationService: TestInstantiationService;
 	readonly managementService: TestSessionsManagementService;
 	readonly commandService: TestCommandService;
+	readonly workspacesService: TestSessionWorkspacesService;
 	readonly deletedGroupIds: string[];
 	readonly cancelledComparisonIds: string[];
 	readonly archivedComparisonIds: string[];
@@ -494,7 +496,8 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 			return status === SessionStatus.Error ? Codicon.error : isArchived ? Codicon.passFilled : completedStateIcon ?? Codicon.circleSmallFilled;
 		}
 	});
-	instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService(options.workspaces));
+	const workspacesService = new TestSessionWorkspacesService(options.workspaces);
+	instantiationService.stub(ISessionWorkspacesService, workspacesService);
 	const appearanceChanges = store.add(new Emitter<ISessionGroupsChangeEvent>());
 	const sectionAppearances = new Map(options.sectionAppearances);
 	instantiationService.stub(ISessionGroupsService, new class extends mock<ISessionGroupsService>() {
@@ -624,6 +627,7 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 		override readonly hadPriorWindowOpen = true;
 		override readonly windowOpenCount = 2;
 	});
+	instantiationService.stub(IChatSessionAttentionService, new class extends mock<IChatSessionAttentionService>() { override readonly onDidChangeAttention = Event.None; override getAttention() { return undefined; } }());
 	instantiationService.stub(IVoicePlaybackService, new class extends mock<IVoicePlaybackService>() {
 		override readonly pendingResponseVersion = constObservable(0);
 		override hasPendingResponse() { return false; }
@@ -654,5 +658,5 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 		return container;
 	};
 
-	return { store, instantiationService, managementService, commandService, deletedGroupIds, cancelledComparisonIds, archivedComparisonIds, addedToGroups, removedFromGroups, createdGroups, movedGroups, movedSections, pinChanges, sortChanges, sectionReorders, createContainer };
+	return { store, instantiationService, managementService, commandService, workspacesService, deletedGroupIds, cancelledComparisonIds, archivedComparisonIds, addedToGroups, removedFromGroups, createdGroups, movedGroups, movedSections, pinChanges, sortChanges, sectionReorders, createContainer };
 }

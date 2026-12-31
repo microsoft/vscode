@@ -83,7 +83,7 @@ suite('MainThreadCustomEditors', () => {
 	 */
 	function createCustomEditors(extHost: {
 		createCustomDocument: (request: { readonly path: string; readonly attempt: number; readonly token: CancellationToken }) => Promise<{ editable: boolean }>;
-		resolveCustomEditor?: () => Promise<void>;
+		resolveCustomEditor?: (initData: { readonly initialMode?: 'read' | 'edit' }) => Promise<void>;
 		capabilities?: CustomEditorProviderCapabilities;
 		textEditor?: boolean;
 		resolveNavigation?: (handle: string, token: CancellationToken) => Promise<{ selection: undefined } | undefined>;
@@ -107,9 +107,9 @@ suite('MainThreadCustomEditors', () => {
 				calls.push(`$disposeCustomDocument(${URI.revive(resource).path})`);
 			}
 
-			override $resolveCustomEditor(resource: UriComponents, handle: string) {
+			override $resolveCustomEditor(resource: UriComponents, handle: string, _viewType: string, initData: { title: string; contentOptions: WebviewContentOptions; options: WebviewOptions; active: boolean; initialMode?: 'read' | 'edit' }) {
 				calls.push(`$resolveCustomEditor(${URI.revive(resource).path}, ${handleName(handle)})`);
-				return extHost.resolveCustomEditor?.() ?? Promise.resolve();
+				return extHost.resolveCustomEditor?.(initData) ?? Promise.resolve();
 			}
 
 			override async $resolveCustomEditorInlineDiff(originalResource: UriComponents, modifiedResource: UriComponents, handle: string) {
@@ -243,9 +243,9 @@ suite('MainThreadCustomEditors', () => {
 			};
 		}
 
-		function createInput() {
+		function createInput(options?: { readonly initialMode?: 'read' | 'edit' }) {
 			const webview = createWebview();
-			const input = store.add(instantiationService.createInstance(CustomEditorInput, { resource, viewType, webviewTitle: undefined, preferredName: 'file.custom', iconPath: undefined }, webview, {}));
+			const input = store.add(instantiationService.createInstance(CustomEditorInput, { resource, viewType, webviewTitle: undefined, preferredName: 'file.custom', iconPath: undefined }, webview, options ?? {}));
 			return { input, webview };
 		}
 
@@ -437,6 +437,30 @@ suite('MainThreadCustomEditors', () => {
 		await timeout(0);
 
 		assert.deepStrictEqual({ options: pane.options, unexpectedErrors }, { options: undefined, unexpectedErrors: [] });
+		input.dispose();
+		await timeout(0);
+	});
+
+	test('forwards initialMode on initial resolution and keeps mode when reusing an open editor', async () => {
+		const resolvedModes: Array<'read' | 'edit' | undefined> = [];
+		const fixture = createCustomEditors({
+			createCustomDocument: async () => ({ editable: false }),
+			textEditor: true,
+			resolveCustomEditor: async initData => { resolvedModes.push(initData.initialMode); },
+		});
+		const { input } = fixture.createInput({ initialMode: 'edit' });
+		await input.resolve();
+
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const pane = store.add(instantiationService.createInstance(class extends WebviewEditor {
+			override get input() { return input; }
+		}, new class extends mock<IEditorGroup>() { }));
+
+		// Reusing an already-open editor with a different initialMode keeps its current mode without re-resolving.
+		await pane.setInput(input, { initialMode: 'read' }, {}, CancellationToken.None);
+		await timeout(0);
+
+		assert.deepStrictEqual({ resolvedModes, unexpectedErrors }, { resolvedModes: ['edit'], unexpectedErrors: [] });
 		input.dispose();
 		await timeout(0);
 	});

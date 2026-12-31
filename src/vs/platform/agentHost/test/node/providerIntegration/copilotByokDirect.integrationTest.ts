@@ -25,6 +25,7 @@ import { withLocalModelSessionConfig } from '../../../node/copilot/copilotSessio
 import { OPENAI_COMPATIBLE_MAX_TOOLS } from '../../../node/copilot/toolSearchDeferral.js';
 import { anthropicMessageToSse, responsesMessageToSse } from '../e2e/harness/capiWireCodec.js';
 import { createIsolatedProviderEnvironment } from '../providerTestEnvironment.js';
+import { addRecordingCustomizations } from './copilotHomeCustomizationsTestUtils.js';
 
 type WireFormat = 'chatCompletions' | 'responses' | 'messages' | 'azure' | 'gemini' | 'messagesBearer' | 'azureBearer';
 
@@ -153,14 +154,17 @@ function sessionConfig(sources: readonly ICopilotModelSourceModel[]) {
  * Runs the bundled runtime in an isolated home, with provider keys in its
  * environment that no request may carry. Once it stops, the home is searched
  * for the test's keys, which the runtime must not write to session state or logs.
+ *
+ * @param options.workInHome Whether the runtime's working directory is the home, rather than the test's.
  */
-async function withRuntime<T>(run: (client: CopilotClient, homeDirectory: string) => Promise<T>): Promise<{ readonly result: T; readonly keyFiles: readonly string[]; readonly sessionStates: readonly string[] }> {
+async function withRuntime<T>(run: (client: CopilotClient, homeDirectory: string) => Promise<T>, options?: { readonly workInHome?: boolean }): Promise<{ readonly result: T; readonly keyFiles: readonly string[]; readonly sessionStates: readonly string[] }> {
 	const homeDirectory = await mkdtemp(`${tmpdir()}/byok-direct-`);
 	const client = new CopilotClient({
 		// The agent host's main runtime client uses this mode.
 		mode: 'coding-agent',
 		runtime: RuntimeConnection.forSpawnedStdio({
 			env: { ...createCopilotCliEnvironment(createIsolatedProviderEnvironment(homeDirectory)), OPENAI_API_KEY: AMBIENT_KEY, ANTHROPIC_API_KEY: AMBIENT_KEY, GEMINI_API_KEY: AMBIENT_KEY },
+			...(options?.workInHome ? { workingDirectory: homeDirectory } : {}),
 		}),
 		github: { useLoggedInUser: false },
 		observability: { logLevel: 'all' },
@@ -458,7 +462,7 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 		}
 	});
 
-	test('a completion on a model source calls only its endpoint, in a session that is deleted afterwards', async function () {
+	test('a completion on a model source calls only its endpoint, without the home\'s MCP servers and hooks, in a session that is deleted afterwards', async function () {
 		this.timeout(180_000);
 
 		const text = (content: unknown) => typeof content === 'string' ? content : Array.isArray(content) ? content.map(part => typeof part?.text === 'string' ? part.text : '').join('') : '';
@@ -479,20 +483,21 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 		try {
 			const source = createSourceModel('customendpoint/utility', { id: 'model-utility', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: `${server.base}/v1` } }, API_KEYS.chatCompletions);
 			const { result, keyFiles, sessionStates } = await withRuntime(async (client, homeDirectory) => {
+				const ran = await addRecordingCustomizations(client, join(homeDirectory, 'customizations'), join(homeDirectory, '.copilot'), homeDirectory);
 				// As the Copilot agent runs a utility request on a model source's model.
 				const completions = new CopilotCompletionSessions(async () => client, id => id === source.id ? source : undefined, join(homeDirectory, '.copilot'), new NullLogService());
 				try {
 					const settled = Event.toPromise(completions.onDidSettle);
 					const reply = await completions.completeWithModelSource(source.id, { system: 'Write a short title.', prompt: 'Name this session.', maxOutputTokens: 20 }, CancellationToken.None, () => assert.fail('The endpoint accepted the key'));
 					await settled;
-					return { text: reply.text, remainingSessions: (await client.listSessions()).length };
+					return { text: reply.text, remainingSessions: (await client.listSessions()).length, ran: await ran() };
 				} finally {
 					completions.dispose();
 				}
-			});
+			}, { workInHome: true });
 
 			assert.deepStrictEqual({ result, requests, keyFiles, sessionStates: sessionStates.filter(name => !name.startsWith('.')) }, {
-				result: { text: 'A title', remainingSessions: 0 },
+				result: { text: 'A title', remainingSessions: 0, ran: [] },
 				// One request, with no Copilot model call, tools or session title request. Like a chat, it sends Chat
 				// Completions no output cap, which reasoning models reject as `max_tokens`.
 				requests: [{ path: '/v1/chat/completions', auth: 'bearer:chatCompletions', system: ['Write a short title.'], promptSent: true, maxTokens: undefined, tools: 0 }],

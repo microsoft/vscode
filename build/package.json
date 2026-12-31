@@ -10,7 +10,6 @@
   },
   "license": "MIT",
   "devDependencies": {
-    "@azure/core-auth": "^1.9.0",
     "@azure/cosmos": "^4",
     "@azure/identity": "^4.13.1",
     "@azure/msal-node": "^5.6.0",

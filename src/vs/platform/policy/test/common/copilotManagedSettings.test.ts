@@ -198,7 +198,7 @@ suite('Copilot managed settings projection', () => {
 		];
 		assert.deepStrictEqual(cases.map(raw => {
 			const settings = normalizeManagedSettings(raw);
-			const active = hasRawManagedSettings(raw);
+			const active = isManagedGovernanceActiveInLayers([{ source: 'server', settings: raw }]);
 			return [isThirdPartyHarnessDeniedByManagedSettings('claude', settings, active), isThirdPartyHarnessDeniedByManagedSettings('codex', settings, active)];
 		}), [
 			[false, false],
@@ -217,7 +217,8 @@ suite('Copilot managed settings projection', () => {
 			serverUnknownKey: isManagedGovernanceActiveInLayers(layer('server', { futureSetting: true })),
 			serverHarnessListOnly: isManagedGovernanceActiveInLayers(layer('server', { vscode: { allowedHarnesses: ['claude'] } })),
 			devicePermissions: isManagedGovernanceActiveInLayers(layer('device', { permissions: { deny: ['shell(rm)'] } })),
-			deviceRuntimeOnlyKey: isManagedGovernanceActiveInLayers(layer('device', { remoteControl: { mode: 'requireSSO' } })),
+			deviceRemoteControl: isManagedGovernanceActiveInLayers(layer('device', { remoteControl: { mode: 'disabled' } })),
+			deviceRuntimeOnlyKey: isManagedGovernanceActiveInLayers(layer('device', { features: { computerUse: false } })),
 			deviceHarnessListOnly: isManagedGovernanceActiveInLayers(layer('device', { vscode: { allowedHarnesses: ['claude'] } })),
 		}, {
 			none: false,
@@ -225,8 +226,31 @@ suite('Copilot managed settings projection', () => {
 			serverUnknownKey: true,
 			serverHarnessListOnly: false,
 			devicePermissions: true,
+			deviceRemoteControl: false,
 			deviceRuntimeOnlyKey: false,
 			deviceHarnessListOnly: false,
+		});
+	});
+
+	test('model defaults and remote control alone do not restrict third-party harnesses', () => {
+		const defaults = { model: 'fusion', fusionTier: 'high', permissions: { model: 'fusion' } };
+		const remote = { remoteControl: { mode: 'requireSSO', githubDotComOrganizations: ['example'] } };
+		const active = (source: string, settings: object) => isManagedGovernanceActiveInLayers([{ source, settings }]);
+		assert.deepStrictEqual({
+			serverDefaults: active('server', defaults),
+			deviceDefaults: active('device', defaults),
+			serverRemote: active('server', remote),
+			flat: active('server', { 'permissions.model': 'auto', 'remoteControl.mode': 'disabled' }),
+			withPermissions: active('server', { ...defaults, permissions: { model: 'fusion', disableBypassPermissionsMode: 'disable' } }),
+			withUnknownPermission: active('server', { permissions: { model: 'fusion', future: {} } }),
+			withSandbox: active('device', { ...remote, sandbox: { enabled: true } }),
+			withUnknown: active('server', { ...remote, futureSetting: [] }),
+			lookalike: active('server', { 'remoteControlExtra.mode': 'disabled' }),
+			generalGovernance: [hasRawManagedSettings(defaults), hasRawManagedSettings(remote)],
+		}, {
+			serverDefaults: false, deviceDefaults: false, serverRemote: false, flat: false,
+			withPermissions: true, withUnknownPermission: true, withSandbox: true, withUnknown: true, lookalike: true,
+			generalGovernance: [true, true],
 		});
 	});
 

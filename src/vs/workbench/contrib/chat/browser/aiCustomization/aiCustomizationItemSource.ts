@@ -423,15 +423,15 @@ export class ItemProviderItemSource extends Disposable implements IAICustomizati
 	}
 
 	async fetchProviderItems(): Promise<readonly ICustomizationItem[]> {
-		if (!this.cachedPromise) {
-			this.cachedPromise = this.itemProvider.provideChatSessionCustomizations(this.sessionResource, CancellationToken.None);
-		}
-		const cached = this.cachedPromise;
-		const allItems = await cached;
-		if (cached !== this.cachedPromise || !allItems) {
-			return [];
-		}
-		return allItems;
+		let cached: Promise<readonly ICustomizationItem[] | undefined>;
+		let allItems: readonly ICustomizationItem[] | undefined;
+		// A change while the provider is resolving invalidates the cache. Resolve the newest items instead of
+		// returning nothing, which callers would show as an empty list until their next refetch.
+		do {
+			cached = this.cachedPromise ??= this.itemProvider.provideChatSessionCustomizations(this.sessionResource, CancellationToken.None);
+			allItems = await cached;
+		} while (cached !== this.cachedPromise && !this._store.isDisposed);
+		return allItems ?? [];
 	}
 
 	async fetchAICustomizationItems(promptType: PromptsType): Promise<IAICustomizationListItem[]> {
@@ -608,21 +608,25 @@ export class PureItemProviderItemSource extends Disposable implements IAICustomi
 	}
 
 	async fetchProviderItems(): Promise<readonly ICustomizationItem[]> {
-		if (!this.cachedPromise) {
-			const promise = this.itemProvider.provideChatSessionCustomizations(this.sessionResource, CancellationToken.None);
-			this.cachedPromise = promise;
-			promise.catch(() => {
-				if (this.cachedPromise === promise) {
-					this.cachedPromise = undefined;
-				}
-			});
-		}
-		const cached = this.cachedPromise;
-		const allItems = await cached;
-		if (cached !== this.cachedPromise || !allItems) {
-			return [];
-		}
-		return allItems;
+		let cached: Promise<readonly ICustomizationItem[] | undefined>;
+		let allItems: readonly ICustomizationItem[] | undefined;
+		// A change while the provider is resolving invalidates the cache. Resolve the newest items instead of
+		// returning nothing, which callers would show as an empty list until their next refetch.
+		do {
+			cached = this.cachedPromise ??= this.provideItems();
+			allItems = await cached;
+		} while (cached !== this.cachedPromise && !this._store.isDisposed);
+		return allItems ?? [];
+	}
+
+	private provideItems(): Promise<readonly ICustomizationItem[] | undefined> {
+		const promise = this.itemProvider.provideChatSessionCustomizations(this.sessionResource, CancellationToken.None);
+		promise.catch(() => {
+			if (this.cachedPromise === promise) {
+				this.cachedPromise = undefined;
+			}
+		});
+		return promise;
 	}
 
 	async fetchAICustomizationItems(promptType: PromptsType): Promise<IAICustomizationListItem[]> {

@@ -42,7 +42,7 @@ import { Menus, SessionActivityBarGroup } from '../menus.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { SESSION_ACTIVITY_BAR_SETTING } from '../../common/sessionConfig.js';
-import { TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../common/sessionCommands.js';
+import { OPEN_SESSION_DESKTOP_COMMAND_ID, TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../common/sessionCommands.js';
 import { sessionActivityBarChatActionContext, SessionActivityBarFloatingContext } from '../../common/contextkeys.js';
 import { LayoutModeContext } from '../../../../common/contextkeys.js';
 import { IWindowCommandContext } from '../../../../common/windowCommandContext.js';
@@ -578,7 +578,9 @@ export class SessionActivityBarActionViewItem extends MenuActivityBarActionViewI
 		// In a window with layout modes, such as a chat window, its editor parts: the strip acts on the window it is in.
 		// Its entries of the panel's group, the terminals and the layout, are toggles themselves.
 		const withLayoutModes = !!LayoutModeContext.getValue(this._contextKeyService);
-		const command = this.group === SessionActivityBarGroup.SidePanel ? (withLayoutModes ? TOGGLE_WINDOW_EDITOR_COMMAND_ID : TOGGLE_SIDE_PANEL_COMMAND_ID)
+		// Desktop is grouped with Ports but opens an editor in the side pane.
+		const opensSidePane = this.group === SessionActivityBarGroup.SidePanel || this._menuItemAction.id === OPEN_SESSION_DESKTOP_COMMAND_ID;
+		const command = opensSidePane ? (withLayoutModes ? TOGGLE_WINDOW_EDITOR_COMMAND_ID : TOGGLE_SIDE_PANEL_COMMAND_ID)
 			: this.group === SessionActivityBarGroup.Panel && !withLayoutModes ? TogglePanelAction.ID
 				: undefined;
 		// The toggles are entries of these groups themselves.

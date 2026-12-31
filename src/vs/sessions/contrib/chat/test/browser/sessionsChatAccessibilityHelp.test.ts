@@ -193,7 +193,7 @@ suite('SessionsChatAccessibilityHelp', () => {
 			artifactNavigation: help.includes('Up and Down Arrow, Home and End move between artifacts'),
 			artifactDismissal: help.includes('Escape returns focus to the pill'),
 			commentScroll: help.includes('Tab to the scrollable comments region and use the arrow keys'),
-			customizations: help.includes('Activate Less to hide them again and return focus to More'),
+			customizations: help.includes('Activate Customizations with Enter or Space to open its editor'),
 			moveDetails: help.includes('Tab to the Move grip and use Arrow keys to reposition it'),
 			resizeDetails: help.includes('Tab to a width or height resize handle'),
 		}, {

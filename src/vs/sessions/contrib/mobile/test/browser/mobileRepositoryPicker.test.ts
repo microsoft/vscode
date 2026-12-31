@@ -49,7 +49,7 @@ suite('MobileRepositoryPicker', () => {
 	let clock: sinon.SinonFakeTimers;
 
 	setup(() => {
-		clock = sinon.useFakeTimers();
+		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 	});
 
 	teardown(() => sinon.restore());

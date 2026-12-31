@@ -27,14 +27,15 @@ export class CopilotGitHubSessionCredentials {
 		private readonly _provider: CopilotGitHubCredentials | undefined,
 		private readonly _useClientAuthentication: boolean,
 		private readonly _capturedCredential?: IAgentHostScopedCredential,
+		private readonly _clientToken?: string,
 	) { }
 
 	static fromToken(token: string | undefined): CopilotGitHubSessionCredentials {
 		return new CopilotGitHubSessionCredentials(token, undefined, false);
 	}
 
-	static fromClientAuthentication(token: string | undefined): CopilotGitHubSessionCredentials {
-		return new CopilotGitHubSessionCredentials(token, undefined, true);
+	static fromClientAuthentication(token: string | undefined, clientToken?: string): CopilotGitHubSessionCredentials {
+		return new CopilotGitHubSessionCredentials(token, undefined, true, undefined, clientToken);
 	}
 
 	static fromProvider(provider: CopilotGitHubCredentials): CopilotGitHubSessionCredentials {
@@ -51,6 +52,11 @@ export class CopilotGitHubSessionCredentials {
 
 	get usesScopedCredential(): boolean {
 		return this._capturedCredential !== undefined;
+	}
+
+	/** Whether the runtime client signed in with this token, or `undefined` for credentials that don't use client authentication. */
+	get clientAuthenticated(): boolean | undefined {
+		return this._useClientAuthentication ? !!this._clientToken && this._clientToken === this._staticToken : undefined;
 	}
 
 	get token(): string | undefined {

@@ -47,7 +47,7 @@ import { IEditorService, SIDE_GROUP } from '../../../../../services/editor/commo
 import { AccessibilityWorkbenchSettingId } from '../../../../accessibility/browser/accessibilityConfiguration.js';
 import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import { MarkedKatexSupport } from '../../../../markdown/browser/markedKatexSupport.js';
-import type { MarkedExtension, Tokens } from '../../../../../../base/common/marked/marked.js';
+import type { MarkedExtension, RendererExtension, Tokens } from '../../../../../../base/common/marked/marked.js';
 import { extractCodeblockUrisFromText, extractVulnerabilitiesFromText } from '../../../common/widget/annotations.js';
 import { IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
 import { IChatProgressRenderableResponseContent } from '../../../common/model/chatModel.js';
@@ -86,6 +86,28 @@ const $ = dom.$;
 
 /** Horizontal padding and border of a blockquote, see `.rendered-markdown blockquote` in chat.css. */
 const BLOCKQUOTE_HORIZONTAL_INSET = 10 + 16 + 5;
+
+// Answers in a request can refer to specific question numbers. Marked normally keeps only the first number.
+const requestListRenderer: RendererExtension = {
+	name: 'list',
+	renderer(token) {
+		const list = token as Tokens.List;
+		if (!list.ordered) {
+			return false;
+		}
+
+		let expected = list.start;
+		let body = '';
+		for (const item of list.items) {
+			const value = parseInt(item.raw, 10);
+			const html = this.parser.renderer.listitem(item);
+			body += value === expected ? html : html.replace(/^<li>/, `<li value="${value}">`);
+			expected = value + 1;
+		}
+		const start = list.start === 1 ? '' : ` start="${list.start}"`;
+		return `<ol${start}>\n${body}</ol>\n`;
+	},
+};
 
 export interface IChatMarkdownContentPartOptions {
 	readonly codeBlockRenderOptions?: ICodeBlockRenderOptions;
@@ -300,7 +322,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 								blockquoteDepth--;
 							}
 						},
-					}],
+					}, requestListRenderer],
 				});
 			}
 

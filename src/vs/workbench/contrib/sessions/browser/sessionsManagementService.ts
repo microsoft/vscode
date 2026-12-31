@@ -23,15 +23,16 @@ import { ChatAgentLocation } from '../../chat/common/constants.js';
 import { IChatWidgetHistoryService } from '../../chat/common/widget/chatWidgetHistoryService.js';
 import { dedupeMigratedCopilotCliSessions } from '../../chat/browser/copilotCliEventsUri.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
-import { ICanvasSessionDraft, IChatDeletedEvent, ISessionCanvasClosedEvent, ISessionChatMoveTarget, ICreateNewChatInSessionOptions, ICreateNewSessionOptions, ICreateNewSessionSlotOptions, IDeferredNewSessionRequestOptions, INewSessionDraftSlot, INewSessionRequestAcceptedEvent, INewSessionRequestDispatchedEvent, INewSessionRequestEndedEvent, IManagedSessionWorktree, IMarkSessionReadOptions, IProviderSessionType, ISendRequestOptions, ISendRequestSentEvent, ISessionChange, ISessionsChangeEvent, ISessionsManagementService, NewSessionRequestOptions, WorkspaceNotTrustedError, getSessionChatOfResource } from '../common/sessionsManagement.js';
+import { ICanvasSessionDraft, IChatDeletedEvent, ISessionCanvasClosedEvent, ISessionChatMoveTarget, ICreateNewChatInSessionOptions, ICreateNewSessionOptions, ICreateNewSessionSlotOptions, IDeferredNewSessionRequestOptions, INewSessionDraftSlot, INewSessionRequestAcceptedEvent, INewSessionRequestDispatchedEvent, INewSessionRequestEndedEvent, IManagedSessionWorktree, IMarkSessionReadOptions, IProviderSessionType, IResolveFolderBranchesOptions, ISendRequestOptions, ISendRequestSentEvent, ISessionChange, ISessionsChangeEvent, ISessionsManagementService, NewSessionRequestOptions, WorkspaceNotTrustedError, getSessionChatOfResource } from '../common/sessionsManagement.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from './sessionsProvidersService.js';
-import { IChatMovedEvent, IDeleteChatOptions, type IForkChatOptions, type INestedChatWorkspace, IPreparedNewSession, NestedChatWorkspaceError, SessionMoveRefusedError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionCreationTarget, type ISessionReplacedEvent, ISessionsProvider, type ISessionsProviderCreateSessionOptions, type SessionResourceResolveReason } from '../common/sessionsProvider.js';
+import { IChatMovedEvent, IDeleteChatOptions, type IFolderBranchInfo, type IForkChatOptions, type INestedChatWorkspace, IPreparedNewSession, NestedChatWorkspaceError, SessionMoveRefusedError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionCreationTarget, type ISessionReplacedEvent, ISessionsProvider, type ISessionsProviderCreateSessionOptions, type SessionResourceResolveReason } from '../common/sessionsProvider.js';
 import { ChatModelSource, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, ISideChatSelection, isActiveSessionStatus, SESSION_WORKSPACE_GROUP_REMOTE, SessionStatus, ISessionType, type SessionCanvasDefinitionSnapshot, getChatHarness } from '../../../services/sessions/common/session.js';
 import type { ICanvasOpenOptions, ICanvasReference } from '../../../common/canvasReference.js';
 import { getCanvasDefinitionInstanceId } from '../../canvases/common/canvas.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { localize } from '../../../../nls.js';
+import { getRequestedSessionFolders } from '../common/sessionFolders.js';
 
 /** Storage key for the last session type used to create a quick chat. */
 const LAST_USED_QUICK_CHAT_SESSION_TYPE_STORAGE_KEY = 'sessions.quickChat.lastUsedSessionType';
@@ -572,6 +573,56 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		return this.sessionsProvidersService.getProvider(providerId)?.label ?? localize('sessionsManagement.remoteAgentEnvironment', "Remote Agent Environment");
 	}
 
+	canResolveFolderBranches(folderUri: URI, options?: IResolveFolderBranchesOptions): boolean {
+		return this._resolveProviderForFolderBranches(folderUri, options) !== undefined;
+	}
+
+	async resolveFolderBranches(folderUri: URI, options?: IResolveFolderBranchesOptions, token: CancellationToken = CancellationToken.None): Promise<IFolderBranchInfo | undefined> {
+		const resolved = this._resolveProviderForFolderBranches(folderUri, options);
+		if (!resolved) {
+			return undefined;
+		}
+		return resolved.provider.resolveFolderBranches(folderUri, resolved.sessionTypeId, token);
+	}
+
+	private _resolveProviderForFolderBranches(
+		folderUri: URI,
+		options?: IResolveFolderBranchesOptions,
+	): { readonly provider: ISessionsProvider & Required<Pick<ISessionsProvider, 'resolveFolderBranches'>>; readonly sessionTypeId: string } | undefined {
+		const providers = this.sessionsProvidersService.getProviders();
+		const resolveSessionTypeId = (candidate: ISessionsProvider): string | undefined => {
+			const sessionTypes = candidate.getSessionTypes(folderUri);
+			if (options?.sessionTypeId) {
+				return sessionTypes.find(type => type.id === options.sessionTypeId)?.id;
+			}
+			return sessionTypes[0]?.id;
+		};
+
+		if (options?.providerId) {
+			const provider = providers.find(candidate => candidate.id === options.providerId);
+			if (!provider?.resolveFolderBranches || !provider.resolveWorkspace(folderUri)) {
+				return undefined;
+			}
+			const sessionTypeId = resolveSessionTypeId(provider);
+			return sessionTypeId ? { provider: provider as ISessionsProvider & Required<Pick<ISessionsProvider, 'resolveFolderBranches'>>, sessionTypeId } : undefined;
+		}
+
+		for (const candidate of providers) {
+			if (!candidate.resolveWorkspace(folderUri)) {
+				continue;
+			}
+			const sessionTypeId = resolveSessionTypeId(candidate);
+			if (!sessionTypeId) {
+				continue;
+			}
+			if (!candidate.resolveFolderBranches) {
+				return undefined;
+			}
+			return { provider: candidate as ISessionsProvider & Required<Pick<ISessionsProvider, 'resolveFolderBranches'>>, sessionTypeId };
+		}
+		return undefined;
+	}
+
 	private _collectSessionTypes(): ISessionType[] {
 		const types: ISessionType[] = [];
 		const seen = new Set<string>();
@@ -725,8 +776,8 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 	 * callers can enforce provider-specific trust without resolving it again.
 	 */
 	private _resolveProviderForNewSession(folderUri: URI, options?: ICreateNewSessionOptions): { provider: ISessionsProvider; sessionTypeId: string; workspace: ISessionWorkspace } {
-		const defaultFolder = options?.folders ? options.folders[0] : options?.workspaceConfig?.folders[0];
-		if ((options?.folders || options?.workspaceConfig) && (!defaultFolder || !this.uriIdentityService.extUri.isEqual(defaultFolder, folderUri))) {
+		const defaultFolder = getRequestedSessionFolders(folderUri, options?.folders, options?.workspaceConfig?.folders)[0];
+		if (!defaultFolder || !this.uriIdentityService.extUri.isEqual(defaultFolder, folderUri)) {
 			throw new Error(`The session folder ${folderUri.toString()} is not the default folder of the session's folders.`);
 		}
 		const providers = this.sessionsProvidersService.getProviders();
@@ -1307,7 +1358,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 	async createAndSendNewChatRequest(folderUri: URI, options: NewSessionRequestOptions, createOptions?: ICreateNewSessionOptions, token: CancellationToken = CancellationToken.None): Promise<ISession | undefined> {
 		const { provider, sessionTypeId, workspace } = this._resolveProviderForNewSession(folderUri, createOptions);
 		if (workspace.requiresWorkspaceTrust) {
-			for (const folder of createOptions?.folders ?? createOptions?.workspaceConfig?.folders ?? [folderUri]) {
+			for (const folder of getRequestedSessionFolders(folderUri, createOptions?.folders, createOptions?.workspaceConfig?.folders)) {
 				const trustInfo = await this.workspaceTrustManagementService.getUriTrustInfo(folder);
 				if (!trustInfo.trusted) {
 					throw new WorkspaceNotTrustedError();

@@ -277,8 +277,8 @@ export class AquariumService extends Disposable implements IAquariumService {
 		return this.configurationService.getValue<boolean>(SESSIONS_DEVELOPER_JOY_ENABLED_SETTING) === true;
 	}
 
-	private isStoredEnabled(): boolean {
-		return this.storageService.getBoolean(ENABLED_STORAGE_KEY, StorageScope.APPLICATION, false);
+	private isStoredEnabled(): boolean | undefined {
+		return this.storageService.getBoolean(ENABLED_STORAGE_KEY, StorageScope.APPLICATION);
 	}
 
 	private setStoredEnabled(enabled: boolean): void {
@@ -309,6 +309,8 @@ export class AquariumService extends Disposable implements IAquariumService {
 	private canWiggle(mount: IMountedToggle): boolean {
 		return mount.hostVisible
 			&& !this.activeRef.value
+			// Either stored choice means the user has already discovered the toggle.
+			&& this.isStoredEnabled() === undefined
 			&& this.isFeatureEnabled()
 			&& this._actionVisible.get()
 			&& !this.accessibilityService.isMotionReduced()

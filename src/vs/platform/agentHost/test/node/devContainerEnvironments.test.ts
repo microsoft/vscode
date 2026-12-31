@@ -339,8 +339,9 @@ suite('Dev Container environments', () => {
 		));
 		const connect = (connectionId: string) => host.connect({ connectionId, name: 'Dev Container', resume: true, environmentId, image: devContainerEnvironmentImage }).then(() => 'connected', (error: Error) => error.message);
 		const failedRemoval = await host.removeContainer({ environmentId }).then(() => 'removed', (error: Error) => error.message.includes('Cannot connect to the Docker daemon'));
-		const afterFailure = await connect('after-failure');
+		// Docker runs again, which a connection checks.
 		dockerAvailable = true;
+		const afterFailure = await connect('after-failure');
 		const removed = await host.removeContainer({ environmentId });
 		assert.deepStrictEqual({ failedRemoval, afterFailure, removed, afterRemoval: await connect('after-removal') }, {
 			failedRemoval: true, afterFailure: 'Started', removed: true, afterRemoval: 'Dev Container \'Dev Container\' was deleted.',

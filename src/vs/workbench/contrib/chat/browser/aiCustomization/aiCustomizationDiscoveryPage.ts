@@ -938,6 +938,8 @@ class DiscoveryResultRenderer implements IListRenderer<DiscoveryListEntry, IDisc
 }
 
 export class AICustomizationDiscoveryPage extends Disposable implements IAICustomizationWelcomePageImplementation {
+	private static instanceCount = 0;
+
 	readonly container: HTMLElement;
 	private readonly header: HTMLElement;
 	private readonly progressBar: ProgressBar;
@@ -1092,7 +1094,8 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 				provideResults: value => [...getCustomizationDiscoveryQuerySuggestions(value)],
 			},
 			localize('customizationDiscovery.searchLabel', "Search customizations"),
-			'aiCustomizationDiscovery:search',
+			// The search model URI must be unique: several pages can exist at once, e.g. while moving the editor to a new window
+			`aiCustomizationDiscovery:search${AICustomizationDiscoveryPage.instanceCount++}`,
 			{ placeholderText: placeholder },
 		));
 		this.searchActionsContainer = DOM.append(searchContainer, $('.customization-discovery-search-actions'));

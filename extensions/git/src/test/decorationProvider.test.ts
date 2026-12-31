@@ -13,14 +13,18 @@ import type { Repository } from '../repository';
 suite('git ignore decorations', () => {
 	const root = path.resolve('/git-ignore-decorations/repository');
 	let clock: sinon.SinonFakeTimers;
+	let onDidOpenRepository: EventEmitter<Repository>;
 	let onDidCloseRepository: EventEmitter<Repository>;
+	let onDidChangeIgnoreRules: EventEmitter<void>;
 	let provider: GitIgnoreDecorationProvider;
 	let checkedPaths: string[][];
 	let repository: Repository;
 
 	setup(() => {
 		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		onDidOpenRepository = new EventEmitter<Repository>();
 		onDidCloseRepository = new EventEmitter<Repository>();
+		onDidChangeIgnoreRules = new EventEmitter<void>();
 		checkedPaths = [];
 		repository = {
 			root,
@@ -29,17 +33,19 @@ suite('git ignore decorations', () => {
 				return new Set(paths);
 			}
 		} satisfies Pick<Repository, 'root' | 'checkIgnore'> as Repository;
-		const onDidOpenRepository = new EventEmitter<Repository>();
 		provider = new GitIgnoreDecorationProvider({
 			getRepository: () => repository,
 			onDidOpenRepository: onDidOpenRepository.event,
-			onDidCloseRepository: onDidCloseRepository.event
+			onDidCloseRepository: onDidCloseRepository.event,
+			onDidChangeIgnoreRules: onDidChangeIgnoreRules.event
 		});
 	});
 
 	teardown(() => {
 		provider.dispose();
+		onDidOpenRepository.dispose();
 		onDidCloseRepository.dispose();
+		onDidChangeIgnoreRules.dispose();
 		clock.restore();
 	});
 

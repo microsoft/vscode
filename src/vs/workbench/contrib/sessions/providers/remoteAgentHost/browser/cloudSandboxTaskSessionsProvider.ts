@@ -6,14 +6,14 @@
 import { distinct } from '../../../../../../base/common/arrays.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
-import { Emitter } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { AgentSession } from '../../../../../../platform/agentHost/common/agent.js';
 import { agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { getAgentHostSessionResource } from '../../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { DisposableMap, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
-import { autorun, constObservable, derived, IObservable, IReader, observableValue, transaction } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, derivedOpts, IObservable, IReader, observableSignalFromEvent, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../../base/common/platform.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -85,6 +85,17 @@ export function createCloudSandboxTaskSession(task: ICloudSandboxTask) {
 			const value = chat && select(chat);
 			return value ? value.read(reader) : fallback(reader);
 		});
+	const runtimeCanvasDefinitionsChanged = derived<IObservable<void> | undefined>(reader => {
+		const onDidChange = runtime.read(reader)?.mainChat.read(reader).onDidChangeCanvasDefinitions;
+		return onDidChange ? observableSignalFromEvent('cloudSandboxCanvasDefinitionsChanged', onDidChange) : undefined;
+	});
+	const canvasDefinitionsChanged = derivedOpts<number | undefined>({
+		equalsFn: (_previous, next) => next === undefined,
+	}, reader => {
+		const signal = runtimeCanvasDefinitionsChanged.read(reader);
+		signal?.read(reader);
+		return signal ? 0 : undefined;
+	});
 	const mainChat: IChat = {
 		resource, createdAt: new Date(task.updatedAt ?? 0),
 		title: chatProperty(chat => chat.title, reader => title.read(reader)),
@@ -104,6 +115,7 @@ export function createCloudSandboxTaskSession(task: ICloudSandboxTask) {
 		lastTurnChanges: chatProperty(chat => chat.lastTurnChanges, () => []),
 		customizations: chatProperty(chat => chat.customizations, () => []),
 		canvases: chatProperty(chat => chat.canvases, () => undefined),
+		onDidChangeCanvasDefinitions: Event.fromObservableLight(canvasDefinitionsChanged),
 		backgroundShells: chatProperty(chat => chat.backgroundShells, () => []),
 		checkpoints: chatProperty(chat => chat.checkpoints, () => undefined),
 		completedStateIcon: chatProperty(chat => chat.completedStateIcon, () => undefined),

@@ -159,7 +159,7 @@ suite('DictationSession', () => {
 		const { service } = createService(transcript, false);
 		const model = store.add(createTextModel(''));
 		const editor = store.add(createTestCodeEditor(model));
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
 		try {
 			await startDictation(service, editor, mainWindow, new NullLogService());
@@ -297,6 +297,20 @@ suite('DictationSession', () => {
 		await stopDictation();
 
 		assert.deepStrictEqual([afterMore, editor.getValue()], ['one tw three', 'one tw three']);
+	});
+
+	test('tells the service whether the user edited the transcript', async () => {
+		const { service, onDidUpdateTranscript } = createService('one two', true);
+		const editor = store.add(createTestCodeEditor(store.add(createTextModel(''))));
+		const stop = sinon.spy(service, 'stopAndTranscribe');
+		await startDictation(service, editor, mainWindow, new NullLogService());
+		onDidUpdateTranscript.fire({ text: 'one two', finalizedText: '' });
+		const stopped = stopDictation();
+		const isEdited = () => stop.firstCall.args[0]?.isTranscriptEdited?.();
+		const beforeEdit = isEdited();
+		editor.trigger('test', 'type', { text: '!' });
+		assert.deepStrictEqual([beforeEdit, isEdited()], [false, true]);
+		await stopped;
 	});
 
 	test('appends a stray keystroke after the transcript instead of at the start', async () => {

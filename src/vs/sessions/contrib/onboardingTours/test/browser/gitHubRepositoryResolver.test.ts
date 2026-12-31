@@ -56,12 +56,18 @@ suite('GitHubRepositoryResolver', () => {
 	});
 
 	test('resolves the configured GitHub Enterprise origin from git config', () => {
-		assert.deepStrictEqual(parseGitHubRepositoryFromGitConfig(`
-			[remote "origin"]
-				url = https://ghe.example.com/owner/project.git
-		`, ['ghe.example.com']), {
-			owner: 'owner',
-			repo: 'project',
+		assert.deepStrictEqual({
+			standard: parseGitHubRepositoryFromGitConfig(`
+				[remote "origin"]
+					url = https://ghe.example.com/owner/project.git
+			`, ['ghe.example.com']),
+			noSpaceBeforeQuotedName: parseGitHubRepositoryFromGitConfig(`
+				[ remote"origin"]
+					url = https://ghe.example.com/owner/project.git
+			`, ['ghe.example.com']),
+		}, {
+			standard: { owner: 'owner', repo: 'project' },
+			noSpaceBeforeQuotedName: { owner: 'owner', repo: 'project' },
 		});
 	});
 

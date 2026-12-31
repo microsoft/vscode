@@ -5,23 +5,68 @@
 
 import assert from 'assert';
 import { $ } from '../../../../../base/browser/dom.js';
+import { IActionViewItemOptions } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { AsyncDataTree } from '../../../../../base/browser/ui/tree/asyncDataTree.js';
 import { ITreeNode } from '../../../../../base/browser/ui/tree/tree.js';
-import { constObservable } from '../../../../../base/common/observable.js';
+import { Action } from '../../../../../base/common/actions.js';
+import { timeout } from '../../../../../base/common/async.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { constObservable, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { basename } from '../../../../../base/common/path.js';
 import { IResourceNode, ResourceTree } from '../../../../../base/common/resourceTree.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { SymbolKind } from '../../../../../editor/common/languages.js';
-import { SCMHistoryTreeDataSource, SCMHistoryTreeIdentityProvider, SCMHistoryTreeSorter } from '../../browser/scmHistoryViewPane.js';
+import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
+import { IViewContainerModel, IViewDescriptor, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
+import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { SCMHistoryItemRefsActionViewItem, SCMHistoryTreeDataSource, SCMHistoryTreeIdentityProvider, SCMHistoryTreeSorter, SCMHistoryViewPane, SCMRepositoryActionViewItem } from '../../browser/scmHistoryViewPane.js';
+import { ContextKeys } from '../../browser/scmViewPane.js';
 import { isSCMHistoryItemChangeViewModelTreeElement } from '../../browser/util.js';
-import { ISCMHistoryItemChange, ISCMHistoryItemViewModel, ISCMHistoryProvider, SCMHistoryItemChangeViewModelTreeElement, SCMHistoryItemLoadMoreTreeElement, SCMHistoryItemViewModelTreeElement } from '../../common/history.js';
-import { ISCMProvider, ISCMRepository, ViewMode } from '../../common/scm.js';
+import { ISCMHistoryItemChange, ISCMHistoryItemRef, ISCMHistoryItemRefsChangeEvent, ISCMHistoryItemViewModel, ISCMHistoryProvider, SCMHistoryItemChangeViewModelTreeElement, SCMHistoryItemLoadMoreTreeElement, SCMHistoryItemViewModelTreeElement } from '../../common/history.js';
+import { HISTORY_VIEW_PANE_ID, ISCMProvider, ISCMRepository, ISCMService, ISCMViewService, ViewMode } from '../../common/scm.js';
 import { isSCMStructuralDiffElement, SCMStructuralDiffElement, SCMStructuralDiffNode, StructuralDiffModel } from '../../common/scmStructuralDiff.js';
 
 type TreeElement = SCMHistoryItemViewModelTreeElement | SCMHistoryItemLoadMoreTreeElement | SCMHistoryItemChangeViewModelTreeElement | IResourceNode<SCMHistoryItemChangeViewModelTreeElement, SCMHistoryItemViewModelTreeElement>;
+
+suite('SCMHistoryViewPane', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('keeps the reference picker enabled when All returns no history items', () => {
+		const context = store.add(new ContextKeyService(new TestConfigurationService()));
+		const actions = MenuRegistry.getMenuItems(MenuId.SCMHistoryTitle).filter(isIMenuItem);
+		const picker = actions.find(item => item.command.id === 'workbench.scm.action.graph.pickHistoryItemRefs');
+		const reveal = actions.find(item => item.command.id === 'workbench.scm.action.graph.revealCurrentHistoryItem');
+		assert.ok(picker && reveal);
+
+		const hasProvider = ContextKeys.SCMHistoryViewHasProvider.bindTo(context);
+		const count = ContextKeys.SCMHistoryItemCount.bindTo(context);
+		ContextKeys.SCMCurrentHistoryItemRefInFilter.bindTo(context).set(true);
+		const enabled = (rows: number) => {
+			count.set(rows);
+			return {
+				picker: context.contextMatchesRules(picker.command.precondition),
+				reveal: context.contextMatchesRules(reveal.command.precondition)
+			};
+		};
+
+		hasProvider.set(true);
+		const auto = enabled(1);
+		const all = enabled(0);
+		const restored = enabled(1);
+		hasProvider.reset();
+		assert.deepStrictEqual({ auto, all, restored, withoutProvider: enabled(0) }, {
+			auto: { picker: true, reveal: true },
+			all: { picker: true, reveal: false },
+			restored: { picker: true, reveal: true },
+			withoutProvider: { picker: false, reveal: false }
+		});
+	});
+});
 
 suite('SCMHistoryTreeSorter', () => {
 
@@ -387,5 +432,134 @@ suite('SCMHistoryTreeDataSource', () => {
 			shown: { file: { hasChildren: true, children: [cls] }, class: { hasChildren: true, children: [method] } },
 			hidden: { file: { hasChildren: false, children: [] }, class: { hasChildren: false, children: [] } },
 		});
+	});
+});
+
+suite('SCMHistoryViewPane - title action view items', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createRepository(): ISCMRepository {
+		const provider = upcastPartial<ISCMProvider>({
+			name: 'repo-a',
+			historyProvider: constObservable(undefined)
+		});
+
+		return upcastPartial<ISCMRepository>({ provider });
+	}
+
+	function render(viewItem: SCMRepositoryActionViewItem | SCMHistoryItemRefsActionViewItem) {
+		const container = $('div');
+		viewItem.render(container);
+
+		return {
+			label: container.querySelector('.name')?.textContent,
+			keybinding: container.querySelector('.keybinding')?.textContent
+		};
+	}
+
+	test('repository picker does not render its keybinding next to the label', () => {
+		const action = store.add(new Action('workbench.scm.action.graph.pickRepository', 'Select Repository'));
+		const options: IActionViewItemOptions = { keybinding: 'Shift+Alt+J' };
+		const viewItem = store.add(new SCMRepositoryActionViewItem(createRepository(), action, options));
+
+		assert.deepStrictEqual(render(viewItem), { label: 'repo-a', keybinding: undefined });
+	});
+
+	test('history item reference picker does not render its keybinding next to the label', () => {
+		const action = store.add(new Action('workbench.scm.action.graph.pickHistoryItemRefs', 'Select History Item References'));
+		const options: IActionViewItemOptions = { keybinding: 'Shift+Alt+K' };
+		const viewItem = store.add(new SCMHistoryItemRefsActionViewItem(createRepository(), 'all', action, options));
+
+		assert.deepStrictEqual(render(viewItem), { label: 'All', keybinding: undefined });
+	});
+});
+
+class TestViewDescriptorService extends mock<IViewDescriptorService>() {
+	override readonly onDidChangeLocation = Event.None;
+	override getViewDescriptorById(): IViewDescriptor | null {
+		return null;
+	}
+	override getViewLocationById(): ViewContainerLocation | null {
+		return ViewContainerLocation.Sidebar;
+	}
+	override getViewContainerByViewId(): ViewContainer | null {
+		return upcastPartial<ViewContainer>({
+			id: 'workbench.view.scm',
+			title: { value: 'Source Control', original: 'Source Control' }
+		});
+	}
+	override getViewContainerModel(): IViewContainerModel {
+		return new class extends mock<IViewContainerModel>() {
+			override readonly onDidChangeContainerInfo = Event.None;
+		}();
+	}
+	override getDefaultContainerById(): ViewContainer | null {
+		return null;
+	}
+}
+
+suite('SCMHistoryViewPane - lifecycle', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('disposing the view while it waits for the first repository does not leak or refresh', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+
+		const onDidChangeHistoryItemRef = disposables.add(new Emitter<ISCMHistoryItemRef>());
+		const historyItemRefChanges = observableValue<ISCMHistoryItemRefsChangeEvent>('historyItemRefChanges', { added: [], modified: [], removed: [], silent: false });
+
+		const historyProvider = new class extends mock<ISCMHistoryProvider>() {
+			override readonly historyItemRef = observableFromEvent(onDidChangeHistoryItemRef.event, ref => ref);
+			override readonly historyItemRemoteRef = constObservable(undefined);
+			override readonly historyItemBaseRef = constObservable(undefined);
+			override readonly historyItemRefChanges = historyItemRefChanges;
+			override async provideHistoryItems() {
+				return [];
+			}
+		}();
+
+		const provider = new class extends mock<ISCMProvider>() {
+			override readonly id = 'repository';
+			override readonly providerId = 'git';
+			override readonly label = 'Git';
+			override readonly rootUri = URI.file('/repository');
+			override readonly historyProvider = constObservable(historyProvider);
+		}();
+
+		const repository = new class extends mock<ISCMRepository>() {
+			override readonly id = 'repository';
+			override readonly provider = provider;
+		}();
+
+		instantiationService.stub(IViewDescriptorService, new TestViewDescriptorService());
+		instantiationService.stub(ISCMService, new class extends mock<ISCMService>() {
+			override readonly repositoryCount = 1;
+			override readonly repositories = [repository];
+			override readonly onDidAddRepository = Event.None;
+			override readonly onDidRemoveRepository = Event.None;
+		}());
+		instantiationService.stub(ISCMViewService, new class extends mock<ISCMViewService>() {
+			override readonly activeRepository = constObservable({ repository, pinned: false });
+			override readonly repositories = [];
+			override readonly graphShowIncomingChangesConfig = constObservable(false);
+			override readonly graphShowOutgoingChangesConfig = constObservable(false);
+			override readonly showStructuralDiff = constObservable(false);
+		}());
+
+		const view = disposables.add(instantiationService.createInstance(SCMHistoryViewPane, { id: HISTORY_VIEW_PANE_ID, title: 'Graph' }));
+		view.render();
+
+		view.setVisible(true);
+		const waiting = onDidChangeHistoryItemRef.hasListeners();
+		view.dispose();
+		const afterDispose = onDidChangeHistoryItemRef.hasListeners();
+
+		onDidChangeHistoryItemRef.fire({ id: 'refs/heads/main', name: 'main', revision: 'a' });
+		await timeout(0);
+
+		historyItemRefChanges.set({ added: [], modified: [{ id: 'refs/heads/main', name: 'main', revision: 'b' }], removed: [], silent: false }, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual({ waiting, afterDispose }, { waiting: true, afterDispose: false });
 	});
 });

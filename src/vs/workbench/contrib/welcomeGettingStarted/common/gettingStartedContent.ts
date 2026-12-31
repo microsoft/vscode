@@ -14,7 +14,9 @@ import { NotebookSetting } from '../../notebook/common/notebookCommon.js';
 import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../../../platform/accessibility/common/accessibility.js';
 import { URI } from '../../../../base/common/uri.js';
 import product from '../../../../platform/product/common/product.js';
+import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILevelUpOpenOptions, LEVEL_UP_ENABLED_SETTING_ID, LevelUpOpenSource, OPEN_LEVEL_UP_COMMAND_ID } from '../../chat/common/levelUp/levelUpEntryPoints.js';
+import { getLevelUpWalkthroughLevels } from '../../chat/common/levelUp/levelUpGroupings.js';
 
 interface IGettingStartedContentProvider {
 	(): string;
@@ -99,9 +101,10 @@ export type BuiltinGettingStartedCategory = {
 	| { type: 'steps'; steps: BuiltinGettingStartedStep[] }
 	/**
 	 * Runs the command with the `args` instead of showing steps, for a walkthrough that is its own editor. It stands out as new
-	 * until it's first opened. Its card shows the labels of the `levels` it goes through, from first to last.
+	 * until it's first opened. Its card shows the labels that `levels` returns each time the card renders: the levels it goes
+	 * through, from first to last.
 	 */
-	| { type: 'command'; command: string; args?: readonly unknown[]; levels?: readonly string[] };
+	| { type: 'command'; command: string; args?: readonly unknown[]; levels?: (accessor: ServicesAccessor) => readonly string[] };
 	walkthroughPageTitle: string;
 };
 
@@ -489,11 +492,7 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
 			type: 'command',
 			command: OPEN_LEVEL_UP_COMMAND_ID,
 			args: [{ source: LevelUpOpenSource.Walkthrough } satisfies ILevelUpOpenOptions],
-			levels: [
-				localize('gettingStarted.copilotLevelUp.beginner', "Beginner"),
-				localize('gettingStarted.copilotLevelUp.intermediate', "Intermediate"),
-				localize('gettingStarted.copilotLevelUp.advanced', "Advanced"),
-			],
+			levels: getLevelUpWalkthroughLevels,
 		}
 	},
 	{

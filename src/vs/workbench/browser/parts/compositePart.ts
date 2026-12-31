@@ -306,6 +306,10 @@ export abstract class CompositePart<T extends Composite, MementoType extends obj
 	}
 
 	protected onTitleAreaUpdate(compositeId: string): void {
+		// showComposite reads the final title and actions once creation is complete.
+		if (!this.mapCompositeToCompositeContainer.has(compositeId)) {
+			return;
+		}
 
 		// Title
 		const composite = this.instantiatedCompositeItems.get(compositeId);

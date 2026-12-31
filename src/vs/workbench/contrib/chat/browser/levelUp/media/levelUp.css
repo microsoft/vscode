@@ -75,13 +75,13 @@
 	color: var(--vscode-foreground);
 }
 
-.level-up-editor .level-up-section-toggle .codicon {
+.level-up-editor .level-up-section-toggle .level-up-section-chevron {
 	margin-left: auto;
 	transform: rotate(-90deg);
 	transition: transform 200ms ease-out;
 }
 
-.level-up-editor .level-up-section.expanded .level-up-section-toggle .codicon {
+.level-up-editor .level-up-section.expanded .level-up-section-toggle .level-up-section-chevron {
 	transform: none;
 }
 
@@ -183,6 +183,12 @@
 .monaco-workbench.hc-light .level-up-editor .level-up-pip.reached {
 	border-color: var(--vscode-contrastActiveBorder);
 	background-color: var(--vscode-contrastActiveBorder);
+}
+
+/* Groups that aren't steps, such as goals, show an icon instead */
+
+.level-up-editor .level-up-group-icon {
+	flex: none;
 }
 
 /* Topic */
@@ -382,8 +388,13 @@
 	padding: var(--vscode-spacing-size20) 0 var(--vscode-spacing-size80) var(--vscode-spacing-size400);
 }
 
+/* The topics line up with the name of their group, after its icon, which is narrower than the pips of a step */
+.level-up-editor.narrow .level-up-sections.level-up-icon-groups .level-up-topic-list {
+	padding-left: var(--vscode-spacing-size240);
+}
+
 .monaco-workbench.monaco-reduce-motion .level-up-editor.narrow .level-up-section .level-up-section-body,
-.monaco-workbench.monaco-reduce-motion .level-up-editor .level-up-section .level-up-section-toggle .codicon {
+.monaco-workbench.monaco-reduce-motion .level-up-editor .level-up-section .level-up-section-toggle .level-up-section-chevron {
 	transition: none;
 }
 

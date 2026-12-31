@@ -767,6 +767,30 @@ suite('Configuration Resolver Service', () => {
 		});
 	});
 
+	test('pathListSeparator variable', async () => {
+		if (platform.isWindows) {
+			assert.strictEqual(await configurationResolverService!.resolveAsync(workspace, '${pathListSeparator}'), ';');
+		} else {
+			assert.strictEqual(await configurationResolverService!.resolveAsync(workspace, '${pathListSeparator}'), ':');
+		}
+	});
+
+	test('pathListSeparator alias (:)', async () => {
+		if (platform.isWindows) {
+			assert.strictEqual(await configurationResolverService!.resolveAsync(workspace, '${:}'), ';');
+		} else {
+			assert.strictEqual(await configurationResolverService!.resolveAsync(workspace, '${:}'), ':');
+		}
+	});
+
+	test('pathListSeparator in PATH-like string', async () => {
+		if (platform.isWindows) {
+			assert.strictEqual(await configurationResolverService!.resolveAsync(workspace, '/usr/bin${pathListSeparator}/usr/local/bin'), '/usr/bin;/usr/local/bin');
+		} else {
+			assert.strictEqual(await configurationResolverService!.resolveAsync(workspace, '/usr/bin${pathListSeparator}/usr/local/bin'), '/usr/bin:/usr/local/bin');
+		}
+	});
+
 	test('canceled input', async () => {
 		stub(quickInputService, 'input').resolves(undefined);
 

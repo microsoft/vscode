@@ -85,7 +85,7 @@ export const enum SettingsFocusContext {
 	SettingControl
 }
 
-export function createGroupIterator(group: SettingsTreeGroupElement): Iterable<ITreeElement<SettingsTreeGroupChild>> {
+function createGroupIterator(group: SettingsTreeGroupElement): Iterable<ITreeElement<SettingsTreeGroupChild>> {
 	return Iterable.map(group.children, g => {
 		return {
 			element: g,
@@ -419,7 +419,8 @@ export class SettingsEditor2 extends EditorPane {
 		if (this.configurationService.getValue<boolean>(ALWAYS_SHOW_ADVANCED_SETTINGS_SETTING) ?? false) {
 			return true;
 		}
-		return !!(this.viewState.tagFilters?.has(ADVANCED_SETTING_TAG) || this.viewState.tagFilters?.has(EXP_ASSIGNMENT_SETTING_TAG));
+		const tags = this.viewState.tagFilters;
+		return !!tags && (tags.has(ADVANCED_SETTING_TAG) || tags.has(EXP_ASSIGNMENT_SETTING_TAG) || tags.has(REQUIRE_TRUSTED_WORKSPACE_SETTING_TAG));
 	}
 
 	/** Allows explicitly targeted settings to bypass the default advanced-settings filter. */
@@ -2211,7 +2212,6 @@ export class SettingsEditor2 extends EditorPane {
 			return null;
 		}
 
-		// Filter out advanced settings unless the advanced tag is explicitly set or setting matches an ID filter
 		if (result && !this.canShowAdvancedSettings()) {
 			result.filterMatches = result.filterMatches.filter(match => this.shouldShowSetting(match.setting));
 		}

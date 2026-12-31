@@ -51,7 +51,7 @@ export function getPluginUpdateSpec(check: Pick<ICustomizationPluginUpdateCheck,
  * admin leaves auto-update off; the agent host still excludes plugins the organization installs.
  */
 export function isManualPluginUpdateMarketplace(marketplace: ICustomizationMarketplaceInfo): boolean {
-	return marketplace.available && !marketplace.team && marketplace.autoUpdate === false;
+	return marketplace.team ? marketplace.autoUpdate !== true : marketplace.available && marketplace.autoUpdate === false;
 }
 
 export class PluginUpdatesService extends Disposable implements IPluginUpdatesService {

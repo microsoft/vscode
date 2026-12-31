@@ -86,6 +86,11 @@ export const agentsGradientTintColor = registerColor(
 	localize('agentsGradient.tintColor', 'Tint color used in the background gradient of the agent sessions window shell.')
 );
 
+export const agentsActionPickerFocusBorder = registerColor(
+	'agentsActionPicker.focusBorder', null,
+	localize('agentsActionPicker.focusBorder', "Border color of the focused action picker item in the Agents window. Falls back to the menu selection border.")
+);
+
 // ============================================================================
 // Agent feedback editor widgets
 // ============================================================================

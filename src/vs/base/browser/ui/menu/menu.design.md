@@ -26,6 +26,7 @@ An action-menu surface with shared selection and submenu behavior.
 
 - Use context menu or workbench menu services for normal product integration.
 - Supply actions and shared Separator objects.
+- Workbench menu items use `menu.selectionForeground` and `menu.selectionBackground` when selected. The registered defaults follow list hover colors, falling back to `menu.foreground` when there is no list hover foreground. Themes can customize menus independently of lists.
 
 ## Accessibility
 

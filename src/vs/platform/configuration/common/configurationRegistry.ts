@@ -1130,7 +1130,7 @@ class ConfigurationRegistry extends Disposable implements IConfigurationRegistry
 		let defaultValue = undefined;
 		let defaultSource = undefined;
 		if (configurationdefaultOverride
-			&& (!property.disallowConfigurationDefault || !configurationdefaultOverride.source) // Prevent overriding the default value if the property is disallowed to be overridden by configuration defaults from extensions
+			&& (!property.disallowConfigurationDefault || !configurationdefaultOverride.source || configurationdefaultOverride.source === 'experiments') // Prevent overriding the default value if the property is disallowed to be overridden by configuration defaults from extensions
 		) {
 			defaultValue = configurationdefaultOverride.value;
 			defaultSource = configurationdefaultOverride.source;

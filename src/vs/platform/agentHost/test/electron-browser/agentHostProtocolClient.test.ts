@@ -41,6 +41,7 @@ import { AGENT_HOST_SCHEME, agentHostAuthority, createAgentHostResourceUriMapper
 import { AgentHostFileSystemProvider } from '../../common/agentHostFileSystemProvider.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId } from '../../common/agentHostChatProviders.js';
 import { agentHostStateReceiveLimits } from '../../common/agentHostChannel.js';
+import { SYNCED_CUSTOMIZATION_SCHEME } from '../../common/agentHostCustomizationUri.js';
 import { negotiateAgentHostProtocolVersion } from '../../common/agentHostProtocolCompatibility.js';
 import { AgentHostPermissionMode, AgentHostResourceIdentity, AgentHostResourcePermissionError, IAgentHostResourceService, LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from '../../common/agentHostResourceService.js';
 import { buildAnnotationsUri } from '../../common/annotationsUri.js';
@@ -67,6 +68,7 @@ import { ITelemetryService, TelemetryConfiguration, TelemetryLevel, TELEMETRY_SE
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import type { IAssignmentService } from '../../../assignment/common/assignment.js';
 import { AgentHostClientAssignmentContextMetaKey, ClientAssignmentContextChangedNotification } from '../../common/meta/agentHostClientAssignmentContextMeta.js';
+import { AgentHostSecondaryAssignmentContextMetaKey, SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, SecondaryAssignmentContextChangedNotification } from '../../common/meta/agentHostSecondaryAssignmentContextMeta.js';
 import { AgentHostArtifactIntegrationsConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostWorkspaceTrustConfigKey, DISABLE_REPO_INFO_TELEMETRY_SETTING_ID, ELIGIBLE_FOR_AUTO_APPROVAL_SETTING_ID, GLOBAL_AUTO_APPROVE_SETTING_ID, telemetryLevelToAgentHostConfigValue, TERMINAL_AUTO_APPROVE_ENABLED_SETTING_ID, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
 import { AgentSandboxSettingId } from '../../../sandbox/common/settings.js';
 import { AgentHostConfigurationSyncScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../configuration/common/configurationRegistry.js';
@@ -78,7 +80,8 @@ import type { IAgentHostFirstResponseDiagnostic } from '../../common/otel/agentH
 import { AgentHostAuthenticationPendingError } from '../../common/agentHostAdvertisedAuthentication.js';
 import type { IMissionControlCredentialSealingRequest } from '../../common/agentService.js';
 import { getModelSourceRegistrationDigest } from '../../common/agentHostCredentialSealing.js';
-import { AgentHostPluginManagementCapability, supportsAgentHostPluginManagement, AgentHostCatalogManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { AgentHostPluginManagementCapability, supportsAgentHostPluginManagement, AgentHostCatalogManagementCapability, AgentHostSessionMcpEnablementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { SetSessionMcpServerEnabledMethod } from '../../common/agentHostCustomizationManagement.js';
 import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 
 // Settings used to exercise declarative agent-host mirroring. Registered by this
@@ -142,11 +145,14 @@ class TestClientIdentityTelemetryService implements ITelemetryService {
 	readonly devDeviceId = 'client-dev-device-id';
 	readonly firstSessionDate = '2026-08-14';
 	readonly sendErrorTelemetry = true;
+	readonly experimentProperties: { readonly name: string; readonly value: string }[] = [];
 	publicLog(): void { }
 	publicLog2(): void { }
 	publicLogError(): void { }
 	publicLogError2(): void { }
-	setExperimentProperty(): void { }
+	setExperimentProperty(name: string, value: string): void {
+		this.experimentProperties.push({ name, value });
+	}
 	setCommonProperty(): void { }
 }
 
@@ -377,6 +383,21 @@ suite('AgentHostProtocolClient', () => {
 		return createResourceServiceStub({ granted: () => allow });
 	}
 
+	function syncedBundle(name: string) {
+		const uri = URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: `/${name}` }).toString();
+		return { type: CustomizationType.Plugin as const, id: customizationId(uri), uri, name };
+	}
+
+	function trackBundleHolds() {
+		const resources = createPermissionService();
+		const held = new Map<URI, string>();
+		resources.retainSyncedCustomization = uri => {
+			held.set(uri, uri.path);
+			return toDisposable(() => held.delete(uri));
+		};
+		return { resources, held: () => [...held.values()] };
+	}
+
 	interface IResourceServiceStubOpts {
 		granted?: (identity: AgentHostResourceIdentity, uri: URI, mode: AgentHostPermissionMode) => boolean;
 		onRequest?: (identity: AgentHostResourceIdentity, params: { uri: string; read?: boolean; write?: boolean }) => Promise<void>;
@@ -433,6 +454,7 @@ suite('AgentHostProtocolClient', () => {
 				opts.onGrantImplicitRead?.(address, uri);
 				return opts.onRevokeImplicitRead ? toDisposable(() => opts.onRevokeImplicitRead?.(address, uri)) : Disposable.None;
 			},
+			retainSyncedCustomization: () => undefined,
 			connectionClosed: () => { },
 		};
 	}
@@ -1144,6 +1166,21 @@ suite('AgentHostProtocolClient', () => {
 			});
 		});
 
+		test('offers only a window to a tunnel host without combined paging support and accepts ordinary delivery', async () => {
+			const { client, transport } = createClient(disposables.add(new TestProtocolTransport(AgentHostClientConnectionKind.DevTunnel)));
+			await connectClient(client, transport);
+			const chat = URI.parse('store://other-host/conversations/opaque');
+			const resource = chat.toString();
+			const ref = disposables.add(client.getSubscription<ChatState>(StateComponents.Chat, chat, 'test'));
+			const request = transport.sentMessages.at(-1) as JsonRpcRequest;
+			const state = createChatState({ resource, title: 'History', status: SessionStatus.Idle, modifiedAt: new Date(0).toISOString() });
+			transport.fireWireMessage({ jsonrpc: '2.0', id: request.id, result: { snapshot: { resource, state, fromSeq: 5 } } });
+			await flushMicrotasks();
+			assert.deepStrictEqual([request.params, ref.object.verifiedValue?.resource, ref.object.verifiedValue?.title], [
+				{ channel: resource, flowControl: { receive: agentHostStateReceiveLimits } }, resource, 'History',
+			]);
+		});
+
 		test('offers both frame-limit spellings to a pre-sync host and accepts its legacy-only limits', async () => {
 			const { client, transport } = createClient();
 			await connectClient(client, transport);
@@ -1236,6 +1273,39 @@ suite('AgentHostProtocolClient', () => {
 				});
 			});
 		}
+
+		test('unsubscribing releases bundles waiting for credit but preserves sent and shared roots', async () => {
+			const { resources, held } = trackBundleHolds();
+			const { client, transport } = createClient(undefined, resources);
+			await connectClient(client, transport);
+			const resource = URI.parse(channel);
+			const pending = client.subscribe(resource);
+			const request = transport.sentMessages.at(-1) as JsonRpcRequest;
+			const publication = (...names: string[]): SessionActiveClientSetAction => ({
+				type: ActionType.SessionActiveClientSet,
+				activeClient: { clientId: client.clientId, tools: [], customizations: names.map(syncedBundle) },
+			});
+			const first = publication('sent', 'shared');
+			const windowBytes = JSON.stringify({ jsonrpc: '2.0', method: 'dispatchAction', params: { channel, clientSeq: 1, action: first } }).length * 2;
+			client.dispatch(channel, first);
+			client.dispatch(channel, publication('queued', 'shared'));
+			transport.fireWireMessage({
+				jsonrpc: '2.0', id: request.id,
+				result: { flowControl: { ...flowControl, hostReceive: { windowBytes, maxFrameBytes: 4096 } } },
+			});
+			transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot: { resource: channel, state, fromSeq: 5 } } });
+			await pending;
+			await flushMicrotasks();
+			const sent = transport.sentMessages.filter(message => hasKey(message, { method: true }) && message.method === 'dispatchAction' && (message.params as DispatchActionParams).channel === channel);
+			const before = [...new Set(held())].sort();
+			client.unsubscribe(resource);
+			await flushMicrotasks();
+			const after = held().sort();
+			client.dispose();
+			assert.deepStrictEqual({ sent: sent.length, before, after, closed: held() }, {
+				sent: 1, before: ['/queued', '/sent', '/shared'], after: ['/sent', '/shared'], closed: [],
+			});
+		});
 
 		test('drops dispatches held by a subscribe when the transport closes', async () => {
 			const { client, transport } = createClient();
@@ -2430,6 +2500,24 @@ suite('AgentHostProtocolClient', () => {
 				return { client, transport };
 			}
 
+			test(`branch source completions preserve metadata and map the directory exactly once (${kind.name})`, async () => {
+				const { client, transport } = createMappedClient();
+				await connectClient(client, transport);
+				const directory = URI.file('/workspace');
+				const _meta = { 'vscode.branchCreationSources': true };
+				const pending = client.sessionConfigCompletions({
+					provider: 'other-agent', workingDirectory: kind.toClient(directory), property: 'branch', _meta,
+				});
+				const sent = transport.sentMessages.findLast((message): message is JsonRpcRequest => hasKey(message, { method: true, id: true }) && message.method === 'sessionConfigCompletions');
+				assert.ok(sent);
+				const result = { items: [{ value: 'HEAD', label: 'HEAD (main, abc1234)', description: 'Author, commit subject' }] };
+				transport.fireMessage({ jsonrpc: '2.0', id: sent.id, result });
+				assert.deepStrictEqual({ params: sent.params, result: await pending }, {
+					params: { channel: ROOT_STATE_URI, provider: 'other-agent', workingDirectory: directory.toString(), config: undefined, property: 'branch', query: undefined, _meta },
+					result,
+				});
+			});
+
 			test(`lists the registered recent folders once each in host space, without folders elsewhere (${kind.name})`, async () => {
 				const { client, transport } = createMappedClient();
 				const folder = URI.file('/work/vscode');
@@ -3265,16 +3353,90 @@ suite('AgentHostProtocolClient', () => {
 		assert.strictEqual(await creation, session);
 	});
 
+	test('initialization sends a queued create and keeps its bundles until close', async () => {
+		const { resources, held } = trackBundleHolds();
+		const transport = disposables.add(new TestClientProtocolTransport());
+		const { client } = createClient(transport, resources);
+		const creation = client.createSession({
+			provider: 'copilot',
+			activeClient: { clientId: client.clientId, tools: [], customizations: [syncedBundle('queued')] },
+		});
+		const queued = held();
+		transport.connectDeferred.complete();
+		await connectClient(client, transport);
+		const request = transport.sentMessages.find((m): m is JsonRpcRequest => 'method' in m && m.method === 'createSession');
+		assert.ok(request);
+		transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: null });
+		await creation;
+		const published = held();
+		client.dispose();
+		assert.deepStrictEqual({ queued, published, closed: held() }, { queued: ['/queued'], published: ['/queued'], closed: [] });
+	});
+
+	test('incompatible initialization releases an unsent create without closing the client', async () => {
+		const { resources, held } = trackBundleHolds();
+		const transport = disposables.add(new TestClientProtocolTransport());
+		const { client } = createClient(transport, resources);
+		const creation = client.createSession({
+			provider: 'copilot',
+			activeClient: { clientId: client.clientId, tools: [], customizations: [syncedBundle('queued')] },
+		});
+		const queued = held();
+		const connecting = client.connect();
+		transport.connectDeferred.complete();
+		while (!transport.sentMessages.length) {
+			await Promise.resolve();
+		}
+		const initialize = transport.sentMessages[0] as JsonRpcRequest;
+		const error = { code: AhpErrorCodes.UnsupportedProtocolVersion, message: 'Unsupported protocol' };
+		const rejected = Promise.all([assertRemoteProtocolError(connecting, error), assertRemoteProtocolError(creation, error)]);
+		transport.fireMessage({ jsonrpc: '2.0', id: initialize.id, error });
+		await rejected;
+		assert.deepStrictEqual({ queued, state: client.connectionState, after: held(), sent: transport.sentMessages }, {
+			queued: ['/queued'], state: AgentHostClientState.Incompatible, after: [], sent: [initialize],
+		});
+	});
+
+	test('a rejected import chunk releases only the bundles held for staging', async () => {
+		const { resources, held } = trackBundleHolds();
+		const { client, transport } = createClient(undefined, resources);
+		await connectClient(client, transport, getAgentHostExtensionInitializeResultMeta());
+		client.retainManagementCustomizations([syncedBundle('published')]);
+		const creation = client.createSession({
+			provider: 'copilot',
+			activeClient: { clientId: client.clientId, tools: [], customizations: [syncedBundle('published'), syncedBundle('staging')] },
+			importConversation: {
+				title: 'Imported',
+				turns: [{
+					id: '11111111-1111-4111-8111-111111111111',
+					message: { text: 'Hello', origin: { kind: MessageKind.User } },
+					responseParts: [{ kind: ResponsePartKind.Markdown, id: 'm-1', content: 'x'.repeat(1_200_000) }],
+					usage: undefined,
+					state: TurnState.Complete,
+				}],
+			},
+		});
+		const duringStaging = held();
+		const chunk = transport.sentMessages.find((m): m is JsonRpcRequest => 'method' in m && m.method === 'vscode/stageCreateSessionImportChunk');
+		assert.ok(chunk);
+		transport.fireMessage({ jsonrpc: '2.0', id: chunk.id, error: { code: -32603, message: 'Staging failed' } });
+		await assert.rejects(creation, /Staging failed/);
+		assert.deepStrictEqual({ duringStaging, after: held() }, { duringStaging: ['/published', '/staging'], after: ['/published'] });
+	});
+
 	test('stages large imported conversations in bounded chunks before sending createSession', async () => {
-		const { client, transport } = createClient();
+		const { resources, held } = trackBundleHolds();
+		const { client, transport } = createClient(undefined, resources);
 		await connectClient(client, transport, getAgentHostExtensionInitializeResultMeta());
 		transport.sentMessages.length = 0;
 
 		const largeContent = 'x'.repeat(1_200_000);
 		const session = URI.parse('ahp-session:/large-imported');
+		const activeClient = { clientId: client.clientId, tools: [], customizations: [syncedBundle('staged')] };
 		const creation = client.createSession({
 			provider: 'copilot',
 			session,
+			activeClient,
 			_meta: { existing: true },
 			importConversation: {
 				title: 'Large imported title',
@@ -3316,7 +3478,7 @@ suite('AgentHostProtocolClient', () => {
 				provider: 'copilot',
 				workingDirectories: undefined,
 				config: undefined,
-				activeClient: undefined,
+				activeClient,
 				progressToken: undefined,
 			});
 			transport.fireMessage({ jsonrpc: '2.0', id: lastMsg.id, result: null });
@@ -3324,6 +3486,7 @@ suite('AgentHostProtocolClient', () => {
 		}
 
 		assert.strictEqual(await creation, session);
+		assert.deepStrictEqual(held(), ['/staged']);
 		assert.strictEqual(stagedChunks.length, 2);
 		assert.strictEqual(JSON.parse(stagedChunks.join('')).turns[0].responseParts[0].content.length, largeContent.length);
 	});
@@ -3621,6 +3784,28 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
+	test('delivers both bare and wrapped resource watch batches to action observers', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport);
+		const channel = 'ahp-resource-watch:/opaque-watch';
+		const added = { uri: 'file:///workspace/new.txt', type: ResourceChangeType.Added };
+		const deleted = { uri: 'file:///workspace/old.txt', type: ResourceChangeType.Deleted };
+		const actions: ActionEnvelope['action'][] = [];
+		disposables.add(client.onDidAction(envelope => actions.push(envelope.action)));
+
+		transport.fireWireMessage({
+			jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: 1, action: { type: ActionType.ResourceWatchChanged, changes: [added, deleted] } },
+		});
+		transport.fireWireMessage({
+			jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: 2, action: { type: ActionType.ResourceWatchChanged, changes: { items: [deleted] } } },
+		});
+
+		assert.deepStrictEqual(actions, [
+			{ type: ActionType.ResourceWatchChanged, changes: { items: [added, deleted] } },
+			{ type: ActionType.ResourceWatchChanged, changes: { items: [deleted] } },
+		]);
+	});
+
 	test('preserves JSON-RPC error code and data', async () => {
 		const { client, transport } = createClient();
 		const resultPromise = client.resourceRead(URI.file('/missing'));
@@ -3911,7 +4096,7 @@ suite('AgentHostProtocolClient', () => {
 		['remote extension host', AgentHostClientConnectionKind.RemoteExtensionHost],
 	] as const) {
 		test(`liveness watchdog does not time out ${label} connections`, async () => {
-			const clock = sinon.useFakeTimers();
+			const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 			const transport = disposables.add(new TestProtocolTransport(connectionKind));
 			const { client } = createClient(transport, undefined, { hasHighLoad: () => false });
 			let closeCount = 0;
@@ -4309,6 +4494,19 @@ suite('AgentHostProtocolClient', () => {
 			remoteExtensionHost: { local: undefined, ambient: true },
 			remote: { local: undefined, ambient: undefined },
 		});
+	});
+
+	test('mirrors the local proxy to a remote extension host on connect only when its server uses the host proxy', async () => {
+		const mirroredProxy = async (useHostProxy: boolean) => {
+			const transport = disposables.add(new TestProtocolTransport());
+			const trust = createWorkspaceTrustServices();
+			const configurationService = new TestConfigurationService({ 'http.proxy': 'http://127.0.0.1:8888' });
+			const client = disposables.add(new AgentHostProtocolClient('vscode-remote://ssh-remote+host', transport, { useHostProxy: () => useHostProxy }, new NullLogService(), createPermissionService(), configurationService, NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request, nullAssignmentService));
+			await connectClient(client, transport);
+			return findRootConfigValue(transport.sentMessages, 'http.proxy');
+		};
+
+		assert.deepStrictEqual({ useHostProxy: await mirroredProxy(true), remoteProxy: await mirroredProxy(false) }, { useHostProxy: 'http://127.0.0.1:8888', remoteProxy: '' });
 	});
 
 	test('forwards the repo-info telemetry debug switch on connect and change', async () => {
@@ -4826,6 +5024,33 @@ suite('AgentHostProtocolClient', () => {
 		assert.strictEqual(transport.sentMessages.length, before);
 	});
 
+	test('sends only scoped MCP intent and confirms or rejects the host response', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostSessionMcpEnablementCapability]: true });
+		transport.sentMessages.length = 0;
+		const session = URI.parse('vendor-session://host/opaque');
+		const outcomes: boolean[] = [];
+		for (const [index, enabled] of [false, true].entries()) {
+			let settled = false;
+			const pending = client.setSessionMcpServerEnabled!(session, 'opaque server', enabled).finally(() => { settled = true; });
+			await Promise.resolve();
+			outcomes.push(settled);
+			transport.fireMessage({ jsonrpc: '2.0', id: index + 2, result: null });
+			await pending;
+			outcomes.push(settled);
+		}
+		const rejected = client.setSessionMcpServerEnabled!(session, 'opaque server', false);
+		transport.fireMessage({ jsonrpc: '2.0', id: 4, error: { code: JsonRpcErrorCodes.InvalidRequest, message: 'Host refused' } });
+		await assert.rejects(rejected, /Host refused/);
+		assert.deepStrictEqual({ requests: transport.sentMessages, outcomes }, {
+			requests: [false, true, false].map((enabled, index) => ({
+				jsonrpc: '2.0', id: index + 2, method: SetSessionMcpServerEnabledMethod,
+				params: { session: session.toString(), id: 'opaque server', enabled },
+			})),
+			outcomes: [false, true, false, true],
+		});
+	});
+
 	test('routes typed catalog transactions and native MCP requests without replaying failures', async () => {
 		const { client, transport } = createClient();
 		await connectClient(client, transport, { [AgentHostCatalogManagementCapability]: true });
@@ -4886,6 +5111,67 @@ suite('AgentHostProtocolClient', () => {
 		assert.deepStrictEqual({ request: transport.sentMessages.at(-1), result: await applied }, {
 			request: { jsonrpc: '2.0', id: 3, method: 'vscode/applyCustomizationInstallation', params: { provider: 'copilotcli', request } },
 			result: { kind: 'receipt', installationId: 'receipt' },
+		});
+	});
+
+	test('a connection channel takes the actions after each snapshot, apart from every other action, and subscribes again after a reconnect or relay re-authentication', async () => {
+		const connections: TestProtocolTransport[] = [];
+		const trust = createWorkspaceTrustServices();
+		const client = disposables.add(new AgentHostProtocolClient('test.example:1234', () => {
+			const transport = disposables.add(new class extends TestProtocolTransport implements IClientTransport {
+				async connect(): Promise<void> { }
+				override send(message: ProtocolTransportMessage): void {
+					super.send(message);
+					if (hasKey(message, { id: true, method: true }) && typeof message.id === 'number') {
+						const result = message.method === 'initialize' ? { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [], _meta: { 'vscode.customChannels': ['x-test'] } }
+							: message.method === 'reconnect' ? { type: ReconnectResultType.Replay, actions: [], missing: [] }
+								: message.method === 'subscribe' && (message.params as { channel?: string }).channel?.startsWith('x-test:') ? { snapshot: { resource: 'x-test:/c', state: { connection: connections.indexOf(this) }, fromSeq: 10 } } : {};
+						queueMicrotask(() => this.fireMessage({ jsonrpc: '2.0', id: message.id, result }));
+					}
+				}
+			}());
+			connections.push(transport);
+			return transport;
+		}, { reconnectPolicy: { autoRestore: true, initialDelayMs: 1, maxDelayMs: 1, maxAttempts: 1 } },
+			new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService,
+			workspaceTrustEnablementService, trust.management, trust.request, nullAssignmentService));
+		await client.connect();
+		const received: unknown[] = [];
+		const subscription = client.subscribeConnectionChannel('x-test:/c');
+		disposables.add(subscription.onDidSnapshot(state => received.push(state)));
+		disposables.add(subscription.onDidAction(action => received.push(action.type)));
+		const others: string[] = [];
+		disposables.add(client.onDidAction(envelope => others.push(envelope.channel)));
+		const action = (serverSeq: number, type: string, channel = 'x-test:/c') => connections.at(-1)!.fireExtensionNotification({ jsonrpc: '2.0', method: 'action', params: { channel, action: { type }, serverSeq } });
+		subscription.dispatch({ type: 'x-test/early' });
+		action(9, 'x-test/stale');
+		action(11, 'x-test/first');
+		await timeout(0);
+		action(12, 'x-test/live');
+		action(13, 'x-test/other', 'x-test:/other');
+		subscription.dispatch({ type: 'x-test/ping' });
+		const reconnected = Event.toPromise(client.onDidReconnect);
+		connections[0].fireClose();
+		// A subscription made while the client reconnects subscribes once.
+		disposables.add(client.subscribeConnectionChannel('x-test:/d'));
+		await reconnected;
+		await timeout(0);
+		// A relay client re-authenticates on the same connection, after the host closed its channels.
+		client['_onDidReconnect'].fire();
+		await timeout(0);
+		subscription.dispose();
+		// The host can still send an action while the unsubscribe is on its way.
+		action(14, 'x-test/late');
+		const serverSeq = client['_serverSeq'];
+		const sent = (transport: TestProtocolTransport) => transport.sentMessages.flatMap(message => {
+			const params = (message as { params?: { channel?: string; action?: { type: string } } }).params;
+			return hasKey(message, { method: true }) && params?.channel?.startsWith('x-test:') ? [`${message.method} ${params.action?.type ?? params.channel}`] : [];
+		});
+		assert.deepStrictEqual({ received, others, serverSeq, sent: connections.map(sent) }, {
+			received: [{ connection: 0 }, 'x-test/first', 'x-test/live', { connection: 1 }, { connection: 1 }],
+			others: [],
+			serverSeq: 0,
+			sent: [['subscribe x-test:/c', 'dispatchAction x-test/ping'], ['subscribe x-test:/d', 'subscribe x-test:/c', 'subscribe x-test:/c', 'subscribe x-test:/d', 'unsubscribe x-test:/c']],
 		});
 	});
 
@@ -4953,6 +5239,11 @@ suite('AgentHostProtocolClient', () => {
 	}
 
 	for (const capability of [undefined, false, 'true', {}]) {
+		test(`keeps scoped MCP writes unavailable without a valid capability (${JSON.stringify(capability)})`, async () => {
+			const { client, transport } = createClient();
+			await connectClient(client, transport, { [AgentHostSessionMcpEnablementCapability]: capability });
+			assert.strictEqual(client.setSessionMcpServerEnabled, undefined);
+		});
 		test(`keeps catalog management unavailable without a valid capability (${JSON.stringify(capability)})`, async () => {
 			const { client, transport } = createClient();
 			await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true, [AgentHostCatalogManagementCapability]: capability });
@@ -6139,6 +6430,51 @@ suite('AgentHostProtocolClient', () => {
 			assert.strictEqual(calls.length, 1);
 		});
 
+		test('session and automation publications retain each synced bundle once until close without adding grants', () => {
+			const { service, calls } = createCapturingPermissionService();
+			const retained: string[] = [];
+			const released: string[] = [];
+			service.retainSyncedCustomization = uri => {
+				retained.push(uri.path);
+				return toDisposable(() => released.push(uri.path));
+			};
+			const { client, transport } = createClient(undefined, service);
+			const session = URI.parse('ahp-session:/test');
+			const set: SessionActiveClientSetAction = {
+				type: ActionType.SessionActiveClientSet,
+				activeClient: { clientId: client.clientId, tools: [], customizations: [syncedBundle('active')] },
+			};
+			client.dispatch(session.toString(), set);
+			client.dispatch(session.toString(), set);
+			client.dispatch(session.toString(), { type: ActionType.SessionActiveClientRemoved, clientId: client.clientId });
+			client.dispatch(AUTOMATION_CATALOG_URI, {
+				type: ActionType.AutomationCreateRequested,
+				resource: 'ahp-automation:/example',
+				definition: {
+					title: 'Example',
+					message: { text: 'Run', origin: { kind: MessageKind.Automation } },
+					session: { customizations: [syncedBundle('create')] },
+					enabled: true,
+					triggers: [],
+				},
+			});
+			client.dispatch(AUTOMATION_CATALOG_URI, {
+				type: ActionType.AutomationUpdateRequested,
+				resource: 'ahp-automation:/example',
+				changes: { session: { customizations: [syncedBundle('update')] } },
+			});
+			client.retainManagementCustomizations([syncedBundle('management')]);
+
+			const beforeClose = [...released];
+			transport.fireClose();
+			assert.deepStrictEqual({ retained, beforeClose, released, grants: calls.map(c => c.uri.path) }, {
+				retained: ['/active', '/create', '/update', '/management'],
+				beforeClose: [],
+				released: ['/active', '/create', '/update', '/management'],
+				grants: ['/active'],
+			});
+		});
+
 		test('connection close disposes implicit read grants', async () => {
 			const didGrant = new DeferredPromise<void>();
 			const revoked: string[] = [];
@@ -6817,20 +7153,82 @@ suite('AgentHostProtocolClient', () => {
 			await connectPromise;
 		}
 
-		for (const recovery of ['fresh', 'oversize', 'replayLostRequest', 'replayLostEcho', 'snapshotHiddenEcho', 'snapshotLostRequest'] as const) {
+		async function beginTunnelChatSubscription() {
+			const { client, transports } = createFactoryClient(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, AgentHostClientConnectionKind.DevTunnel);
+			await completeHandshake(transports[0], client.connect(), { 'vscode.windowedChatHistory': true });
+			const chat = URI.parse('store://other-host/conversations/tunnel');
+			const channel = chat.toString();
+			const ref = disposables.add(client.getSubscription<ChatState>(StateComponents.Chat, chat, 'test'));
+			const first = await waitForRequestAtWithin(transports[0], 'subscribe', 0);
+			const flowControl = { clientReceive: agentHostStateReceiveLimits, hostReceive: agentHostStateReceiveLimits };
+			transports[0].fireWireMessage({ jsonrpc: '2.0', id: first.id, result: { flowControl } });
+			const state = createChatState({ resource: channel, title: 'Chat', status: SessionStatus.Idle, modifiedAt: new Date(0).toISOString() });
+			return { client, transports, channel, ref, flowControl, state };
+		}
+
+		test('an interrupted tunnel chat subscribe leaves reconnect in sole ownership of the new cursor', async () => {
+			const { client, transports, channel, ref, flowControl, state } = await beginTunnelChatSubscription();
+			await flushMicrotasks();
+
+			const { transport, request } = await beginRecovery(client, transports);
+			transport.fireWireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+			const restore = await waitForRequestAtWithin(transport, 'subscribe', 0);
+			const snapshot = { resource: channel, fromSeq: 6, state: { ...state, turnsNextCursor: 'fresh' } };
+			transport.fireWireMessage({ jsonrpc: '2.0', id: restore.id, result: { flowControl } });
+			transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot } });
+			await waitForConnectedWithin(client);
+			await flushMicrotasks();
+			assert.deepStrictEqual({
+				requests: transport.sentMessages.filter(m => hasKey(m, { method: true }) && m.method === 'subscribe'),
+				cursor: ref.object.verifiedValue?.turnsNextCursor,
+			}, { requests: [restore], cursor: 'fresh' });
+		});
+
+		for (const active of [false, true]) {
+			test(active ? 'retries only Stop when the tunnel host is still running the cancelled turn' : 'does not resend a cancelled prompt after a tunnel reconnect', async () => {
+				const { client, transports, channel, flowControl, state } = await beginTunnelChatSubscription();
+				const snapshot = { resource: channel, fromSeq: 5, state };
+				transports[0].fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot } });
+				await flushMicrotasks();
+				const start = chatTurnStarted('pending', 'Continue');
+				client.dispatch(channel, start);
+				client.dispatch(channel, { type: ActionType.ChatTurnCancelled, turnId: start.turnId, duration: 1 });
+				await flushMicrotasks();
+				const cancel = findDispatchAction(transports[0], ActionType.ChatTurnCancelled);
+
+				const { transport, request } = await beginRecovery(client, transports);
+				const baseline = { ...snapshot, fromSeq: 8, state: active ? chatReducer(state, start) : state };
+				transport.fireWireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [], windows: { items: [{ channel, flowControl, recovery: 'snapshot' }] } } });
+				transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot: baseline } });
+				await waitForConnectedWithin(client);
+				await flushMicrotasks();
+				const retries = transport.sentMessages.filter(m => hasKey(m, { method: true }) && m.method === 'dispatchAction' && (m.params as DispatchActionParams).channel === channel);
+				assert.deepStrictEqual(retries, active ? [cancel] : []);
+			});
+		}
+
+		for (const recovery of ['fresh', 'oversize', 'replayLostRequest', 'replayLostEcho', 'snapshotHiddenEcho', 'snapshotLostRequest', 'tunnelWindow'] as const) {
 			test(`pages an opaque chat and reconciles its pending prompt on ${recovery}`, async () => {
 				const fresh = recovery === 'fresh';
-				const kind = fresh ? AgentHostClientConnectionKind.MissionControl : AgentHostClientConnectionKind.WebPubSub;
+				const tunnel = recovery === 'tunnelWindow';
+				const kind = tunnel ? AgentHostClientConnectionKind.DevTunnel : fresh ? AgentHostClientConnectionKind.MissionControl : AgentHostClientConnectionKind.WebPubSub;
+				const flowControl = { clientReceive: agentHostStateReceiveLimits, hostReceive: agentHostStateReceiveLimits };
 				const { client, transports } = createFactoryClient(undefined, undefined, undefined, { autoRestore: true, initialDelayMs: 1, maxDelayMs: 1, maxAttempts: 1 }, undefined, undefined, undefined, undefined, kind);
 				const connecting = client.connect();
-				await completeHandshake(transports[0], connecting);
+				await completeHandshake(transports[0], connecting, tunnel ? { 'vscode.windowedChatHistory': true } : undefined);
 				const chat = URI.parse('store://other-host/conversations/not-a-local-id');
 				const channel = chat.toString();
 				const state = createChatState({ resource: channel, title: 'Recent messages', status: SessionStatus.Idle, modifiedAt: new Date(0).toISOString() });
 				const snapshot = { resource: channel, fromSeq: 5, state };
 				const ref = disposables.add(client.getSubscription<ChatState>(StateComponents.Chat, chat, 'test'));
 				const first = await waitForRequestAtWithin(transports[0], 'subscribe', 0);
-				transports[0].fireWireMessage({ jsonrpc: '2.0', id: first.id, result: { snapshot: { ...snapshot, state: { ...state, turnsNextCursor: 'opaque previous page' } } } });
+				const initial = { ...snapshot, state: { ...state, turnsNextCursor: 'opaque previous page' } };
+				if (tunnel) {
+					transports[0].fireWireMessage({ jsonrpc: '2.0', id: first.id, result: { flowControl } });
+					transports[0].fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot: initial } });
+				} else {
+					transports[0].fireWireMessage({ jsonrpc: '2.0', id: first.id, result: { snapshot: initial } });
+				}
 				await flushMicrotasks();
 				const tail = ref.object.value;
 				assert.ok(tail && !(tail instanceof Error) && tail.turnsNextCursor);
@@ -6842,6 +7240,7 @@ suite('AgentHostProtocolClient', () => {
 				transports[0].fireWireMessage({ jsonrpc: '2.0', id: page.id, result: {} });
 				await fetching;
 				client.dispatch(channel, start);
+				await flushMicrotasks();
 				const original = findDispatchAction(transports[0], ActionType.ChatTurnStarted)!;
 				const origin = { clientId: client.clientId, clientSeq: (original.params as { clientSeq: number }).clientSeq };
 
@@ -6870,9 +7269,16 @@ suite('AgentHostProtocolClient', () => {
 					const restore = await waitForRequestAtWithin(transport, 'subscribe', 0);
 					assert.deepStrictEqual(restore.params, { channel, view: { turns: 10 } });
 					transport.fireWireMessage({ jsonrpc: '2.0', id: restore.id, result: { snapshot: { ...snapshot, state: { ...state, turns: prior, turnsNextCursor: 'older' } } } });
-				} else if (recovery === 'snapshotHiddenEcho' || recovery === 'snapshotLostRequest') {
+				} else if (recovery === 'snapshotHiddenEcho' || recovery === 'snapshotLostRequest' || tunnel) {
 					const cursor = recovery === 'snapshotHiddenEcho' ? '' : 'check';
-					transport.fireWireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Snapshot, snapshots: [{ ...snapshot, fromSeq: 8, state: { ...state, turnsNextCursor: cursor } }] } });
+					const baseline = { ...snapshot, fromSeq: 8, state: { ...state, turnsNextCursor: cursor } };
+					if (tunnel) {
+						assert.deepStrictEqual((reconnect.params as ReconnectParams).windows, { items: [{ channel, flowControl: { receive: agentHostStateReceiveLimits } }] });
+						transport.fireWireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [], windows: { items: [{ channel, flowControl, recovery: 'snapshot' }] } } });
+						transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot: baseline } });
+					} else {
+						transport.fireWireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Snapshot, snapshots: [baseline] } });
+					}
 					const check = await waitForRequestAtWithin(transport, 'fetchTurns', 0);
 					assert.deepStrictEqual(check.params, { channel, cursor });
 					const turns = recovery === 'snapshotLostRequest' ? prior : chatReducer(chatReducer(state, start), chatTurnComplete(start.turnId, 1)).turns;
@@ -6887,12 +7293,12 @@ suite('AgentHostProtocolClient', () => {
 				assert.ok(restored && !(restored instanceof Error));
 				assert.deepStrictEqual({
 					first: first.params, previous: page.params, handshake: (reconnect.params as ReconnectParams).subscriptions,
-					retries: transport.sentMessages.filter(m => hasKey(m, { method: true }) && m.method === 'dispatchAction'),
+					retries: transport.sentMessages.filter(m => hasKey(m, { method: true }) && m.method === 'dispatchAction' && (m.params as DispatchActionParams).channel === channel),
 					resource: restored.resource, cursor: restored.turnsNextCursor, turns: restored.turns.map(t => t.id),
 				}, {
-					first: { channel, view: { turns: 10 } }, previous: { channel, cursor: 'opaque previous page' }, handshake: [ROOT_STATE_URI, channel],
+					first: { channel, view: { turns: 10 }, ...(tunnel && { flowControl: { receive: agentHostStateReceiveLimits } }) }, previous: { channel, cursor: 'opaque previous page' }, handshake: [ROOT_STATE_URI, channel],
 					retries: fresh || recovery === 'oversize' || recovery === 'replayLostRequest' || recovery === 'snapshotLostRequest' ? [original] : [],
-					resource: channel, cursor: fresh ? undefined : 'older', turns: fresh ? [] : recovery === 'snapshotHiddenEcho' ? ['pending'] : ['earlier'],
+					resource: channel, cursor: fresh ? undefined : 'older', turns: fresh ? [] : recovery === 'snapshotHiddenEcho' || tunnel ? ['pending'] : ['earlier'],
 				});
 			});
 		}
@@ -9606,6 +10012,36 @@ suite('AgentHostProtocolClient', () => {
 			});
 		});
 
+		test('explicit disconnect closes the transport and waits for re-enablement before reconnecting', async () => {
+			const { client, transports } = createFactoryClient(undefined, undefined, undefined, immediateReconnectPolicy);
+			await completeHandshake(transports[0], client.connect());
+			const disposed = sinon.spy(transports[0], 'dispose');
+			client.disconnect();
+			assert.deepStrictEqual({
+				closed: client.connectionState,
+				disposed: disposed.calledOnce,
+				retryScheduled: client.nextReconnectAt,
+			}, { closed: AgentHostClientState.Closed, disposed: true, retryScheduled: undefined });
+			assert.strictEqual(client.reconnectFromClosed(), true);
+			await waitForTransport(transports, 1);
+		});
+
+		test('disconnecting as initialize completes cannot publish a connected client', async () => {
+			const { client, transports } = createFactoryClient(undefined, undefined, undefined, immediateReconnectPolicy);
+			const connecting = client.connect();
+			const transport = transports[0];
+			transport.connectDeferred.complete();
+			const initialize = await waitForRequest(transport, 'initialize');
+			transport.fireMessage({
+				jsonrpc: '2.0',
+				id: initialize.id,
+				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [] },
+			});
+			client.disconnect();
+			await assert.rejects(connecting);
+			assert.deepStrictEqual({ state: client.connectionState, retry: client.nextReconnectAt }, { state: AgentHostClientState.Closed, retry: undefined });
+		});
+
 		test('can reconnect a terminal connection after an explicit host restart', async function () {
 			this.timeout(10_000);
 			const { client, transports } = createFactoryClient(undefined, undefined, undefined, immediateReconnectPolicy);
@@ -9878,6 +10314,17 @@ suite('AgentHostProtocolClient', () => {
 				transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot } });
 				assert.deepStrictEqual({ params: retry.params, snapshot: await pending }, { params: offer, snapshot });
 			});
+
+			test('does not send a subscribe released while waiting for a reconnect', async () => {
+				const { client, transports } = await fixture();
+				const { transport, request } = await beginRecovery(client, transports);
+				const chat = URI.parse('ahp-chat://tenant/released');
+				client.getSubscription(StateComponents.Chat, chat, 'test').dispose();
+				transport.fireWireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+				await waitForConnectedWithin(client);
+				await flushMicrotasks();
+				assert.deepStrictEqual({ subscribed: findRequest(transport, 'subscribe') !== undefined, unsubscribed: findNotification(transport, 'unsubscribe')?.params }, { subscribed: false, unsubscribed: { channel: chat.toString() } });
+			});
 		});
 
 		test('includes the required root channel in reconnect requests', () => runWithFakedTimers({}, async () => {
@@ -10091,6 +10538,85 @@ suite('AgentHostProtocolClient', () => {
 				reconnectMeta: 'exp-a:1',
 				notification: { assignmentContext: 'exp-a:2' },
 				sentBeforeQueuedAction: true,
+			});
+		});
+
+		test('registers validated secondary assignment context across initialize, notifications, and reconnect', async () => {
+			const telemetry = new TestClientIdentityTelemetryService();
+			const { client, transports } = createFactoryClient(createPermissionService(), undefined, telemetry, immediateReconnectPolicy);
+
+			// Deliver initialize response (v1) and a live notification (v2) synchronously before microtask continuation: v1 must not overwrite v2.
+			const connectPromise = client.connect();
+			transports[0].connectDeferred.complete();
+			const init = await waitForRequest(transports[0], 'initialize');
+			transports[0].fireMessage({
+				jsonrpc: '2.0',
+				id: init.id,
+				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 5, snapshots: [], _meta: { [AgentHostSecondaryAssignmentContextMetaKey]: 'secondary:1;flight:a' } },
+			});
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: 'secondary:2' } });
+			await connectPromise;
+
+			// Malformed, non-string/non-object, and path/email/whitespace payloads are ignored without throwing or registering a trusted property.
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: '' } });
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: 'bad value with spaces' } });
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: 'user:a@b.com' } });
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: 'path:/home/user' } });
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: 42 } });
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: null });
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: {} });
+
+			// Reconnect with invalid _meta is ignored.
+			transports[0].fireClose();
+			await waitForReconnecting(client);
+			const badReconnectTransport = await waitForTransport(transports, 1);
+			badReconnectTransport.connectDeferred.complete();
+			const badReconnect = await waitForRequest(badReconnectTransport, 'reconnect');
+			badReconnectTransport.fireMessage({
+				jsonrpc: '2.0',
+				id: badReconnect.id,
+				result: {
+					type: ReconnectResultType.Replay,
+					actions: [],
+					missing: [],
+					_meta: { [AgentHostSecondaryAssignmentContextMetaKey]: 'not valid' },
+				},
+			});
+			await waitForConnectedWithin(client);
+
+			// Reconnect with valid _meta applies it synchronously.
+			badReconnectTransport.fireClose();
+			await waitForReconnecting(client);
+			const replacement = await waitForTransport(transports, 2);
+			replacement.connectDeferred.complete();
+			const reconnect = await waitForRequest(replacement, 'reconnect');
+			replacement.fireMessage({
+				jsonrpc: '2.0',
+				id: reconnect.id,
+				result: {
+					type: ReconnectResultType.Replay,
+					actions: [],
+					missing: [],
+					_meta: { [AgentHostSecondaryAssignmentContextMetaKey]: 'secondary:3;flight:b' },
+				},
+			});
+			await waitForConnectedWithin(client);
+
+			// Malformed _meta on initialize (including non-string) is ignored.
+			const invalidTelemetry = new TestClientIdentityTelemetryService();
+			const invalid = createFactoryClient(createPermissionService(), undefined, invalidTelemetry, immediateReconnectPolicy);
+			await completeHandshake(invalid.transports[0], invalid.client.connect(), { [AgentHostSecondaryAssignmentContextMetaKey]: 123 });
+
+			assert.deepStrictEqual({
+				experimentProperties: telemetry.experimentProperties,
+				invalidExperimentProperties: invalidTelemetry.experimentProperties,
+			}, {
+				experimentProperties: [
+					{ name: SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, value: 'secondary:1;flight:a' },
+					{ name: SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, value: 'secondary:2' },
+					{ name: SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, value: 'secondary:3;flight:b' },
+				],
+				invalidExperimentProperties: [],
 			});
 		});
 
@@ -10934,6 +11460,30 @@ suite('AgentHostProtocolClient', () => {
 				client.dispose();
 			});
 		});
+
+		test('reconnecting keeps published bundles available until the client is disposed', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const resources = createPermissionService();
+			let releases = 0;
+			resources.retainSyncedCustomization = () => toDisposable(() => releases++);
+			const { client, transports } = createFactoryClient(resources);
+			await completeHandshake(transports[0], client.connect());
+			const create = client.createSession({
+				provider: 'copilot',
+				activeClient: {
+					clientId: client.clientId,
+					tools: [],
+					customizations: [syncedBundle('published')],
+				},
+			});
+			const request = await waitForRequest(transports[0], 'createSession');
+			transports[0].fireMessage({ jsonrpc: '2.0', id: request.id, result: null });
+			await create;
+			transports[0].fireClose();
+			await waitForReconnecting(client);
+			const duringReconnect = releases;
+			client.dispose();
+			assert.deepStrictEqual({ duringReconnect, releases }, { duringReconnect: 0, releases: 1 });
+		}));
 
 		test('attachment grant remains available when a pending turn is replayed after reconnect', async function () {
 			this.timeout(10_000);
@@ -11793,6 +12343,93 @@ suite('AgentHostProtocolClient', () => {
 				client.dispose();
 			});
 		});
+
+		test('a create waiting for reconnect holds its bundle until the request can be sent', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { resources, held } = trackBundleHolds();
+			const { client, transports } = createFactoryClient(resources);
+			await completeHandshake(transports[0], client.connect());
+			const { transport, request } = await beginRecovery(client, transports);
+			const creation = client.createSession({
+				provider: 'copilot',
+				activeClient: { clientId: client.clientId, tools: [], customizations: [syncedBundle('waiting')] },
+			});
+			const waiting = held();
+			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+			const create = await waitForRequestAtWithin(transport, 'createSession', 0);
+			transport.fireMessage({ jsonrpc: '2.0', id: create.id, result: null });
+			await creation;
+			const published = held();
+			client.dispose();
+			assert.deepStrictEqual({ waiting, published, closed: held() }, { waiting: ['/waiting'], published: ['/waiting'], closed: [] });
+		}));
+
+		test('a dropped windowed subscribe holds bundles only through replay of surviving publications', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { resources, held } = trackBundleHolds();
+			const { client, transports } = createFactoryClient(resources);
+			await completeHandshake(transports[0], client.connect());
+			const session = URI.parse('ahp-session:/lost');
+			const live = URI.parse('ahp-session:/live');
+			const publish = (channel: URI, ...names: string[]) => client.dispatch(channel.toString(), {
+				type: ActionType.SessionActiveClientSet,
+				activeClient: { clientId: client.clientId, tools: [], customizations: names.map(syncedBundle) },
+			});
+			publish(live, 'published');
+			disposables.add(client.getSubscription(StateComponents.Session, session, 'test'));
+			await waitForRequest(transports[0], 'subscribe');
+			publish(session, 'published', 'unsent', 'shared');
+			const beforeDrop = held();
+			const { transport, request } = await beginRecovery(client, transports);
+			const reconnecting = held();
+			publish(live, 'shared');
+			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [session.toString()] } });
+			await waitForConnectedWithin(client);
+			const retry = await waitForRequestAtWithin(transport, 'subscribe', 0);
+			transport.fireMessage({
+				jsonrpc: '2.0', id: retry.id,
+				result: { snapshot: { resource: session.toString(), state: { activeClients: [] }, fromSeq: 6 } },
+			});
+			await flushMicrotasks();
+			const recovered = held();
+			client.dispose();
+			assert.deepStrictEqual({ beforeDrop, reconnecting, recovered, closed: held() }, {
+				beforeDrop: ['/published', '/unsent', '/shared'],
+				reconnecting: ['/published', '/unsent', '/shared'],
+				recovered: ['/published', '/shared'],
+				closed: [],
+			});
+		}));
+
+		test('reconnect drops only unpublished bundles from a missing subscription', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { resources, held } = trackBundleHolds();
+			const { client, transports } = createFactoryClient(resources);
+			await completeHandshake(transports[0], client.connect());
+			const session = URI.parse('ahp-session:/lost');
+			disposables.add(client.getSubscription(StateComponents.Session, session, 'test'));
+			const subscribe = await waitForRequest(transports[0], 'subscribe');
+			transports[0].fireMessage({
+				jsonrpc: '2.0', id: subscribe.id,
+				result: { snapshot: { resource: session.toString(), state: { activeClients: [] }, fromSeq: 5 } },
+			});
+			await flushMicrotasks();
+			const publish = (channel: string, ...names: string[]) => client.dispatch(channel, {
+				type: ActionType.SessionActiveClientSet,
+				activeClient: { clientId: client.clientId, tools: [], customizations: names.map(syncedBundle) },
+			});
+			publish(session.toString(), 'published');
+			const { transport, request } = await beginRecovery(client, transports);
+			publish(session.toString(), 'published', 'lost', 'shared');
+			publish('ahp-session:/live', 'shared');
+			const queued = held();
+			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [session.toString()] } });
+			await waitForConnectedWithin(client);
+			const drained = held();
+			client.dispose();
+			assert.deepStrictEqual({ queued, drained, closed: held() }, {
+				queued: ['/published', '/lost', '/shared'],
+				drained: ['/published', '/shared'],
+				closed: [],
+			});
+		}));
 
 		test('reconnect missing result clears pending optimistic working-directory state', async function () {
 			this.timeout(10_000);

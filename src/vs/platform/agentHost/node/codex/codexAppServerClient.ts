@@ -8,11 +8,7 @@ import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, type IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { hasKey } from '../../../../base/common/types.js';
-import type { ClientNotification } from './protocol/generated/ClientNotification.js';
-import type { ClientRequest } from './protocol/generated/ClientRequest.js';
-import type { RequestId } from './protocol/generated/RequestId.js';
-import type { ServerNotification } from './protocol/generated/ServerNotification.js';
-import type { ServerRequest } from './protocol/generated/ServerRequest.js';
+import type { ClientNotification, ClientRequest, RequestId, ServerNotification, ServerRequest } from './protocol/generated/codexProtocol.js';
 import type { IAgentHostTraceContext } from '../../common/otel/agentHostOTelService.js';
 
 // #region Wire types
@@ -216,6 +212,8 @@ export class CodexAppServerClient extends Disposable implements ICodexAppServerC
 	private readonly _pending = new Map<number, IPendingRequest>();
 	private readonly _notificationHandlers = new Map<string, (params: unknown) => void>();
 	private readonly _requestHandlers = new Map<string, (params: unknown) => Promise<ServerRequestHandlerResult<unknown>>>();
+	/** IDs of the server requests that reached their handler. Codex does not reuse them on a connection. */
+	private readonly _handledServerRequests = new Set<RequestId>();
 
 	private _exited = false;
 	private _disposed = false;
@@ -322,6 +320,12 @@ export class CodexAppServerClient extends Disposable implements ICodexAppServerC
 			});
 			return;
 		}
+		// Resuming a thread makes codex repeat the requests that it has not received an answer to yet.
+		if (this._handledServerRequests.has(msg.id)) {
+			this._log('info', `ignoring repeated request: ${msg.method} id=${msg.id}`);
+			return;
+		}
+		this._handledServerRequests.add(msg.id);
 		try {
 			const result = await handler(msg.params);
 			if (result.error) {

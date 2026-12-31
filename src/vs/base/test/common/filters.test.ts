@@ -34,6 +34,16 @@ suite('Filters', () => {
 		}
 	});
 
+	test('matchesFuzzy treats consecutive wildcards as one (#298325)', () => {
+		assert.deepStrictEqual([
+			matchesFuzzy('a**b', 'xaYYbz'),
+			matchesFuzzy('******************:', 'x'.repeat(1000)),
+		], [
+			[{ start: 1, end: 5 }],
+			null,
+		]);
+	});
+
 	test('or', () => {
 		let filter: IFilter;
 		let counters: number[];

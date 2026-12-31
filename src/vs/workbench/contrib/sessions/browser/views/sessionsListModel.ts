@@ -290,7 +290,6 @@ export interface ISessionsListModelInput {
 	readonly pendingSessionMoves: { readonly size: number; has(key: string): boolean; values(): Iterable<IPendingSessionMoveInfo> };
 	readonly showNavigationShortcuts: boolean;
 	readonly showAutomations: boolean;
-	readonly showCustomizations: boolean;
 	readonly showsCanvasesSection: boolean;
 	readonly canvasesSection: ISessionSection | undefined;
 	readonly pinnedCanvasSections: readonly ISessionSection[];
@@ -482,7 +481,6 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		pendingSessionMoves,
 		showNavigationShortcuts,
 		showAutomations,
-		showCustomizations,
 		showsCanvasesSection,
 		canvasesSection,
 		pinnedCanvasSections,
@@ -1183,7 +1181,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 			});
 		}
 	}
-	if (showCustomizations) {
+	if (showNavigationShortcuts) {
 		navigationSections.push({ id: CUSTOMIZATIONS_SECTION_ID, label: localize('customizations', "Customizations"), sessions: [] });
 	}
 	if (!showsCanvasesSection) {

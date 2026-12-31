@@ -45,7 +45,7 @@ export class ChatSessionTargetResultPillSubPart extends BaseChatToolInvocationSu
 		super(toolInvocation);
 
 		this.domNode = dom.$('.chat-open-session-result');
-		const link = dom.append(this.domNode, dom.$('a.monaco-link', { href: this.data.openLink }));
+		const link = dom.append(this.domNode, dom.$('a', { href: this.data.openLink }));
 		const richLink = this._register(ChatRichLink.mount(link, dom.$('span', undefined, this.data.label)));
 		const fallbackPresentation: ILinkPresentation = {
 			kind: this.data.isChat ? 'chat' : 'session',

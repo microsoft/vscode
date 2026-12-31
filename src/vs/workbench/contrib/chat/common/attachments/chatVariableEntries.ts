@@ -897,6 +897,25 @@ export interface IAgentFeedbackVariableEntry extends IBaseChatRequestVariableEnt
 	}>;
 }
 
+/** Formats draft or submitted comments as a reusable prompt, without model-only selection and diff context. */
+export function formatAgentFeedbackPrompt(prompt: string, feedbackItems: IAgentFeedbackVariableEntry['feedbackItems'], getResourcePath: (resource: URI) => string = basename): string {
+	const parts = prompt ? [prompt] : [];
+	const useCommentBullets = !!prompt || feedbackItems.length !== 1;
+	for (const item of feedbackItems) {
+		const location = `${getResourcePath(item.resourceUri)}:${item.range.startLineNumber}:${item.range.startColumn}-${item.range.endLineNumber}:${item.range.endColumn}`;
+		parts.push(formatPromptLine(`${item.text} (${location})`, useCommentBullets ? '- ' : '', useCommentBullets ? '  ' : ''));
+		for (const reply of item.replies ?? []) {
+			parts.push(formatPromptLine(`reply: ${reply}`, '  - ', '    '));
+		}
+	}
+
+	return parts.join('\n');
+}
+
+function formatPromptLine(text: string, prefix: string, continuationPrefix: string): string {
+	return prefix + text.replace(/\r?\n/g, `\n${continuationPrefix}`);
+}
+
 export interface IChatRequestDebugEventsVariableEntry extends IBaseChatRequestVariableEntry {
 	readonly kind: 'debugEvents';
 	/** Timestamp when the debug events were snapshotted. */

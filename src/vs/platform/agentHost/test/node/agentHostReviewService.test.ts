@@ -369,31 +369,29 @@ suite('AgentHostReviewService', () => {
 		]);
 	});
 
-	for (const enumeration of ['unavailable', 'failed']) {
-		test(`retains known-ref cleanup when enumeration is ${enumeration}`, async () => {
-			const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
-			const workingDirectories = ['file:///workspace'];
-			const deletedRefs: string[][] = [];
-			const gitService = createNoopGitService();
-			gitService.getRepositoryRoot = async resource => resource;
-			gitService.listRefNamesWithOids = enumeration === 'unavailable' ? undefined : async () => { throw new Error('Git enumeration failed'); };
-			gitService.deleteRefs = async (_root, refs) => { deletedRefs.push([...refs]); };
-			const service = disposables.add(new AgentHostReviewService(
-				stateManager,
-				gitService,
-				dataServiceFor(),
-				createTestSessionStateStore(disposables.add(new AgentHostDatabase(':memory:')), dataServiceFor()),
-				createNoopGitStateService(),
-				new NullLogService(),
-				createTestChatOwnershipService(stateManager),
-			));
+	test('retains known-ref cleanup when enumeration fails', async () => {
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const workingDirectories = ['file:///workspace'];
+		const deletedRefs: string[][] = [];
+		const gitService = createNoopGitService();
+		gitService.getRepositoryRoot = async resource => resource;
+		gitService.listRefNamesWithOids = async () => { throw new Error('Git enumeration failed'); };
+		gitService.deleteRefs = async (_root, refs) => { deletedRefs.push([...refs]); };
+		const service = disposables.add(new AgentHostReviewService(
+			stateManager,
+			gitService,
+			dataServiceFor(),
+			createTestSessionStateStore(disposables.add(new AgentHostDatabase(':memory:')), dataServiceFor()),
+			createNoopGitStateService(),
+			new NullLogService(),
+			createTestChatOwnershipService(stateManager),
+		));
 
-			await service.disposeSessionData('mock:/session', workingDirectories);
+		await service.disposeSessionData('mock:/session', workingDirectories);
 
-			assert.deepStrictEqual(deletedRefs, [[
-				buildReviewedRefName('session'),
-				buildReviewedRefName(`session-workspace-${getWorkingDirectoryScopeId(workingDirectories)}`),
-			]]);
-		});
-	}
+		assert.deepStrictEqual(deletedRefs, [[
+			buildReviewedRefName('session'),
+			buildReviewedRefName(`session-workspace-${getWorkingDirectoryScopeId(workingDirectories)}`),
+		]]);
+	});
 });

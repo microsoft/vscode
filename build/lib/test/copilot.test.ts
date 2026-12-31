@@ -231,6 +231,46 @@ suite('copilot', () => {
 	});
 });
 
+suite('Linux server launcher', { skip: process.platform !== 'linux' }, () => {
+	test('applies the custom Node.js sysroot to the bundled Copilot runtime once', t => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vscode server '));
+		t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+		const launcher = path.join(root, 'bin', 'code-server');
+		fs.mkdirSync(path.dirname(launcher));
+		fs.copyFileSync(path.resolve(import.meta.dirname, '../../../resources/server/bin/code-server-linux.sh'), launcher);
+		fs.writeFileSync(path.join(root, 'node'), '#!/bin/sh\necho started\n', { mode: 0o755 });
+		const patchelf = path.join(root, 'test patchelf');
+		fs.writeFileSync(patchelf, `#!/bin/sh
+case "$1" in
+	--set-*) printf '%s\\n' "$2" >> "$3.\${1#--set-}" ;;
+	--print-*) cat "$2.\${1#--print-}" 2>/dev/null || : ;;
+esac
+`, { mode: 0o755 });
+
+		const run = (linker: string) => {
+			const result = spawnSync('sh', [launcher], {
+				encoding: 'utf8',
+				env: { PATH: '/usr/bin:/bin', VSCODE_SERVER_PATCHELF_PATH: patchelf, VSCODE_SERVER_CUSTOM_GLIBC_LINKER: linker, VSCODE_SERVER_CUSTOM_GLIBC_PATH: '/custom libs' },
+			});
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.strictEqual(result.stderr, '');
+			assert.match(result.stdout, /started/);
+		};
+		const runtime = path.join(root, 'node_modules/@microsoft/copilot-sdk-linux-x64/prebuilds/linux-x64/copilot-runtime');
+		const linker = '/custom linker';
+		run(linker); // Server without a bundled runtime
+		fs.mkdirSync(path.dirname(runtime), { recursive: true });
+		fs.writeFileSync(runtime, '', { mode: 0o755 });
+		run('');
+		assert.ok(!fs.existsSync(`${runtime}.rpath`));
+		run(linker);
+		run(linker);
+		for (const executable of [path.join(root, 'node'), runtime]) {
+			assert.deepStrictEqual(['rpath', 'interpreter'].map(name => fs.readFileSync(`${executable}.${name}`, 'utf8').trim()), ['/custom libs', linker]);
+		}
+	});
+});
+
 suite('copilot shim launcher', () => {
 	const template = fs.readFileSync(path.join(import.meta.dirname, '..', '..', '..', 'resources', 'win32', 'bin', 'copilot.sh'), 'utf8');
 	const commit = '0123456789abcdef0123456789abcdef01234567';

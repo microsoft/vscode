@@ -24,7 +24,6 @@ suite('Appearance customization telemetry', () => {
 		keyboardInteractionCount: 1,
 		usedIconFilter: true,
 		usedCustomColor: true,
-		layout: 'combined',
 	};
 
 	test('a changed close emits only the specified safe fields with canonical changed parts', () => {
@@ -37,14 +36,14 @@ suite('Appearance customization telemetry', () => {
 			{
 				name: 'appearanceCustomizationApplied',
 				data: {
-					surface: 'agentsGroup', entryPoint: 'keyboardContext', layout: 'combined', durationMs: 1200,
+					surface: 'agentsGroup', entryPoint: 'keyboardContext', durationMs: 1200,
 					changedParts: 'name+icon+color', iconKind: 'emoji', colorKind: 'ansi',
 					interactionCount: 6, usedIconFilter: true, usedCustomColor: true, isNewGroup: false,
 				},
 			},
 			{
 				name: 'appearanceCustomizationDismissed',
-				data: { surface: 'agentsGroup', entryPoint: 'keyboardContext', layout: 'combined', durationMs: 1200, hadChanges: true },
+				data: { surface: 'agentsGroup', entryPoint: 'keyboardContext', durationMs: 1200, hadChanges: true },
 			},
 		]);
 	});
@@ -69,7 +68,7 @@ suite('Appearance customization telemetry', () => {
 		model.close();
 		assert.deepStrictEqual(events, [{
 			name: 'appearanceCustomizationDismissed',
-			data: { surface: 'terminalPanel', entryPoint: 'command', layout: 'separate', durationMs: 1200, hadChanges: false },
+			data: { surface: 'terminalPanel', entryPoint: 'command', durationMs: 1200, hadChanges: false },
 		}]);
 	});
 });

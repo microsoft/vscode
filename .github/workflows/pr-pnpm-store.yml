@@ -181,8 +181,6 @@ jobs:
             fi
             echo "pnpm install failed $i, trying again..."
           done
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install dependencies
         if: steps.cache-electron.outputs.cache-hit != 'true'

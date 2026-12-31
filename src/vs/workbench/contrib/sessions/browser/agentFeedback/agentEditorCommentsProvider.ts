@@ -14,6 +14,8 @@ import { IAgentFeedbackService } from '../agentFeedback.js';
 import { getSessionEditorComments, fromSessionEditorCommentId, SessionEditorCommentSource } from './sessionEditorComments.js';
 import { IPlanReviewFeedbackService } from '../../../chat/browser/planReviewFeedback/planReviewFeedbackService.js';
 import { AgentFeedbackState } from '../agentFeedbackModel.js';
+import { ICommentService } from '../../../comments/browser/commentService.js';
+import { AGENT_FEEDBACK_COMMENT_CONTROLLER_ID } from './agentFeedbackWorkbenchComments.js';
 
 /**
  * Registers a provider with the workbench {@link IAgentEditorCommentsBridge}
@@ -37,6 +39,7 @@ export class AgentEditorCommentsProviderContribution extends Disposable implemen
 		@IAgentFeedbackService private readonly _agentFeedbackService: IAgentFeedbackService,
 		@IPlanReviewFeedbackService planReviewFeedbackService: IPlanReviewFeedbackService,
 		@IAgentEditorCommentsBridge bridge: IAgentEditorCommentsBridge,
+		@ICommentService private readonly _commentService: ICommentService,
 	) {
 		super();
 		const onDidChangeComments = Event.any(this._agentFeedbackService.onDidChangeFeedback, this._agentFeedbackService.onDidChangeFeedbackVisibility, this._agentFeedbackService.onDidChangeFeedbackScope);
@@ -58,6 +61,10 @@ export class AgentEditorCommentsProviderContribution extends Disposable implemen
 
 	acceptsComments(resource: URI): boolean {
 		return !!this._agentFeedbackService.getFeedbackSessionResource(resource);
+	}
+
+	isShownByCommentController(resource: URI): boolean {
+		return !!this._commentService.getCommentController(AGENT_FEEDBACK_COMMENT_CONTROLLER_ID) && this.acceptsComments(resource);
 	}
 
 	getComments(resource: URI, includeRelated = false): readonly IAgentEditorComment[] {

@@ -18,6 +18,7 @@ import '../../../../workbench/contrib/chat/browser/chatDefaultPresentation.contr
 import './chatBackground.contribution.js';
 import '../../../browser/parts/mobile/defaultNewSessionPresentation.css';
 import { SessionsChatPetAchievementContribution } from './chatPetAchievements.js';
+import { PromptTimelineLayoutEdgeTabsContribution } from './promptTimelineLayoutEdgeTabs.js';
 import { RegisterDefaultSessionTaskRunnersContribution } from './registerDefaultSessionTaskRunners.js';
 import { RunScriptContribution } from './runScriptAction.js';
 import { WorktreeCreatedTaskDispatcher } from './worktreeCreatedTaskDispatcher.js';
@@ -31,6 +32,7 @@ registerWorkbenchContribution2(RunScriptContribution.ID, RunScriptContribution, 
 registerWorkbenchContribution2(RegisterDefaultSessionTaskRunnersContribution.ID, RegisterDefaultSessionTaskRunnersContribution, WorkbenchPhase.BlockStartup);
 registerWorkbenchContribution2(WorktreeCreatedTaskDispatcher.ID, WorktreeCreatedTaskDispatcher, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(SessionsChatPetAchievementContribution.ID, SessionsChatPetAchievementContribution, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(PromptTimelineLayoutEdgeTabsContribution.ID, PromptTimelineLayoutEdgeTabsContribution, WorkbenchPhase.AfterRestored);
 registerSingleton(IChatViewFactory, DefaultChatViewFactory, InstantiationType.Delayed);
 AccessibleViewRegistry.register(new SessionsChatAccessibilityHelp());
 // The expanded HTML preview is a webview editor, which the phone bundle does not register.

@@ -19,12 +19,14 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { localize } from '../../../../../nls.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { Link } from '../../../../../platform/opener/browser/link.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IColorTheme, IThemeService } from '../../../../../platform/theme/common/themeService.js';
@@ -36,7 +38,9 @@ import { IWebviewElement, IWebviewService } from '../../../webview/browser/webvi
 import { mcpServerIcon } from '../aiCustomization/aiCustomizationIcons.js';
 import { renderCustomizationMarketplaceIcon } from '../aiCustomization/aiCustomizationPresentation.js';
 import { ICopilotConnectorsService } from '../aiCustomization/copilotConnectorsService.js';
-import { getLevelUpLevelLabel, getLevelUpTopics, ILevelUpAction, ILevelUpTopic, LEVEL_UP_LEVELS, LevelUpLevel } from '../../common/levelUp/levelUpTopics.js';
+import { LEVEL_UP_GROUPING_SETTING_ID } from '../../common/levelUp/levelUpEntryPoints.js';
+import { getLevelUpGrouping, getLevelUpGroups, getLevelUpTopicGroup, ILevelUpGroup, LevelUpGrouping } from '../../common/levelUp/levelUpGroupings.js';
+import { getLevelUpTopics, ILevelUpAction, ILevelUpTopic } from '../../common/levelUp/levelUpTopics.js';
 import { detectWorkspaceConnectors, IDetectedWorkspaceConnector } from '../../common/levelUp/levelUpWorkspaceConnectors.js';
 import { LevelUpEditorInput } from './levelUpEditorInput.js';
 import { LevelUpActionKind, LevelUpTopicNavigation, logLevelUpActionRun, logLevelUpAnimation, logLevelUpTopicViewed, parseLevelUpAnimationMessage } from './levelUpTelemetry.js';
@@ -48,15 +52,16 @@ const SELECTED_TOPIC_STORAGE_KEY = 'chat.levelUp.selectedTopic';
 const NARROW_WIDTH = 760;
 
 /**
- * Teaches techniques for working with agents, from beginner to advanced. Topics are listed by
- * level on the side; the selected topic shows its explanation, actions to try it, and an animation.
- * When the editor is narrow, the levels are above the content, and only one level shows its topics.
+ * Teaches techniques for working with agents. Topics are listed in groups on the side, such as by level from beginner
+ * to advanced, as {@link LEVEL_UP_GROUPING_SETTING_ID} says; the selected topic shows its explanation, actions to try
+ * it, and an animation. When the editor is narrow, the groups are above the content, and only one group shows its topics.
  */
 export class LevelUpEditor extends EditorPane {
 
 	static readonly ID = 'workbench.editor.chatLevelUp';
 
 	private root!: HTMLElement;
+	private subtitle!: HTMLElement;
 	private sections!: HTMLElement;
 	private scrollable!: DomScrollableElement;
 	private text!: HTMLElement;
@@ -70,9 +75,11 @@ export class LevelUpEditor extends EditorPane {
 	private readonly navDisposables = this._register(new DisposableStore());
 	private readonly topicDisposables = this._register(new DisposableStore());
 	private readonly topicButtons = new Map<string, HTMLElement>();
-	private readonly levels = new Map<LevelUpLevel, { readonly section: HTMLElement; readonly toggle?: HTMLElement }>();
+	private readonly groupSections = new Map<string, { readonly section: HTMLElement; readonly toggle?: HTMLElement }>();
 	private readonly listIdPrefix = `level-up-${generateUuid()}`;
 
+	private grouping = LevelUpGrouping.Level;
+	private groups = getLevelUpGroups(this.grouping);
 	private allTopics = getLevelUpTopics();
 	private topics: readonly ILevelUpTopic[] = [];
 	private workspaceConnectors: readonly IDetectedWorkspaceConnector[] = [];
@@ -82,9 +89,11 @@ export class LevelUpEditor extends EditorPane {
 	private readonly connectorIcons = new Map<HTMLElement, string>();
 	private readonly connectorIconDisposables = this._register(new MutableDisposable<DisposableStore>());
 	private selectedTopicId: string | undefined;
+	/** The topic whose animation shows. */
+	private illustratedTopicId: string | undefined;
 	private narrow = false;
-	/** The level whose topics show when the editor is narrow. */
-	private expandedLevel: LevelUpLevel | undefined;
+	/** The group whose topics show when the editor is narrow. */
+	private expandedGroup: string | undefined;
 
 	constructor(
 		group: IEditorGroup,
@@ -94,6 +103,7 @@ export class LevelUpEditor extends EditorPane {
 		@IWebviewService private readonly webviewService: IWebviewService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IFileService private readonly fileService: IFileService,
 		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
@@ -109,7 +119,7 @@ export class LevelUpEditor extends EditorPane {
 		const nav = append(this.root, $('nav.level-up-nav', { 'aria-label': localize('levelUp.topics', "Topics") }));
 		const header = append(nav, $('.level-up-nav-header'));
 		append(header, $('h2.level-up-nav-title')).textContent = localize('levelUp.title', "Level Up with Copilot");
-		append(header, $('p.level-up-nav-subtitle')).textContent = localize('levelUp.subtitle', "Techniques for working with agents, from beginner to advanced.");
+		this.subtitle = append(header, $('p.level-up-nav-subtitle'));
 		this.sections = append(nav, $('.level-up-sections'));
 		this._register(addDisposableListener(this.sections, EventType.KEY_DOWN, e => this.onNavKeyDown(new StandardKeyboardEvent(e))));
 
@@ -148,6 +158,13 @@ export class LevelUpEditor extends EditorPane {
 
 		this._register(this.contextKeyService.onDidChangeContext(e => {
 			if (e.affectsSome(this.whenKeys)) {
+				this.render();
+			}
+		}));
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (this.input && e.affectsConfiguration(LEVEL_UP_GROUPING_SETTING_ID)) {
+				// Removing the user's grouping shows the one the experiment assigns, so the trigger comes first here too
+				logUnconfiguredSettingExperimentTrigger(this.telemetry, this.configurationService, LEVEL_UP_GROUPING_SETTING_ID);
 				this.render();
 			}
 		}));
@@ -222,12 +239,22 @@ export class LevelUpEditor extends EditorPane {
 		}
 	}
 
+	/** The topics that apply, ordered by group, so that Previous and Next go through them as the list shows them. */
 	private applicableTopics(): readonly ILevelUpTopic[] {
-		return this.allTopics.filter(topic => !topic.when || this.contextKeyService.contextMatchesRules(topic.when));
+		const groupIds = this.groups.groups.map(group => group.id);
+		return this.allTopics
+			.filter(topic => !topic.when || this.contextKeyService.contextMatchesRules(topic.when))
+			.sort((a, b) => groupIds.indexOf(this.groupOf(a)) - groupIds.indexOf(this.groupOf(b)));
+	}
+
+	private groupOf(topic: ILevelUpTopic): string {
+		return getLevelUpTopicGroup(topic, this.grouping);
 	}
 
 	override async setInput(input: LevelUpEditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
 		await super.setInput(input, options, context, token);
+		// An experiment decides how the topics are grouped, so the trigger comes before they show, in every arm
+		logUnconfiguredSettingExperimentTrigger(this.telemetry, this.configurationService, LEVEL_UP_GROUPING_SETTING_ID);
 		this.render(LevelUpTopicNavigation.Open);
 	}
 
@@ -262,7 +289,7 @@ export class LevelUpEditor extends EditorPane {
 		const topic = this.topics.find(topic => topic.id === id);
 		if (topic) {
 			this.selectedTopicId = id;
-			this.expandedLevel = topic.level;
+			this.expandedGroup = this.groupOf(topic);
 			this.storage.store(SELECTED_TOPIC_STORAGE_KEY, id, StorageScope.PROFILE, StorageTarget.USER);
 			this.updateNav();
 			this.renderTopic();
@@ -281,19 +308,30 @@ export class LevelUpEditor extends EditorPane {
 	}
 
 	private get whenKeys(): Set<string> {
-		return new Set(this.allTopics.flatMap(topic => topic.when?.keys() ?? []));
+		return new Set(this.allTopics.flatMap(topic => [topic, ...topic.actions ?? [], ...topic.links ?? []].flatMap(item => item.when?.keys() ?? [])));
 	}
 
-	/** @param navigation How the topic that shows was reached, when this shows it to the user for the first time. */
+	private applies(when: ContextKeyExpression | undefined): boolean {
+		return !when || this.contextKeyService.contextMatchesRules(when);
+	}
+
+	/**
+	 * @param navigation How the topic that shows was reached, when this shows it to the user for the first time. Without
+	 * it, a topic that already shows keeps its animation, as when only its buttons change.
+	 */
 	private render(navigation?: LevelUpTopicNavigation): void {
+		this.grouping = getLevelUpGrouping(this.configurationService);
+		this.groups = getLevelUpGroups(this.grouping);
+		this.subtitle.textContent = this.groups.description;
+		this.sections.classList.toggle('level-up-icon-groups', !this.groups.steps);
 		this.topics = this.applicableTopics();
 		if (!this.topics.some(topic => topic.id === this.selectedTopicId)) {
 			this.selectedTopicId = this.topics[0]?.id;
 		}
 		const topic = this.selectedTopic();
-		this.expandedLevel = topic?.level;
+		this.expandedGroup = topic && this.groupOf(topic);
 		this.renderNav();
-		this.renderTopic();
+		this.renderTopic(!navigation && !!topic && topic.id === this.illustratedTopicId);
 		if (topic && navigation) {
 			logLevelUpTopicViewed(this.telemetry, topic, navigation);
 		}
@@ -303,40 +341,39 @@ export class LevelUpEditor extends EditorPane {
 		const restoreFocus = isAncestorOfActiveElement(this.sections);
 		this.navDisposables.clear();
 		this.topicButtons.clear();
-		this.levels.clear();
+		this.groupSections.clear();
 		clearNode(this.sections);
 
-		for (const level of LEVEL_UP_LEVELS) {
-			const topics = this.topics.filter(topic => topic.level === level);
+		this.groups.groups.forEach((group, groupIndex) => {
+			const topics = this.topics.filter(topic => this.groupOf(topic) === group.id);
 			if (!topics.length) {
-				continue;
+				return;
 			}
-			const label = getLevelUpLevelLabel(level);
-			const listId = `${this.listIdPrefix}-${level}`;
+			const listId = `${this.listIdPrefix}-${group.id}`;
 			const section = append(this.sections, $('section.level-up-section'));
 			let toggle: HTMLElement | undefined;
 			if (this.narrow) {
 				toggle = append(section, $('button.level-up-section-title.level-up-section-toggle', { type: 'button', 'aria-controls': listId }));
-				this.navDisposables.add(addDisposableListener(toggle, EventType.CLICK, () => this.expandLevel(level)));
+				this.navDisposables.add(addDisposableListener(toggle, EventType.CLICK, () => this.expandGroup(group.id)));
 			}
 			const title = toggle ?? append(section, $('h3.level-up-section-title'));
-			append(title, levelPips(level));
-			append(title, $('span.level-up-section-label')).textContent = label;
+			append(title, this.groupMarker(group, groupIndex));
+			append(title, $('span.level-up-section-label')).textContent = group.label;
 			if (toggle) {
-				append(toggle, $(ThemeIcon.asCSSSelector(Codicon.chevronDown), { 'aria-hidden': 'true' }));
+				append(toggle, $(`span.level-up-section-chevron${ThemeIcon.asCSSSelector(Codicon.chevronDown)}`, { 'aria-hidden': 'true' }));
 			}
 
-			// The body collapses to nothing, so that a level opens and closes smoothly
+			// The body collapses to nothing, so that a group opens and closes smoothly
 			const body = append(section, $('.level-up-section-body'));
-			const list = append(append(body, $('.level-up-section-clip')), $('ul.level-up-topic-list', { id: listId, 'aria-label': label }));
+			const list = append(append(body, $('.level-up-section-clip')), $('ul.level-up-topic-list', { id: listId, 'aria-label': group.label }));
 			for (const topic of topics) {
 				const button = append(append(list, $('li')), $('button.level-up-topic-button', { type: 'button' }));
 				button.textContent = topic.keyword;
 				this.navDisposables.add(addDisposableListener(button, EventType.CLICK, () => this.selectTopic(topic.id, LevelUpTopicNavigation.List)));
 				this.topicButtons.set(topic.id, button);
 			}
-			this.levels.set(level, { section, toggle });
-		}
+			this.groupSections.set(group.id, { section, toggle });
+		});
 		this.updateNav();
 
 		if (restoreFocus) {
@@ -344,7 +381,7 @@ export class LevelUpEditor extends EditorPane {
 		}
 	}
 
-	/** Shows the selected topic and, when the editor is narrow, which level shows its topics. */
+	/** Shows the selected topic and, when the editor is narrow, which group shows its topics. */
 	private updateNav(): void {
 		for (const [id, button] of this.topicButtons) {
 			const selected = id === this.selectedTopicId;
@@ -355,23 +392,31 @@ export class LevelUpEditor extends EditorPane {
 				button.removeAttribute('aria-current');
 			}
 		}
-		for (const [level, { section, toggle }] of this.levels) {
-			const expanded = !this.narrow || level === this.expandedLevel;
+		for (const [groupId, { section, toggle }] of this.groupSections) {
+			const expanded = !this.narrow || groupId === this.expandedGroup;
 			section.classList.toggle('expanded', expanded);
 			toggle?.setAttribute('aria-expanded', String(expanded));
 		}
 	}
 
-	private expandLevel(level: LevelUpLevel): void {
-		this.expandedLevel = level;
+	private expandGroup(groupId: string): void {
+		this.expandedGroup = groupId;
 		this.updateNav();
 	}
 
 	private visibleTopicButtons(): HTMLElement[] {
 		return this.topics
-			.filter(topic => !this.narrow || topic.level === this.expandedLevel)
+			.filter(topic => !this.narrow || this.groupOf(topic) === this.expandedGroup)
 			.map(topic => this.topicButtons.get(topic.id))
 			.filter(button => !!button);
+	}
+
+	/** How far along the steps a group is, like the levels of a game, or the icon of a group that isn't a step. */
+	private groupMarker(group: ILevelUpGroup, groupIndex: number): HTMLElement {
+		if (this.groups.steps) {
+			return stepPips(this.groups.groups.length, groupIndex);
+		}
+		return $(`span.level-up-group-icon${group.icon ? ThemeIcon.asCSSSelector(group.icon) : ''}`, { 'aria-hidden': 'true' });
 	}
 
 	/**
@@ -392,12 +437,15 @@ export class LevelUpEditor extends EditorPane {
 		const topic = this.topics[index];
 		if (!topic) {
 			this.webview.setHtml('');
+			this.illustratedTopicId = undefined;
 			return;
 		}
 
 		const eyebrow = append(this.text, $('.level-up-eyebrow'));
-		append(eyebrow, levelPips(topic.level));
-		append(eyebrow, $('span')).textContent = getLevelUpLevelLabel(topic.level);
+		const groupIndex = this.groups.groups.findIndex(group => group.id === this.groupOf(topic));
+		const group = this.groups.groups[groupIndex];
+		append(eyebrow, this.groupMarker(group, groupIndex));
+		append(eyebrow, $('span')).textContent = group.label;
 		// The title can take focus, for when the control that had it goes away with the previous topic
 		this.title = append(this.text, $('h1.level-up-title', { tabindex: '-1' }));
 		this.title.textContent = topic.title;
@@ -420,9 +468,11 @@ export class LevelUpEditor extends EditorPane {
 			append(tip, $('span')).textContent = topic.tip;
 		}
 
-		if (topic.actions?.length || topic.links?.length) {
+		const topicActions = topic.actions?.filter(action => this.applies(action.when)) ?? [];
+		const topicLinks = topic.links?.filter(link => this.applies(link.when)) ?? [];
+		if (topicActions.length || topicLinks.length) {
 			const actions = this.topicActions = append(this.text, $('.level-up-actions'));
-			topic.actions?.forEach((action, actionIndex) => {
+			topicActions.forEach((action, actionIndex) => {
 				const button = this.topicDisposables.add(new Button(actions, { ...defaultButtonStyles, secondary: actionIndex > 0 }));
 				button.label = action.label;
 				if (action.connector) {
@@ -444,7 +494,7 @@ export class LevelUpEditor extends EditorPane {
 					}
 				}, () => { /* Without the catalog, the actions show no logos */ });
 			}
-			for (const link of topic.links ?? []) {
+			for (const link of topicLinks) {
 				this.topicDisposables.add(this.instantiationService.createInstance(Link, actions, { label: link.label, href: '' }, { opener: () => this.run(topic, link, LevelUpActionKind.Link, false) }));
 			}
 		}
@@ -465,6 +515,7 @@ export class LevelUpEditor extends EditorPane {
 
 		if (!refresh) {
 			this.webview.setHtml(renderIllustration(topic.illustration(), topic.illustrationLabel));
+			this.illustratedTopicId = topic.id;
 			this.scrollable.setScrollPosition({ scrollTop: 0 });
 		}
 		this.scrollable.scanDomNode();
@@ -500,12 +551,11 @@ export class LevelUpEditor extends EditorPane {
 	}
 }
 
-/** Three steps, filled up to the level, like the levels of a game. */
-function levelPips(level: LevelUpLevel): HTMLElement {
-	const reached = LEVEL_UP_LEVELS.indexOf(level) + 1;
+/** One pip for each step, filled up to the step, like the levels of a game. */
+function stepPips(stepCount: number, stepIndex: number): HTMLElement {
 	const pips = $('span.level-up-pips', { 'aria-hidden': 'true' });
-	for (let i = 0; i < LEVEL_UP_LEVELS.length; i++) {
-		append(pips, $('span.level-up-pip' + (i < reached ? '.reached' : '')));
+	for (let i = 0; i < stepCount; i++) {
+		append(pips, $('span.level-up-pip' + (i <= stepIndex ? '.reached' : '')));
 	}
 	return pips;
 }

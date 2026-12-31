@@ -3,13 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, clearNode, DisposableResizeObserver, EventHelper, EventType, getActiveElement, getWindow, hide, isAncestorOfActiveElement, isHTMLElement, scheduleAtNextAnimationFrame, setVisibility } from '../../../../../../base/browser/dom.js';
+import { $, addDisposableListener, clearNode, DisposableResizeObserver, EventHelper, EventType, getActiveElement, getWindow, hide, isAncestorOfActiveElement, isHTMLElement, scheduleAtNextAnimationFrame, setVisibility, trackFocus } from '../../../../../../base/browser/dom.js';
 import { alert } from '../../../../../../base/browser/ui/aria/aria.js';
 import { HoverStyle } from '../../../../../../base/browser/ui/hover/hover.js';
 import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { ScrollbarVisibility } from '../../../../../../base/common/scrollable.js';
 import { IChatExternalEdit, IChatMarkdownContent, IChatTerminalToolInvocationData, IChatThinkingPart, IChatToolInvocation, IChatToolInvocationSerialized } from '../../../common/chatService/chatService.js';
-import { IChatContentPart, IChatContentPartDiffData, IChatContentPartDiffSource, IChatContentPartRenderContext } from './chatContentParts.js';
+import { IChatContentPart, IChatContentPartDiffData, IChatContentPartDiffSource, IChatContentPartRenderContext, registerChatContentKeyboardScrolling } from './chatContentParts.js';
 import { aggregateChatEditDiffs, ChatEditStatsButton } from './chatEditStatsButton.js';
 import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
 import { ChatConfiguration, ChatProgressVerbosity, ThinkingDisplayMode } from '../../../common/constants.js';
@@ -58,13 +58,14 @@ import { formatElapsedTime } from '../../../common/chatProgressFormatting.js';
 const SESSIONS_IS_PHONE_LAYOUT_KEY = 'sessionsIsPhoneLayout';
 
 /**
- * Read-only chats and phone layouts use collapsed preview regardless of the configured thinking style.
+ * The thinking presentation without persistent progress, which is when it is off and always in inline chat: read-only chats
+ * and phone layouts preview while streaming and collapse when finished, other chats use the fixed-height streaming panel.
  */
-export function getEffectiveThinkingDisplayMode(configurationService: IConfigurationService, contextKeyService: IContextKeyService, readOnly = false): ThinkingDisplayMode {
+export function getEffectiveThinkingDisplayMode(contextKeyService: IContextKeyService, readOnly = false): ThinkingDisplayMode {
 	if (readOnly || contextKeyService.getContextKeyValue<boolean>(SESSIONS_IS_PHONE_LAYOUT_KEY) === true) {
 		return ThinkingDisplayMode.CollapsedPreview;
 	}
-	return configurationService.getValue<ThinkingDisplayMode>('chat.agent.thinkingStyle') ?? ThinkingDisplayMode.Collapsed;
+	return ThinkingDisplayMode.FixedScrolling;
 }
 
 function extractTextFromPart(content: IChatThinkingPart): string {
@@ -217,6 +218,7 @@ interface IConversationTitle {
 	readonly plainText?: boolean;
 	/** Keeps a plain text title on one row, ending what does not fit with an ellipsis. */
 	readonly singleRow?: boolean;
+	readonly isStreamingTool?: boolean;
 }
 
 /** The latest reasoning or item in a conversation section, which its collapsed header names while running. */
@@ -328,6 +330,7 @@ const funWorkingMessages = [
 	localize('chat.working.fun.8', "Baking the ideas"),
 	localize('chat.working.fun.9', "Consulting the oracle"),
 	localize('chat.working.fun.10', "Stirring the solution"),
+	localize('chat.working.fun.11', "The process is processing"),
 
 	// Minecraft
 	localize('chat.working.fun.minecraft.1', "Mining diamonds"),
@@ -517,7 +520,6 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 	private readonly diffButtonStore = this._register(new DisposableStore());
 	private diffButton: ChatEditStatsButton | undefined;
 	private containsReasoning: boolean;
-	private containsGroupedItems: boolean = false;
 
 	get aggregatedDiff(): IEditSessionDiffStats { return this._diffData.get(); }
 
@@ -598,7 +600,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		this.allThinkingParts.push(content);
 		const configuredMode = this.isConversation
 			? ThinkingDisplayMode.Collapsed
-			: context.suppressProgressShimmer ? ThinkingDisplayMode.CollapsedPreview : getEffectiveThinkingDisplayMode(this.configurationService, contextKeyService, context.readOnly);
+			: context.suppressProgressShimmer ? ThinkingDisplayMode.CollapsedPreview : getEffectiveThinkingDisplayMode(contextKeyService, context.readOnly);
 		this.fixedScrollingMode = configuredMode === ThinkingDisplayMode.FixedScrolling;
 
 		this.currentTitle = initialTitle;
@@ -747,6 +749,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		if (this._collapseButton) {
 			this._register(this._collapseButton.onDidClick(() => {
 				if (this.fixedScrollingMode) {
+					this.pendingFocusCollapse.clear();
 					if (this.streamingCompleted) {
 						this.domNode.classList.add('chat-thinking-fixed-mode-animated');
 					}
@@ -765,7 +768,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 				if (expanded) {
 					// Just expanded: show plain 'Working' with no detail
 					this.collapsedTitleBeforeExpansion = this.lastRenderedTitle ?? this.lastExtractedTitle;
-					this.setTitle(this.defaultTitle, true);
+					this.setTitle(this.defaultTitle, { plainText: true });
 					this.currentTitle = this.defaultTitle;
 				} else {
 					// Restore the title that was visible before expansion. Tool state
@@ -775,7 +778,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 					if (collapsedTitle) {
 						this.setTitle(collapsedTitle);
 					} else {
-						this.setTitle(this.defaultTitle, true);
+						this.setTitle(this.defaultTitle, { plainText: true });
 						this.currentTitle = this.defaultTitle;
 					}
 				}
@@ -881,7 +884,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			if (target.finished) {
 				this.setFinalizedTitle(getThinkingTitleValue(target.title));
 			} else {
-				this.setTitle(target.title, !target.key || target.plainText, target.singleRow);
+				this.setTitle(target.title, { ...target, plainText: !target.key || target.plainText });
 			}
 		} finally {
 			this.isShowingConversationTitle = false;
@@ -993,7 +996,17 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 				handleMouseWheel: true,
 				alwaysConsumeMouseWheel: false
 			}));
-			this._register(this.scrollableElement.onScroll(e => this.handleScroll(e.scrollTop)));
+			const viewport = this.scrollableElement.getDomNode();
+			viewport.setAttribute('role', 'group');
+			viewport.ariaLabel = localize('chat.thinking.progress', "Thinking progress");
+			this._register(registerChatContentKeyboardScrolling(this.scrollableElement, this.wrapper));
+			this._register(this.scrollableElement.onScroll(e => {
+				const overflows = e.scrollHeight > e.height;
+				if (overflows !== (e.oldScrollHeight > e.oldHeight)) {
+					viewport.tabIndex = overflows ? 0 : -1;
+				}
+				this.handleScroll(e.scrollTop);
+			}));
 
 			let pendingMutationRefresh: IDisposable | undefined;
 			const mutationObserver = new MutationObserver(() => {
@@ -1060,7 +1073,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			this.syncDimensionsAndScheduleScroll();
 
 			this.updateDropdownClickability();
-			return this.scrollableElement.getDomNode();
+			return viewport;
 		}
 
 		this.updateDropdownClickability();
@@ -1072,6 +1085,10 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			return;
 		}
 
+		// A shrinking row can clamp the native scroll position before its resize observer runs.
+		if (this.autoScrollEnabled && scrollTop < this.lastKnownScrollTop) {
+			this.refreshContentHeight();
+		}
 		this.lastKnownScrollTop = scrollTop;
 		const contentHeight = this.lastKnownContentHeight;
 		const viewportHeight = Math.min(contentHeight, THINKING_SCROLL_MAX_HEIGHT);
@@ -1486,20 +1503,12 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		}
 	}
 
-	public hasReasoningContent(): boolean {
-		return this.containsReasoning;
-	}
-
 	public hasReasoningTiming(): boolean {
 		return this.allThinkingParts.some(part => part.reasoningStartedAt !== undefined || part.reasoningDurationMs !== undefined);
 	}
 
 	public hasActiveReasoningTiming(): boolean {
 		return this.content.reasoningStartedAt !== undefined && this.content.reasoningDurationMs === undefined;
-	}
-
-	public hasGroupedItems(): boolean {
-		return this.containsGroupedItems;
 	}
 
 	private recordReasoningContent(content: string): void {
@@ -1781,6 +1790,11 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 				return;
 			}
 			this.pendingFocusCollapse.clear();
+			if (this.fixedScrollingMode && !event.relatedTarget) {
+				// The completed response disclosure can reparent and refocus the control in the same turn.
+				queueMicrotask(() => this.collapseContentWhenUnfocused());
+				return;
+			}
 			this.setExpanded(false);
 		});
 	}
@@ -1962,6 +1976,19 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		const newlyCompleted = this.renderedWhileStreaming && !this.streamingCompleted;
 		this.processPendingRemovals();
 
+		// Keep the viewport scrollable and defer single-tool promotion until the reader leaves it.
+		const viewport = this.scrollableElement?.getDomNode();
+		if (newlyCompleted && viewport && getActiveElement() === viewport) {
+			const pending = this.pendingFocusCollapse.value = new DisposableStore();
+			const focus = pending.add(trackFocus(viewport));
+			pending.add(focus.onDidBlur(() => {
+				this.pendingFocusCollapse.clear();
+				this.finalizeTitleIfDefault();
+				this._onDidChangeHeight.fire();
+			}));
+			return;
+		}
+
 		// With lazy rendering, wrapper may not be created yet if content hasn't been expanded
 		if (this.wrapper) {
 			this.wrapper.classList.remove('chat-thinking-streaming');
@@ -1970,6 +1997,12 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		this.domNode.classList.remove('chat-thinking-fade-top', 'chat-thinking-fade-bottom');
 		this.streamingCompleted = true;
 		this.setContentAnimationEnabled(!this.isVerboseToolChain && !this.fixedScrollingMode);
+
+		// A live fixed panel shows its contents even though its disclosure starts collapsed.
+		if (newlyCompleted && viewport && !this.isExpanded() && isAncestorOfActiveElement(viewport)) {
+			this.setExpanded(true);
+			this.collapseContentWhenUnfocused();
+		}
 
 		// Now that streaming is complete, render any aggregated images that were
 		// deferred while scrolling was pinned in fixed scrolling mode.
@@ -2144,7 +2177,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			? originalNextSibling.previousElementSibling
 			: originalParent.lastElementChild;
 		if (restoreToOriginalParent) {
-			if (originalNextSibling?.parentNode && (this.isToolChain || originalNextSibling.parentNode === originalParent)) {
+			if (originalNextSibling?.parentNode && (this.isToolChain || originalParent.contains(originalNextSibling))) {
 				originalNextSibling.parentNode.insertBefore(element, originalNextSibling);
 			} else {
 				originalParent.appendChild(element);
@@ -2323,7 +2356,6 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		eagerDisposable?: IDisposable,
 	): void {
 		this.processPendingRemovals();
-		this.containsGroupedItems = true;
 
 		this.trackToolMetadata(toolInvocationId, toolInvocationOrMarkdown);
 		this.updateWorkingSpinnerVisibility();
@@ -2596,12 +2628,13 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		let toolCallTitle: ChatThinkingTitle;
 
 		const isToolInvocation = toolInvocationOrMarkdown && (toolInvocationOrMarkdown.kind === 'toolInvocation' || toolInvocationOrMarkdown.kind === 'toolInvocationSerialized');
+		let isStreaming = isToolInvocation && IChatToolInvocation.isStreaming(toolInvocationOrMarkdown);
 		if (isToolInvocation && toolInvocationOrMarkdown.invocationMessage) {
 			const invocationMessage = toolInvocationOrMarkdown.invocationMessage;
 
 			// For edit-type tools that are still streaming, use a friendlier label
 			// instead of the generic tool display name (e.g. "Replace String in File")
-			const isStreamingEditTool = toolInvocationOrMarkdown.kind === 'toolInvocation' && IChatToolInvocation.isStreaming(toolInvocationOrMarkdown) && isGenericEditToolId(toolInvocationOrMarkdown.toolId);
+			const isStreamingEditTool = isStreaming && isGenericEditToolId(toolInvocationOrMarkdown.toolId);
 			if (isStreamingEditTool) {
 				toolCallTitle = localize('chat.thinking.editingFiles', 'Editing files');
 			} else {
@@ -2627,7 +2660,6 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			// track state for live/still streaming tools, excluding serialized tools
 			if (toolInvocationOrMarkdown.kind === 'toolInvocation') {
 				let isComplete = false;
-				let isStreaming = IChatToolInvocation.isStreaming(toolInvocationOrMarkdown);
 
 				const toolStore = new DisposableStore();
 				this.toolDisposables.set(toolInvocationOrMarkdown.toolCallId, toolStore);
@@ -2642,11 +2674,11 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 						if (this.isConversation) {
 							// Later reasoning or tools own the title; only refresh it for the current tool.
 							if (this.conversationActivity?.toolCallId === toolCallId) {
-								this.setConversationActivity({ ...this.conversationActivity, title: updatedTitle });
+								this.setConversationActivity({ ...this.conversationActivity, title: updatedTitle, isStreamingTool: isStreaming });
 							}
 						} else if (!this.fixedScrollingMode && !this._isExpanded.read(undefined) && (!this.isToolChain || !this.streamingCompleted)) {
 							// make sure not to set title if expanded
-							this.setTitle(updatedTitle);
+							this.setTitle(updatedTitle, { isStreamingTool: isStreaming });
 						}
 					}
 				};
@@ -2775,9 +2807,9 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			// A later item supersedes reasoning that never showed any text.
 			this.pendingConversationReasoningId = undefined;
 			const toolCallId = isToolInvocation ? toolInvocationOrMarkdown.toolCallId : undefined;
-			this.setConversationActivity({ title: toolCallTitle, key: `item:${toolCallId ?? toolInvocationId}`, toolCallId });
+			this.setConversationActivity({ title: toolCallTitle, key: `item:${toolCallId ?? toolInvocationId}`, toolCallId, isStreamingTool: isStreaming });
 		} else if (!this.fixedScrollingMode && !this._isExpanded.get()) {
-			this.setTitle(toolCallTitle);
+			this.setTitle(toolCallTitle, { isStreamingTool: isStreaming });
 		}
 	}
 
@@ -3039,7 +3071,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		this.updateDropdownClickability();
 	}
 
-	protected override setTitle(title: ChatThinkingTitle, omitPrefix?: boolean, singleRow?: boolean): void {
+	protected override setTitle(title: ChatThinkingTitle, options?: Pick<IConversationTitle, 'plainText' | 'singleRow' | 'isStreamingTool'>): void {
 		if (this.isVerboseToolChain || this.streamingCompleted || this.element.isComplete) {
 			return;
 		}
@@ -3056,7 +3088,8 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		}
 		this.interruptConversationTitle();
 
-		if (omitPrefix) {
+		if (options?.plainText) {
+			const singleRow = options.singleRow;
 			const labelElement = this._collapseButton?.labelElement;
 			const shownSingleRow = singleRow ? this.singleRowTitle.value : undefined;
 			if (labelElement && shownSingleRow?.element.parentElement === labelElement) {
@@ -3117,7 +3150,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		const markdownTitle = typeof title === 'string' ? new MarkdownString(title) : title;
 		const result = this.chatContentMarkdownRenderer.render(markdownTitle);
 		result.element.classList.add('collapsible-title-content', 'chat-thinking-title-detail');
-		renderFileWidgets(result.element, this.instantiationService, this.chatMarkdownAnchorService, this._titleFileWidgetStore);
+		renderFileWidgets(result.element, this.instantiationService, this.chatMarkdownAnchorService, this._titleFileWidgetStore, { deferAgentHostStat: options?.isStreamingTool });
 		this._titleFileWidgetStore.add(addDisposableListener(result.element, EventType.CLICK, event => {
 			if (isHTMLElement(event.target) && event.target.closest('a, input')) {
 				return;

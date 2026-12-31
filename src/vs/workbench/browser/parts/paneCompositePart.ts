@@ -212,11 +212,18 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 
 		this._register(this.registry.onDidDeregister((viewletDescriptor: PaneCompositeDescriptor) => {
 
-			const activeContainers = this.viewDescriptorService.getViewContainersByLocation(this.location)
+			const isActive = this.getActiveComposite()?.getId() === viewletDescriptor.id;
+			let activeContainers = this.viewDescriptorService.getViewContainersByLocation(this.location)
 				.filter(container => this.viewDescriptorService.getViewContainerModel(container).activeViewDescriptors.length > 0);
 
+			if (isActive) {
+				// Do not bring back containers the user has hidden (unpinned). Uses the stored state since the composite bar may not be shown.
+				const unpinnedIds = new Set(this.getPinnedViewContainers().filter(container => !container.pinned).map(container => container.id));
+				activeContainers = activeContainers.filter(container => !unpinnedIds.has(container.id));
+			}
+
 			if (activeContainers.length) {
-				if (this.getActiveComposite()?.getId() === viewletDescriptor.id) {
+				if (isActive) {
 					const defaultViewletId = this.viewDescriptorService.getDefaultViewContainer(this.location)?.id;
 					const containerToOpen = activeContainers.filter(c => c.id === defaultViewletId)[0] || activeContainers[0];
 					this.doOpenPaneComposite(containerToOpen.id);
@@ -248,9 +255,9 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 	}
 
 	protected override showComposite(composite: Composite): void {
+		this.layoutEmptyMessage(false);
 		super.showComposite(composite);
 		this.layoutCompositeBar();
-		this.layoutEmptyMessage();
 	}
 
 	protected override hideActiveComposite(): Composite | undefined {
@@ -685,7 +692,7 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 		// leave room for the card margin and border applied via CSS on the part.
 		const floatingInset = this.getFloatingInset();
 		this.element.style.height = this.layoutService.isFloatingPanelsEnabled()
-			? `calc(100% - ${floatingInset.verticalMargin}px)`
+			? (floatingInset.verticalMargin > 0 ? `calc(100% - ${floatingInset.verticalMargin}px)` : '100%')
 			: '';
 		if (floatingInset.width > 0 || floatingInset.height > 0) {
 			width = Math.max(0, width - floatingInset.width);
@@ -779,8 +786,7 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 		}
 	}
 
-	private layoutEmptyMessage(): void {
-		const visible = !this.getActiveComposite();
+	private layoutEmptyMessage(visible = !this.getActiveComposite()): void {
 		this.element.classList.toggle('empty', visible);
 		if (visible) {
 			this.titleLabel?.updateTitle('', '');

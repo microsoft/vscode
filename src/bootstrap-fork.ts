@@ -177,11 +177,28 @@ function terminateWhenParentTerminates(): void {
 	const parentPid = Number(process.env['VSCODE_PARENT_PID']);
 
 	if (typeof parentPid === 'number' && !isNaN(parentPid)) {
+		const terminateWithSignal = process.send && process.env['VSCODE_SIGTERM_ON_PARENT_LOSS'] === 'true'
+			? () => process.kill(process.pid, 'SIGTERM')
+			: undefined;
+
+		if (terminateWithSignal) {
+			if (!process.connected) {
+				terminateWithSignal();
+				return;
+			}
+
+			process.once('disconnect', terminateWithSignal);
+		}
+
 		setInterval(function () {
 			try {
 				process.kill(parentPid, 0); // throws an exception if the main process doesn't exist anymore.
 			} catch (e) {
-				process.exit();
+				if (terminateWithSignal && e.code === 'ESRCH') {
+					terminateWithSignal();
+				} else {
+					process.exit();
+				}
 			}
 		}, 5000);
 	}

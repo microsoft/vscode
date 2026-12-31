@@ -58,7 +58,7 @@ export class NotebookCellLayoutManager extends Disposable {
 				}
 
 				if (!this.notebookWidget.viewModel?.hasCell(cell)) {
-					// Cell removed in the meantime?
+					// Cell removed in the meantime, or it belongs to a previous view model
 					return;
 				}
 

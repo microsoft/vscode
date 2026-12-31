@@ -5,8 +5,10 @@
 
 import assert from 'assert';
 import { $, append } from '../../../../base/browser/dom.js';
+import { BaseActionViewItem } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { Action } from '../../../../base/common/actions.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { spinningLoading } from '../../../../platform/theme/common/iconRegistry.js';
 import { CompositeBarAction, CompositeBarActionViewItem } from '../../../browser/parts/compositeBarActions.js';
@@ -27,6 +29,47 @@ suite('CompositeBarActionViewItem', () => {
 
 	teardown(() => {
 		workbench.remove();
+	});
+
+	test('keeps the profile badge legible in high contrast and restores its normal color after blur', () => {
+		workbench.style.setProperty('--vscode-strokeThickness', '1px');
+		workbench.style.setProperty('--vscode-contrastBorder', 'blue');
+		workbench.style.setProperty('--vscode-profileBadge-foreground', 'white');
+		workbench.style.setProperty('--vscode-activityBar-foreground', 'black');
+
+		const activityBar = append(workbench, $('.activitybar'));
+		const globalActions = append(append(activityBar, $('.content')), $('.global-activity'));
+		const actionBar = append(globalActions, $('.monaco-action-bar'));
+		const item = append(actionBar, $('.action-item'));
+		const badge = append(append(item, $('.profile-badge')), $('.profile-text-overlay'));
+		badge.textContent = 'EM';
+		const action = store.add(new Action('test.manage'));
+		const viewItem = store.add(new BaseActionViewItem(undefined, action));
+		viewItem.render(item);
+		viewItem.focus();
+
+		const styles = () => {
+			const { color, outlineStyle, outlineWidth, outlineColor } = mainWindow.getComputedStyle(badge);
+			return { color, outline: outlineStyle === 'none' ? undefined : { style: outlineStyle, width: outlineWidth, color: outlineColor } };
+		};
+		workbench.classList.add('hc-black');
+		const dark = styles();
+		workbench.classList.replace('hc-black', 'hc-light');
+		const light = styles();
+		workbench.classList.remove('hc-light');
+		const normalFocused = styles();
+		const windowFocused = mainWindow.document.hasFocus();
+		const outside = append(workbench, $('input'));
+		outside.focus();
+		const normalBlurred = styles();
+
+		const highContrast = { color: 'rgb(255, 255, 255)', outline: { style: 'solid', width: '1px', color: 'rgb(0, 0, 255)' } };
+		assert.deepStrictEqual({ dark, light, normalFocused, normalBlurred }, {
+			dark: highContrast,
+			light: highContrast,
+			normalFocused: { color: windowFocused ? 'rgb(0, 0, 0)' : 'rgb(255, 255, 255)', outline: undefined },
+			normalBlurred: { color: 'rgb(255, 255, 255)', outline: undefined },
+		});
 	});
 
 	const layouts = [

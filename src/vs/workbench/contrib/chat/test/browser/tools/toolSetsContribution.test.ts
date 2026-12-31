@@ -26,7 +26,7 @@ suite('ToolSetsContribution', () => {
 		return store.add(instaService.createInstance(LanguageModelToolsService));
 	}
 
-	test('ClientToolSetsContribution exposes only Tool Search from vscode-general in the Sessions window', () => {
+	test('ClientToolSetsContribution hides vscode-general in the Sessions window and leaves tool search out of it', () => {
 		const makeTool = (name: string): IToolData => ({
 			id: name,
 			modelDescription: name,
@@ -52,11 +52,11 @@ suite('ToolSetsContribution', () => {
 		const coreToolsService = createContribution(false);
 
 		assert.deepStrictEqual({
-			sessionsMembers: Array.from(sessionsToolsService.getToolSet('vscode-general')?.getTools() ?? [], tool => tool.toolReferenceName),
+			hasSessionsToolSet: !!sessionsToolsService.getToolSet('vscode-general'),
 			coreMembers: Array.from(coreToolsService.getToolSet('vscode-general')?.getTools() ?? [], tool => tool.toolReferenceName),
 		}, {
-			sessionsMembers: ['toolSearch'],
-			coreMembers: ['runTests', 'testFailure', 'rename', 'usages', 'toolSearch'],
+			hasSessionsToolSet: false,
+			coreMembers: ['runTests', 'testFailure', 'rename', 'usages'],
 		});
 	});
 

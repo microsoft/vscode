@@ -547,10 +547,13 @@ suite('ChatMarkdownRenderer', () => {
 				sourceCount: result.element.querySelectorAll('picture, source').length,
 				attributes: image ? Array.from(image.attributes, attribute => attribute.name).sort() : [],
 				alt: image?.alt,
+				loading: image?.getAttribute('loading'),
 			}, {
 				sourceCount: 0,
-				attributes: ['alt', 'src'],
+				// The renderer itself makes chat images wait until they are near the visible area
+				attributes: ['alt', 'loading', 'src'],
 				alt: 'Screenshot',
+				loading: 'lazy',
 			});
 		});
 

@@ -9,6 +9,8 @@ import './media/dirtydiffDecorator.css';
 import { Disposable, DisposableStore, DisposableMap, IReference } from '../../../../base/common/lifecycle.js';
 import { Event } from '../../../../base/common/event.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { LineRangeSet } from '../../../../editor/common/core/ranges/lineRange.js';
+import { Range } from '../../../../editor/common/core/range.js';
 import { ModelDecorationOptions } from '../../../../editor/common/model/textModel.js';
 import { themeColorFromId } from '../../../../platform/theme/common/themeService.js';
 import { ICodeEditor, isCodeEditor } from '../../../../editor/browser/editorBrowser.js';
@@ -16,7 +18,7 @@ import { IEditorDecorationsCollection } from '../../../../editor/common/editorCo
 import { OverviewRulerLane, IModelDecorationOptions, MinimapPosition, IModelDeltaDecoration } from '../../../../editor/common/model.js';
 import * as domStylesheetsJs from '../../../../base/browser/domStylesheets.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { ChangeType, getChangeType, IQuickDiffService, QuickDiffProvider, minimapGutterAddedBackground, minimapGutterDeletedBackground, minimapGutterModifiedBackground, overviewRulerAddedForeground, overviewRulerDeletedForeground, overviewRulerModifiedForeground } from '../common/quickDiff.js';
+import { ChangeType, getChangeType, IQuickDiffService, QuickDiffChange, QuickDiffProvider, minimapGutterAddedBackground, minimapGutterDeletedBackground, minimapGutterModifiedBackground, overviewRulerAddedForeground, overviewRulerDeletedForeground, overviewRulerModifiedForeground } from '../common/quickDiff.js';
 import { QuickDiffModel, IQuickDiffModelService } from './quickDiffModel.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { ResourceMap } from '../../../../base/common/map.js';
@@ -140,6 +142,15 @@ class QuickDiffDecorator extends Disposable {
 
 		const primaryQuickDiff = this.quickDiffModelRef.object.quickDiffs.find(quickDiff => quickDiff.kind === 'primary');
 		const primaryQuickDiffChanges = this.quickDiffModelRef.object.changes.filter(change => change.providerId === primaryQuickDiff?.id);
+		const primaryAdditions = new LineRangeSet();
+		const primaryNonAdditions: QuickDiffChange[] = [];
+		for (const change of primaryQuickDiffChanges) {
+			if (getChangeType(change.change) === ChangeType.Add) {
+				primaryAdditions.addRange(change.change2.modified);
+			} else {
+				primaryNonAdditions.push(change);
+			}
+		}
 
 		const decorations: IModelDeltaDecoration[] = [];
 		for (const change of this.quickDiffModelRef.object.changes) {
@@ -151,27 +162,28 @@ class QuickDiffDecorator extends Disposable {
 				continue;
 			}
 
-			if (quickDiff.kind !== 'primary' && primaryQuickDiffChanges.some(c => c.change2.modified.intersectsOrTouches(change.change2.modified))) {
-				// Overlap with primary quick diff changes
+			const changeType = getChangeType(change.change);
+			const isSecondaryAddition = quickDiff.kind === 'secondary' && changeType === ChangeType.Add;
+			const blockingChanges = isSecondaryAddition ? primaryNonAdditions : primaryQuickDiffChanges;
+			if (quickDiff.kind !== 'primary' && blockingChanges.some(c => c.change2.modified.intersectsOrTouches(change.change2.modified))) {
 				continue;
 			}
 
-			const changeType = getChangeType(change.change);
 			const startLineNumber = change.change.modifiedStartLineNumber;
 			const endLineNumber = change.change.modifiedEndLineNumber || startLineNumber;
 
 			switch (changeType) {
-				case ChangeType.Add:
-					decorations.push({
-						range: {
-							startLineNumber: startLineNumber, startColumn: 1,
-							endLineNumber: endLineNumber, endColumn: 1
-						},
-						options: quickDiff.kind === 'primary' || quickDiff.kind === 'contributed'
-							? pattern.added ? this.addedPatternOptions : this.addedOptions
-							: pattern.added ? this.addedSecondaryPatternOptions : this.addedSecondaryOptions
-					});
+				case ChangeType.Add: {
+					// Both providers compare against the current text, so a secondary addition can include primary additions.
+					const ranges = isSecondaryAddition ? primaryAdditions.subtractFrom(change.change2.modified).ranges : [change.change2.modified];
+					const options = isSecondaryAddition
+						? pattern.added ? this.addedSecondaryPatternOptions : this.addedSecondaryOptions
+						: pattern.added ? this.addedPatternOptions : this.addedOptions;
+					for (const range of ranges) {
+						decorations.push({ range: new Range(range.startLineNumber, 1, range.endLineNumberExclusive - 1, 1), options });
+					}
 					break;
+				}
 				case ChangeType.Delete: {
 					// Lines deleted at the beginning of the file are shown at the top of the first line
 					const isTop = startLineNumber === 0;

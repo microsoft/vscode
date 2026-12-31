@@ -20,6 +20,15 @@ export function logAutomationViewShown(telemetryService: ITelemetryService): voi
 	telemetryService.publicLog2<AutomationViewShownEvent, AutomationViewShownClassification>('automation.viewShown', { surface: 'agentsWindow' });
 }
 
+export function logAutomationSwitchedToPreviousView(telemetryService: ITelemetryService): void {
+	type AutomationSwitchedToPreviousViewClassification = {
+		owner: 'eli-w-king';
+		comment: 'Tracks when someone leaves the Automations modal for the cards and history view with Switch to Previous View.';
+	};
+
+	telemetryService.publicLog2<{}, AutomationSwitchedToPreviousViewClassification>('automation.switchedToPreviousView');
+}
+
 
 type AutomationDialogOperation = 'create' | 'update';
 type AutomationDialogOutcome = 'saved' | 'cancelled' | 'validationFailed' | 'captureFailed' | 'persistenceFailed';

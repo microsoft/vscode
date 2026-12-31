@@ -707,14 +707,7 @@ export class BrowserHostService extends Disposable implements IHostService {
 			// Draw the portion of the video (x, y) with the specified width and height
 			ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-			// Convert the canvas to a Blob (JPEG format), use .95 for quality
-			const blob: Blob | null = await new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/jpeg', 0.95));
-			if (!blob) {
-				throw new Error('Failed to create blob from canvas');
-			}
-
-			const buf = await blob.bytes();
-			return VSBuffer.wrap(buf);
+			return await BrowserHostService.screenshotFromCanvas(canvas);
 
 		} catch (error) {
 			console.error('Error taking screenshot:', error);
@@ -727,6 +720,15 @@ export class BrowserHostService extends Disposable implements IHostService {
 				}
 			}
 		}
+	}
+
+	static async screenshotFromCanvas(canvas: Pick<HTMLCanvasElement, 'toBlob'>): Promise<VSBuffer> {
+		const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.95));
+		if (!blob) {
+			throw new Error('Failed to create blob from canvas');
+		}
+
+		return VSBuffer.wrap(new Uint8Array(await blob.arrayBuffer()));
 	}
 
 	async getBrowserId(): Promise<string | undefined> {

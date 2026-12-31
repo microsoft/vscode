@@ -8,12 +8,13 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
-import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { openLevelUpInsteadOfWalkthrough } from '../../../browser/levelUp/levelUpWalkthrough.js';
+import { getLevelUpWalkthroughLevels } from '../../../common/levelUp/levelUpGroupings.js';
 
 suite('Level Up walkthrough', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -50,6 +51,29 @@ suite('Level Up walkthrough', () => {
 			control: { opened: false, triggers: ['config.chat.levelUp.enabled'], executed: [] },
 			chatDisabled: { opened: false, triggers: ['config.chat.levelUp.enabled'], executed: [] },
 			otherWalkthrough: { opened: false, triggers: [], executed: [] },
+		});
+	});
+
+	test('labels its card with the groups that an experiment assigns, after the trigger in every arm', () => {
+		const levels = (assigned: Record<string, unknown>, userSettings?: Record<string, unknown>) => {
+			const telemetryService = new TestExperimentTriggerTelemetryService();
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(ITelemetryService, telemetryService);
+			instantiationService.stub(IConfigurationService, new TestExperimentConfigurationService(assigned, userSettings));
+			return { labels: instantiationService.invokeFunction(getLevelUpWalkthroughLevels), triggers: telemetryService.triggers };
+		};
+
+		assert.deepStrictEqual({
+			level: levels({}),
+			goal: levels({ 'chat.levelUp.grouping': 'goal' }),
+			// The experiment can't change what users see who chose a grouping themselves
+			userStage: levels({ 'chat.levelUp.grouping': 'goal' }, { 'chat.levelUp.grouping': 'stage' }),
+			unknown: levels({ 'chat.levelUp.grouping': 'alphabetical' }),
+		}, {
+			level: { labels: ['Beginner', 'Intermediate', 'Advanced'], triggers: ['config.chat.levelUp.grouping'] },
+			goal: { labels: ['Stay in Control', 'Customize Your Agent', 'Work in Parallel', 'Automate Your Work'], triggers: ['config.chat.levelUp.grouping'] },
+			userStage: { labels: ['Quick Wins', 'Make It Yours', 'Scale Up'], triggers: [] },
+			unknown: { labels: ['Beginner', 'Intermediate', 'Advanced'], triggers: ['config.chat.levelUp.grouping'] },
 		});
 	});
 });

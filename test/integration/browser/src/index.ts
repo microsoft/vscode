@@ -7,13 +7,12 @@ import * as path from 'path';
 import * as cp from 'child_process';
 import * as playwright from '@playwright/test';
 import * as url from 'url';
-import * as tmp from 'tmp';
-import * as rimraf from 'rimraf';
+import { tmpdir } from 'os';
 import { URI } from 'vscode-uri';
 import kill from 'tree-kill';
 import minimist from 'minimist';
 import { promisify } from 'util';
-import { promises } from 'fs';
+import { mkdtempSync, promises, rmSync } from 'fs';
 
 const root = path.join(__dirname, '..', '..', '..', '..');
 const logsPath = path.join(root, '.build', 'logs', 'integration-tests-browser');
@@ -188,9 +187,8 @@ function consoleLogFn(msg: playwright.ConsoleMessage) {
 async function launchServer(browserType: BrowserType, browserChannel: BrowserChannel): Promise<{ endpoint: URL; server: cp.ChildProcess; serverFamily: string | undefined }> {
 
 	// Ensure a tmp user-data-dir is used for the tests
-	const tmpDir = tmp.dirSync({ prefix: 't' });
-	const testDataPath = tmpDir.name;
-	process.once('exit', () => rimraf.sync(testDataPath));
+	const testDataPath = mkdtempSync(path.join(tmpdir(), 't'));
+	process.once('exit', () => rmSync(testDataPath, { recursive: true, force: true, maxRetries: 3 }));
 
 	const userDataDir = path.join(testDataPath, 'd');
 

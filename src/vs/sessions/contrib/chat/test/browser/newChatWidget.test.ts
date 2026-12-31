@@ -107,6 +107,7 @@ import { ISessionHost, ISessionHostService } from '../../../../../workbench/serv
 import { stubSessionsHostLayout } from '../../../../test/browser/sessionsHostLayoutTestUtils.js';
 import { ITestSessionWithChat, withCreatedStatus } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { ISavedSessionDraft, ISavedSessionDraftTarget } from '../../../../../workbench/contrib/sessions/common/savedSessionDrafts.js';
+import { SessionDraftComposer, SessionDraftsService } from '../../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -1006,6 +1007,7 @@ suite('NewChatWidget', () => {
 			};
 			const composer = {
 				target: draft.target,
+				preview: constObservable(undefined),
 				isRestoring: true,
 				updateTarget: (target: ISavedSessionDraftTarget) => { composer.target = target; },
 			};
@@ -1036,6 +1038,48 @@ suite('NewChatWidget', () => {
 			assert.deepStrictEqual({ seeded, startupTarget, restoredTarget, userTarget: composer.target.folderUri }, {
 				seeded: [], startupTarget: draft.target, restoredTarget: requested, userTarget: URI.file('/user-picked'),
 			});
+		});
+
+		test('only the initial Agent Host configuration completes scheduled preview restoration', async () => {
+			const changed = disposables.add(new Emitter<string>());
+			let mode: string | undefined;
+			const session = upcastPartial<ISession>({
+				sessionId: 'draft', providerId: LOCAL_AGENT_HOST_PROVIDER_ID, sessionType: 'agent',
+				status: constObservable(SessionStatus.Untitled), isQuickChat: constObservable(true),
+				modelId: constObservable('model'), mode: constObservable(undefined), application: constObservable({ id: 'test', label: 'Test' }),
+				workspace: constObservable(undefined),
+			});
+			const fixture = createHarness(session);
+			const composer = disposables.add(new SessionDraftComposer(upcastPartial<SessionDraftsService>({ updateSavedDraft: () => { } })));
+			composer.preview.set({ request: constObservable(undefined), save: async () => { }, sendNow: async () => { }, reschedule: async () => { } }, undefined);
+			const provider = {
+				...fixture.harness.sessionsProvidersService.getProvider(),
+				id: session.providerId, onDidChangeSessionConfig: changed.event,
+				isDraftSessionConfigurationPending: () => mode === undefined,
+				getDraftSessionConfiguration: () => ({ mode, modelId: 'model', sessionTemplate: { modelId: 'model', config: { mode } } }),
+			};
+			const harness = Object.assign(fixture.harness, {
+				_session: constObservable(session),
+				_environment: constObservable(undefined),
+				_savedDraftComposer: composer,
+				_isDraftPreview: constObservable(true),
+				_workspacePicker: { ...fixture.harness._workspacePicker, onDidChangeSelection: Event.None },
+				sessionsProvidersService: { getProvider: () => provider },
+				_captureSavedDraftTarget: (complete?: boolean) => capture.call(harness, complete),
+			});
+			const capture = Reflect.get(NewChatWidget.prototype, '_captureSavedDraftTarget') as (this: typeof harness, restorationComplete?: boolean) => void;
+			const track = Reflect.get(NewChatWidget.prototype, '_trackSavedDraftTarget') as (this: typeof harness) => IDisposable;
+			composer.isRestoring = true;
+			disposables.add(track.call(harness));
+			await fixture.restore({ ...draft, target: { providerId: session.providerId, sessionTypeId: session.sessionType } });
+			composer.isRestoring = false;
+			composer.markScheduledSaved();
+			mode = 'interactive';
+			changed.fire(session.sessionId);
+			const initial = composer.hasScheduledChanges.get();
+			mode = 'plan';
+			changed.fire(session.sessionId);
+			assert.deepStrictEqual({ initial, edited: composer.hasScheduledChanges.get() }, { initial: false, edited: true });
 		});
 
 		test('captures Agent Host mode, worktree and model options as their owning configuration changes', () => {

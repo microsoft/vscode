@@ -7,6 +7,7 @@ import assert from 'assert';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
+import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -26,7 +27,7 @@ import { ChatRequestQueueKind, IChatSendRequestOptions, IChatService } from '../
 import { IChatEditingService } from '../../../common/editing/chatEditingService.js';
 import { MockChatEditingSession } from '../mockChatEditingSession.js';
 import { ChatModel, ChatRequestModel, ChatResponseModelChangeReason, IChatRequestDisablement, IChatResponseModel } from '../../../common/model/chatModel.js';
-import { ChatResponseViewModel, ChatViewModel, getStickyScrollTargetItem, IChatViewModel, isPendingDividerVM, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../../common/model/chatViewModel.js';
+import { ChatResponseViewModel, ChatViewModel, getStickyScrollTargetItem, IChatViewModel, isSuggestedRequestVM, isPendingDividerVM, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../../common/model/chatViewModel.js';
 
 interface ITestChatViewModelItem {
 	readonly id: string;
@@ -297,6 +298,58 @@ suite('ChatViewModel', () => {
 				before: { dividers: [ChatRequestQueueKind.Queued, 'scheduled'], scheduled: ['Follow up'], queued: ['queued'] },
 				changed: true, updatedDescription: 'Next week', remaining: [ChatRequestQueueKind.Queued],
 			});
+		});
+
+		test('a suggested request the source no longer offers is dropped from the cache', () => {
+			const model = store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+			const viewModel = store.add(instantiationService.createInstance(ChatViewModel, model, undefined));
+			const onDidChangeSuggestedRequests = store.add(new Emitter<URI>());
+			let drafts = [{ id: 'd', session: model.sessionResource, text: 'Run the tests', label: 'Suggested', createdAt: 0 }];
+			viewModel.setSuggestedRequestSource({ getSuggestedRequests: () => drafts, onDidChangeSuggestedRequests: onDidChangeSuggestedRequests.event });
+			const draftMessage = () => viewModel.getItems().filter(isSuggestedRequestVM).find(item => item.id === 'd');
+			const offered = draftMessage();
+			drafts = [];
+			onDidChangeSuggestedRequests.fire(model.sessionResource);
+			const withdrawn = draftMessage();
+			drafts = [{ id: 'd', session: model.sessionResource, text: 'Run the tests', label: 'Suggested', createdAt: 0 }];
+			onDidChangeSuggestedRequests.fire(model.sessionResource);
+			const reoffered = draftMessage();
+
+			assert.deepStrictEqual({ offered: !!offered, withdrawn, reofferedIsFresh: !!reoffered && reoffered !== offered }, { offered: true, withdrawn: undefined, reofferedIsFresh: true });
+		});
+
+		test('a suggested request is an item of its own after the queue, never a request, a queued one or the response that streams', () => {
+			const model = store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+			const request = add(model, 'a');
+			model.addPendingRequest(new ChatRequestModel({ session: model, message: { text: 'queued', parts: [] }, variableData: { variables: [] }, restoredId: 'queued' }), ChatRequestQueueKind.Queued, {});
+			const viewModel = store.add(instantiationService.createInstance(ChatViewModel, model, undefined));
+			const changed = store.add(new Emitter<URI>());
+			viewModel.setSuggestedRequestSource({ getSuggestedRequests: () => [{ id: 'd', session: model.sessionResource, text: 'Run the tests', label: 'Suggested', warning: 'Check it', createdAt: 0 }], onDidChangeSuggestedRequests: changed.event });
+			const items = viewModel.getItems();
+			const draft = items.at(-1);
+			assert.deepStrictEqual({
+				draft: isSuggestedRequestVM(draft) && { kind: draft.kind, id: draft.id, text: draft.text, label: draft.label, warning: draft.warning },
+				requests: items.filter(isRequestVM).map(item => [item.id, item.pendingKind]),
+				sticky: getStickyScrollTargetItem(items)?.id,
+			}, {
+				draft: { kind: 'suggestedRequest', id: 'd', text: 'Run the tests', label: 'Suggested', warning: 'Check it' },
+				requests: [['a', undefined], ['queued', ChatRequestQueueKind.Queued]],
+				sticky: request.response!.id,
+			});
+		});
+
+		test('changing a suggested request text changes its render identity', () => {
+			const model = store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+			const viewModel = store.add(instantiationService.createInstance(ChatViewModel, model, undefined));
+			const changed = store.add(new Emitter<URI>());
+			let drafts = [{ id: 'd', session: model.sessionResource, text: 'Before', label: 'Suggested', createdAt: 0 }];
+			viewModel.setSuggestedRequestSource({ getSuggestedRequests: () => drafts, onDidChangeSuggestedRequests: changed.event });
+			const before = viewModel.getItems().find(isSuggestedRequestVM);
+			drafts = [{ ...drafts[0], text: 'After' }];
+			changed.fire(model.sessionResource);
+			const after = viewModel.getItems().find(isSuggestedRequestVM);
+			assert.strictEqual(after?.text, 'After');
+			assert.notStrictEqual(after?.dataId, before?.dataId);
 		});
 
 		test('getItems cache is invalidated by streaming response changes', () => {

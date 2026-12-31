@@ -19,6 +19,7 @@ export interface IEntryDrivenProviderOptions {
 	readonly automationEnablementSetting?: IRemoteAgentHostSessionsProviderConfig['automationEnablementSetting'];
 	readonly sessionSchemeAlias?: IRemoteAgentHostSessionsProviderConfig['sessionSchemeAlias'];
 	readonly connectOnDemand?: () => Promise<void>;
+	readonly isUserDisconnected?: IRemoteAgentHostSessionsProviderConfig['isUserDisconnected'];
 	readonly disconnectOnDemand?: () => Promise<void>;
 	readonly removeOnDemand?: () => Promise<void>;
 	readonly canRemove?: boolean;
@@ -128,6 +129,7 @@ export abstract class EntryDrivenProviderContribution extends Disposable {
 			name,
 			automationEnablementSetting: options.automationEnablementSetting,
 			connectOnDemand: options.connectOnDemand,
+			isUserDisconnected: options.isUserDisconnected,
 			disconnectOnDemand: options.disconnectOnDemand,
 			removeOnDemand: options.removeOnDemand,
 			canRemove: options.canRemove,

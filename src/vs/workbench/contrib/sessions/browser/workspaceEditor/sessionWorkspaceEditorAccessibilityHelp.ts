@@ -7,9 +7,11 @@ import { getActiveElement, isHTMLElement } from '../../../../../base/browser/dom
 import { localize } from '../../../../../nls.js';
 import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
 import { IAccessibleViewImplementation } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
+import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { SessionWorkspaceEditorFocusedContext, SessionWorkspaceEditorIsGroupContext } from '../../common/contextkeys.js';
 
 /**
@@ -53,12 +55,21 @@ export class SessionGroupEditorAccessibilityHelp implements IAccessibleViewImple
 	readonly type = AccessibleViewType.Help;
 	readonly when = ContextKeyExpr.and(SessionWorkspaceEditorFocusedContext, SessionWorkspaceEditorIsGroupContext);
 
-	getProvider(_accessor: ServicesAccessor) {
+	getProvider(accessor: ServicesAccessor) {
+		const inline = accessor.get(IConfigurationService).getValue(AppearanceCustomizationSettings.ENABLED) === true;
 		const previouslyFocused = getActiveElement();
 		const content = [
-			localize('groupEditorHelp.overview', "You are editing a group of sessions. Use Tab and Shift+Tab to move between its fields: Icon, Color and Name. Nothing is saved until you activate Save, after the fields, for an existing group, or Create for a new one. Closing the editor, such as with Cancel or Escape, first asks whether to save unsaved changes."),
-			localize('groupEditorHelp.icon', "The Icon and Color buttons are at the start of the Name field, before the name: use Shift+Tab from Name to reach them, then Enter or Space to open the icon picker or the colors. The Reset to Default action after the icon picker's search field restores the default icon."),
-			localize('groupEditorHelp.color', "The colors are a group of options. Use the arrow keys, Home and End to choose a color, then Enter or Escape to close them. After the colors, Choose Custom Color opens the system color picker; Left Arrow moves back to the colors."),
+			inline
+				? localize('groupEditorHelp.inlineOverview', "You are editing a group of sessions. Use Tab and Shift+Tab to move between Name, Color, Icon and the buttons.")
+				: localize('groupEditorHelp.overview', "You are editing a group of sessions. Use Tab and Shift+Tab to move between its fields: Icon, Color and Name."),
+			localize('groupEditorHelp.apply', "Use Save for an existing group or Create for a new one. Closing the editor, such as with Cancel or Escape, first asks whether to save unsaved changes."),
+			...inline ? [
+				localize('groupEditorHelp.inlineChoices', "Use Left and Right Arrow within the Color and Icon preset rows. Moving focus selects a choice in the draft. More Colors and More Icons are separate Tab stops that expand additional choices with Enter or Space. Reset to Default clears both color and icon."),
+				localize('groupEditorHelp.inlineExpanded', "Press Enter or F2 on the hex color to edit it. Tab reaches the color field: Left and Right change saturation, Up and Down change brightness. The next Tab stop adjusts hue with the arrow keys. In More Icons, search and move through icons to select one, or enter one emoji to use it immediately."),
+			] : [
+				localize('groupEditorHelp.icon', "The Icon and Color buttons are at the start of the Name field, before the name: use Shift+Tab from Name to reach them, then Enter or Space to open the icon picker or the colors. The Reset to Default action after the icon picker's search field restores the default icon."),
+				localize('groupEditorHelp.color', "The colors are a group of options. Use the arrow keys, Home and End to choose a color, then Enter or Escape to close them. After the colors, Choose Custom Color opens the system color picker; Left Arrow moves back to the colors."),
+			],
 			localize('groupEditorHelp.close', "Use {0} to close the editor. Focus returns to where it was.", '<keybinding:workbench.action.closeModalEditor>'),
 		];
 		return new AccessibleContentProvider(

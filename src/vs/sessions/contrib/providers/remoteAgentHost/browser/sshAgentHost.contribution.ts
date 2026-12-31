@@ -98,6 +98,7 @@ export class SSHAgentHostContribution extends ManagedReconnectAgentHostContribut
 		const address = getEntryAddress(entry);
 		return {
 			connectOnDemand: () => this._connectSSHOnDemand(connection, entry.name, address),
+			isUserDisconnected: () => this._disconnectedEntries.get().some(disconnected => getEntryAddress(disconnected) === address),
 			disconnectOnDemand: () => this._disconnectSSHOnDemand(connection),
 			removeOnDemand: () => this._removeSSHOnDemand(connection),
 			preferenceKey: computeSSHConnectionKey({
