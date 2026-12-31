@@ -12,15 +12,10 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
-import { IChatWidgetService } from '../../../../chat/browser/chat.js';
 import { ChatWidget } from '../../../../chat/browser/widget/chatWidget.js';
 import { ChatInputPart } from '../../../../chat/browser/widget/input/chatInputPart.js';
-import { IChatService } from '../../../../chat/common/chatService/chatService.js';
-import { IChatSessionsService } from '../../../../chat/common/chatSessionsService.js';
 import { IChatAgentService } from '../../../../chat/common/participants/chatAgents.js';
 import { ITerminalInstance, IXtermTerminal } from '../../../../terminal/browser/terminal.js';
-import { ITerminalChatSessionResolver } from '../../browser/terminalChatSessionResolver.js';
 import { TerminalChatWidget, TerminalInlineChatWidget } from '../../browser/terminalChatWidget.js';
 
 suite('TerminalInlineChatWidget', () => {
@@ -30,12 +25,7 @@ suite('TerminalInlineChatWidget', () => {
 		let disposeCount = 0;
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IContextKeyService, store.add(new MockContextKeyService()));
-		instantiationService.stub(IChatService, {});
-		instantiationService.stub(ITerminalChatSessionResolver, {});
-		instantiationService.stub(IChatSessionsService, {});
-		instantiationService.stub(IStorageService, {});
 		instantiationService.stub(IChatAgentService, { getDefaultAgent: () => undefined });
-		instantiationService.stub(IChatWidgetService, {});
 		instantiationService.stubInstance(TerminalInlineChatWidget, {
 			chatWidget: {
 				onDidChangeViewModel: Event.None,
@@ -45,9 +35,6 @@ suite('TerminalInlineChatWidget', () => {
 			domNode: mainWindow.document.createElement('div'),
 			onDidChangeHeight: Event.None,
 			requestInProgress: observableValue('requestInProgress', false),
-			responseContent: undefined,
-			placeholder: '',
-			value: '',
 			reset: () => { },
 			toggleStatus: () => { },
 			updateToolbar: () => { },
@@ -61,8 +48,7 @@ suite('TerminalInlineChatWidget', () => {
 		} as Partial<ITerminalInstance> as ITerminalInstance;
 		const xterm = { raw: { onCursorMove: Event.None } } as unknown as IXtermTerminal & { raw: RawXtermTerminal };
 
-		const widget = instantiationService.createInstance(TerminalChatWidget, mainWindow.document.createElement('div'), instance, xterm);
-		widget.dispose();
+		instantiationService.createInstance(TerminalChatWidget, mainWindow.document.createElement('div'), instance, xterm).dispose();
 
 		strictEqual(disposeCount, 1);
 	});
