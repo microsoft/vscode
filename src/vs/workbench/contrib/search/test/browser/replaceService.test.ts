@@ -47,16 +47,17 @@ suite('ReplaceService', () => {
 	) {
 		const applied: number[] = [];
 		const autoSaveDisabled = new ResourceSet();
+		const bulkEditorService = upcastPartial<IBulkEditService>({
+			apply: async edits => {
+				assert.ok(Array.isArray(edits));
+				applied.push(edits.length);
+				return { isApplied: true, ariaSummary: '' };
+			}
+		});
 		const replaceService = new ReplaceService(
 			upcastPartial<ITextFileService>({ files: upcastPartial<ITextFileEditorModelManager>({ get }) }),
 			upcastPartial({}), upcastPartial({}),
-			upcastPartial<IBulkEditService>({
-				apply: async edits => {
-					assert.ok(Array.isArray(edits));
-					applied.push(edits.length);
-					return { isApplied: true, ariaSummary: '' };
-				}
-			}),
+			bulkEditorService,
 			upcastPartial({}), notebooks, upcastPartial<INotebookService>({ getNotebookTextModel }),
 			upcastPartial<IFilesConfigurationService>({
 				disableAutoSave: resource => {
@@ -67,7 +68,7 @@ suite('ReplaceService', () => {
 				}
 			})
 		);
-		return { replaceService, applied, autoSaveDisabled };
+		return { replaceService, bulkEditorService, applied, autoSaveDisabled };
 	}
 
 	test('applies one bulk edit and limits concurrent saves across distinct files', async () => {
@@ -99,7 +100,7 @@ suite('ReplaceService', () => {
 		const { replaceService, autoSaveDisabled } = service(uri => upcastPartial<ITextFileEditorModel>({
 			textEditorModel: upcastPartial<ITextModel>({ isDisposed: () => false, getVersionId: () => 1 }),
 			save: async () => {
-				if (uri === queued) {
+				if (uri.path === queued.path) {
 					formatted = dirty;
 					dirty = false;
 				} else {
@@ -112,6 +113,7 @@ suite('ReplaceService', () => {
 		const files = Array.from({ length: 16 }, (_, i) => file(URI.file('/' + i)));
 		const replacing = replaceService.replace([...files, file(queued)]);
 		await timeout(10);
+		assert.ok(dirty, 'The last file should still be waiting for a save slot');
 		if (!autoSaveDisabled.has(queued)) {
 			dirty = false; // Auto-save skips formatting and a subsequent explicit save skips clean files.
 		}
@@ -119,6 +121,20 @@ suite('ReplaceService', () => {
 		assert.ok(formatted);
 		assert.strictEqual(autoSaveDisabled.size, 0);
 	}));
+
+	test('restores auto-save when applying the replacements fails', async () => {
+		const target = URI.file('/target');
+		const { replaceService, bulkEditorService, autoSaveDisabled } = service(() => undefined);
+		let disabledDuringEdit = false;
+		bulkEditorService.apply = async () => {
+			disabledDuringEdit = autoSaveDisabled.has(target);
+			throw new Error('Edit failed');
+		};
+
+		await assert.rejects(replaceService.replace([file(target)]), /Edit failed/);
+		assert.ok(disabledDuringEdit);
+		assert.strictEqual(autoSaveDisabled.size, 0);
+	});
 
 	test('does not save subsequent user edits while a file waits for its turn', async () => {
 		let version = 1;
@@ -158,7 +174,7 @@ suite('ReplaceService', () => {
 
 	test('drains queued saves before reporting an error', async () => {
 		let completed = 0;
-		const { replaceService } = service(() => upcastPartial<ITextFileEditorModel>({
+		const { replaceService, autoSaveDisabled } = service(() => upcastPartial<ITextFileEditorModel>({
 			textEditorModel: upcastPartial<ITextModel>({ isDisposed: () => false, getVersionId: () => 1 }),
 			save: async () => {
 				await Promise.resolve();
@@ -170,6 +186,7 @@ suite('ReplaceService', () => {
 		}));
 		await assert.rejects(replaceService.replace(Array.from({ length: 50 }, (_, i) => file(URI.file('/' + i)))), /Text save failed/);
 		assert.strictEqual(completed, 50);
+		assert.strictEqual(autoSaveDisabled.size, 0);
 	});
 
 	test('saves a notebook once across cells and releases it on failure', async () => {
