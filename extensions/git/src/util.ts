@@ -97,6 +97,22 @@ export function eventToPromise<T>(event: Event<T>): Promise<T> {
 	return new Promise<T>(c => onceEvent(event)(c));
 }
 
+/**
+ * Resolves when the event fires or when the delay in milliseconds is over, and leaves neither a listener nor a timer behind.
+ */
+export function eventOrTimeout<T>(event: Event<T>, delay: number): Promise<void> {
+	return new Promise<void>(c => {
+		const finish = () => {
+			clearTimeout(timeout);
+			listener.dispose();
+			c();
+		};
+
+		const timeout = setTimeout(finish, delay);
+		const listener = event(finish);
+	});
+}
+
 export function once(fn: (...args: any[]) => any): (...args: any[]) => any {
 	const didRun = false;
 
