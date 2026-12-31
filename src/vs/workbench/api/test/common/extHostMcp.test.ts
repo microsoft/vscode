@@ -1272,26 +1272,18 @@ suite('ExtHostMcp', () => {
 suite('ExtHostMcpService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	teardown(() => sinon.restore());
-
-	test('releases an HTTP server after its connection has failed', async () => {
-		const states: McpConnectionState.Kind[] = [];
+	test('releases HTTP servers that have failed or were stopped', async () => {
+		const states: [number, McpConnectionState.Kind][] = [];
 		const failed = new DeferredPromise<void>();
-		const signals: AbortSignal[] = [];
-		sinon.stub(globalThis, 'fetch').callsFake(async (_url, init) => {
-			signals.push(init!.signal!);
-			return new Response('failed', { status: 500 });
-		});
 		const service = store.add(new ExtHostMcpService(
 			SingleProxyRPCProtocol(new class extends mock<MainThreadMcpShape>() {
-				override $onDidChangeState(_id: number, state: McpConnectionState) {
-					states.push(state.state);
-					if (state.state === McpConnectionState.Kind.Error) {
+				override $onDidChangeState(id: number, { state }: McpConnectionState) {
+					states.push([id, state]);
+					if (state === McpConnectionState.Kind.Error) {
 						failed.complete();
 					}
 				}
-				override $onDidPublishLog() { }
-				override async $checkMcpServerAllowed() { return undefined; }
+				override async $checkMcpServerAllowed() { return 'denied'; }
 			}),
 			new NullLogService(),
 			new class extends mock<IExtHostInitDataService>() { },
@@ -1299,14 +1291,37 @@ suite('ExtHostMcpService', () => {
 			new class extends mock<IExtHostVariableResolverProvider>() { },
 		));
 
-		service.$startMcp(1, { launch: { type: McpServerTransportType.HTTP, uri: URI.parse(TEST_MCP_URL), headers: [] } });
-		service.$sendMessage(1, '{"jsonrpc":"2.0","id":1,"method":"initialize"}');
+		for (const id of [1, 2]) {
+			service.$startMcp(id, { launch: { type: McpServerTransportType.HTTP, uri: URI.parse(TEST_MCP_URL), headers: [] } });
+		}
+		service.$sendMessage(1, 'test-message');
 		await failed.p;
+		// a released server does not report that it was stopped
 		service.$stopMcp(1);
+		service.$stopMcp(2);
+		service.$stopMcp(2);
 
-		assert.deepStrictEqual({ states, aborted: signals.map(signal => signal.aborted) }, {
-			states: [McpConnectionState.Kind.Running, McpConnectionState.Kind.Error],
-			aborted: [true],
-		});
+		assert.deepStrictEqual(states, [
+			[1, McpConnectionState.Kind.Running],
+			[2, McpConnectionState.Kind.Running],
+			[1, McpConnectionState.Kind.Error],
+			[2, McpConnectionState.Kind.Stopped],
+		]);
+	});
+
+	test('reports the end of a connection that failed with an HTTP status', async () => {
+		let ended = 0;
+		const handle = store.add(new class extends McpHTTPHandle {
+			protected override async _fetchInternal(): Promise<CommonResponse> {
+				return createMockResponse({ status: 500 });
+			}
+		}(1, { type: McpServerTransportType.HTTP, uri: URI.parse(TEST_MCP_URL), headers: [] }, new class extends mock<MainThreadMcpShape>() {
+			override $onDidChangeState() { }
+			override async $checkMcpServerAllowed() { return undefined; }
+		}, new NullLogService(), undefined, () => ended++));
+
+		await handle.send('test-message');
+
+		assert.strictEqual(ended, 1);
 	});
 });
