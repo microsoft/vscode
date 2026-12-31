@@ -116,7 +116,7 @@ jobs:
       - name: Find the base of the changes
         id: base
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.event_name == 'merge_group' && github.token || '' }}
           MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
           MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
@@ -665,9 +665,9 @@ jobs:
           tar -xzf js-yaml.tgz
           echo "DEPENDENCY_RELEASE_AGE_JS_YAML=$RUNNER_TEMP/js-yaml/package/dist/js-yaml.mjs" >> "$GITHUB_ENV"
 
-      - name: Check the release age of the added dependencies
+      - name: Find the base for the dependency check
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.event_name == 'merge_group' && github.token || '' }}
           MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
           MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
@@ -690,7 +690,10 @@ jobs:
             fi
             git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"
           fi
-          node build/lib/dependencyReleaseAge.ts --base "$base" --head HEAD
+          echo "DEPENDENCY_BASE=$base" >> "$GITHUB_ENV"
+
+      - name: Check the release age of the added dependencies
+        run: node build/lib/dependencyReleaseAge.ts --base "$DEPENDENCY_BASE" --head HEAD
 
   # The test jobs below report "<OS> / <job>" checks, for example "Windows / Electron-Unit (electron)", whether
   # they run or not. Each calls the reusable workflow of its OS, whose jobs have fixed names, run on

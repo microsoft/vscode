@@ -114,6 +114,56 @@ test('GitHub workflows keep the job token out of build-only and script-free inst
 	assert.deepStrictEqual([...violations], []);
 });
 
+test('only merge group comparisons receive a token when finding the PR base', async () => {
+	const workflow = load(await readFile(new URL('../../../.github/workflows/pr.yml', import.meta.url), 'utf8')) as {
+		env?: YamlObject;
+		jobs: Record<string, { env?: YamlObject; steps: { run?: string; env?: YamlObject }[] }>;
+	};
+	const comparisons: Record<string, YamlNode> = {};
+	const checks: YamlNode[] = [];
+	for (const name of ['changes', 'dependency-release-age']) {
+		const job = workflow.jobs[name];
+		for (const step of job.steps) {
+			const env = { ...workflow.env, ...job.env, ...step.env };
+			if (step.run?.includes('/compare/')) {
+				comparisons[name] = env.GH_TOKEN;
+			}
+			if (step.run?.includes('dependencyReleaseAge.ts')) {
+				checks.push([env.GH_TOKEN, env.GITHUB_TOKEN]);
+			}
+		}
+	}
+	const mergeGroupToken = `\${{ github.event_name == 'merge_group' && github.token || '' }}`;
+	assert.deepStrictEqual({ comparisons, checks }, {
+		comparisons: { changes: mergeGroupToken, 'dependency-release-age': mergeGroupToken },
+		checks: [[undefined, undefined]],
+	});
+});
+
+test('only macOS x64 runtime sanity tests fetch and receive Dev Tunnel credentials', () => {
+	const macOS = '${{ if eq(parameters.os, \'macOS\') }}';
+	const runtime = '${{ if not(contains(parameters.args, \'--no-detection\')) }}';
+	const uses: Record<string, YamlNode | undefined>[] = [];
+	visit(files.get('common/sanity-tests.yml')!, (step, conditions) => {
+		if (step.task === 'AzureKeyVault@2') {
+			uses.push({ conditions, condition: step.condition, secrets: (step.inputs as YamlObject).SecretsFilter });
+		}
+		const env = step.env as YamlObject | undefined;
+		if (env?.GITHUB_ACCOUNT || env?.GITHUB_PASSWORD) {
+			uses.push({ conditions, condition: step.condition, command: step.bash, account: env.GITHUB_ACCOUNT, password: env.GITHUB_PASSWORD });
+		} else if (step.bash === '$(MACOS_SANITY_COMMAND)') {
+			uses.push({ conditions, condition: step.condition, runtime: step[runtime], env });
+		}
+	});
+	const conditions = [macOS, runtime];
+	const condition = 'and(succeeded(), eq(variables.SANITY_NODE_ARCH, \'x64\'))';
+	assert.deepStrictEqual(uses, [
+		{ conditions, condition, secrets: 'sanity-tests-account,sanity-tests-password' },
+		{ conditions, condition, command: '$(MACOS_SANITY_COMMAND)', account: '$(sanity-tests-account)', password: '$(sanity-tests-password)' },
+		{ conditions: [macOS], condition: undefined, runtime: { condition: 'and(succeeded(), ne(variables.SANITY_NODE_ARCH, \'x64\'))' }, env: undefined },
+	]);
+});
+
 test('the CLI and Copilot shim download their sysroot with the GitHub token but run Cargo without it', () => {
 	const downloads: YamlNode[] = [];
 	for (const [file, document] of files) {
