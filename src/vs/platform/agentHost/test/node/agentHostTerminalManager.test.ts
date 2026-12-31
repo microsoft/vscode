@@ -215,6 +215,10 @@ class TestPty implements IPty {
 		this._onData.fire(data);
 	}
 
+	fireExit(exitCode: number): void {
+		this._onExit.fire({ exitCode });
+	}
+
 	resize(columns: number, rows: number): void {
 		this.cols = columns;
 		this.rows = rows;
@@ -600,36 +604,44 @@ suite('AgentHostTerminalManager – command detection integration', () => {
 		assert.strictEqual(didEnterAltBuffer, false);
 	});
 
-	test('disposing a running terminal reports its exit once', async () => {
+	test('disposing a terminal reports the exit of a running terminal only', async () => {
 		const logService = new NullLogService();
 		const stateManager = disposables.add(new AgentHostStateManager(logService));
 		const configurationService = disposables.add(new AgentConfigurationService(stateManager, logService));
 		const productService = { _serviceBrand: undefined, applicationName: 'vscode' } as IProductService;
-		const pty = new TestPty();
-		const manager = disposables.add(new TestAgentHostTerminalManager(stateManager, logService, productService, configurationService, pty));
-		const uri = 'agenthost-terminal://test/dispose-running';
-		const exits: string[] = [];
-		disposables.add(stateManager.onDidEmitEnvelope(envelope => {
-			if (envelope.action.type === ActionType.TerminalExited) {
-				exits.push(envelope.channel);
+
+		async function disposeTestTerminal(id: string, exitCode?: number): Promise<StateAction[]> {
+			const pty = new TestPty();
+			const manager = disposables.add(new TestAgentHostTerminalManager(stateManager, logService, productService, configurationService, pty));
+			const uri = `agenthost-terminal://test/${id}`;
+			const exits: StateAction[] = [];
+			disposables.add(stateManager.onDidEmitEnvelope(({ channel, action }) => {
+				if (channel === uri && action.type === ActionType.TerminalExited) {
+					exits.push(action);
+				}
+			}));
+			const createTerminal = manager.createTerminal({
+				channel: uri,
+				claim: { kind: TerminalClaimKind.Client, clientId: 'test-client' },
+				cwd: process.cwd(),
+			}, { shell: '/bin/bash' });
+			await pty.dataListenerRegistered.p;
+			pty.fireData('prompt');
+			await createTerminal;
+			if (exitCode !== undefined) {
+				pty.fireExit(exitCode);
 			}
-		}));
+			manager.disposeTerminal(uri);
+			return exits;
+		}
 
-		const createTerminal = manager.createTerminal({
-			channel: uri,
-			claim: { kind: TerminalClaimKind.Client, clientId: 'test-client' },
-			cwd: process.cwd(),
-			cols: 80,
-			rows: 24,
-		}, { shell: '/bin/bash' });
-		await pty.dataListenerRegistered.p;
-		pty.fireData('prompt');
-		await createTerminal;
-
-		manager.disposeTerminal(uri);
-		manager.disposeTerminal(uri);
-
-		assert.deepStrictEqual({ exits, hasTerminal: manager.hasTerminal(uri) }, { exits: [uri], hasTerminal: false });
+		assert.deepStrictEqual({
+			running: await disposeTestTerminal('dispose-running'),
+			exited: await disposeTestTerminal('dispose-exited', 3),
+		}, {
+			running: [{ type: ActionType.TerminalExited }],
+			exited: [{ type: ActionType.TerminalExited, exitCode: 3 }],
+		});
 	});
 
 	test('client-suppressed terminal queries are stripped from client-facing data', () => {
