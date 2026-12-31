@@ -4,14 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../../../base/common/async.js';
 import { Event } from '../../../../../../base/common/event.js';
-import { Disposable, IReference } from '../../../../../../base/common/lifecycle.js';
-import { URI } from '../../../../../../base/common/uri.js';
+import { IReference } from '../../../../../../base/common/lifecycle.js';
 import { mock, upcastDeepPartial, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { DiffEditorWidget } from '../../../../../../editor/browser/widget/diffEditor/diffEditorWidget.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../../../editor/common/services/resolverService.js';
 import { ITextResourceConfigurationService } from '../../../../../../editor/common/services/textResourceConfiguration.js';
+import { WorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
 import { IMenuService } from '../../../../../../platform/actions/common/actions.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -24,15 +25,11 @@ suite('NotebookDocumentMetadataElement', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function flushPromises(): Promise<void> {
-		for (let i = 0; i < 10; i++) {
-			await Promise.resolve();
-		}
-	}
-
-	test('creates the diff once when the metadata is collapsed and expanded', async () => {
+	test('creates the diff once and updates its layout on every expand', async () => {
 		let references = 0;
 		let viewModels = 0;
+		let listeners = 0;
+		let layouts = 0;
 		const textModelService = new class extends mock<ITextModelService>() {
 			override async createModelReference(): Promise<IReference<IResolvedTextEditorModel>> {
 				references++;
@@ -43,8 +40,11 @@ suite('NotebookDocumentMetadataElement', () => {
 		const sourceEditor = upcastDeepPartial<DiffEditorWidget>({
 			getContentHeight: () => 20,
 			updateOptions: () => { },
-			layout: () => { },
-			onDidContentSizeChange: Event.None,
+			layout: () => { layouts++; },
+			onDidContentSizeChange: () => {
+				listeners++;
+				return { dispose: () => listeners-- };
+			},
 			createViewModel: () => {
 				viewModels++;
 				return { waitForDiff: async () => { }, dispose: () => viewModels-- };
@@ -58,22 +58,22 @@ suite('NotebookDocumentMetadataElement', () => {
 			cellFoldingState: PropertyFoldingState.Expanded,
 			layoutInfo: { editorHeight: 20, totalHeight: 100 },
 			onDidLayoutChange: Event.None,
-			originalMetadata: { uri: URI.file('/original'), getHash: () => 'original' },
-			modifiedMetadata: { uri: URI.file('/modified'), getHash: () => 'original', onDidChange: Event.None, textBuffer: { getLineCount: () => 1 } },
+			originalMetadata: { getHash: () => 'original' },
+			modifiedMetadata: { getHash: () => 'original', onDidChange: Event.None, textBuffer: { getLineCount: () => 1 } },
 			getSourceEditorViewState: () => null,
 		});
 		const createDiv = () => document.createElement('div');
-		const templateData = upcastDeepPartial<NotebookDocumentDiffElementRenderTemplate>({ toolbar: { setActions: () => { } } });
-		Object.assign(templateData, {
+		const templateData = upcastPartial<NotebookDocumentDiffElementRenderTemplate>({
 			sourceEditor,
-			body: createDiv(), diffEditorContainer: createDiv(), cellHeaderContainer: createDiv(), editorContainer: createDiv(), inputToolbarContainer: createDiv(),
-			leftBorder: createDiv(), rightBorder: createDiv(), topBorder: createDiv(), bottomBorder: createDiv(),
+			toolbar: upcastPartial<WorkbenchToolBar>({ setActions: () => { } }),
+			body: createDiv(), cellHeaderContainer: createDiv(), editorContainer: createDiv(),
+			leftBorder: createDiv(), rightBorder: createDiv(), bottomBorder: createDiv(),
 		});
 		let render!: () => void;
 		const instantiationService = upcastPartial<IInstantiationService>({
 			createInstance: (_ctor: unknown, ...args: unknown[]) => {
 				render = (args[3] as { updateInfoRendering: () => void }).updateInfoRendering;
-				return Object.assign(new class extends Disposable { }, { buildHeader: () => { } }) as never;
+				return { buildHeader: render, dispose: () => { } } as never;
 			}
 		});
 		const element = store.add(new NotebookDocumentMetadataElement(
@@ -87,23 +87,21 @@ suite('NotebookDocumentMetadataElement', () => {
 			new class extends mock<ITextResourceConfigurationService>() { },
 			new TestConfigurationService(),
 		));
-		await flushPromises();
-		const opened = { references, viewModels };
+		await timeout(0);
+		const opened = { references, viewModels, listeners, layouts };
 
-		for (let i = 0; i < 2; i++) {
-			viewModel.cellFoldingState = PropertyFoldingState.Collapsed;
-			render();
-			viewModel.cellFoldingState = PropertyFoldingState.Expanded;
-			render();
-			await flushPromises();
-		}
-		const toggled = { references, viewModels };
+		viewModel.cellFoldingState = PropertyFoldingState.Collapsed;
+		render();
+		viewModel.cellFoldingState = PropertyFoldingState.Expanded;
+		render();
+		await timeout(0);
+		const toggled = { references, viewModels, listeners, layouts };
 		element.dispose();
 
-		assert.deepStrictEqual({ opened, toggled, disposed: { references, viewModels } }, {
-			opened: { references: 2, viewModels: 1 },
-			toggled: { references: 2, viewModels: 1 },
-			disposed: { references: 0, viewModels: 0 },
+		assert.deepStrictEqual({ opened, toggled, disposed: { references, viewModels, listeners } }, {
+			opened: { references: 2, viewModels: 1, listeners: 1, layouts: 2 },
+			toggled: { references: 2, viewModels: 1, listeners: 1, layouts: 3 },
+			disposed: { references: 0, viewModels: 0, listeners: 0 },
 		});
 	});
 });
