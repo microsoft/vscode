@@ -90,7 +90,7 @@ suite('NodeExtHostMpcService', () => {
 	teardown(() => sinon.restore());
 
 	test('releases a stdio server whose process could not be spawned', async () => {
-		const failed = new DeferredPromise<McpConnectionState>();
+		const failed = new DeferredPromise<McpConnectionState.Error>();
 		const dispose = sinon.spy(McpStdioStateHandler.prototype, 'dispose');
 		const service = store.add(new NodeExtHostMpcService(
 			SingleProxyRPCProtocol(new class extends mock<MainThreadMcpShape>() {
@@ -118,8 +118,8 @@ suite('NodeExtHostMpcService', () => {
 				sandbox: undefined,
 			}
 		});
-		const state = await failed.p;
+		const { code } = await failed.p;
 
-		assert.deepStrictEqual({ code: state.state === McpConnectionState.Kind.Error && state.code, disposed: dispose.callCount }, { code: 'ENOENT', disposed: 1 });
+		assert.deepStrictEqual({ code, disposed: dispose.callCount }, { code: 'ENOENT', disposed: 1 });
 	});
 });
