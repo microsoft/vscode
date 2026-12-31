@@ -9,10 +9,11 @@ import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { Action } from '../../../../../base/common/actions.js';
+import { disposableTimeout } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
-import { Disposable, DisposableMap, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../base/common/map.js';
 import { autorun } from '../../../../../base/common/observable.js';
 import { language } from '../../../../../base/common/platform.js';
@@ -51,6 +52,8 @@ const customizationBannerVisible = new RawContextKey<boolean>('chatPlanCustomiza
 const BANNER_SPACING = 8;
 /** Below this width next to the line numbers, the banner starts at the edge of the editor to keep its text readable. */
 const MIN_ALIGNED_WIDTH = 320;
+/** Coalesces rapid file-watcher and configuration change bursts before re-running workspace discovery. */
+const DISCOVERY_DEBOUNCE_MS = 200;
 
 let bannerCount = 0;
 
@@ -198,6 +201,7 @@ export class ChatPlanCustomizationBanner extends Disposable implements IWorkbenc
 
 	private readonly banners = this._register(new DisposableMap<ICodeEditor, CustomizationBannerWidget>());
 	private readonly editorListeners = this._register(new DisposableMap<ICodeEditor, IDisposable>());
+	private readonly discovery = this._register(new MutableDisposable<IDisposable>());
 	private readonly visibleContext: IContextKey<boolean>;
 
 	private treatments: { readonly inactiveDays: unknown; readonly text: unknown; readonly action: unknown } = { inactiveDays: undefined, text: undefined, action: undefined };
@@ -206,8 +210,7 @@ export class ChatPlanCustomizationBanner extends Disposable implements IWorkbenc
 	/** The user closed a banner, so banners stay away for this window, also in developer mode, which ignores that they were closed. */
 	private hiddenInSession = false;
 	/** The customization files that Copilot picks up, found once one of them opens. */
-	private discoveredFiles = new ResourceSet();
-	private discoveryRequest = 0;
+	private discoveredFiles: ResourceSet | undefined;
 
 	constructor(
 		@IChatPlanAwarenessService private readonly planAwarenessService: IChatPlanAwarenessService,
@@ -233,8 +236,11 @@ export class ChatPlanCustomizationBanner extends Disposable implements IWorkbenc
 			promptsService.onDidChangeAgentInstructions,
 			Event.filter(configurationService.onDidChangeConfiguration, e => DISCOVERY_SETTINGS.some(setting => e.affectsConfiguration(setting))),
 		)(() => {
-			if (this.discoveryRequest > 0) {
-				this.discoverCustomizationFiles();
+			if (this.hasCandidateEditor()) {
+				this.discovery.value = disposableTimeout(() => this.discoverCustomizationFiles(), DISCOVERY_DEBOUNCE_MS);
+			} else {
+				this.discoveredFiles = undefined;
+				this.discovery.clear();
 			}
 		}));
 
@@ -284,10 +290,14 @@ export class ChatPlanCustomizationBanner extends Disposable implements IWorkbenc
 		}
 		for (const editor of editors) {
 			if (!this.editorListeners.has(editor)) {
-				this.editorListeners.set(editor, editor.onDidChangeModel(() => this.updateEditor(editor)));
+				this.editorListeners.set(editor, editor.onDidChangeModel(() => {
+					this.updateEditor(editor);
+					this.stopIdleDiscovery();
+				}));
 			}
 			this.updateEditor(editor);
 		}
+		this.stopIdleDiscovery();
 	}
 
 	private updateEditor(editor: ICodeEditor): void {
@@ -313,15 +323,35 @@ export class ChatPlanCustomizationBanner extends Disposable implements IWorkbenc
 		this.visibleContext.set(isCodeEditor(active) && this.banners.has(active));
 	}
 
+	private hasCandidateEditor(): boolean {
+		if (this.hiddenInSession || !this.planAwarenessService.plan.get()) {
+			return false;
+		}
+		return this.editorService.visibleTextEditorControls.some(editor => {
+			const model = isCodeEditor(editor) ? editor.getModel() : undefined;
+			return !!model && !!getCustomizationFileKind(model.uri);
+		});
+	}
+
+	private stopIdleDiscovery(): void {
+		if (!this.hasCandidateEditor() && this.discovery.value) {
+			this.discoveredFiles = undefined;
+			this.discovery.clear();
+		}
+	}
+
 	/**
 	 * Finds the customization files that Copilot picks up, as it discovers them for
 	 * chat, and shows the line in those that are open.
 	 */
 	private async discoverCustomizationFiles(): Promise<void> {
-		const request = ++this.discoveryRequest;
+		let completed = false;
+		const source = new CancellationTokenSource();
+		const current = toDisposable(() => source.dispose(!completed));
+		this.discovery.value = current;
+		const token = source.token;
 		const files = new ResourceSet();
 		try {
-			const token = CancellationToken.None;
 			const [discovered, agentInstructions, nestedAgentInstructions] = await Promise.all([
 				Promise.all([PromptsType.instructions, PromptsType.skill, PromptsType.agent, PromptsType.prompt].map(type => this.promptsService.getDiscoveryInfo(type, token))),
 				this.promptsService.listAgentInstructions(token),
@@ -338,12 +368,16 @@ export class ChatPlanCustomizationBanner extends Disposable implements IWorkbenc
 					files.add(file.realPath);
 				}
 			}
+			completed = true;
 		} catch {
 			// Without knowing what Copilot picks up, no file shows the line
 		}
-		if (request === this.discoveryRequest && !this._store.isDisposed) {
-			this.discoveredFiles = files;
-			this.update();
+		if (this.discovery.value === current) {
+			this.discovery.clear();
+			if (!this._store.isDisposed) {
+				this.discoveredFiles = files;
+				this.update();
+			}
 		}
 	}
 
@@ -355,8 +389,11 @@ export class ChatPlanCustomizationBanner extends Disposable implements IWorkbenc
 		}
 		// Only for a file that Copilot picks up. It is looked up in every experiment arm, as it decides whether the
 		// experiment trigger is logged.
-		if (this.discoveryRequest === 0) {
-			this.discoverCustomizationFiles();
+		if (!this.discoveredFiles) {
+			if (!this.discovery.value) {
+				this.discoverCustomizationFiles();
+			}
+			return undefined;
 		}
 		if (!this.discoveredFiles.has(model.uri)) {
 			return undefined;
