@@ -4,7 +4,7 @@
 		"If you want to provide a fix or improvement, please create a pull request against the original repository.",
 		"Once accepted there, we are happy to receive an update request."
 	],
-	"version": "https://github.com/microsoft/vscode-markdown-tm-grammar/commit/c3a1043adbf62df18ad2d4bae0875f3e725dd8b3",
+	"version": "https://github.com/microsoft/vscode-markdown-tm-grammar/commit/7fba3c08976e6e4a35145607618e7b84276c1a40",
 	"name": "Markdown",
 	"scopeName": "text.html.markdown",
 	"injections": {
@@ -4272,7 +4272,7 @@
 					"include": "#heading-setext"
 				}
 			],
-			"while": "(^|\\G)((?=[ ]{0,3}(?:={3,}|-{3,})[ \\t]*$)|(?:[ ]{4}|[ ]{0,3}\\t)[ \\t]*+(?=\\S))"
+			"while": "(^|\\G)((?=[ ]{0,3}(?:={3,}|-{3,})[ \\t]*$)|(?:(?:[ ]{4}|[ ]{0,3}\\t)[ \\t]*+(?=\\S)|(?=[ ]{0,3}(?!<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$)))(?i:<(?:/[a-z][a-z0-9-]*+[ \\t]*+|[a-z][a-z0-9-]*+(?:[ \\t]++[a-z_:][\\w.:-]*+(?:[ \\t]*+=[ \\t]*+(?:[^ \\t\"'=<>\\x60]++|\"[^\"]*+\"|'[^']*+'))?+)*+[ \\t]*+/?)>)[ \\t]*$)))"
 		},
 		"container-paragraph": {
 			"begin": "(^|\\G)[ ]{0,3}(?=[^ \\t\\n])(?:\\G(?=\\[)(?<=(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})\\[[ xX]\\](?=\\s)[ \\t]*+)?+",
@@ -4289,7 +4289,7 @@
 					"while": "(?!)"
 				}
 			],
-			"while": "\\G(?!^)[ ]{0,3}(?:(=+)|(-+))[ \\t]*$\\n?|(?:^|\\G)(?:[ ]{4}|[ ]{0,3}\\t)[ \\t]*+(?=\\S)",
+			"while": "\\G(?!^)[ ]{0,3}(?:(=+)|(-+))[ \\t]*$\\n?|(?:^|\\G)(?:(?:[ ]{4}|[ ]{0,3}\\t)[ \\t]*+(?=\\S)|(?=[ ]{0,3}(?!<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$)))(?i:<(?:/[a-z][a-z0-9-]*+[ \\t]*+|[a-z][a-z0-9-]*+(?:[ \\t]++[a-z_:][\\w.:-]*+(?:[ \\t]*+=[ \\t]*+(?:[^ \\t\"'=<>\\x60]++|\"[^\"]*+\"|'[^']*+'))?+)*+[ \\t]*+/?)>)[ \\t]*$))",
 			"whileCaptures": {
 				"1": {
 					"name": "markup.heading.setext.1.markdown"

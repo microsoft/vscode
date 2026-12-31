@@ -138,3 +138,13 @@ a | <em>text</em>
 - ~~~md
   [^n]: note
 outside
+
+Some text
+<br>
+More **text**
+
+- item
+  <custom-tag />
+  **continued**
+  <div>
+  **literal**
