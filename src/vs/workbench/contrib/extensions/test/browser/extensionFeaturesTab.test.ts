@@ -26,6 +26,7 @@ suite('ExtensionFeaturesTab', () => {
 		const onDidChangeExtensionsStatus = disposables.add(new Emitter<ExtensionIdentifier[]>());
 		const onDidChangeAccessData = disposables.add(new Emitter<{ extension: ExtensionIdentifier; featureId: string; accessData: IExtensionFeatureAccessData }>());
 		let rendered = 0;
+		const undisposed = new Set<number>();
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		instantiationService.stub(IThemeService, new TestThemeService(new TestColorTheme({ [PANEL_SECTION_BORDER]: '#000000' })));
 		instantiationService.stub(IExtensionService, upcastPartial<IExtensionService>({
@@ -36,26 +37,26 @@ suite('ExtensionFeaturesTab', () => {
 		instantiationService.stub(IExtensionFeaturesManagementService, upcastPartial<IExtensionFeaturesManagementService>({
 			onDidChangeAccessData: onDidChangeAccessData.event,
 			onDidChangeEnablement: Event.None,
-			isEnabled: () => true,
 			getAccessData: () => undefined,
 		}));
 		instantiationService.stub(IMarkdownRendererService, upcastPartial<IMarkdownRendererService>({
 			render: () => {
-				rendered++;
-				return { element: $('div'), dispose: () => { rendered--; } };
+				const id = ++rendered;
+				undisposed.add(id);
+				return { element: $('div'), dispose: () => { undisposed.delete(id); } };
 			},
 		}));
 
 		const manifest = upcastPartial<IExtensionManifest>({ publisher: 'publisher', name: 'name', main: 'main.js' });
 		const tab = instantiationService.createInstance(ExtensionFeaturesTab, manifest, undefined);
-		const counts = [rendered];
+		const contents = [[...undisposed]];
 		onDidChangeExtensionsStatus.fire([identifier]);
-		counts.push(rendered);
+		contents.push([...undisposed]);
 		onDidChangeAccessData.fire({ extension: identifier, featureId: 'test', accessData: { accessTimes: [] } });
-		counts.push(rendered);
+		contents.push([...undisposed]);
 		tab.dispose();
-		counts.push(rendered);
+		contents.push([...undisposed]);
 
-		assert.deepStrictEqual(counts, [1, 1, 1, 0]);
+		assert.deepStrictEqual(contents, [[1], [2], [3], []]);
 	});
 });
