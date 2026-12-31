@@ -4,37 +4,88 @@
 		"If you want to provide a fix or improvement, please create a pull request against the original repository.",
 		"Once accepted there, we are happy to receive an update request."
 	],
-	"version": "https://github.com/microsoft/vscode-markdown-tm-grammar/commit/0812fc4b190efc17bfed0d5b4ff918eff8e4e377",
+	"version": "https://github.com/microsoft/vscode-markdown-tm-grammar/commit/b15d32686a100b195b722351465e40cff62c97dc",
 	"name": "Markdown",
 	"scopeName": "text.html.markdown",
+	"injections": {
+		"L:markup.list meta.embedded.block.markdown (meta.paragraph.markdown | comment.block.html)": {
+			"patterns": [
+				{
+					"match": "\\n"
+				}
+			]
+		}
+	},
 	"patterns": [
 		{
 			"include": "#frontMatter"
 		},
 		{
-			"include": "#block"
+			"include": "#separator"
+		},
+		{
+			"begin": "(?:^|\\G)(?=[ ]{0,3}(?:[*+-]|[0-9]{1,9}[.)])(?:[ \\t]|$))",
+			"end": "(?=)",
+			"applyEndPatternLast": 1,
+			"patterns": [
+				{
+					"include": "#separator"
+				},
+				{
+					"include": "#lists"
+				}
+			]
+		},
+		{
+			"include": "#other-block"
+		},
+		{
+			"include": "#paragraph"
 		}
 	],
 	"repository": {
 		"block": {
 			"patterns": [
 				{
+					"include": "#nested-block"
+				},
+				{
+					"include": "#paragraph"
+				}
+			]
+		},
+		"nested-block": {
+			"patterns": [
+				{
 					"include": "#separator"
 				},
+				{
+					"include": "#lists"
+				},
+				{
+					"include": "#other-block"
+				}
+			]
+		},
+		"other-block": {
+			"patterns": [
 				{
 					"include": "#heading"
 				},
 				{
-					"include": "#blockquote"
+					"include": "#quoted-paragraph"
 				},
 				{
-					"include": "#lists"
+					"include": "#blockquote"
 				},
 				{
 					"include": "#fenced_code_block"
 				},
 				{
 					"include": "#raw_block"
+				},
+				{
+					"include": "#footnote-def"
 				},
 				{
 					"include": "#link-def"
@@ -44,14 +95,11 @@
 				},
 				{
 					"include": "#table"
-				},
-				{
-					"include": "#paragraph"
 				}
 			]
 		},
 		"blockquote": {
-			"begin": "(^|\\G)[ ]{0,3}(>) ?",
+			"begin": "(^|\\G)[ ]{0,3}(>)(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+",
 			"captures": {
 				"2": {
 					"name": "punctuation.definition.quote.begin.markdown"
@@ -63,2026 +111,1460 @@
 					"include": "#block"
 				}
 			],
-			"while": "(^|\\G)\\s*(>) ?"
+			"while": "(^|\\G)\\s*(>)(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+"
+		},
+		"quoted-paragraph": {
+			"begin": "(^|\\G)[ ]{0,3}(>)(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+(?!(?:[ ]{0,3}>(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+)*+(?:(?:[ ]{4}|[ ]{0,3}\\t)|[ ]{0,3}(?:(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:=+|-+)[ \\t]*$|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)|(?i:<(?:/[a-z][a-z0-9-]*+[ \\t]*+|[a-z][a-z0-9-]*+(?:[ \\t]++[a-z_:][\\w.:-]*+(?:[ \\t]*+=[ \\t]*+(?:[^ \\t\"'=<>\\x60]++|\"[^\"]*+\"|'[^']*+'))?+)*+[ \\t]*+/?)>)[ \\t]*$|(?!\\[\\^[^\\s\\[\\]]+\\]:)(\\[)(?![ \\t]*\\])((?:[^\\[\\]\\\\]|\\\\.)++)(\\])(:)[ \\t]*(?:(<)((?:\\\\[<>]|[^<>\\n])*)(>)|(\\S+?))[ \\t]*(?:((\\().+?(\\)))|((\").+?(\"))|((').+?(')))?\\s*$)))",
+			"while": "(^|\\G)(?:[ ]{0,3}(>)(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+)?+(?!(?:[ ]{0,3}>(?:(?=[ ]{0,3}\\t)(?:(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{0}>)[ ]{0,2}\\t(?![ ]{2})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{1}>)[ ]{0,1}\\t(?![ ]{3})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{2}>)[ ]{0,0}\\t(?![ ]{4})|(?<=(?:^|\\t)(?:[^\\t]{4})*[^\\t]{3}>)[ ]{0,3}\\t(?![ ]{1}))|[ ])?+)*+(?:[ \\t]*+$|[ ]{0,3}(?:$|#{1,6}\\s|(?(2)(?:(?:[*+-]|0{0,8}1[.)])(?=[ \\t]++\\S)|(?:=+|-+)[ \\t]*$)|(?:[*+-]|[0-9]{1,9}[.)])\\s)|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+			"captures": {
+				"2": {
+					"name": "punctuation.definition.quote.begin.markdown"
+				}
+			},
+			"name": "markup.quote.markdown",
+			"patterns": [
+				{
+					"match": "\\G[ ]{0,3}(?i:<(?:/[a-z][a-z0-9-]*+[ \\t]*+|[a-z][a-z0-9-]*+(?:[ \\t]++[a-z_:][\\w.:-]*+(?:[ \\t]*+=[ \\t]*+(?:[^ \\t\"'=<>\\x60]++|\"[^\"]*+\"|'[^']*+'))?+)*+[ \\t]*+/?)>)[ \\t]*$",
+					"captures": {
+						"0": {
+							"name": "meta.paragraph.markdown",
+							"patterns": [
+								{
+									"include": "text.html.derivative"
+								}
+							]
+						}
+					}
+				},
+				{
+					"include": "#other-block"
+				},
+				{
+					"include": "#container-paragraph"
+				}
+			]
 		},
 		"fenced_code_block_css": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(css|css.erb)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(css|css\\.erb)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.css",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.css",
-					"patterns": [
-						{
-							"include": "source.css"
-						}
-					]
+					"include": "source.css"
 				}
 			]
 		},
 		"fenced_code_block_basic": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(html|htm|shtml|xhtml|inc|tmpl|tpl)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(html|htm|shtml|xhtml|inc|tmpl|tpl)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.html",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.html",
-					"patterns": [
-						{
-							"include": "text.html.basic"
-						}
-					]
+					"include": "text.html.basic"
 				}
 			]
 		},
 		"fenced_code_block_ini": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(ini|conf)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(ini|conf)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.ini",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.ini",
-					"patterns": [
-						{
-							"include": "source.ini"
-						}
-					]
+					"include": "source.ini"
 				}
 			]
 		},
 		"fenced_code_block_java": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(java|bsh)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(java|bsh)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.java",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.java",
-					"patterns": [
-						{
-							"include": "source.java"
-						}
-					]
+					"include": "source.java"
 				}
 			]
 		},
 		"fenced_code_block_lua": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(lua)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(lua)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.lua",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.lua",
-					"patterns": [
-						{
-							"include": "source.lua"
-						}
-					]
+					"include": "source.lua"
 				}
 			]
 		},
 		"fenced_code_block_makefile": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(Makefile|makefile|GNUmakefile|OCamlMakefile)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(Makefile|makefile|GNUmakefile|OCamlMakefile)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.makefile",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.makefile",
-					"patterns": [
-						{
-							"include": "source.makefile"
-						}
-					]
+					"include": "source.makefile"
 				}
 			]
 		},
 		"fenced_code_block_perl": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(perl|pl|pm|pod|t|PL|psgi|vcl)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(perl|pl|pm|pod|t|PL|psgi|vcl)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.perl",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.perl",
-					"patterns": [
-						{
-							"include": "source.perl"
-						}
-					]
+					"include": "source.perl"
 				}
 			]
 		},
 		"fenced_code_block_r": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(R|r|s|S|Rprofile|\\{\\.r.+?\\})((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?:(?=(?i:r)(?=[ \\t:,{?}]))|(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.))|\\.?)(r|s|Rprofile)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.r",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.r",
-					"patterns": [
-						{
-							"include": "source.r"
-						}
-					]
+					"include": "source.r"
 				}
 			]
 		},
 		"fenced_code_block_ruby": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(ruby|rb|rbx|rjs|Rakefile|rake|cgi|fcgi|gemspec|irbrc|Capfile|ru|prawn|Cheffile|Gemfile|Guardfile|Hobofile|Vagrantfile|Appraisals|Rantfile|Berksfile|Berksfile.lock|Thorfile|Puppetfile)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(ruby|rb|rbx|rjs|Rakefile|rake|cgi|fcgi|gemspec|irbrc|Capfile|ru|prawn|Cheffile|Gemfile|Guardfile|Hobofile|Vagrantfile|Appraisals|Rantfile|Berksfile|Berksfile\\.lock|Thorfile|Puppetfile)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.ruby",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.ruby",
-					"patterns": [
-						{
-							"include": "source.ruby"
-						}
-					]
+					"include": "source.ruby"
 				}
 			]
 		},
 		"fenced_code_block_php": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(php|php3|php4|php5|phpt|phtml|aw|ctp)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(php|php3|php4|php5|phpt|phtml|aw|ctp)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.php",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.php",
-					"patterns": [
-						{
-							"include": "text.html.basic"
-						},
-						{
-							"include": "source.php"
-						}
-					]
+					"include": "text.html.basic"
+				},
+				{
+					"include": "source.php"
 				}
 			]
 		},
 		"fenced_code_block_sql": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(sql|ddl|dml)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(sql|ddl|dml)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.sql",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.sql",
-					"patterns": [
-						{
-							"include": "source.sql"
-						}
-					]
+					"include": "source.sql"
 				}
 			]
 		},
 		"fenced_code_block_vs_net": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(vb)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(vb)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.vs_net",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.vs_net",
-					"patterns": [
-						{
-							"include": "source.asp.vb.net"
-						}
-					]
+					"include": "source.asp.vb.net"
 				}
 			]
 		},
 		"fenced_code_block_xml": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(xml|xsd|tld|jsp|pt|cpt|dtml|rss|opml)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(xml|xsd|tld|jsp|pt|cpt|dtml|rss|opml)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.xml",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.xml",
-					"patterns": [
-						{
-							"include": "text.xml"
-						}
-					]
+					"include": "text.xml"
 				}
 			]
 		},
 		"fenced_code_block_xsl": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(xsl|xslt)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(xsl|xslt)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.xsl",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.xsl",
-					"patterns": [
-						{
-							"include": "text.xml.xsl"
-						}
-					]
+					"include": "text.xml.xsl"
 				}
 			]
 		},
 		"fenced_code_block_yaml": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(yaml|yml)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(yaml|yml)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.yaml",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.yaml",
-					"patterns": [
-						{
-							"include": "source.yaml"
-						}
-					]
+					"include": "source.yaml"
 				}
 			]
 		},
 		"fenced_code_block_dosbatch": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(bat|batch)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(bat|batch|dosbatch)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.dosbatch",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.dosbatch",
-					"patterns": [
-						{
-							"include": "source.batchfile"
-						}
-					]
+					"include": "source.batchfile"
 				}
 			]
 		},
 		"fenced_code_block_clojure": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(clj|cljs|clojure)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(clj|cljs|clojure)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.clojure",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.clojure",
-					"patterns": [
-						{
-							"include": "source.clojure"
-						}
-					]
+					"include": "source.clojure"
 				}
 			]
 		},
 		"fenced_code_block_coffee": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(coffee|Cakefile|coffee.erb)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(coffee|Cakefile|coffee\\.erb)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.coffee",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.coffee",
-					"patterns": [
-						{
-							"include": "source.coffee"
-						}
-					]
+					"include": "source.coffee"
 				}
 			]
 		},
 		"fenced_code_block_c": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(c|h)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(c|h)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.c",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.c",
-					"patterns": [
-						{
-							"include": "source.c"
-						}
-					]
+					"include": "source.c"
 				}
 			]
 		},
 		"fenced_code_block_cpp": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(cpp|c\\+\\+|cxx)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(cpp|c\\+\\+|cxx)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.cpp source.cpp",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.cpp source.cpp",
-					"patterns": [
-						{
-							"include": "source.cpp"
-						}
-					]
+					"include": "source.cpp"
 				}
 			]
 		},
 		"fenced_code_block_diff": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(patch|diff|rej)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(patch|diff|rej)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.diff",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.diff",
-					"patterns": [
-						{
-							"include": "source.diff"
-						}
-					]
+					"include": "source.diff"
 				}
 			]
 		},
 		"fenced_code_block_dockerfile": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(dockerfile|Dockerfile)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(dockerfile|Dockerfile)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.dockerfile",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.dockerfile",
-					"patterns": [
-						{
-							"include": "source.dockerfile"
-						}
-					]
+					"include": "source.dockerfile"
 				}
 			]
 		},
 		"fenced_code_block_git_commit": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(COMMIT_EDITMSG|MERGE_MSG)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(COMMIT_EDITMSG|MERGE_MSG)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.git_commit",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.git_commit",
-					"patterns": [
-						{
-							"include": "text.git-commit"
-						}
-					]
+					"include": "text.git-commit"
 				}
 			]
 		},
 		"fenced_code_block_git_rebase": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(git-rebase-todo)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(git-rebase-todo)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.git_rebase",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.git_rebase",
-					"patterns": [
-						{
-							"include": "text.git-rebase"
-						}
-					]
+					"include": "text.git-rebase"
 				}
 			]
 		},
 		"fenced_code_block_go": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(go|golang)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(go|golang)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.go",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.go",
-					"patterns": [
-						{
-							"include": "source.go"
-						}
-					]
+					"include": "source.go"
 				}
 			]
 		},
 		"fenced_code_block_groovy": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(groovy|gvy)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(groovy|gvy)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.groovy",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.groovy",
-					"patterns": [
-						{
-							"include": "source.groovy"
-						}
-					]
+					"include": "source.groovy"
 				}
 			]
 		},
 		"fenced_code_block_pug": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(jade|pug)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(jade|pug)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.pug",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.pug",
-					"patterns": [
-						{
-							"include": "text.pug"
-						}
-					]
+					"include": "text.pug"
 				}
 			]
 		},
 		"fenced_code_block_ignore": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(gitignore|ignore)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(gitignore|ignore)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.ignore",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.ignore",
-					"patterns": [
-						{
-							"include": "source.ignore"
-						}
-					]
+					"include": "source.ignore"
 				}
 			]
 		},
 		"fenced_code_block_js": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(js|jsx|javascript|es6|mjs|cjs|dataviewjs|\\{\\.js.+?\\})((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(js|jsx|javascript|es6|mjs|cjs|dataviewjs)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.javascript",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.javascript",
-					"patterns": [
-						{
-							"include": "source.js"
-						}
-					]
+					"include": "source.js"
 				}
 			]
 		},
 		"fenced_code_block_js_regexp": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(regexp)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(regexp)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.js_regexp",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.js_regexp",
-					"patterns": [
-						{
-							"include": "source.js.regexp"
-						}
-					]
+					"include": "source.js.regexp"
 				}
 			]
 		},
 		"fenced_code_block_json": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(json|json5|sublime-settings|sublime-menu|sublime-keymap|sublime-mousemap|sublime-theme|sublime-build|sublime-project|sublime-completions)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(json|json5|sublime-settings|sublime-menu|sublime-keymap|sublime-mousemap|sublime-theme|sublime-build|sublime-project|sublime-completions)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.json",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.json",
-					"patterns": [
-						{
-							"include": "source.json"
-						}
-					]
+					"include": "source.json"
 				}
 			]
 		},
 		"fenced_code_block_jsonc": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(jsonc)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(jsonc)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.jsonc",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.jsonc",
-					"patterns": [
-						{
-							"include": "source.json.comments"
-						}
-					]
+					"include": "source.json.comments"
 				}
 			]
 		},
 		"fenced_code_block_jsonl": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(jsonl|jsonlines)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(jsonl|jsonlines)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.jsonl",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.jsonl",
-					"patterns": [
-						{
-							"include": "source.json.lines"
-						}
-					]
+					"include": "source.json.lines"
 				}
 			]
 		},
 		"fenced_code_block_less": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(less)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(less)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.less",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.less",
-					"patterns": [
-						{
-							"include": "source.css.less"
-						}
-					]
+					"include": "source.css.less"
 				}
 			]
 		},
 		"fenced_code_block_objc": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(objectivec|objective-c|mm|objc|obj-c|m|h)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(objectivec|objective-c|mm|objc|obj-c|m|h)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.objc",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.objc",
-					"patterns": [
-						{
-							"include": "source.objc"
-						}
-					]
+					"include": "source.objc"
 				}
 			]
 		},
 		"fenced_code_block_swift": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(swift)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(swift)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.swift",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.swift",
-					"patterns": [
-						{
-							"include": "source.swift"
-						}
-					]
+					"include": "source.swift"
 				}
 			]
 		},
 		"fenced_code_block_scss": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(scss)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(scss)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.scss",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.scss",
-					"patterns": [
-						{
-							"include": "source.css.scss"
-						}
-					]
+					"include": "source.css.scss"
 				}
 			]
 		},
 		"fenced_code_block_perl6": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(perl6|p6|pl6|pm6|nqp)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(perl6|p6|pl6|pm6|nqp)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.perl6",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.perl6",
-					"patterns": [
-						{
-							"include": "source.perl.6"
-						}
-					]
+					"include": "source.perl.6"
 				}
 			]
 		},
 		"fenced_code_block_powershell": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(powershell|ps1|psm1|psd1|pwsh)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(powershell|ps1|psm1|psd1|pwsh)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.powershell",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.powershell",
-					"patterns": [
-						{
-							"include": "source.powershell"
-						}
-					]
+					"include": "source.powershell"
 				}
 			]
 		},
 		"fenced_code_block_python": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(python|py|py3|rpy|pyw|cpy|SConstruct|Sconstruct|sconstruct|SConscript|gyp|gypi|\\{\\.python.+?\\})((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(python|py|py3|rpy|pyw|cpy|SConstruct|Sconstruct|sconstruct|SConscript|gyp|gypi)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.python",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.python",
-					"patterns": [
-						{
-							"include": "source.python"
-						}
-					]
+					"include": "source.python"
 				}
 			]
 		},
 		"fenced_code_block_julia": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(julia|\\{\\.julia.+?\\})((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(julia)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.julia",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.julia",
-					"patterns": [
-						{
-							"include": "source.julia"
-						}
-					]
+					"include": "source.julia"
 				}
 			]
 		},
 		"fenced_code_block_regexp_python": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(re)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(re)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.regexp_python",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.regexp_python",
-					"patterns": [
-						{
-							"include": "source.regexp.python"
-						}
-					]
+					"include": "source.regexp.python"
 				}
 			]
 		},
 		"fenced_code_block_rust": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(rust|rs|\\{\\.rust.+?\\})((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(rust|rs)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.rust",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.rust",
-					"patterns": [
-						{
-							"include": "source.rust"
-						}
-					]
+					"include": "source.rust"
 				}
 			]
 		},
 		"fenced_code_block_scala": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(scala|sbt)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(scala|sbt)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.scala",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.scala",
-					"patterns": [
-						{
-							"include": "source.scala"
-						}
-					]
+					"include": "source.scala"
 				}
 			]
 		},
 		"fenced_code_block_shell": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(shell|sh|bash|zsh|bashrc|bash_profile|bash_login|profile|bash_logout|.textmate_init|\\{\\.bash.+?\\})((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(shell|sh|bash|zsh|bashrc|bash_profile|bash_login|profile|bash_logout|\\.textmate_init)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.shellscript",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.shellscript",
-					"patterns": [
-						{
-							"include": "source.shell"
-						}
-					]
+					"include": "source.shell"
 				}
 			]
 		},
 		"fenced_code_block_ts": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(typescript|ts)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(typescript|ts|cts|mts)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.typescript",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.typescript",
-					"patterns": [
-						{
-							"include": "source.ts"
-						}
-					]
+					"include": "source.ts"
 				}
 			]
 		},
 		"fenced_code_block_tsx": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(tsx)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(tsx)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.typescriptreact",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.typescriptreact",
-					"patterns": [
-						{
-							"include": "source.tsx"
-						}
-					]
+					"include": "source.tsx"
 				}
 			]
 		},
 		"fenced_code_block_csharp": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(cs|csharp|c#)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(cs|csharp|c#)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.csharp",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.csharp",
-					"patterns": [
-						{
-							"include": "source.cs"
-						}
-					]
+					"include": "source.cs"
 				}
 			]
 		},
 		"fenced_code_block_fsharp": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(fs|fsharp|f#)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(fs|fsharp|f#)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.fsharp",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.fsharp",
-					"patterns": [
-						{
-							"include": "source.fsharp"
-						}
-					]
+					"include": "source.fsharp"
 				}
 			]
 		},
 		"fenced_code_block_dart": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(dart)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(dart)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.dart",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.dart",
-					"patterns": [
-						{
-							"include": "source.dart"
-						}
-					]
+					"include": "source.dart"
 				}
 			]
 		},
 		"fenced_code_block_handlebars": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(handlebars|hbs)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(handlebars|hbs)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.handlebars",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.handlebars",
-					"patterns": [
-						{
-							"include": "text.html.handlebars"
-						}
-					]
+					"include": "text.html.handlebars"
 				}
 			]
 		},
 		"fenced_code_block_markdown": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(markdown|md)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(markdown|md|juliamarkdown)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.markdown",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.markdown",
-					"patterns": [
-						{
-							"include": "text.html.markdown"
-						}
-					]
+					"include": "text.html.markdown"
+				}
+			]
+		},
+		"fenced_code_block_math": {
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(math)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
+			"beginCaptures": {
+				"1": {
+					"name": "punctuation.definition.markdown"
+				},
+				"3": {
+					"name": "fenced_code.block.language.markdown"
+				},
+				"4": {
+					"name": "fenced_code.block.language.attributes.markdown"
+				}
+			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.math meta.embedded.math.markdown",
+			"patterns": [
+				{
+					"include": "text.html.markdown.math#math"
+				}
+			]
+		},
+		"fenced_code_block_hlsl": {
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(hlsl)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
+			"beginCaptures": {
+				"1": {
+					"name": "punctuation.definition.markdown"
+				},
+				"3": {
+					"name": "fenced_code.block.language.markdown"
+				},
+				"4": {
+					"name": "fenced_code.block.language.attributes.markdown"
+				}
+			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.hlsl",
+			"patterns": [
+				{
+					"include": "source.hlsl"
+				}
+			]
+		},
+		"fenced_code_block_properties": {
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(properties)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
+			"beginCaptures": {
+				"1": {
+					"name": "punctuation.definition.markdown"
+				},
+				"3": {
+					"name": "fenced_code.block.language.markdown"
+				},
+				"4": {
+					"name": "fenced_code.block.language.attributes.markdown"
+				}
+			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.properties",
+			"patterns": [
+				{
+					"include": "source.ini"
+				}
+			]
+		},
+		"fenced_code_block_raku": {
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(raku)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
+			"beginCaptures": {
+				"1": {
+					"name": "punctuation.definition.markdown"
+				},
+				"3": {
+					"name": "fenced_code.block.language.markdown"
+				},
+				"4": {
+					"name": "fenced_code.block.language.attributes.markdown"
+				}
+			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.raku",
+			"patterns": [
+				{
+					"include": "source.perl.6"
+				}
+			]
+		},
+		"fenced_code_block_shaderlab": {
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(shaderlab)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
+			"beginCaptures": {
+				"1": {
+					"name": "punctuation.definition.markdown"
+				},
+				"3": {
+					"name": "fenced_code.block.language.markdown"
+				},
+				"4": {
+					"name": "fenced_code.block.language.attributes.markdown"
+				}
+			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.shaderlab",
+			"patterns": [
+				{
+					"include": "source.shaderlab"
 				}
 			]
 		},
 		"fenced_code_block_log": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(log)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(log)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.log",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.log",
-					"patterns": [
-						{
-							"include": "text.log"
-						}
-					]
+					"include": "text.log"
 				}
 			]
 		},
 		"fenced_code_block_erlang": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(erlang)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(erlang)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.erlang",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.erlang",
-					"patterns": [
-						{
-							"include": "source.erlang"
-						}
-					]
+					"include": "source.erlang"
 				}
 			]
 		},
 		"fenced_code_block_elixir": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(elixir)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(elixir)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.elixir",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.elixir",
-					"patterns": [
-						{
-							"include": "source.elixir"
-						}
-					]
+					"include": "source.elixir"
 				}
 			]
 		},
 		"fenced_code_block_latex": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(latex|tex)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(latex|tex)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.latex",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.latex",
-					"patterns": [
-						{
-							"include": "text.tex.latex"
-						}
-					]
+					"include": "text.tex.latex"
 				}
 			]
 		},
 		"fenced_code_block_bibtex": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(bibtex)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(bibtex)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.bibtex",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.bibtex",
-					"patterns": [
-						{
-							"include": "text.bibtex"
-						}
-					]
+					"include": "text.bibtex"
 				}
 			]
 		},
 		"fenced_code_block_twig": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(twig)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(twig)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.twig",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.twig",
-					"patterns": [
-						{
-							"include": "source.twig"
-						}
-					]
+					"include": "source.twig"
 				}
 			]
 		},
 		"fenced_code_block_yang": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(yang)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(yang)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.yang",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.yang",
-					"patterns": [
-						{
-							"include": "source.yang"
-						}
-					]
+					"include": "source.yang"
 				}
 			]
 		},
 		"fenced_code_block_abap": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(abap)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(abap)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.abap",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.abap",
-					"patterns": [
-						{
-							"include": "source.abap"
-						}
-					]
+					"include": "source.abap"
 				}
 			]
 		},
 		"fenced_code_block_restructuredtext": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(restructuredtext|rst)((\\s+|:|,|\\{|\\?)[^`]*)?$)",
-			"name": "markup.fenced_code.block.markdown",
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+			"begin": "\\G(`{3,}|~{3,})[ \\t]*(?i:(?:(\\{[ \\t]*+(?!(?i:r)(?=[ \\t:,{?}]))(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.)|\\.?)(restructuredtext|rst)([ \\t:,{?].*)?(?(2)\\}(?:[ \\t].*)?))$",
 			"beginCaptures": {
-				"3": {
+				"1": {
 					"name": "punctuation.definition.markdown"
 				},
-				"4": {
+				"3": {
 					"name": "fenced_code.block.language.markdown"
 				},
-				"5": {
+				"4": {
 					"name": "fenced_code.block.language.attributes.markdown"
 				}
 			},
-			"endCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				}
-			},
+			"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)",
+			"contentName": "meta.embedded.block.restructuredtext",
 			"patterns": [
 				{
-					"begin": "(^|\\G)(\\s*)(.*)",
-					"while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
-					"contentName": "meta.embedded.block.restructuredtext",
-					"patterns": [
-						{
-							"include": "source.rst"
-						}
-					]
+					"include": "source.rst"
 				}
 			]
 		},
 		"fenced_code_block": {
 			"patterns": [
+				{
+					"include": "#empty-fence"
+				},
+				{
+					"include": "#fence-with-info"
+				}
+			]
+		},
+		"fence-with-info": {
+			"begin": "(?:^|\\G)[ ]{0,3}(?=(?:(?>`{3,})[^`]*$|~{3}))",
+			"end": "(?:^|\\G)[ ]{0,3}(`{3,}|~{3,})[ \\t]*$",
+			"endCaptures": {
+				"1": {
+					"name": "punctuation.definition.markdown"
+				}
+			},
+			"name": "markup.fenced_code.block.markdown",
+			"patterns": [
+				{
+					"begin": "\\G(`{3,}|~{3,})[ \\t]*(?=(\\{[ \\t]*+(?!\\.|(?i:r)(?=[ \\t:,{?}]))(?!(?:(?!\\.)(?:[^ \\t\"'{}]++|\"[^\"]*+\"|'[^']*+')++[ \\t]++)*+\\.(?i:css|css\\.erb|html|htm|shtml|xhtml|inc|tmpl|tpl|ini|conf|java|bsh|lua|Makefile|makefile|GNUmakefile|OCamlMakefile|perl|pl|pm|pod|t|PL|psgi|vcl|r|s|Rprofile|ruby|rb|rbx|rjs|Rakefile|rake|cgi|fcgi|gemspec|irbrc|Capfile|ru|prawn|Cheffile|Gemfile|Guardfile|Hobofile|Vagrantfile|Appraisals|Rantfile|Berksfile|Berksfile\\.lock|Thorfile|Puppetfile|php|php3|php4|php5|phpt|phtml|aw|ctp|sql|ddl|dml|vb|xml|xsd|tld|jsp|pt|cpt|dtml|rss|opml|xsl|xslt|yaml|yml|bat|batch|dosbatch|clj|cljs|clojure|coffee|Cakefile|coffee\\.erb|c|h|cpp|c\\+\\+|cxx|patch|diff|rej|dockerfile|Dockerfile|COMMIT_EDITMSG|MERGE_MSG|git-rebase-todo|go|golang|groovy|gvy|jade|pug|gitignore|ignore|js|jsx|javascript|es6|mjs|cjs|dataviewjs|regexp|json|json5|sublime-settings|sublime-menu|sublime-keymap|sublime-mousemap|sublime-theme|sublime-build|sublime-project|sublime-completions|jsonc|jsonl|jsonlines|less|objectivec|objective-c|mm|objc|obj-c|m|h|swift|scss|perl6|p6|pl6|pm6|nqp|powershell|ps1|psm1|psd1|pwsh|python|py|py3|rpy|pyw|cpy|SConstruct|Sconstruct|sconstruct|SConscript|gyp|gypi|julia|re|rust|rs|scala|sbt|shell|sh|bash|zsh|bashrc|bash_profile|bash_login|profile|bash_logout|\\.textmate_init|typescript|ts|cts|mts|tsx|cs|csharp|c#|fs|fsharp|f#|dart|handlebars|hbs|markdown|md|juliamarkdown|math|hlsl|properties|raku|shaderlab|log|erlang|elixir|latex|tex|bibtex|twig|yang|abap|restructuredtext|rst)(?=[ \\t:,{?}])).*))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.markdown"
+						},
+						"2": {
+							"name": "fenced_code.block.language"
+						}
+					},
+					"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)"
+				},
 				{
 					"include": "#fenced_code_block_css"
 				},
@@ -2240,6 +1722,21 @@
 					"include": "#fenced_code_block_markdown"
 				},
 				{
+					"include": "#fenced_code_block_math"
+				},
+				{
+					"include": "#fenced_code_block_hlsl"
+				},
+				{
+					"include": "#fenced_code_block_properties"
+				},
+				{
+					"include": "#fenced_code_block_raku"
+				},
+				{
+					"include": "#fenced_code_block_shaderlab"
+				},
+				{
 					"include": "#fenced_code_block_log"
 				},
 				{
@@ -2267,175 +1764,188 @@
 					"include": "#fenced_code_block_restructuredtext"
 				},
 				{
-					"include": "#fenced_code_block_unknown"
+					"begin": "\\G(`{3,}|~{3,})[ \\t]*(?=(.*))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.markdown"
+						},
+						"2": {
+							"name": "fenced_code.block.language"
+						}
+					},
+					"while": "(?:^|\\G)(?![ ]{0,3}\\1(?:(?<=`)`*|(?<=~)~*)[ \\t]*$)"
 				}
 			]
 		},
-		"fenced_code_block_unknown": {
-			"begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?=([^`]*)?$)",
-			"beginCaptures": {
-				"3": {
-					"name": "punctuation.definition.markdown"
-				},
-				"4": {
-					"name": "fenced_code.block.language"
-				}
-			},
-			"end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
-			"endCaptures": {
-				"3": {
+		"empty-fence": {
+			"begin": "(^|\\G)[ ]{0,3}((`|~)\\3{2,})[ \\t]*$",
+			"end": "(^|\\G)[ ]{0,3}(\\2\\3*)[ \\t]*$",
+			"captures": {
+				"2": {
 					"name": "punctuation.definition.markdown"
 				}
 			},
 			"name": "markup.fenced_code.block.markdown"
 		},
 		"heading": {
-			"match": "(?:^|\\G)[ ]{0,3}(#{1,6}\\s+(.*?)(\\s+#{1,6})?\\s*)$",
-			"captures": {
-				"1": {
-					"patterns": [
-						{
-							"match": "(#{6})\\s+(.*?)(?:\\s+(#+))?\\s*$",
-							"name": "heading.6.markdown",
-							"captures": {
-								"1": {
-									"name": "punctuation.definition.heading.markdown"
-								},
-								"2": {
-									"name": "entity.name.section.markdown",
-									"patterns": [
-										{
-											"include": "#inline"
-										},
-										{
-											"include": "text.html.derivative"
-										}
-									]
-								},
-								"3": {
-									"name": "punctuation.definition.heading.markdown"
-								}
-							}
+			"patterns": [
+				{
+					"match": "(?:^|\\G)[ ]{0,3}(#{1})(?=[ \\t]|$)[ \\t]*+(?:([[:alnum:]]++(?:[ \\t]++[[:alnum:]]++)*+)|((?:.*?\\S)??))(?:(?:[ \\t]++|(?<=[ \\t]))(#+))?[ \\t]*+$",
+					"name": "markup.heading.markdown heading.1.markdown",
+					"captures": {
+						"1": {
+							"name": "punctuation.definition.heading.markdown"
 						},
-						{
-							"match": "(#{5})\\s+(.*?)(?:\\s+(#+))?\\s*$",
-							"name": "heading.5.markdown",
-							"captures": {
-								"1": {
-									"name": "punctuation.definition.heading.markdown"
-								},
-								"2": {
-									"name": "entity.name.section.markdown",
-									"patterns": [
-										{
-											"include": "#inline"
-										},
-										{
-											"include": "text.html.derivative"
-										}
-									]
-								},
-								"3": {
-									"name": "punctuation.definition.heading.markdown"
-								}
-							}
+						"2": {
+							"name": "entity.name.section.markdown"
 						},
-						{
-							"match": "(#{4})\\s+(.*?)(?:\\s+(#+))?\\s*$",
-							"name": "heading.4.markdown",
-							"captures": {
-								"1": {
-									"name": "punctuation.definition.heading.markdown"
+						"3": {
+							"name": "entity.name.section.markdown",
+							"patterns": [
+								{
+									"include": "#inline"
 								},
-								"2": {
-									"name": "entity.name.section.markdown",
-									"patterns": [
-										{
-											"include": "#inline"
-										},
-										{
-											"include": "text.html.derivative"
-										}
-									]
-								},
-								"3": {
-									"name": "punctuation.definition.heading.markdown"
+								{
+									"include": "text.html.derivative"
 								}
-							}
+							]
 						},
-						{
-							"match": "(#{3})\\s+(.*?)(?:\\s+(#+))?\\s*$",
-							"name": "heading.3.markdown",
-							"captures": {
-								"1": {
-									"name": "punctuation.definition.heading.markdown"
-								},
-								"2": {
-									"name": "entity.name.section.markdown",
-									"patterns": [
-										{
-											"include": "#inline"
-										},
-										{
-											"include": "text.html.derivative"
-										}
-									]
-								},
-								"3": {
-									"name": "punctuation.definition.heading.markdown"
-								}
-							}
-						},
-						{
-							"match": "(#{2})\\s+(.*?)(?:\\s+(#+))?\\s*$",
-							"name": "heading.2.markdown",
-							"captures": {
-								"1": {
-									"name": "punctuation.definition.heading.markdown"
-								},
-								"2": {
-									"name": "entity.name.section.markdown",
-									"patterns": [
-										{
-											"include": "#inline"
-										},
-										{
-											"include": "text.html.derivative"
-										}
-									]
-								},
-								"3": {
-									"name": "punctuation.definition.heading.markdown"
-								}
-							}
-						},
-						{
-							"match": "(#{1})\\s+(.*?)(?:\\s+(#+))?\\s*$",
-							"name": "heading.1.markdown",
-							"captures": {
-								"1": {
-									"name": "punctuation.definition.heading.markdown"
-								},
-								"2": {
-									"name": "entity.name.section.markdown",
-									"patterns": [
-										{
-											"include": "#inline"
-										},
-										{
-											"include": "text.html.derivative"
-										}
-									]
-								},
-								"3": {
-									"name": "punctuation.definition.heading.markdown"
-								}
-							}
+						"4": {
+							"name": "punctuation.definition.heading.markdown"
 						}
-					]
+					}
+				},
+				{
+					"match": "(?:^|\\G)[ ]{0,3}(#{2})(?=[ \\t]|$)[ \\t]*+(?:([[:alnum:]]++(?:[ \\t]++[[:alnum:]]++)*+)|((?:.*?\\S)??))(?:(?:[ \\t]++|(?<=[ \\t]))(#+))?[ \\t]*+$",
+					"name": "markup.heading.markdown heading.2.markdown",
+					"captures": {
+						"1": {
+							"name": "punctuation.definition.heading.markdown"
+						},
+						"2": {
+							"name": "entity.name.section.markdown"
+						},
+						"3": {
+							"name": "entity.name.section.markdown",
+							"patterns": [
+								{
+									"include": "#inline"
+								},
+								{
+									"include": "text.html.derivative"
+								}
+							]
+						},
+						"4": {
+							"name": "punctuation.definition.heading.markdown"
+						}
+					}
+				},
+				{
+					"match": "(?:^|\\G)[ ]{0,3}(#{3})(?=[ \\t]|$)[ \\t]*+(?:([[:alnum:]]++(?:[ \\t]++[[:alnum:]]++)*+)|((?:.*?\\S)??))(?:(?:[ \\t]++|(?<=[ \\t]))(#+))?[ \\t]*+$",
+					"name": "markup.heading.markdown heading.3.markdown",
+					"captures": {
+						"1": {
+							"name": "punctuation.definition.heading.markdown"
+						},
+						"2": {
+							"name": "entity.name.section.markdown"
+						},
+						"3": {
+							"name": "entity.name.section.markdown",
+							"patterns": [
+								{
+									"include": "#inline"
+								},
+								{
+									"include": "text.html.derivative"
+								}
+							]
+						},
+						"4": {
+							"name": "punctuation.definition.heading.markdown"
+						}
+					}
+				},
+				{
+					"match": "(?:^|\\G)[ ]{0,3}(#{4})(?=[ \\t]|$)[ \\t]*+(?:([[:alnum:]]++(?:[ \\t]++[[:alnum:]]++)*+)|((?:.*?\\S)??))(?:(?:[ \\t]++|(?<=[ \\t]))(#+))?[ \\t]*+$",
+					"name": "markup.heading.markdown heading.4.markdown",
+					"captures": {
+						"1": {
+							"name": "punctuation.definition.heading.markdown"
+						},
+						"2": {
+							"name": "entity.name.section.markdown"
+						},
+						"3": {
+							"name": "entity.name.section.markdown",
+							"patterns": [
+								{
+									"include": "#inline"
+								},
+								{
+									"include": "text.html.derivative"
+								}
+							]
+						},
+						"4": {
+							"name": "punctuation.definition.heading.markdown"
+						}
+					}
+				},
+				{
+					"match": "(?:^|\\G)[ ]{0,3}(#{5})(?=[ \\t]|$)[ \\t]*+(?:([[:alnum:]]++(?:[ \\t]++[[:alnum:]]++)*+)|((?:.*?\\S)??))(?:(?:[ \\t]++|(?<=[ \\t]))(#+))?[ \\t]*+$",
+					"name": "markup.heading.markdown heading.5.markdown",
+					"captures": {
+						"1": {
+							"name": "punctuation.definition.heading.markdown"
+						},
+						"2": {
+							"name": "entity.name.section.markdown"
+						},
+						"3": {
+							"name": "entity.name.section.markdown",
+							"patterns": [
+								{
+									"include": "#inline"
+								},
+								{
+									"include": "text.html.derivative"
+								}
+							]
+						},
+						"4": {
+							"name": "punctuation.definition.heading.markdown"
+						}
+					}
+				},
+				{
+					"match": "(?:^|\\G)[ ]{0,3}(#{6})(?=[ \\t]|$)[ \\t]*+(?:([[:alnum:]]++(?:[ \\t]++[[:alnum:]]++)*+)|((?:.*?\\S)??))(?:(?:[ \\t]++|(?<=[ \\t]))(#+))?[ \\t]*+$",
+					"name": "markup.heading.markdown heading.6.markdown",
+					"captures": {
+						"1": {
+							"name": "punctuation.definition.heading.markdown"
+						},
+						"2": {
+							"name": "entity.name.section.markdown"
+						},
+						"3": {
+							"name": "entity.name.section.markdown",
+							"patterns": [
+								{
+									"include": "#inline"
+								},
+								{
+									"include": "text.html.derivative"
+								}
+							]
+						},
+						"4": {
+							"name": "punctuation.definition.heading.markdown"
+						}
+					}
 				}
-			},
-			"name": "markup.heading.markdown"
+			]
 		},
 		"heading-setext": {
 			"patterns": [
@@ -2465,8 +1975,61 @@
 					"name": "comment.block.html"
 				},
 				{
-					"begin": "(?i)(^|\\G)\\s*(?=<(script|style|pre)(\\s|$|>)(?!.*?</(script|style|pre)>))",
-					"end": "(?i)(.*)((</)(script|style|pre)(>))",
+					"include": "#html-tags"
+				},
+				{
+					"begin": "(?:^|\\G)(?=.*<!--)(?![ ]{0,3}<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$)))((?:\\G(?=\\[)(?<=(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})\\[[ xX]\\](?=\\s)[ \\t]*+)?+(?:[[:alnum:]]++(?:[ \\t]++|$))*+)((?:[^\\x60\\\\<\\]]++|\\\\.|(?:(?<ticks>`++)(?:[^`]++|(?!\\k<ticks>(?!`))`++)*+\\k<ticks>|`++)|(?i:<(?:/[a-z][a-z0-9-]*+[ \\t]*+|[a-z][a-z0-9-]*+(?:[ \\t]++[a-z_:][\\w.:-]*+(?:[ \\t]*+=[ \\t]*+(?:[^ \\t\"'=<>\\x60]++|\"[^\"]*+\"|'[^']*+'))?+)*+[ \\t]*+/?)>)|<!--.*?-->|<(?:[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^<>\\s]*+|[^<>\\s@]++@[^<>\\s@]++)>|\\]\\([ \\t]*+(?:<(?:[^<>\\\\\\n]++|\\\\.)*+>|(?:[^\\s()\\\\]++|\\\\.|(?<paren>\\((?:[^\\s()\\\\]++|\\\\.|\\g<paren>)*+\\)))*+)(?:[ \\t]++(?:\"(?:[^\"\\\\]++|\\\\.)*+\"|'(?:[^'\\\\]++|\\\\.)*+'|\\((?:[^()\\\\]++|\\\\.)*+\\)))?+[ \\t]*+\\)|\\]|(?!<[a-zA-Z][\\w-]*(?:[ \\t](?:[^<>\"']++|\"[^\"]*+\"?|'[^']*+'?)*+)?$)<(?!!--))*+)(<!--)(?!.*-->)",
+					"beginCaptures": {
+						"1": {
+							"name": "meta.paragraph.markdown"
+						},
+						"2": {
+							"name": "meta.paragraph.markdown",
+							"patterns": [
+								{
+									"include": "#inline"
+								},
+								{
+									"include": "text.html.derivative"
+								}
+							]
+						},
+						"5": {
+							"name": "comment.block.html"
+						}
+					},
+					"contentName": "comment.block.html",
+					"end": "(-->)(.*)|(?:^|\\G)(?<!<!--)(?=[ \\t]*+$|[ ]{0,3}(?:>|(?:$|#{1,6}\\s|(?:[*+-]|0{0,8}1[.)])(?=[ \\t]++\\S)|(?:=+|-+)[ \\t]*$|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"endCaptures": {
+						"1": {
+							"name": "comment.block.html"
+						},
+						"2": {
+							"name": "meta.paragraph.markdown",
+							"patterns": [
+								{
+									"include": "#inline"
+								},
+								{
+									"include": "text.html.derivative"
+								}
+							]
+						}
+					},
+					"patterns": [
+						{
+							"begin": "\\n",
+							"while": "(?!)"
+						}
+					]
+				}
+			]
+		},
+		"html-tags": {
+			"patterns": [
+				{
+					"begin": "(?i)(^|\\G)\\s*(?=<(?:pre|script|style|textarea)(?:\\s|$|>))",
+					"end": "(?i)(.*)((</)(pre|script|style|textarea)(>))",
 					"endCaptures": {
 						"1": {
 							"patterns": [
@@ -2496,27 +2059,82 @@
 									"include": "text.html.derivative"
 								}
 							],
-							"while": "(?i)^(?!.*</(script|style|pre)>)"
+							"while": "(?i)^(?!.*</(?:pre|script|style|textarea)>)"
 						}
 					]
 				},
 				{
-					"begin": "(?i)(^|\\G)\\s*(?=</?[a-zA-Z]+[^\\s/&gt;]*(\\s|$|/?>))",
+					"begin": "(^|\\G)[ ]{0,3}(?=(?i:</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:\\s|/?>|$))|(?i:<(?:/[a-z][a-z0-9-]*+[ \\t]*+|[a-z][a-z0-9-]*+(?:[ \\t]++[a-z_:][\\w.:-]*+(?:[ \\t]*+=[ \\t]*+(?:[^ \\t\"'=<>\\x60]++|\"[^\"]*+\"|'[^']*+'))?+)*+[ \\t]*+/?)>)[ \\t]*$)",
 					"patterns": [
+						{
+							"match": "(?i)(<svg(?=[ \\t>])(?:[^>\"']++|\"[^\"]*\"|'[^']*')*>)[ \\t]*$",
+							"captures": {
+								"1": {
+									"patterns": [
+										{
+											"include": "text.html.basic#svg"
+										}
+									]
+								}
+							}
+						},
 						{
 							"include": "text.html.derivative"
 						}
 					],
-					"while": "^(?!\\s*$)"
+					"while": "(?:^|\\G)(?!\\s*$)"
 				},
 				{
-					"begin": "(^|\\G)\\s*(?=(<[a-zA-Z0-9\\-](/?>|\\s.*?>)|</[a-zA-Z0-9\\-]>)\\s*$)",
+					"begin": "(?:^|\\G)[ ]{0,3}(?=.*<[a-zA-Z])(?:\\G(?=\\[)(?<=(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})\\[[ xX]\\](?=\\s)[ \\t]*+)?+(?:[[:alnum:]]++(?:[ \\t]++|$))*+(?=(?:[^\\x60\\\\<\\]]++|\\\\.|(?:(?<ticks>`++)(?:[^`]++|(?!\\k<ticks>(?!`))`++)*+\\k<ticks>|`++)|(?i:<(?:/[a-z][a-z0-9-]*+[ \\t]*+|[a-z][a-z0-9-]*+(?:[ \\t]++[a-z_:][\\w.:-]*+(?:[ \\t]*+=[ \\t]*+(?:[^ \\t\"'=<>\\x60]++|\"[^\"]*+\"|'[^']*+'))?+)*+[ \\t]*+/?)>)|<!--.*?-->|<(?:[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^<>\\s]*+|[^<>\\s@]++@[^<>\\s@]++)>|\\]\\([ \\t]*+(?:<(?:[^<>\\\\\\n]++|\\\\.)*+>|(?:[^\\s()\\\\]++|\\\\.|(?<paren>\\((?:[^\\s()\\\\]++|\\\\.|\\g<paren>)*+\\)))*+)(?:[ \\t]++(?:\"(?:[^\"\\\\]++|\\\\.)*+\"|'(?:[^'\\\\]++|\\\\.)*+'|\\((?:[^()\\\\]++|\\\\.)*+\\)))?+[ \\t]*+\\)|\\]|(?!<[a-zA-Z][\\w-]*(?:[ \\t](?:[^<>\"']++|\"[^\"]*+\"?|'[^']*+'?)*+)?$)<(?!!--))*+<[a-zA-Z][\\w-]*(?:[ \\t](?:[^<>\"']++|\"[^\"]*+\"?|'[^']*+'?)*+)?$)",
+					"while": "(?:^|\\G)(?![ \\t]*+$|[ ]{0,3}(?:>(?![ \\t]*$)|(?:$|#{1,6}\\s|(?:[*+-]|0{0,8}1[.)])(?=[ \\t]++\\S)|(?:=+|-+)[ \\t]*$|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"name": "meta.paragraph.markdown",
 					"patterns": [
+						{
+							"include": "#inline"
+						},
 						{
 							"include": "text.html.derivative"
 						}
-					],
-					"while": "^(?!\\s*$)"
+					]
+				}
+			]
+		},
+		"footnote-def": {
+			"begin": "(?:^|\\G)[ ]{0,3}(\\[)(\\^[^\\s\\[\\]]+)(\\])(:)",
+			"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t))",
+			"name": "meta.link.reference.def.markdown",
+			"beginCaptures": {
+				"1": {
+					"name": "punctuation.definition.constant.markdown"
+				},
+				"2": {
+					"name": "constant.other.reference.link.markdown"
+				},
+				"3": {
+					"name": "punctuation.definition.constant.markdown"
+				},
+				"4": {
+					"name": "punctuation.separator.key-value.markdown"
+				}
+			},
+			"patterns": [
+				{
+					"begin": "(?:^|\\G)[ \\t]*$",
+					"while": "(?:^|\\G)(?=(?:[ ]{4}|[ ]{0,3}\\t))",
+					"patterns": [
+						{
+							"include": "#raw_block"
+						}
+					]
+				},
+				{
+					"include": "#fenced_code_block"
+				},
+				{
+					"include": "#inline"
+				},
+				{
+					"include": "text.html.derivative"
 				}
 			]
 		},
@@ -2574,68 +2192,478 @@
 					"name": "punctuation.definition.string.end.markdown"
 				}
 			},
-			"match": "(?x)\n  \\s*            # Leading whitespace\n  (\\[)([^]]+?)(\\])(:)    # Reference name\n  [ \\t]*          # Optional whitespace\n  (?:(<)((?:\\\\[<>]|[^<>\\n])*)(>)|(\\S+?))      # The url\n  [ \\t]*          # Optional whitespace\n  (?:\n      ((\\().+?(\\)))    # Match title in parens…\n    | ((\").+?(\"))    # or in double quotes…\n    | ((').+?('))    # or in single quotes.\n  )?            # Title is optional\n  \\s*            # Optional whitespace\n  $\n",
+			"match": "(?:^|\\G)[ ]{0,3}(\\[)(?![ \\t]*\\])((?:[^\\[\\]\\\\]|\\\\.)++)(\\])(:)[ \\t]*(?:(<)((?:\\\\[<>]|[^<>\\n])*)(>)|(\\S+?))[ \\t]*(?:((\\().+?(\\)))|((\").+?(\"))|((').+?(')))?\\s*$",
 			"name": "meta.link.reference.def.markdown"
-		},
-		"list_paragraph": {
-			"begin": "(^|\\G)(?=\\S)(?![*+->]\\s|[0-9]+\\.\\s)",
-			"name": "meta.paragraph.markdown",
-			"patterns": [
-				{
-					"include": "#inline"
-				},
-				{
-					"include": "text.html.derivative"
-				},
-				{
-					"include": "#heading-setext"
-				}
-			],
-			"while": "(^|\\G)(?!\\s*$|#|[ ]{0,3}([-*_>][ ]{2,}){3,}[ \\t]*$\\n?|[ ]{0,3}[*+->]|[ ]{0,3}[0-9]+\\.)"
 		},
 		"lists": {
 			"patterns": [
 				{
-					"begin": "(^|\\G)([ ]{0,3})([*+-])([ \\t])",
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([*+-]))(?:[ ]{0}[*+-](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,2}\\t[ ]{0,1})\\S)(?:[ \\t]|$)))",
 					"beginCaptures": {
-						"3": {
+						"1": {
 							"name": "punctuation.definition.list.begin.markdown"
 						}
 					},
-					"comment": "Currently does not support un-indented second lines.",
 					"name": "markup.list.unnumbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{0,3}\\t|[ ]{2}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
 					"patterns": [
 						{
-							"include": "#block"
-						},
-						{
-							"include": "#list_paragraph"
+							"include": "#list-body-2"
 						}
-					],
-					"while": "((^|\\G)([ ]{2,4}|\\t))|(^[ \\t]*$)"
+					]
 				},
 				{
-					"begin": "(^|\\G)([ ]{0,3})([0-9]+[\\.\\)])([ \\t])",
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([*+-]))(?:[ ]{0}[*+-][ ]{2}(?=\\S)|[ ]{1}[*+-](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,1}\\t[ ]{0,2})\\S)(?:[ \\t]|$)))",
 					"beginCaptures": {
-						"3": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.unnumbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{0,3}\\t|[ ]{3}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-3"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([*+-]))(?:[ ]{0}[*+-](?:[ ]{3}|[ ]{0,2}\\t[ ]{0})(?=\\S)|[ ]{1}[*+-](?:[ ]{2}|[ ]{0,1}\\t[ ]{0})(?=\\S)|[ ]{2}[*+-](?:(?:[ ]{1}|[ ]{0,0}\\t[ ]{0})(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,0}\\t[ ]{0,3})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.unnumbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){1})|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-0"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([*+-]))(?:[ ]{0}[*+-](?:[ ]{4}|[ ]{0,2}\\t[ ]{1})(?=\\S)|[ ]{1}[*+-](?:[ ]{3}|[ ]{0,1}\\t[ ]{1})(?=\\S)|[ ]{2}[*+-](?:[ ]{2}|[ ]{0,0}\\t[ ]{1})(?=\\S)|[ ]{3}[*+-](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,3}\\t[ ]{0,0})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.unnumbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){1}(?:[ ]{0,3}\\t|[ ]{1}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-1"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([*+-]))(?:[ ]{1}[*+-](?:[ ]{4}|[ ]{0,1}\\t[ ]{2})(?=\\S)|[ ]{2}[*+-](?:[ ]{3}|[ ]{0,0}\\t[ ]{2})(?=\\S)|[ ]{3}[*+-][ ]{2}(?=\\S))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.unnumbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){1}(?:[ ]{0,3}\\t|[ ]{2}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-2"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([*+-]))(?:[ ]{2}[*+-](?:[ ]{4}|[ ]{0,0}\\t[ ]{3})(?=\\S)|[ ]{3}[*+-][ ]{3}(?=\\S))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.unnumbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){1}(?:[ ]{0,3}\\t|[ ]{3}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-3"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([*+-]))(?:[ ]{3}[*+-](?:[ ]{4}|[ ]{0,3}\\t[ ]{0})(?=\\S))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.unnumbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){2})|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-0"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{0}[0-9]{1}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,1}\\t[ ]{0,2})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
 							"name": "punctuation.definition.list.begin.markdown"
 						}
 					},
 					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{0,3}\\t|[ ]{3}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
 					"patterns": [
 						{
-							"include": "#block"
+							"include": "#list-body-3"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{0}[0-9]{1}[.)](?:[ ]{2}|[ ]{0,1}\\t[ ]{0})(?=\\S)|[ ]{1}[0-9]{1}[.)](?:(?:[ ]{1}|[ ]{0,0}\\t[ ]{0})(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,0}\\t[ ]{0,3})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{2}[.)](?:(?:[ ]{1}|[ ]{0,0}\\t[ ]{0})(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,0}\\t[ ]{0,3})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){1})|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-0"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{0}[0-9]{1}[.)](?:[ ]{3}|[ ]{0,1}\\t[ ]{1})(?=\\S)|[ ]{1}[0-9]{1}[.)](?:[ ]{2}|[ ]{0,0}\\t[ ]{1})(?=\\S)|[ ]{2}[0-9]{1}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,3}\\t[ ]{0,0})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{2}[.)](?:[ ]{2}|[ ]{0,0}\\t[ ]{1})(?=\\S)|[ ]{1}[0-9]{2}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,3}\\t[ ]{0,0})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{3}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,3}\\t[ ]{0,0})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){1}(?:[ ]{0,3}\\t|[ ]{1}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-1"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{0}[0-9]{1}[.)](?:[ ]{4}|[ ]{0,1}\\t[ ]{2})(?=\\S)|[ ]{1}[0-9]{1}[.)](?:[ ]{3}|[ ]{0,0}\\t[ ]{2})(?=\\S)|[ ]{2}[0-9]{1}[.)][ ]{2}(?=\\S)|[ ]{3}[0-9]{1}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,2}\\t[ ]{0,1})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{2}[.)](?:[ ]{3}|[ ]{0,0}\\t[ ]{2})(?=\\S)|[ ]{1}[0-9]{2}[.)][ ]{2}(?=\\S)|[ ]{2}[0-9]{2}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,2}\\t[ ]{0,1})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{3}[.)][ ]{2}(?=\\S)|[ ]{1}[0-9]{3}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,2}\\t[ ]{0,1})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{4}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,2}\\t[ ]{0,1})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){1}(?:[ ]{0,3}\\t|[ ]{2}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-2"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{1}[0-9]{1}[.)](?:[ ]{4}|[ ]{0,0}\\t[ ]{3})(?=\\S)|[ ]{2}[0-9]{1}[.)][ ]{3}(?=\\S)|[ ]{3}[0-9]{1}[.)][ ]{2}(?=\\S)|[ ]{0}[0-9]{2}[.)](?:[ ]{4}|[ ]{0,0}\\t[ ]{3})(?=\\S)|[ ]{1}[0-9]{2}[.)][ ]{3}(?=\\S)|[ ]{2}[0-9]{2}[.)][ ]{2}(?=\\S)|[ ]{3}[0-9]{2}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,1}\\t[ ]{0,2})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{3}[.)][ ]{3}(?=\\S)|[ ]{1}[0-9]{3}[.)][ ]{2}(?=\\S)|[ ]{2}[0-9]{3}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,1}\\t[ ]{0,2})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{4}[.)][ ]{2}(?=\\S)|[ ]{1}[0-9]{4}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,1}\\t[ ]{0,2})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{5}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,1}\\t[ ]{0,2})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){1}(?:[ ]{0,3}\\t|[ ]{3}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-3"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{2}[0-9]{1}[.)](?:[ ]{4}|[ ]{0,3}\\t[ ]{0})(?=\\S)|[ ]{3}[0-9]{1}[.)](?:[ ]{3}|[ ]{0,2}\\t[ ]{0})(?=\\S)|[ ]{1}[0-9]{2}[.)](?:[ ]{4}|[ ]{0,3}\\t[ ]{0})(?=\\S)|[ ]{2}[0-9]{2}[.)](?:[ ]{3}|[ ]{0,2}\\t[ ]{0})(?=\\S)|[ ]{3}[0-9]{2}[.)](?:[ ]{2}|[ ]{0,1}\\t[ ]{0})(?=\\S)|[ ]{0}[0-9]{3}[.)](?:[ ]{4}|[ ]{0,3}\\t[ ]{0})(?=\\S)|[ ]{1}[0-9]{3}[.)](?:[ ]{3}|[ ]{0,2}\\t[ ]{0})(?=\\S)|[ ]{2}[0-9]{3}[.)](?:[ ]{2}|[ ]{0,1}\\t[ ]{0})(?=\\S)|[ ]{3}[0-9]{3}[.)](?:(?:[ ]{1}|[ ]{0,0}\\t[ ]{0})(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,0}\\t[ ]{0,3})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{4}[.)](?:[ ]{3}|[ ]{0,2}\\t[ ]{0})(?=\\S)|[ ]{1}[0-9]{4}[.)](?:[ ]{2}|[ ]{0,1}\\t[ ]{0})(?=\\S)|[ ]{2}[0-9]{4}[.)](?:(?:[ ]{1}|[ ]{0,0}\\t[ ]{0})(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,0}\\t[ ]{0,3})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{5}[.)](?:[ ]{2}|[ ]{0,1}\\t[ ]{0})(?=\\S)|[ ]{1}[0-9]{5}[.)](?:(?:[ ]{1}|[ ]{0,0}\\t[ ]{0})(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,0}\\t[ ]{0,3})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{6}[.)](?:(?:[ ]{1}|[ ]{0,0}\\t[ ]{0})(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,0}\\t[ ]{0,3})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){2})|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-0"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{3}[0-9]{1}[.)](?:[ ]{4}|[ ]{0,2}\\t[ ]{1})(?=\\S)|[ ]{2}[0-9]{2}[.)](?:[ ]{4}|[ ]{0,2}\\t[ ]{1})(?=\\S)|[ ]{3}[0-9]{2}[.)](?:[ ]{3}|[ ]{0,1}\\t[ ]{1})(?=\\S)|[ ]{1}[0-9]{3}[.)](?:[ ]{4}|[ ]{0,2}\\t[ ]{1})(?=\\S)|[ ]{2}[0-9]{3}[.)](?:[ ]{3}|[ ]{0,1}\\t[ ]{1})(?=\\S)|[ ]{3}[0-9]{3}[.)](?:[ ]{2}|[ ]{0,0}\\t[ ]{1})(?=\\S)|[ ]{0}[0-9]{4}[.)](?:[ ]{4}|[ ]{0,2}\\t[ ]{1})(?=\\S)|[ ]{1}[0-9]{4}[.)](?:[ ]{3}|[ ]{0,1}\\t[ ]{1})(?=\\S)|[ ]{2}[0-9]{4}[.)](?:[ ]{2}|[ ]{0,0}\\t[ ]{1})(?=\\S)|[ ]{3}[0-9]{4}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,3}\\t[ ]{0,0})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{5}[.)](?:[ ]{3}|[ ]{0,1}\\t[ ]{1})(?=\\S)|[ ]{1}[0-9]{5}[.)](?:[ ]{2}|[ ]{0,0}\\t[ ]{1})(?=\\S)|[ ]{2}[0-9]{5}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,3}\\t[ ]{0,0})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{6}[.)](?:[ ]{2}|[ ]{0,0}\\t[ ]{1})(?=\\S)|[ ]{1}[0-9]{6}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,3}\\t[ ]{0,0})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{7}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,3}\\t[ ]{0,0})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){2}(?:[ ]{0,3}\\t|[ ]{1}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-1"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{3}[0-9]{2}[.)](?:[ ]{4}|[ ]{0,1}\\t[ ]{2})(?=\\S)|[ ]{2}[0-9]{3}[.)](?:[ ]{4}|[ ]{0,1}\\t[ ]{2})(?=\\S)|[ ]{3}[0-9]{3}[.)](?:[ ]{3}|[ ]{0,0}\\t[ ]{2})(?=\\S)|[ ]{1}[0-9]{4}[.)](?:[ ]{4}|[ ]{0,1}\\t[ ]{2})(?=\\S)|[ ]{2}[0-9]{4}[.)](?:[ ]{3}|[ ]{0,0}\\t[ ]{2})(?=\\S)|[ ]{3}[0-9]{4}[.)][ ]{2}(?=\\S)|[ ]{0}[0-9]{5}[.)](?:[ ]{4}|[ ]{0,1}\\t[ ]{2})(?=\\S)|[ ]{1}[0-9]{5}[.)](?:[ ]{3}|[ ]{0,0}\\t[ ]{2})(?=\\S)|[ ]{2}[0-9]{5}[.)][ ]{2}(?=\\S)|[ ]{3}[0-9]{5}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,2}\\t[ ]{0,1})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{6}[.)](?:[ ]{3}|[ ]{0,0}\\t[ ]{2})(?=\\S)|[ ]{1}[0-9]{6}[.)][ ]{2}(?=\\S)|[ ]{2}[0-9]{6}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,2}\\t[ ]{0,1})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{7}[.)][ ]{2}(?=\\S)|[ ]{1}[0-9]{7}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,2}\\t[ ]{0,1})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{8}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,2}\\t[ ]{0,1})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){2}(?:[ ]{0,3}\\t|[ ]{2}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-2"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{3}[0-9]{3}[.)](?:[ ]{4}|[ ]{0,0}\\t[ ]{3})(?=\\S)|[ ]{2}[0-9]{4}[.)](?:[ ]{4}|[ ]{0,0}\\t[ ]{3})(?=\\S)|[ ]{3}[0-9]{4}[.)][ ]{3}(?=\\S)|[ ]{1}[0-9]{5}[.)](?:[ ]{4}|[ ]{0,0}\\t[ ]{3})(?=\\S)|[ ]{2}[0-9]{5}[.)][ ]{3}(?=\\S)|[ ]{3}[0-9]{5}[.)][ ]{2}(?=\\S)|[ ]{0}[0-9]{6}[.)](?:[ ]{4}|[ ]{0,0}\\t[ ]{3})(?=\\S)|[ ]{1}[0-9]{6}[.)][ ]{3}(?=\\S)|[ ]{2}[0-9]{6}[.)][ ]{2}(?=\\S)|[ ]{3}[0-9]{6}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,1}\\t[ ]{0,2})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{7}[.)][ ]{3}(?=\\S)|[ ]{1}[0-9]{7}[.)][ ]{2}(?=\\S)|[ ]{2}[0-9]{7}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,1}\\t[ ]{0,2})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{8}[.)][ ]{2}(?=\\S)|[ ]{1}[0-9]{8}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,1}\\t[ ]{0,2})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{9}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,1}\\t[ ]{0,2})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){2}(?:[ ]{0,3}\\t|[ ]{3}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-3"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{3}[0-9]{4}[.)](?:[ ]{4}|[ ]{0,3}\\t[ ]{0})(?=\\S)|[ ]{2}[0-9]{5}[.)](?:[ ]{4}|[ ]{0,3}\\t[ ]{0})(?=\\S)|[ ]{3}[0-9]{5}[.)](?:[ ]{3}|[ ]{0,2}\\t[ ]{0})(?=\\S)|[ ]{1}[0-9]{6}[.)](?:[ ]{4}|[ ]{0,3}\\t[ ]{0})(?=\\S)|[ ]{2}[0-9]{6}[.)](?:[ ]{3}|[ ]{0,2}\\t[ ]{0})(?=\\S)|[ ]{3}[0-9]{6}[.)](?:[ ]{2}|[ ]{0,1}\\t[ ]{0})(?=\\S)|[ ]{0}[0-9]{7}[.)](?:[ ]{4}|[ ]{0,3}\\t[ ]{0})(?=\\S)|[ ]{1}[0-9]{7}[.)](?:[ ]{3}|[ ]{0,2}\\t[ ]{0})(?=\\S)|[ ]{2}[0-9]{7}[.)](?:[ ]{2}|[ ]{0,1}\\t[ ]{0})(?=\\S)|[ ]{3}[0-9]{7}[.)](?:(?:[ ]{1}|[ ]{0,0}\\t[ ]{0})(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,0}\\t[ ]{0,3})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{8}[.)](?:[ ]{3}|[ ]{0,2}\\t[ ]{0})(?=\\S)|[ ]{1}[0-9]{8}[.)](?:[ ]{2}|[ ]{0,1}\\t[ ]{0})(?=\\S)|[ ]{2}[0-9]{8}[.)](?:(?:[ ]{1}|[ ]{0,0}\\t[ ]{0})(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,0}\\t[ ]{0,3})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{9}[.)](?:[ ]{2}|[ ]{0,1}\\t[ ]{0})(?=\\S)|[ ]{1}[0-9]{9}[.)](?:(?:[ ]{1}|[ ]{0,0}\\t[ ]{0})(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,0}\\t[ ]{0,3})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){3})|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-0"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{3}[0-9]{5}[.)](?:[ ]{4}|[ ]{0,2}\\t[ ]{1})(?=\\S)|[ ]{2}[0-9]{6}[.)](?:[ ]{4}|[ ]{0,2}\\t[ ]{1})(?=\\S)|[ ]{3}[0-9]{6}[.)](?:[ ]{3}|[ ]{0,1}\\t[ ]{1})(?=\\S)|[ ]{1}[0-9]{7}[.)](?:[ ]{4}|[ ]{0,2}\\t[ ]{1})(?=\\S)|[ ]{2}[0-9]{7}[.)](?:[ ]{3}|[ ]{0,1}\\t[ ]{1})(?=\\S)|[ ]{3}[0-9]{7}[.)](?:[ ]{2}|[ ]{0,0}\\t[ ]{1})(?=\\S)|[ ]{0}[0-9]{8}[.)](?:[ ]{4}|[ ]{0,2}\\t[ ]{1})(?=\\S)|[ ]{1}[0-9]{8}[.)](?:[ ]{3}|[ ]{0,1}\\t[ ]{1})(?=\\S)|[ ]{2}[0-9]{8}[.)](?:[ ]{2}|[ ]{0,0}\\t[ ]{1})(?=\\S)|[ ]{3}[0-9]{8}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,3}\\t[ ]{0,0})\\S)(?:[ \\t]|$))|[ ]{0}[0-9]{9}[.)](?:[ ]{3}|[ ]{0,1}\\t[ ]{1})(?=\\S)|[ ]{1}[0-9]{9}[.)](?:[ ]{2}|[ ]{0,0}\\t[ ]{1})(?=\\S)|[ ]{2}[0-9]{9}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,3}\\t[ ]{0,0})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){3}(?:[ ]{0,3}\\t|[ ]{1}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-1"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{3}[0-9]{6}[.)](?:[ ]{4}|[ ]{0,1}\\t[ ]{2})(?=\\S)|[ ]{2}[0-9]{7}[.)](?:[ ]{4}|[ ]{0,1}\\t[ ]{2})(?=\\S)|[ ]{3}[0-9]{7}[.)](?:[ ]{3}|[ ]{0,0}\\t[ ]{2})(?=\\S)|[ ]{1}[0-9]{8}[.)](?:[ ]{4}|[ ]{0,1}\\t[ ]{2})(?=\\S)|[ ]{2}[0-9]{8}[.)](?:[ ]{3}|[ ]{0,0}\\t[ ]{2})(?=\\S)|[ ]{3}[0-9]{8}[.)][ ]{2}(?=\\S)|[ ]{0}[0-9]{9}[.)](?:[ ]{4}|[ ]{0,1}\\t[ ]{2})(?=\\S)|[ ]{1}[0-9]{9}[.)](?:[ ]{3}|[ ]{0,0}\\t[ ]{2})(?=\\S)|[ ]{2}[0-9]{9}[.)][ ]{2}(?=\\S)|[ ]{3}[0-9]{9}[.)](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,2}\\t[ ]{0,1})\\S)(?:[ \\t]|$)))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){3}(?:[ ]{0,3}\\t|[ ]{2}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-2"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{3}[0-9]{7}[.)](?:[ ]{4}|[ ]{0,0}\\t[ ]{3})(?=\\S)|[ ]{2}[0-9]{8}[.)](?:[ ]{4}|[ ]{0,0}\\t[ ]{3})(?=\\S)|[ ]{3}[0-9]{8}[.)][ ]{3}(?=\\S)|[ ]{1}[0-9]{9}[.)](?:[ ]{4}|[ ]{0,0}\\t[ ]{3})(?=\\S)|[ ]{2}[0-9]{9}[.)][ ]{3}(?=\\S)|[ ]{3}[0-9]{9}[.)][ ]{2}(?=\\S))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){3}(?:[ ]{0,3}\\t|[ ]{3}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-3"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{3}[0-9]{8}[.)](?:[ ]{4}|[ ]{0,3}\\t[ ]{0})(?=\\S)|[ ]{2}[0-9]{9}[.)](?:[ ]{4}|[ ]{0,3}\\t[ ]{0})(?=\\S)|[ ]{3}[0-9]{9}[.)](?:[ ]{3}|[ ]{0,2}\\t[ ]{0})(?=\\S))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){4})|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-0"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)(?=[ ]{0,3}([0-9]{1,9}[.)]))(?:[ ]{3}[0-9]{9}[.)](?:[ ]{4}|[ ]{0,2}\\t[ ]{1})(?=\\S))",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.list.begin.markdown"
+						}
+					},
+					"name": "markup.list.numbered.markdown",
+					"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t){4}(?:[ ]{0,3}\\t|[ ]{1}))|^\\G(?=(?:[ ]{4}|[ ]{0,3}\\t)|[ ]*+(?!>|(?:$|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$))|(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)))",
+					"patterns": [
+						{
+							"include": "#list-body-1"
+						}
+					]
+				}
+			]
+		},
+		"list-body-0": {
+			"patterns": [
+				{
+					"begin": "(?:^|\\G)(?:[ ]{4}|[ ]{0,3}\\t)",
+					"while": "(?:^|\\G)(?:[ ]{4}|[ ]{0,3}\\t)",
+					"name": "markup.raw.block.markdown"
+				},
+				{
+					"include": "#nested-block"
+				},
+				{
+					"include": "#container-paragraph"
+				}
+			]
+		},
+		"list-body-1": {
+			"patterns": [
+				{
+					"begin": "(?:^|\\G)(?:(?<=\\t)[ ]{1}|(?:[ ]{4}|[ ]{0,3}\\t))",
+					"while": "(?:^|\\G)(?:(?<=\\t)[ ]{1}|(?:[ ]{4}|[ ]{0,3}\\t))",
+					"name": "markup.raw.block.markdown"
+				},
+				{
+					"include": "#list-tab-1"
+				},
+				{
+					"include": "#nested-block"
+				},
+				{
+					"include": "#container-paragraph"
+				}
+			]
+		},
+		"list-body-2": {
+			"patterns": [
+				{
+					"begin": "(?:^|\\G)(?:(?<=\\t)[ ]{2}|(?:[ ]{4}|[ ]{0,3}\\t))",
+					"while": "(?:^|\\G)(?:(?<=\\t)[ ]{2}|(?:[ ]{4}|[ ]{0,3}\\t))",
+					"name": "markup.raw.block.markdown"
+				},
+				{
+					"include": "#list-tab-2"
+				},
+				{
+					"include": "#nested-block"
+				},
+				{
+					"include": "#container-paragraph"
+				}
+			]
+		},
+		"list-body-3": {
+			"patterns": [
+				{
+					"begin": "(?:^|\\G)(?:(?<=\\t)[ ]{3}|(?:[ ]{4}|[ ]{0,3}\\t))",
+					"while": "(?:^|\\G)(?:(?<=\\t)[ ]{3}|(?:[ ]{4}|[ ]{0,3}\\t))",
+					"name": "markup.raw.block.markdown"
+				},
+				{
+					"include": "#list-tab-3"
+				},
+				{
+					"include": "#nested-block"
+				},
+				{
+					"include": "#container-paragraph"
+				}
+			]
+		},
+		"list-tab-1": {
+			"patterns": [
+				{
+					"begin": "\\G(?<=\\t)(?=[ ]{0,0}(?:[*+-]|[0-9]{1,9}[.)])\\s)",
+					"while": "^\\G|\\G(?:$|(?:(?<=\\t)|[ ]{3})(?=[ ]{1}|[ ]{0,0}\\t))",
+					"patterns": [
+						{
+							"match": "\\G[ ]{1}.*",
+							"name": "markup.raw.block.markdown"
 						},
 						{
-							"include": "#list_paragraph"
+							"include": "#nested-block"
 						}
-					],
-					"while": "((^|\\G)([ ]{2,4}|\\t))|(^[ \\t]*$)"
+					]
+				}
+			]
+		},
+		"list-tab-2": {
+			"patterns": [
+				{
+					"begin": "\\G(?<=\\t)(?=[ ]{0,1}(?:[*+-]|[0-9]{1,9}[.)])\\s)",
+					"while": "^\\G|\\G(?:$|(?:(?<=\\t)|[ ]{2})(?=[ ]{2}|[ ]{0,1}\\t))",
+					"patterns": [
+						{
+							"match": "\\G[ ]{2}.*",
+							"name": "markup.raw.block.markdown"
+						},
+						{
+							"include": "#nested-block"
+						}
+					]
+				}
+			]
+		},
+		"list-tab-3": {
+			"patterns": [
+				{
+					"begin": "\\G(?<=\\t)(?=(?:[ ]{0}[*+-](?:[ ]{1}(?=\\S)|(?!(?:[ ]{1,4}|[ ]{0,2}\\t[ ]{0,1})\\S)(?:[ \\t]|$))))",
+					"while": "^\\G|\\G(?:$|(?:(?<=\\t)|[ ]{1})(?=[ ]{2}|[ ]{0,1}\\t))",
+					"patterns": [
+						{
+							"match": "\\G[ ]{3}.*",
+							"name": "markup.raw.block.markdown"
+						},
+						{
+							"include": "#nested-block"
+						}
+					]
+				},
+				{
+					"begin": "\\G(?<=\\t)(?=[ ]{0,2}(?:[*+-]|[0-9]{1,9}[.)])\\s)",
+					"while": "^\\G|\\G(?:$|(?:(?<=\\t)|[ ]{1})(?=[ ]{3}|[ ]{0,2}\\t))",
+					"patterns": [
+						{
+							"match": "\\G[ ]{3}.*",
+							"name": "markup.raw.block.markdown"
+						},
+						{
+							"include": "#nested-block"
+						}
+					]
 				}
 			]
 		},
 		"paragraph": {
-			"begin": "(^|\\G)[ ]{0,3}(?=[^ \\t\\n])",
+			"begin": "(^|\\G)[ ]{0,3}(?=[^ \\t\\n])(?:\\G(?=\\[)(?<=(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})\\[[ xX]\\](?=\\s)[ \\t]*+)?+(?:[[:alnum:]]++(?:[ \\t]++|$))*+",
 			"name": "meta.paragraph.markdown",
 			"patterns": [
 				{
@@ -2648,15 +2676,40 @@
 					"include": "#heading-setext"
 				}
 			],
-			"while": "(^|\\G)((?=\\s*[-=]{3,}\\s*$)|[ ]{4,}(?=[^ \\t\\n]))"
+			"while": "(^|\\G)((?=[ ]{0,3}(?:={3,}|-{3,})[ \\t]*$)|(?:[ ]{4}|[ ]{0,3}\\t)[ \\t]*+(?=\\S))"
+		},
+		"container-paragraph": {
+			"begin": "(^|\\G)[ ]{0,3}(?=[^ \\t\\n])(?:\\G(?=\\[)(?<=(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})\\[[ xX]\\](?=\\s)[ \\t]*+)?+(?:[[:alnum:]]++(?:[ \\t]++|$))*+",
+			"name": "meta.paragraph.markdown",
+			"patterns": [
+				{
+					"include": "#inline"
+				},
+				{
+					"include": "text.html.derivative"
+				},
+				{
+					"begin": "\\n",
+					"while": "(?!)"
+				}
+			],
+			"while": "\\G(?!^)[ ]{0,3}(?:(=+)|(-+))[ \\t]*$\\n?|(?:^|\\G)(?:[ ]{4}|[ ]{0,3}\\t)[ \\t]*+(?=\\S)",
+			"whileCaptures": {
+				"1": {
+					"name": "markup.heading.setext.1.markdown"
+				},
+				"2": {
+					"name": "markup.heading.setext.2.markdown"
+				}
+			}
 		},
 		"raw_block": {
-			"begin": "(^|\\G)([ ]{4}|\\t)",
+			"begin": "(?:^|\\G)(?:[ ]{4}|[ ]{0,3}\\t)",
 			"name": "markup.raw.block.markdown",
-			"while": "(^|\\G)([ ]{4}|\\t)"
+			"while": "(?:^|\\G)(?:[ ]{4}|[ ]{0,3}\\t)"
 		},
 		"separator": {
-			"match": "(^|\\G)[ ]{0,3}([\\*\\-\\_])([ ]{0,2}\\2){2,}[ \\t]*$\\n?",
+			"match": "(^|\\G)[ ]{0,3}(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$\\n?",
 			"name": "meta.separator.markdown"
 		},
 		"frontMatter": {
@@ -2691,20 +2744,20 @@
 		},
 		"table": {
 			"name": "markup.table.markdown",
-			"begin": "(^|\\G)(\\|)(?=[^|].+\\|\\s*$)",
+			"begin": "(^|\\G)[ ]{0,3}(?:(\\|)(?=[^|].+\\|\\s*$)|(?=(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)(?<!(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4}))",
 			"beginCaptures": {
 				"2": {
 					"name": "punctuation.definition.table.markdown"
 				}
 			},
-			"while": "(^|\\G)(?=\\|)",
+			"while": "(^|\\G)[ ]{0,3}(?![ \\t]|>|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$)))(?=[^|]*\\|)",
 			"patterns": [
 				{
 					"match": "\\|",
 					"name": "punctuation.definition.table.markdown"
 				},
 				{
-					"match": "(?<=\\|)\\s*(:?-+:?)\\s*(?=\\|)",
+					"match": "(?:^|\\G|(?<=\\|))[ \\t]*(:?-+:?)[ \\t]*(?=\\||$)",
 					"captures": {
 						"1": {
 							"name": "punctuation.separator.table.markdown"
@@ -2712,7 +2765,7 @@
 					}
 				},
 				{
-					"match": "(?<=\\|)\\s*(?=\\S)((\\\\\\||[^|])+)(?<=\\S)\\s*(?=\\|)",
+					"match": "(?:^|\\G|(?<=\\|))[ \\t]*+(?=\\S)((?:\\\\.|[^\\\\|\\n]|\\\\$)+?)(?<=\\S)[ \\t]*+(?=\\||$)",
 					"captures": {
 						"1": {
 							"patterns": [
@@ -2734,10 +2787,16 @@
 					"include": "#bracket"
 				},
 				{
-					"include": "#bold"
+					"include": "#simple-italic"
+				},
+				{
+					"include": "#simple-bold"
 				},
 				{
 					"include": "#italic"
+				},
+				{
+					"include": "#bold"
 				},
 				{
 					"include": "#raw"
@@ -2779,16 +2838,46 @@
 			"match": "&(?!([a-zA-Z0-9]+|#[0-9]+|#x[0-9a-fA-F]+);)",
 			"name": "meta.other.valid-ampersand.markdown"
 		},
+		"simple-italic": {
+			"match": "(?<!\\w)([_*])(?<!\\*\\*)[^\\W_]++(?:_++[^\\W_]++)*+(\\1)(?!\\w|(?<=\\*)\\*)",
+			"name": "markup.italic.markdown",
+			"captures": {
+				"1": {
+					"name": "punctuation.definition.italic.markdown"
+				},
+				"2": {
+					"name": "punctuation.definition.italic.markdown"
+				}
+			}
+		},
+		"simple-bold": {
+			"match": "(\\*\\*|__(?<!\\w__))[^\\W_]++(?:(?:_++|[ \\t]++)[^\\W_]++)*+(\\1)(?!(?<=__)\\w)",
+			"name": "markup.bold.markdown",
+			"captures": {
+				"1": {
+					"name": "punctuation.definition.bold.markdown"
+				},
+				"2": {
+					"name": "punctuation.definition.bold.markdown"
+				}
+			}
+		},
 		"bold": {
-			"begin": "(?x) (?<open>(\\*\\*(?=\\w)|(?<!\\w)\\*\\*|(?<!\\w)\\b__))(?=\\S) (?=\n  (\n    <[^>]*+>              # HTML tags\n    | (?<raw>`+)([^`]|(?!(?<!`)\\k<raw>(?!`))`)*+\\k<raw>\n                      # Raw\n    | \\\\[\\\\`*_{}\\[\\]()#.!+\\->]?+      # Escapes\n    | \\[\n    (\n        (?<square>          # Named group\n          [^\\[\\]\\\\]        # Match most chars\n          | \\\\.            # Escaped chars\n          | \\[ \\g<square>*+ \\]    # Nested brackets\n        )*+\n      \\]\n      (\n        (              # Reference Link\n          [ ]?          # Optional space\n          \\[[^\\]]*+\\]        # Ref name\n        )\n        | (              # Inline Link\n          \\(            # Opening paren\n            [ \\t]*+        # Optional whitespace\n            <?(.*?)>?      # URL\n            [ \\t]*+        # Optional whitespace\n            (          # Optional Title\n              (?<title>['\"])\n              (.*?)\n              \\k<title>\n            )?\n          \\)\n        )\n      )\n    )\n    | (?!(?<=\\S)\\k<open>).            # Everything besides\n                      # style closer\n  )++\n  (?<=\\S)(?=__\\b|\\*\\*)\\k<open>                # Close\n)\n",
+			"begin": "(?x) (?<open>(\\*\\*(?=\\*{0,2}[^\\s\\p{P}\\p{S}])(?!\\*[^*]++(?<=\\S)\\*\\*(?!\\*))|(?<!\\w)\\*\\*|(?<!\\w)\\b__))(?=\\S) (?=\n  (\n    (?<=\\*\\*)\\*\\*(?=[^*\\s])[^*]++(?<=\\S)\\*\\*(?=\\*\\*)  # Nested strong emphasis\n    | [^_*<`\\\\\\[]++\n    | <[^>]*+>              # HTML tags\n    | (?<raw>`+)([^`]|(?!(?<!`)\\k<raw>(?!`))`)*+\\k<raw>\n                      # Raw\n    | \\\\[\\\\`*_{}\\[\\]()#.!+\\->]?+      # Escapes\n    | \\[\n    (\n        (?<square>          # Named group\n          [^\\[\\]\\\\]        # Match most chars\n          | \\\\.            # Escaped chars\n          | \\[ \\g<square>*+ \\]    # Nested brackets\n        )*+\n      \\]\n      (\n        (              # Reference Link\n          [ ]?          # Optional space\n          \\[[^\\]]*+\\]        # Ref name\n        )\n        | (              # Inline Link\n          \\(            # Opening paren\n            [ \\t]*+        # Optional whitespace\n            <?(.*?)>?      # URL\n            [ \\t]*+        # Optional whitespace\n            (          # Optional Title\n              (?<title>['\"])\n              (.*?)\n              \\k<title>\n            )?\n          \\)\n        )\n      )\n    )\n    | (?<=\\s)\\*\\*(?=[^*\\s])[^*]++(?<=\\S)\\*\\*   # Nested strong\n    | (?<=[^\\W_])_++(?=[^\\W_])\n    | (?<=\\s)(?:\\*++|_++)(?=\\s)\n    | (?!\\k<open>).\n  )++\n  (?<=\\S)(?=__\\b|___|\\*\\*)(?!(?<=[\\p{P}\\p{S}&&[^*]])\\*++[^\\s\\p{P}\\p{S}])\\k<open>\n)\n",
 			"captures": {
 				"1": {
 					"name": "punctuation.definition.bold.markdown"
 				}
 			},
-			"end": "(?<=\\S)(\\1)",
+			"end": "(?<=\\S)(?!(?<=\\*\\*)\\G\\*\\*)(?!(?<=[\\p{P}\\p{S}&&[^*]])\\*++[^\\s\\p{P}\\p{S}])(?!(?<=\\w)_++[^\\W_])(\\1)",
 			"name": "markup.bold.markdown",
 			"patterns": [
+				{
+					"match": "(?<=\\s)(?:\\*++|_++)(?=\\s)"
+				},
+				{
+					"match": "(?<!\\*)\\*(?=[^\\s\\p{P}\\p{S}][^*]*+(?<=[^\\s\\p{P}\\p{S}])\\*\\*(?=[^\\s\\p{P}\\p{S}]))"
+				},
 				{
 					"applyEndPatternLast": 1,
 					"begin": "(?=<[^>]*?>)",
@@ -2813,6 +2902,9 @@
 				},
 				{
 					"include": "#bold"
+				},
+				{
+					"include": "#simple-italic"
 				},
 				{
 					"include": "#italic"
@@ -2852,7 +2944,7 @@
 			"name": "meta.other.valid-bracket.markdown"
 		},
 		"escape": {
-			"match": "\\\\[-`*_#+.!(){}\\[\\]\\\\>]",
+			"match": "\\\\[-`*_#+.!(){}\\[\\]\\\\<>]",
 			"name": "constant.character.escape.markdown"
 		},
 		"image-inline": {
@@ -2912,7 +3004,7 @@
 					"name": "punctuation.definition.metadata.markdown"
 				}
 			},
-			"match": "(?x)\n  (\\!\\[)((?<square>[^\\[\\]\\\\]|\\\\.|\\[\\g<square>*+\\])*+)(\\])\n                # Match the link text.\n  (\\()            # Opening paren for url\n    # The url\n      [ \\t]*\n      (\n         (<)((?:\\\\[<>]|[^<>\\n])*)(>)\n         | ((?<url>(?>[^\\s()]+)|\\(\\g<url>*\\))*)\n      )\n      [ \\t]*\n    (?:\n        ((\\().+?(\\)))    # Match title in parens…\n      | ((\").+?(\"))    # or in double quotes…\n      | ((').+?('))    # or in single quotes.\n    )?            # Title is optional\n    \\s*            # Optional whitespace\n  (\\))\n",
+			"match": "(?x)\n  (\\!\\[)(?<square>(?:[^\\[\\]\\\\\\x60]|\\\\.|\\[\\g<square>\\]|(?:(?<ticks>`++)(?:[^`]++|(?!\\k<ticks>(?!`))`++)*+\\k<ticks>|`++))*+)(\\])\n                # Match the link text.\n  (\\()            # Opening paren for url\n    # The url\n      [ \\t]*\n      (\n         (<)((?:\\\\[<>]|[^<>\\n])*)(>)\n         | ((?<url>(?>[^\\s()]+)|\\(\\g<url>*\\))*)\n      )\n      [ \\t]*\n    (?:\n        ((\\().+?(\\)))    # Match title in parens…\n      | ((\").+?(\"))    # or in double quotes…\n      | ((').+?('))    # or in single quotes.\n    )?            # Title is optional\n    \\s*            # Optional whitespace\n  (\\))\n",
 			"name": "meta.image.inline.markdown"
 		},
 		"image-ref": {
@@ -2936,19 +3028,25 @@
 					"name": "punctuation.definition.constant.markdown"
 				}
 			},
-			"match": "(\\!\\[)((?<square>[^\\[\\]\\\\]|\\\\.|\\[\\g<square>*+\\])*+)(\\])[ ]?(\\[)(.*?)(\\])",
+			"match": "(\\!\\[)(?<square>(?:[^\\[\\]\\\\\\x60]|\\\\.|\\[\\g<square>\\]|(?:(?<ticks>`++)(?:[^`]++|(?!\\k<ticks>(?!`))`++)*+\\k<ticks>|`++))*+)(\\])[ ]?(\\[)(.*?)(\\])",
 			"name": "meta.image.reference.markdown"
 		},
 		"italic": {
-			"begin": "(?x) (?<open>(\\*(?=\\w)|(?<!\\w)\\*|(?<!\\w)\\b_))(?=\\S)                # Open\n  (?=\n    (\n      <[^>]*+>              # HTML tags\n      | (?<raw>`+)([^`]|(?!(?<!`)\\k<raw>(?!`))`)*+\\k<raw>\n                        # Raw\n      | \\\\[\\\\`*_{}\\[\\]()#.!+\\->]?+      # Escapes\n      | \\[\n      (\n          (?<square>          # Named group\n            [^\\[\\]\\\\]        # Match most chars\n            | \\\\.            # Escaped chars\n            | \\[ \\g<square>*+ \\]    # Nested brackets\n          )*+\n        \\]\n        (\n          (              # Reference Link\n            [ ]?          # Optional space\n            \\[[^\\]]*+\\]        # Ref name\n          )\n          | (              # Inline Link\n            \\(            # Opening paren\n              [ \\t]*+        # Optional whtiespace\n              <?(.*?)>?      # URL\n              [ \\t]*+        # Optional whtiespace\n              (          # Optional Title\n                (?<title>['\"])\n                (.*?)\n                \\k<title>\n              )?\n            \\)\n          )\n        )\n      )\n      | \\k<open>\\k<open>                   # Must be bold closer\n      | (?!(?<=\\S)\\k<open>).            # Everything besides\n                        # style closer\n    )++\n    (?<=\\S)(?=_\\b|\\*)\\k<open>                # Close\n  )\n",
+			"begin": "(?x) (?!__|\\*\\*(?!\\*[^*]))(?<!\\w\\*)(?<open>(?<!\\w)[_*]|(?<![^\\W_]__)(?<=__)_|(?<intraword>\\*(?=[^\\s\\p{P}\\p{S}])))(?=\\S)\n  (?=\n    (\n      [^_*<`\\\\\\[]++\n      | <[^>]*+>              # HTML tags\n      | (?<raw>`+)([^`]|(?!(?<!`)\\k<raw>(?!`))`)*+\\k<raw>\n                        # Raw\n      | \\\\[\\\\`*_{}\\[\\]()#.!+\\->]?+      # Escapes\n      | \\[\n      (\n          (?<square>          # Named group\n            [^\\[\\]\\\\]        # Match most chars\n            | \\\\.            # Escaped chars\n            | \\[ \\g<square>*+ \\]    # Nested brackets\n          )*+\n        \\]\n        (\n          (              # Reference Link\n            [ ]?          # Optional space\n            \\[[^\\]]*+\\]        # Ref name\n          )\n          | (              # Inline Link\n            \\(            # Opening paren\n              [ \\t]*+        # Optional whtiespace\n              <?(.*?)>?      # URL\n              [ \\t]*+        # Optional whtiespace\n              (          # Optional Title\n                (?<title>['\"])\n                (.*?)\n                \\k<title>\n              )?\n            \\)\n          )\n        )\n      )\n      | (?<=[^\\W_])_++(?=[^\\W_])       # Intraword underscores\n      | (?<=[^\\s\\p{P}\\p{S}])\\*\\*(?=[^\\s\\p{P}\\p{S}])(?=[^*]++(?<=\\S)\\*(?!\\*))  # Literal pair in *foo**bar*\n      | \\*\\*(?=[^*\\s])(?:[^*]++|\\*(?!\\*))*+(?<=\\S)(?!(?<=[\\p{P}\\p{S}])\\*\\*[^\\s\\p{P}\\p{S}])\\*\\*\n      | __(?=[^_\\s])[^_]++(?<=\\S)__\n      | (?<=\\s)(?:\\*++|_++)(?=\\s)\n      | (?!\\k<open>)(?:_|\\*++)\n      | [<`\\\\\\[]\n    )++\n    (?(<intraword>)(?!\\*\\*(?!\\*)))     # CommonMark rule of three\n    (?<=\\S)(?=_\\b|__|\\*(?!\\*[^*\\s\\p{P}\\p{S}]))(?!(?<=[\\p{P}\\p{S}&&[^*]])\\*++[^\\s\\p{P}\\p{S}])\\k<open>\n  )\n",
 			"captures": {
 				"1": {
 					"name": "punctuation.definition.italic.markdown"
 				}
 			},
-			"end": "(?<=\\S)(\\1)((?!\\1)|(?=\\1\\1))",
+			"end": "(?<=\\S)(?!\\G\\*)(?!(?<=[\\p{P}\\p{S}&&[^*]])\\*++[^\\s\\p{P}\\p{S}])(?!(?<=\\w)_++[^\\W_])(\\1)(?!(?<=\\*)\\*[^*\\s\\p{P}\\p{S}])",
 			"name": "markup.italic.markdown",
 			"patterns": [
+				{
+					"match": "(?<=\\s)(?:\\*++|_++)(?=\\s)"
+				},
+				{
+					"match": "(?<=[^\\s\\p{P}\\p{S}])\\*\\*(?=[^\\s\\p{P}\\p{S}])(?=[^*]++(?<=\\S)\\*(?!\\*))"
+				},
 				{
 					"applyEndPatternLast": 1,
 					"begin": "(?=<[^>]*?>)",
@@ -2970,6 +3068,9 @@
 				},
 				{
 					"include": "#raw"
+				},
+				{
+					"include": "#simple-bold"
 				},
 				{
 					"include": "#bold"
@@ -3045,6 +3146,12 @@
 							"include": "#raw"
 						},
 						{
+							"include": "#simple-bold"
+						},
+						{
+							"include": "#simple-italic"
+						},
+						{
 							"include": "#bold"
 						},
 						{
@@ -3107,7 +3214,7 @@
 					"name": "punctuation.definition.metadata.markdown"
 				}
 			},
-			"match": "(?x)\n  (\\[)((?<square>[^\\[\\]\\\\]|\\\\.|\\[\\g<square>*+\\])*+)(\\])\n                # Match the link text.\n  (\\()            # Opening paren for url\n    # The url\n      [ \\t]*\n      (\n         (<)((?:\\\\[<>]|[^<>\\n])*)(>)\n         | ((?<url>(?>[^\\s()]+)|\\(\\g<url>*\\))*)\n      )\n      [ \\t]*\n    # The title  \n    (?:\n        ((\\()[^()]*(\\)))    # Match title in parens…\n      | ((\")[^\"]*(\"))    # or in double quotes…\n      | ((')[^']*('))    # or in single quotes.\n    )?            # Title is optional\n    \\s*            # Optional whitespace\n  (\\))\n",
+			"match": "(?x)\n  (\\[)(?<square>(?:[^\\[\\]\\\\\\x60]|\\\\.|\\[\\g<square>\\]|(?:(?<ticks>`++)(?:[^`]++|(?!\\k<ticks>(?!`))`++)*+\\k<ticks>|`++))*+)(\\])\n                # Match the link text.\n  (\\()            # Opening paren for url\n    # The url\n      [ \\t]*\n      (\n         (<)((?:\\\\[<>]|[^<>\\n])*)(>)\n         | ((?<url>(?>[^\\s()]+)|\\(\\g<url>*\\))*)\n      )\n      [ \\t]*\n    # The title  \n    (?:\n        ((\\()[^()]*(\\)))    # Match title in parens…\n      | ((\")[^\"]*(\"))    # or in double quotes…\n      | ((')[^']*('))    # or in single quotes.\n    )?            # Title is optional\n    \\s*            # Optional whitespace\n  (\\))\n",
 			"name": "meta.link.inline.markdown"
 		},
 		"link-ref": {
@@ -3120,6 +3227,12 @@
 					"patterns": [
 						{
 							"include": "#raw"
+						},
+						{
+							"include": "#simple-bold"
+						},
+						{
+							"include": "#simple-italic"
 						},
 						{
 							"include": "#bold"
@@ -3148,7 +3261,7 @@
 					"name": "punctuation.definition.constant.end.markdown"
 				}
 			},
-			"match": "(?<![\\]\\\\])(\\[)((?<square>[^\\[\\]\\\\]|\\\\.|\\[\\g<square>*+\\])*+)(\\])(\\[)([^\\]]*+)(\\])",
+			"match": "(?<![\\]\\\\])(\\[)(?<square>(?:[^\\[\\]\\\\\\x60]|\\\\.|\\[\\g<square>\\]|(?:(?<ticks>`++)(?:[^`]++|(?!\\k<ticks>(?!`))`++)*+\\k<ticks>|`++))*+)(\\])(\\[)([^\\]]*+)(\\])",
 			"name": "meta.link.reference.markdown"
 		},
 		"link-ref-literal": {
@@ -3181,10 +3294,21 @@
 					"name": "string.other.link.title.markdown"
 				},
 				"3": {
+					"name": "string.other.link.title.markdown",
+					"patterns": [
+						{
+							"include": "#inline"
+						},
+						{
+							"include": "text.html.derivative"
+						}
+					]
+				},
+				"5": {
 					"name": "punctuation.definition.link.title.end.markdown"
 				}
 			},
-			"match": "(?<![\\]\\\\])(\\[)((?:[^\\s\\[\\]\\\\]|\\\\[\\[\\]])+?)((?<!\\\\)\\])",
+			"match": "(?x)(?<![\\]\\\\])(\\[)(?![ \\t]*\\]) (?:((?>(?:[^\\[\\]\\\\*_<`~]|\\\\.){1,999}))(?=\\])|((?>(?:[^\\[\\]\\\\`]|\\\\.|(?:(?<ticks>`++)(?:[^`]++|(?!\\k<ticks>(?!`))`++)*+\\k<ticks>|`++)){1,999})))(\\])",
 			"name": "meta.link.reference.markdown"
 		},
 		"raw": {

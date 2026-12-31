@@ -188,3 +188,19 @@ Not a single opener: \\$$x$.
 
 Continue $$x\$$ past the escaped delimiter
     and close here\\$$ outside.
+
+```math
+\theta
+```
+
+~~~~text
+```math
+\theta
+```
+~~~~
+
+- Indented code
+
+	  $$
+	  \theta
+	  $$
