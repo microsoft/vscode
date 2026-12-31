@@ -68,6 +68,9 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				const inequality = render('$a<b>c$', 'text/markdown');
 				const comparisons = render('$a<b> c$ and $a<b>-c$', 'text/markdown');
 				const angles = render('$a <b> c$ and $a<b>+c$ and $<x>^2$ and $a^{<t>}$', 'text/markdown');
+				const subscripts = render('$<a_n>$, $<E_k>$, $<x_1>$ and $x<y_1>z$ then $a<b>c$ [link](</b>)', 'text/markdown');
+				const afterQuote = render('> <pre>literal\n\n$x$', 'text/markdown');
+				const splitClose = render('<div><code>\n\n$$\nliteral\n\n</code\n></div>\n\n# After', 'text/markdown');
 				const rejected = render('<div>$a<b>c<br>d$ and $e<b>f$</b></div>', 'text/markdown');
 				const splitInequality = render('Before <b>\n\n$a<b>c$<i>note</i></b> after', 'text/markdown');
 				const formatted = render('<div>$a<b>c$<i>note</i></b></div>', 'text/markdown');
@@ -101,6 +104,10 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					inequality: inequality.querySelector('.katex-html')?.textContent,
 					comparisons: Array.from(comparisons.querySelectorAll('.katex-html'), node => node.textContent),
 					angles: Array.from(angles.querySelectorAll('.katex-html'), node => node.textContent),
+					subscripts: Array.from(subscripts.querySelectorAll('.katex-html'), node => node.textContent?.replaceAll('\u200b', '')),
+					subscriptCount: subscripts.querySelectorAll('.katex-html .msupsub').length,
+					mathAfterQuote: afterQuote.querySelector('blockquote ~ p .katex-html')?.textContent,
+					headingAfterSplitClose: splitClose.querySelector('h1')?.textContent,
 					afterRejected: rejected.querySelector('b .katex-html')?.textContent,
 					splitInequality: splitInequality.querySelector('.katex-html')?.textContent,
 					formatted: formatted.querySelector('b')?.textContent,
@@ -123,6 +130,10 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 			inequality: 'a<b>c',
 			comparisons: ['a<b>c', 'a<b>\u2212c'],
 			angles: ['a<b>c', 'a<b>+c', '<x>2', 'a<t>'],
+			subscripts: ['<an>', '<Ek>', '<x1>', 'x<y1>z', 'a<b>c'],
+			subscriptCount: 4,
+			mathAfterQuote: 'x',
+			headingAfterSplitClose: 'After',
 			afterRejected: 'e<b>f',
 			splitInequality: 'a<b>c',
 			formatted: 'c$note',

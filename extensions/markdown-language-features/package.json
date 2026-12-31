@@ -2329,7 +2329,7 @@
     "@types/vscode-notebook-renderer": "^1.60.0",
     "@types/vscode-webview": "^1.57.0",
     "@vscode/hubrpc": "0.0.2-54",
-    "@vscode/markdown-it-katex": "file:../../vendor/markdown-it-katex-c2846b9.tgz",
+    "@vscode/markdown-it-katex": "file:../../vendor/markdown-it-katex-649a760.tgz",
     "json5": "^2.2.3",
     "lodash.throttle": "^4.1.1",
     "playwright": "^1.61.1",

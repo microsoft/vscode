@@ -67,6 +67,36 @@ suite('markdown.engine', () => {
 			}, { hasMarkup: true, hasComparison: true });
 		});
 
+		test('Renders subscripted angles and comparisons before link destinations', async () => {
+			const markdown = '$<a_n>$, $<E_k>$, $<x_1>$ and $x<y_1>z$ then $a<b>c$ [link](</b>)';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual({
+				formulas: Array.from(html.matchAll(/<annotation encoding="application\/x-tex">([^<]+)<\/annotation>/g), match => match[1]),
+				hasBold: html.includes('<b>'),
+			}, {
+				formulas: ['&lt;a_n&gt;', '&lt;E_k&gt;', '&lt;x_1&gt;', 'x&lt;y_1&gt;z', 'a&lt;b&gt;c'],
+				hasBold: false,
+			});
+		});
+
+		test('Resumes math outside a blockquote containing preformatted HTML', async () => {
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '> <pre>literal\n\n$x$');
+			assert.deepStrictEqual({
+				hasLiteral: html.includes('<pre>literal'),
+				mathAfterQuote: /<\/blockquote>[\s\S]*<annotation encoding="application\/x-tex">x<\/annotation>/.test(html),
+			}, { hasLiteral: true, mathAfterQuote: true });
+		});
+
+		test('Keeps dollars literal in custom element attributes and boolean names', async () => {
+			const markdown = '<div><x.foo-bar title="$attr$">$y$</x.foo-bar><span data-$x$>literal</span></div>';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual({
+				title: html.includes('<x.foo-bar title="$attr$">'),
+				boolean: html.includes('<span data-$x$>literal</span>'),
+				formulas: html.match(/class="katex"/g)?.length,
+			}, { title: true, boolean: true, formulas: 1 });
+		});
+
 		test('Recognizes matching HTML tags across nested markup next to math', async () => {
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b>c$<i>note</i></b> then $x$');
 			assert.deepStrictEqual({
