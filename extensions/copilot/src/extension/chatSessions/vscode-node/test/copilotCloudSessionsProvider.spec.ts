@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, MockInstance, vi } from 'vitest';
 import * as vscode from 'vscode';
-import type { AgentTask, AgentTaskCreateRequest, AgentTaskGetResponse, AgentTaskListEventsResponse, AgentTaskListResponse, AgentTaskSessionEvent, AgentTaskState, AgentTaskSteerRequest, AgentTaskCreatePullRequestResponse } from '@vscode/copilot-api';
+import type { AgentTask, AgentTaskCreateRequest, AgentTaskGetResponse, AgentTaskListEventsResponse, AgentTaskListResponse, AgentTaskSessionEvent, AgentTaskState, AgentTaskSteerRequest, AgentTaskCreatePullRequestResponse, CCAModel } from '@vscode/copilot-api';
 import { DefaultsOnlyConfigurationService } from '../../../../platform/configuration/common/defaultsOnlyConfigurationService';
 import { InMemoryConfigurationService } from '../../../../platform/configuration/test/common/inMemoryConfigurationService';
 import { IAuthenticationService } from '../../../../platform/authentication/common/authentication';
@@ -18,6 +18,8 @@ import { IGitExtensionService } from '../../../../platform/git/common/gitExtensi
 import { GithubRepoId, IGitService, RepoContext } from '../../../../platform/git/common/gitService';
 import { PullRequestSearchItem } from '../../../../platform/github/common/githubAPI';
 import { CustomAgentListItem, IGithubRepositoryService, IOctoKitService } from '../../../../platform/github/common/githubService';
+import { OctoKitService } from '../../../../platform/github/common/octoKitServiceImpl';
+import { FetchOptions, HeadersImpl, IFetcherService, Response } from '../../../../platform/networking/common/fetcherService';
 import { NoopOTelService, resolveOTelConfig } from '../../../../platform/otel/common/index';
 import { IExperimentationService } from '../../../../platform/telemetry/common/nullExperimentationService';
 import { NullTelemetryService } from '../../../../platform/telemetry/common/nullTelemetryService';
@@ -36,12 +38,12 @@ import { ITaskApiClient, ListTaskEventsOptions, ListTasksOptions } from '../../c
 import { ChatSessionContentBuilder, extractTaskErrorDetail, formatTaskStoppedMessage } from '../copilotCloudSessionContentBuilder';
 import { CopilotCloudSessionsProvider, ExternalSessionsMode, filterCloudSessions, formatNewSessionContextReference, getCloudSessionItemMetadata, getCloudSessionResources, getRecentInternalActivityCutoff, ICloudSessionVisibilityOptions, normalizeInitialSessionOptions, parseGitHubContextUrl, readExternalSessionsMode, resolveGitHubContextRepository, resolveOrPickGitHubContextRepository, SHOW_EXTERNAL_SESSIONS_SETTING, taskStateToChatSessionStatus } from '../copilotCloudSessionsProvider';
 import { CloudTaskOwnership } from '../cloudTaskOwnership';
-import { TaskApiBackend, TaskApiError, parseRepoFromTaskUrl, isCloudCodingAgentTask } from '../taskApiBackend';
+import { TaskApiBackend, TaskApiError, TaskApiHttpClient, parseRepoFromTaskUrl, isCloudCodingAgentTask } from '../taskApiBackend';
 import { CloudSessionData } from '../../vscode/cloudAgentBackend';
 import { IChatDelegationSummaryService } from '../../common/delegationSummaryService';
 import { IPullRequestFileChangesService } from '../pullRequestFileChangesService';
 import { isActiveTaskState, isFailedTaskState } from '../../vscode/copilotCodingAgentUtils';
-import { NullCloudBackendInstrumentation } from '../cloudBackendTelemetry';
+import { NullCloudBackendInstrumentation, type ICloudBackendInstrumentation } from '../cloudBackendTelemetry';
 import { MockOctoKitService } from '../../../agents/vscode-node/test/mockOctoKitService';
 import { MockChatResponseStream } from '../../../test/node/testHelpers';
 import { TaskTurnStreamer } from '../taskTurnStreamer';
@@ -55,7 +57,7 @@ vi.mock('vscode', async () => {
 		},
 		workspace: {
 			get workspaceFolders() { return []; },
-			get isAgentSessionsWorkspace() { return false; },
+			get isAgentManaged() { return false; },
 			asRelativePath: vi.fn((uri: vscode.Uri) => uri.path),
 		},
 		window: {
@@ -361,6 +363,7 @@ describe('cloud session visibility', () => {
 		let logService: RecordingLogService;
 		let gitService: TestGitService;
 		let fileSystemService: MockFileSystemService;
+		let telemetry: NullTelemetryService;
 
 		const session = (taskId: string, lastActivity = now): CloudSessionData => ({
 			taskId,
@@ -382,6 +385,7 @@ describe('cloud session visibility', () => {
 			logService = new RecordingLogService();
 			gitService = new TestGitService();
 			fileSystemService = new MockFileSystemService();
+			telemetry = new NullTelemetryService();
 			configurationService = store.add(new InMemoryConfigurationService(store.add(new DefaultsOnlyConfigurationService())));
 			await configurationService.setNonExtensionConfig(SHOW_EXTERNAL_SESSIONS_SETTING, 'last30Days');
 			extensionContext = new class extends mock<IVSCodeExtensionContext>() {
@@ -405,7 +409,7 @@ describe('cloud session visibility', () => {
 			return store.add(new CopilotCloudSessionsProvider(
 				octoKitService,
 				gitService,
-				new NullTelemetryService(),
+				telemetry,
 				logService,
 				new class extends mock<IGitExtensionService>() { }(),
 				new class extends mock<IPullRequestFileChangesService>() {
@@ -431,7 +435,318 @@ describe('cloud session visibility', () => {
 			));
 		}
 
-		describe('custom agent options', () => {
+		describe('existing task telemetry', () => {
+			const { resource } = getCloudSessionResources('task-1', undefined);
+			let provider: CopilotCloudSessionsProvider;
+			let sent: MockInstance<NullTelemetryService['sendMSFTTelemetryEvent']>;
+			let mark: (...args: unknown[]) => unknown;
+			let detail: MockInstance<TaskApiHttpClient['getTask']>;
+			let events: MockInstance<TaskApiHttpClient['getTaskEvents']>;
+			let steer: MockInstance<TaskApiHttpClient['steerTask']>;
+
+			beforeEach(() => {
+				sent = vi.spyOn(telemetry, 'sendMSFTTelemetryEvent');
+				detail = vi.spyOn(TaskApiHttpClient.prototype, 'getTask').mockResolvedValue(makeTask());
+				events = vi.spyOn(TaskApiHttpClient.prototype, 'getTaskEvents').mockResolvedValue({ events: [], total: 0 });
+				steer = vi.spyOn(TaskApiHttpClient.prototype, 'steerTask').mockResolvedValue(undefined);
+				provider = createProvider();
+				mark = vi.mocked(vscode.commands.registerCommand).mock.calls.find(([id]) => id === 'github.copilot.chat.cloudSessions.markTaskOpen')![1];
+			});
+
+			const operationEvents = () => sent.mock.calls.filter(([name]) => name === 'copilotcloud.chat.taskOperation').map(([, properties]) => properties);
+			const expected = (operation: string, outcome: string, entryPoint: string, taskOrigin: string) => ({ handler: 'extension', operation, outcome, entryPoint, taskOrigin });
+			const invokeOrigins = () => sent.mock.calls.filter(([name]) => name === 'copilotcloud.chat.invoke').map(([, properties]) => properties?.taskOrigin);
+			const open = (token = CancellationToken.None) => provider.provideChatSessionContent(resource, token);
+			function reply(prompt: string, token = CancellationToken.None) {
+				const handler = vi.mocked(vscode.chat.createChatParticipant).mock.calls.at(-1)![1];
+				return handler(new class extends mock<vscode.ChatRequest>() {
+					override readonly sessionResource = resource;
+					override readonly prompt = prompt;
+				}(), new class extends mock<vscode.ChatContext>() {
+					override readonly chatSessionContext = {
+						chatSessionItem: { resource, label: 'Task' }, isUntitled: false,
+						inputState: new class extends mock<vscode.ChatSessionInputState>() { }(),
+					};
+				}(), new MockChatResponseStream(), token);
+			}
+
+			it.each([
+				{ fields: { automation_id: 'private/id' }, origin: 'automation' },
+				{ fields: { custom_agent: { is_automation: true } }, origin: 'automation' },
+				{ fields: { custom_agent: { is_automation: false }, automation_revision_id: 'revision' }, origin: 'regular' },
+			])('classifies existing invokes from $fields without inferring their opening surface', async ({ fields, origin }) => {
+				const task = { ...makeTask(), ...fields };
+				detail.mockResolvedValue(task);
+				await open();
+				await reply(' ');
+				expect({ operations: operationEvents(), invokes: invokeOrigins(), reads: detail.mock.calls, writes: steer.mock.calls }).toEqual({
+					operations: [
+						expected('open', 'attempted', 'other', 'unknown'), expected('open', 'loaded', 'other', origin),
+						expected('reply', 'attempted', 'other', origin), expected('reply', 'failed', 'other', origin),
+					],
+					invokes: [origin], reads: [['task-1']], writes: [],
+				});
+			});
+
+			it('only records valid markers in memory; snapshots the source per attempt and accepts explicit other', async () => {
+				const changed = vi.fn();
+				store.add(provider.onDidChangeChatSessionItems(changed));
+				const update = vi.spyOn(extensionContext.globalState, 'update');
+				const create = vi.spyOn(TaskApiHttpClient.prototype, 'createTask');
+				await mark(resource, 'automationHistory');
+				await mark(resource, 'not-an-entry-point');
+				for (const uri of [resource.with({ query: 'x' }), resource.with({ fragment: 'x' }), resource.with({ authority: 'host' }), resource.with({ scheme: 'file' }), resource.with({ path: '/task/task-1/extra' })]) {
+					await mark(uri, 'other');
+				}
+				expect([detail, events, fetchSessionList, create, steer, update, changed].map(spy => spy.mock.calls.length)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+				expect(operationEvents()).toEqual([]);
+				const pending = new DeferredPromise<AgentTaskGetResponse>();
+				detail.mockReturnValueOnce(pending.p);
+				const opening = open();
+				await mark(resource, 'sessionsList');
+				await pending.complete(makeTask());
+				await opening;
+				await reply(' ');
+				await mark(resource, 'other');
+				await reply(' ');
+				expect(operationEvents()).toEqual([
+					expected('open', 'attempted', 'automationHistory', 'unknown'), expected('open', 'loaded', 'automationHistory', 'regular'),
+					expected('reply', 'attempted', 'sessionsList', 'regular'), expected('reply', 'failed', 'sessionsList', 'regular'),
+					expected('reply', 'attempted', 'other', 'regular'), expected('reply', 'failed', 'other', 'regular'),
+				]);
+			});
+
+			it('uses exact-resolution detail, not discovery or a stale read, to classify an invoke', async () => {
+				fetchSessionList.mockResolvedValue([{ ...session('task-1'), automationId: 'private/id' }]);
+				await provider.provideChatSessionItems(CancellationToken.None);
+				await reply(' ');
+				const pending = new DeferredPromise<AgentTaskGetResponse>();
+				detail.mockReturnValueOnce(pending.p);
+				const opening = open();
+				const task = { ...makeTask(), custom_agent: { is_automation: true }, agent_collaborators: [{ slug: 'copilot-developer' }] };
+				detail.mockResolvedValueOnce(task);
+				const resolve = vi.mocked(vscode.commands.registerCommand).mock.calls.find(([id]) => id === 'github.copilot.chat.cloudSessions.resolveTask')![1];
+				await resolve(resource);
+				await pending.complete(makeTask());
+				await opening;
+				await reply(' ');
+				expect({ origins: invokeOrigins(), reads: detail.mock.calls, writes: steer.mock.calls, operations: operationEvents() }).toEqual({
+					origins: ['unknown', 'automation'], reads: [['task-1'], ['task-1']], writes: [],
+					operations: [
+						expected('reply', 'attempted', 'other', 'unknown'), expected('reply', 'failed', 'other', 'unknown'),
+						expected('open', 'attempted', 'other', 'unknown'), expected('open', 'loaded', 'other', 'automation'),
+						expected('reply', 'attempted', 'other', 'automation'), expected('reply', 'failed', 'other', 'automation'),
+					],
+				});
+			});
+
+			it.each(['account change', 'LRU eviction'])('does not reinsert the source or origin of an in-flight read after %s', async reason => {
+				const pending = new DeferredPromise<AgentTaskGetResponse>();
+				detail.mockReturnValueOnce(pending.p);
+				await mark(resource, 'automationHistory');
+				const opening = open();
+				if (reason === 'account change') {
+					authenticationChanged.fire();
+				} else {
+					for (let i = 0; i < 50; i++) {
+						await mark(getCloudSessionResources(`other-${i}`, undefined).resource, 'sessionsList');
+					}
+				}
+				const task = { ...makeTask(), custom_agent: { is_automation: true } };
+				await pending.complete(task);
+				await opening;
+				await reply(' ');
+				expect({ operations: operationEvents().slice(2), invokes: invokeOrigins() }).toEqual({
+					operations: [expected('reply', 'attempted', 'other', 'unknown'), expected('reply', 'failed', 'other', 'unknown')], invokes: ['unknown'],
+				});
+			});
+
+			it('renders the available history but reports a single partial outcome after a page failure', async () => {
+				const firstPage = Array.from({ length: 100 }, (_, i) => userMessage(`Prompt ${i}`));
+				events.mockResolvedValueOnce({ events: firstPage, total: 101 }).mockRejectedValueOnce(new Error('private read error'));
+				const history = (await open()).history;
+				expect({ first: history[0], requests: events.mock.calls, operations: operationEvents() }).toEqual({
+					first: expect.objectContaining({ prompt: 'Prompt 0' }),
+					requests: [['task-1', { page: 1, per_page: 100 }], ['task-1', { page: 2, per_page: 100 }]],
+					operations: [expected('open', 'attempted', 'other', 'unknown'), expected('open', 'partial', 'other', 'regular')],
+				});
+			});
+
+			it('counts empty-session fallback and pre-send failures without assuming a regular task or posting a steer', async () => {
+				detail.mockRejectedValue(new Error('private detail error'));
+				await mark(resource, 'automationHistory');
+				expect((await open()).history).toEqual([]);
+				await open(CancellationToken.Cancelled);
+				await reply('Continue');
+				await reply('Continue', CancellationToken.Cancelled);
+				expect({ operations: operationEvents(), invokes: invokeOrigins(), reads: detail.mock.calls.length, writes: steer.mock.calls }).toEqual({
+					operations: [
+						expected('open', 'attempted', 'automationHistory', 'unknown'), expected('open', 'failed', 'automationHistory', 'unknown'),
+						expected('open', 'attempted', 'automationHistory', 'unknown'), expected('open', 'cancelled', 'automationHistory', 'unknown'),
+						expected('reply', 'attempted', 'automationHistory', 'unknown'), expected('reply', 'failed', 'automationHistory', 'unknown'),
+						expected('reply', 'attempted', 'automationHistory', 'unknown'), expected('reply', 'cancelled', 'automationHistory', 'unknown'),
+					],
+					invokes: ['unknown'], reads: 3, writes: [],
+				});
+			});
+
+			it('reports both steer acknowledgements exactly once even if subsequent progress fails', async () => {
+				const started = new DeferredPromise<void>();
+				const poll = new DeferredPromise<void>();
+				vi.spyOn(TaskTurnStreamer.prototype, 'stream').mockImplementation(async () => {
+					started.complete();
+					await poll.p;
+					throw new Error('private progress error');
+				});
+				await mark(resource, 'sessionsList');
+				const first = reply('First');
+				await started.p;
+				expect(operationEvents().at(-1)).toEqual(expected('reply', 'accepted', 'sessionsList', 'regular'));
+				await reply('Second');
+				await poll.complete();
+				await expect(first).rejects.toThrow('private progress error');
+				expect({ operations: operationEvents(), writes: steer.mock.calls, invokes: invokeOrigins() }).toEqual({
+					operations: [
+						expected('reply', 'attempted', 'sessionsList', 'unknown'), expected('reply', 'accepted', 'sessionsList', 'regular'),
+						expected('reply', 'attempted', 'sessionsList', 'regular'), expected('reply', 'accepted', 'sessionsList', 'regular'),
+					],
+					writes: ['First', 'Second'].map(content => ['task-1', { type: 'user_message', content }]), invokes: ['unknown', 'regular'],
+				});
+			});
+		});
+
+		describe('automation task history', () => {
+			const raw = 'Execution context for the agent';
+			const initialSession = { id: 'first', state: 'completed' as const, created_at: '2026-03-27T00:00:00Z', prompt: raw };
+			const task = {
+				...makeTask(), automation_id: 'example/id', name: 'Internal task title',
+				repository: { id: 42, full_name: 'example/repo' }, sessions: [initialSession],
+			};
+
+			async function open(detail: Parameters<TaskApiBackend['getInitialAutomationPrompt']>[0], events: AgentTaskSessionEvent[], body: object = {}, status = 200) {
+				const auth = new class extends mock<IAuthenticationService>() {
+					override getGitHubSession = vi.fn(async () => ({ id: 'test', scopes: [], account: { id: 'test', label: 'Test' }, accessToken: 'test-token' }));
+				}();
+				const capi = new class extends mock<ICAPIClientService>() {
+					override get dotcomAPIURL() { return 'https://api.example.test'; }
+				}();
+				const fetcher = new class extends mock<IFetcherService>() {
+					override fetch = vi.fn(async (_url: string, _options: FetchOptions) => Response.fromText(status, '', new HeadersImpl({}), JSON.stringify(body), 'test-stub'));
+				}();
+				const provider = createProvider(new OctoKitService(auth, capi, fetcher, logService, new NullTelemetryService()));
+				vi.spyOn(TaskApiBackend.prototype, 'fetchTaskContent').mockResolvedValue({ task: detail, turns: [] });
+				vi.spyOn(TaskApiBackend.prototype, 'fetchTaskEvents').mockResolvedValue({ events, complete: true });
+				const { history } = await provider.provideChatSessionContent(vscode.Uri.parse(`copilot-cloud-agent:/task/${detail.id}`), CancellationToken.None);
+				return { history, fetch: fetcher.fetch, auth: auth.getGitHubSession };
+			}
+
+			it.each([
+				{ revision: 'r#1', suffix: '/revisions/r%231', expected: 'Recorded prompt' },
+				{ revision: 'unknown', suffix: '', expected: 'Current prompt' },
+				{ revision: undefined, suffix: '', expected: 'Current prompt' },
+			])('loads the correct authored prompt for revision $revision', async ({ revision, suffix, expected }) => {
+				const { history, fetch, auth } = await open({ ...task, automation_revision_id: revision }, [], {
+					prompt: 'Current prompt', snapshot: { prompt: 'Recorded prompt' },
+				});
+				expect(history[0]).toMatchObject({ prompt: expected });
+				expect(auth.mock.calls).toEqual([['permissive', { silent: true }]]);
+				expect(fetch.mock.calls).toEqual([[`https://api.example.test/agents/repos/example/repo/automations/example%2Fid${suffix}`, expect.objectContaining({
+					method: 'GET', headers: expect.objectContaining({ Authorization: 'Bearer test-token' }),
+				})]]);
+			});
+
+			it.each([true, false])('uses event content only for confirmed automation tasks (is_automation=%s) without a lookup', async isAutomation => {
+				const { history, fetch } = await open({
+					...task, automation_id: undefined, automation_revision_id: 'r1', custom_agent: { is_automation: isAutomation },
+					sessions: [{ ...initialSession, event_content: '  Display prompt\n' }],
+				}, [evt('session.start', { sessionId: initialSession.id }), userMessage(raw), userMessage('Follow-up')]);
+				expect(history.filter(t => t instanceof ChatRequestTurn2).map(t => [t.prompt, t.isRequestHidden])).toEqual([
+					[isAutomation ? '  Display prompt\n' : raw, undefined], ['Follow-up', undefined],
+				]);
+				expect(fetch).not.toHaveBeenCalled();
+			});
+
+			it.each([404, 200])('hides only the initial request when the revision is missing or has no display prompt (HTTP %s)', async status => {
+				const { history, fetch } = await open({ ...task, automation_revision_id: 'r1' }, [
+					evt('session.start', { sessionId: initialSession.id }),
+					evt('user.message', { content: raw, transformedContent: raw }),
+					evt('assistant.message', { messageId: 'first', content: 'Initial reply' }),
+					userMessage('Follow-up'),
+					evt('assistant.message', { messageId: 'second', content: 'Follow-up reply' }),
+				], { prompt: 'Not the revision prompt', snapshot: { prompt: ' ' } }, status);
+				expect(history).toMatchObject([
+					{ prompt: '', isRequestHidden: true }, { response: [{ value: { value: 'Initial reply' } }] },
+					{ prompt: 'Follow-up' }, { response: [{ value: { value: 'Follow-up reply' } }] },
+				]);
+				expect(fetch).toHaveBeenCalledTimes(1);
+			});
+
+			it('does not substitute the title or a later session prompt when the initial event is absent', async () => {
+				const { history, fetch } = await open({
+					...task, automation_id: undefined, custom_agent: { is_automation: true },
+					sessions: [initialSession, { ...initialSession, id: 'second', prompt: 'Follow-up', event_content: 'Later event content' }],
+				}, [evt('assistant.message', { messageId: 'first', content: 'Initial reply' }), userMessage('Follow-up')]);
+				expect(history).toMatchObject([
+					{ prompt: '', isRequestHidden: true }, { response: [{ value: { value: 'Initial reply' } }] }, { prompt: 'Follow-up' }, { response: [] },
+				]);
+				expect(fetch).not.toHaveBeenCalled();
+			});
+
+			it.each([true, false])('preserves a repeated follow-up in a partial log (has session.start: %s)', async hasStart => {
+				const { history } = await open({
+					...task, sessions: [{ ...initialSession, event_content: 'Scheduled instructions' }, { ...initialSession, id: 'second' }],
+				}, [
+					...(hasStart ? [evt('session.start', { sessionId: 'second' })] : []),
+					userMessage(raw),
+					evt('assistant.message', { messageId: 'answer', content: 'Follow-up answer' }),
+				]);
+				expect(summarise(history)).toEqual([
+					{ kind: 'request', prompt: 'Scheduled instructions' }, { kind: 'response', parts: [] },
+					{ kind: 'request', prompt: raw }, { kind: 'response', parts: [{ type: 'markdown', value: 'Follow-up answer' }] },
+				]);
+			});
+
+			it('recognizes an explicitly automation-sourced input without a session start', async () => {
+				const { history } = await open({ ...task, sessions: [{ ...initialSession, event_content: 'Scheduled instructions' }] }, [
+					evt('user.message', { source: 'automation', content: raw }),
+					evt('assistant.message', { messageId: 'first-answer', content: 'Opening answer' }),
+					userMessage(raw),
+					evt('assistant.message', { messageId: 'next-answer', content: 'Next answer' }),
+				]);
+				expect(summarise(history)).toEqual([
+					{ kind: 'request', prompt: 'Scheduled instructions' }, { kind: 'response', parts: [{ type: 'markdown', value: 'Opening answer' }] },
+					{ kind: 'request', prompt: raw }, { kind: 'response', parts: [{ type: 'markdown', value: 'Next answer' }] },
+				]);
+			});
+
+			it.each([true, false])('keeps an unrecorded follow-up separate from the opening response (has opening session.start: %s)', async hasStart => {
+				const { history } = await open({ ...task, sessions: [{ ...initialSession, event_content: 'Scheduled instructions' }] }, [
+					...(hasStart ? [evt('session.start', { sessionId: initialSession.id })] : []),
+					evt('assistant.message', { messageId: 'first-answer', content: 'Opening answer' }),
+					...(hasStart ? [evt('assistant.turn_end', { turnId: 'first' })] : []),
+					userMessage('Continue from here'),
+					evt('assistant.message', { messageId: 'next-answer', content: 'Next answer' }),
+				]);
+				expect(summarise(history)).toEqual([
+					{ kind: 'request', prompt: 'Scheduled instructions' }, { kind: 'response', parts: [{ type: 'markdown', value: 'Opening answer' }] },
+					{ kind: 'request', prompt: 'Continue from here' }, { kind: 'response', parts: [{ type: 'markdown', value: 'Next answer' }] },
+				]);
+			});
+
+			it.each([raw, `Expanded: ${raw}`])('ignores plain-text bootstrap before the opening input (%s)', async transformedContent => {
+				const { history } = await open({ ...task, sessions: [{ ...initialSession, event_content: 'Scheduled instructions' }] }, [
+					evt('session.start', { sessionId: initialSession.id }),
+					evt('assistant.message', { messageId: 'setup', content: 'Cloning repo…' }),
+					evt('user.message', { content: raw, transformedContent }),
+					evt('assistant.message', { messageId: 'answer', content: 'Done' }),
+				]);
+				expect(summarise(history)).toEqual([
+					{ kind: 'request', prompt: 'Scheduled instructions' }, { kind: 'response', parts: [{ type: 'markdown', value: 'Done' }] },
+				]);
+			});
+		});
+
+		describe('session provider options', () => {
 			const workspaceUri = vscode.Uri.file('/workspace');
 			const agentsDir = vscode.Uri.joinPath(workspaceUri, '.github/agents');
 			const defaultAgent = {
@@ -472,6 +787,31 @@ describe('cloud session visibility', () => {
 					fileSystemService.mockFile(vscode.Uri.joinPath(agentsDir, name), content);
 				}
 			}
+
+			it('updates Cloud model options after sign-in while initial session discovery is pending', async () => {
+				const discovery = new DeferredPromise<CloudSessionData[]>();
+				fetchSessionList.mockReturnValueOnce(discovery.p);
+				const github: IOctoKitService = octoKitService;
+				const getModels = vi.spyOn(github, 'getCopilotAgentModels').mockResolvedValue([]);
+				const provider = createProvider(github);
+				const readModels = async () => {
+					const options = await provider.provideChatSessionProviderOptions(CancellationToken.None);
+					return options.optionGroups?.find(group => group.id === 'models')?.items.map(item => item.id) ?? [];
+				};
+				let models = readModels();
+				expect(await models).toEqual([]);
+				store.add(provider.onDidChangeChatSessionProviderOptions(() => { models = readModels(); }));
+
+				getModels.mockResolvedValue([new class extends mock<CCAModel>() {
+					override readonly id = 'test-model';
+					override readonly name = 'Test Model';
+				}()]);
+				authenticationChanged.fire();
+				await discovery.complete([]);
+				await vi.advanceTimersByTimeAsync(500);
+
+				expect(await models).toEqual(['auto', 'test-model']);
+			});
 
 			it('hides non-user-invocable remote agents without hiding manual-only or default-visible agents', async () => {
 				octoKitService.setCustomAgents([
@@ -1005,7 +1345,7 @@ describe('cloud session visibility', () => {
 			await new CloudTaskOwnership(extensionContext.globalState).record('started-here');
 			fetchSessionList.mockResolvedValue([session('started-here'), session('external')]);
 			vi.spyOn(TaskApiBackend.prototype, 'fetchTaskContent').mockResolvedValue(undefined);
-			vi.spyOn(TaskApiBackend.prototype, 'fetchTaskEvents').mockResolvedValue([]);
+			vi.spyOn(TaskApiBackend.prototype, 'fetchTaskEvents').mockResolvedValue({ events: [], complete: true });
 			const provider = createProvider();
 			const changes = vi.fn();
 			store.add(provider.onDidChangeChatSessionItems(changes));
@@ -1033,8 +1373,9 @@ describe('cloud session visibility', () => {
 		});
 
 		it.each([false, true])('returns failed steering as a chat error with an active stream: %s', async active => {
+			const telemetryEvents = vi.spyOn(telemetry, 'sendMSFTTelemetryEvent');
 			vi.spyOn(TaskApiBackend.prototype, 'fetchTaskContent').mockResolvedValue({ task: makeTask(), turns: [], pullArtifact: undefined });
-			vi.spyOn(TaskApiBackend.prototype, 'fetchTaskEvents').mockResolvedValue([]);
+			vi.spyOn(TaskApiBackend.prototype, 'fetchTaskEvents').mockResolvedValue({ events: [], complete: true });
 			const send = vi.spyOn(TaskApiBackend.prototype, 'sendFollowUpToTask').mockResolvedValue(false);
 			createProvider();
 			const started = new DeferredPromise<void>();
@@ -1066,9 +1407,11 @@ describe('cloud session visibility', () => {
 			const result = await handler(request, context, stream, CancellationToken.None);
 			finished.complete();
 			await background;
-			expect({ result, sent: send.mock.calls }).toEqual({
+			const outcomes = telemetryEvents.mock.calls.filter(([name]) => name === 'copilotcloud.chat.taskOperation').map(([, properties]) => properties?.outcome);
+			expect({ result, sent: send.mock.calls, outcomes }).toEqual({
 				result: { errorDetails: { message: 'Failed to send follow-up to the task.' } },
 				sent: Array.from({ length: active ? 2 : 1 }, () => ['task-1', 'Continue the existing task']),
+				outcomes: active ? ['attempted', 'accepted', 'attempted', 'failed'] : ['attempted', 'failed'],
 			});
 		});
 
@@ -1101,8 +1444,8 @@ describe('cloud session visibility', () => {
 				.toEqual({ before: ['expiring'], after: [], fetches: 2 });
 		});
 
-		it.each([false, true])('refreshes at the cutoff without another catalog request (Agents Window: %s)', async isAgentSessionsWorkspace => {
-			vi.spyOn(vscode.workspace, 'isAgentSessionsWorkspace', 'get').mockReturnValue(isAgentSessionsWorkspace);
+		it.each([false, true])('refreshes at the cutoff without another catalog request (Agents Window: %s)', async isAgentManaged => {
+			vi.spyOn(vscode.workspace, 'isAgentManaged', 'get').mockReturnValue(isAgentManaged);
 			fetchSessionList.mockResolvedValue([session('expiring', now - 30 * day + 1000)]);
 			const provider = createProvider();
 			const changes = vi.fn();
@@ -1782,6 +2125,25 @@ describe('TaskApiBackend', () => {
 
 		expect(client.listForRepoCalls).toEqual([]);
 		expect(result).toEqual([]);
+	});
+
+	it('fetchSessionList degrades gracefully when the global list request fails', async () => {
+		// A transient Task API failure (e.g. HTTP 500) on the global user-scoped list must not
+		// escape as an unhandled rejection: it should be logged, routed through structured
+		// instrumentation, and surface as an empty session list.
+		const client = new FakeTaskApiClient();
+		client.listTasks = async () => { throw new Error('Task API request failed: 500'); };
+		const failures: unknown[] = [];
+		const instrumentation: ICloudBackendInstrumentation = {
+			...NullCloudBackendInstrumentation,
+			operationFailed: (_operation, error) => { failures.push(error); },
+		};
+		const backend = new TaskApiBackend(client, new TestLogService(), new MockOctoKitService(), instrumentation);
+
+		const result = await backend.fetchSessionList(undefined, true);
+
+		expect({ result, failures: failures.map(e => (e as Error).message) })
+			.toEqual({ result: [], failures: ['Task API request failed: 500'] });
 	});
 
 	it('fetchSessionList does not send creator_id on the user-scoped global list', async () => {

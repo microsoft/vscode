@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ITerminalLinkDetector, ITerminalSimpleLink, OmitFirstArg } from './links.js';
-import { convertLinkRangeToBuffer, getXtermLineContent } from './terminalLinkHelpers.js';
+import { TerminalLinkLine } from './terminalLinkHelpers.js';
 import { ITerminalExternalLinkProvider } from '../../../terminal/browser/terminal.js';
 import type { IBufferLine, Terminal } from '@xterm/xterm';
 
@@ -18,9 +18,9 @@ export class TerminalExternalLinkDetector implements ITerminalLinkDetector {
 	) {
 	}
 
-	async detect(lines: IBufferLine[], startLine: number, endLine: number): Promise<ITerminalSimpleLink[]> {
-		// Get the text representation of the wrapped line
-		const text = getXtermLineContent(this.xterm.buffer.active, startLine, endLine, this.xterm.cols);
+	async detect(lines: IBufferLine[], startLine: number): Promise<ITerminalSimpleLink[]> {
+		const linkLine = new TerminalLinkLine(lines, this.xterm.cols, startLine);
+		const { text } = linkLine;
 		if (text === '' || text.length > this.maxLinkLength) {
 			return [];
 		}
@@ -31,12 +31,12 @@ export class TerminalExternalLinkDetector implements ITerminalLinkDetector {
 		}
 
 		const result = externalLinks.map(link => {
-			const bufferRange = convertLinkRangeToBuffer(lines, this.xterm.cols, {
+			const bufferRange = linkLine.getBufferRange({
 				startColumn: link.startIndex + 1,
 				startLineNumber: 1,
 				endColumn: link.startIndex + link.length + 1,
 				endLineNumber: 1
-			}, startLine);
+			});
 			const matchingText = text.substring(link.startIndex, link.startIndex + link.length) || '';
 
 			const l: ITerminalSimpleLink = {

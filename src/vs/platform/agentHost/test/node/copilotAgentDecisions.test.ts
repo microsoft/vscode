@@ -15,7 +15,7 @@ import { readAgentModelRouterRoutesMeta, readAgentModelRouterSwitchingMeta } fro
 import { parseModelRouter, readModelRouterDescription } from '../../common/modelRouter.js';
 import { CopilotAgent } from '../../node/copilot/copilotAgent.js';
 
-type AskDecisions = (this: unknown, request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken) => Promise<IAgentDecisionsResult>;
+type AskDecisions = (this: unknown, request: IAgentDecisionsRequest, origin: 'modelRouter' | 'client', credentials: IAgentHostCredentialSource | undefined, token: CancellationToken) => Promise<IAgentDecisionsResult>;
 
 const request: IAgentDecisionsRequest = { model: 'gpt-6-luna-decisions', context: { kind: 'text', text: 'hi' }, questions: [{ kind: 'boolean', name: 'q', instructions: 'Yes?' }] };
 const answer: IAgentDecisionsResult = { model: 'gpt-6-luna-decisions', answers: [{ kind: 'boolean', name: 'q', probability: 1 }] };
@@ -38,11 +38,11 @@ suite('CopilotAgent.askDecisions', () => {
 	const credentials = (token: string) => ({ getCredential: () => ({ resource: 'https://api.github.com', token }) }) as unknown as IAgentHostCredentialSource;
 
 	test('is unauthenticated without a host or caller token', async () => {
-		const error = await askDecisions.call(agentWith({ decisions: { ask: async () => answer } }, ''), request, undefined, CancellationToken.None).catch(e => e);
+		const error = await askDecisions.call(agentWith({ decisions: { ask: async () => answer } }, ''), request, 'client', undefined, CancellationToken.None).catch(e => e);
 		assert.deepStrictEqual(agentDecisionErrorData(error), { kind: 'unauthenticated' });
 	});
 
-	test('asks as the caller\'s account, or the host\'s, with one gate per account', async () => {
+	test('asks as the caller\'s account, or the host\'s, with one gate per account within an origin', async () => {
 		const asked: (string | undefined)[] = [];
 		const agent = agentWith({
 			decisions: {
@@ -55,7 +55,7 @@ suite('CopilotAgent.askDecisions', () => {
 				},
 			},
 		});
-		const call = (source?: IAgentHostCredentialSource) => askDecisions.call(agent, request, source, CancellationToken.None).then(() => 'ok', e => agentDecisionErrorData(e)?.kind);
+		const call = (source?: IAgentHostCredentialSource) => askDecisions.call(agent, request, 'client', source, CancellationToken.None).then(() => 'ok', e => agentDecisionErrorData(e)?.kind);
 		assert.deepStrictEqual([
 			await call(),
 			await call(credentials('limited')),
@@ -63,6 +63,31 @@ suite('CopilotAgent.askDecisions', () => {
 			await call(credentials('other')),
 		], ['ok', 'rateLimited', 'rateLimited', 'ok']);
 		assert.deepStrictEqual(asked, ['host', 'limited', 'other'], 'the rate-limited account\'s second call never reached the runtime');
+	});
+
+	test('keeps client cooldowns separate from model routing on the same account', async () => {
+		const asked: (string | undefined)[] = [];
+		const agent = agentWith({
+			decisions: {
+				ask: async (params: IAgentDecisionsRequest & { gitHubToken?: string }) => {
+					asked.push(params.gitHubToken);
+					if (asked.length === 1) {
+						throw Object.assign(new Error('limited'), { data: { kind: 'rateLimited', retryAfterMs: 60_000 } });
+					}
+					return answer;
+				},
+			},
+		});
+		const call = (origin: 'modelRouter' | 'client') => askDecisions.call(agent, request, origin, undefined, CancellationToken.None).then(() => 'ok', e => agentDecisionErrorData(e)?.kind);
+		const results = [
+			await call('client'),
+			await call('modelRouter'),
+			await call('client'),
+		];
+		assert.deepStrictEqual({ results, asked }, {
+			results: ['rateLimited', 'ok', 'rateLimited'],
+			asked: ['host', 'host'],
+		});
 	});
 
 	test('a router with errors or a route it cannot use keeps its picker row, with a warning', () => {

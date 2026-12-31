@@ -149,6 +149,15 @@ suite('UriTemplate', () => {
 		testResolution('X{#hello}', variables, 'X#Hello%20World!');
 	});
 
+	test('query expansion skips lists with no members', () => {
+		const variables = { tags: [], q: 'test', empty: '' };
+		testResolution('{?tags}', variables, '');
+		testResolution('{?tags*,q}', variables, '?q=test');
+		testResolution('{&q,tags,empty}', variables, '&q=test&empty=');
+		testResolution('{&tags*}', variables, '');
+		testResolution('{?tags}', { tags: [''] }, '?tags=');
+	});
+
 	test('Level 3 - String expansion with multiple variables', () => {
 		// Test cases from RFC 6570 Section 1.2
 		const variables = {
@@ -351,6 +360,17 @@ suite('UriTemplate', () => {
 		testResolution('{/list*,path:4}', variables, '/red/green/blue/%2Ffoo');
 		testResolution('{/keys}', variables, '/semi,;,dot,.,comma,,');
 		testResolution('{/keys*}', variables, '/semi=%3B/dot=./comma=%2C');
+		testResolution('{/var,list}', variables, '/value/red,green,blue');
+		testResolution('{/list,var}', variables, '/red,green,blue/value');
+		testResolution('{/var,keys}', variables, '/value/semi,;,dot,.,comma,,');
+		testResolution('{/empty_keys}', { empty_keys: {} }, '');
+		testResolution('{/empty_keys*}', { empty_keys: {} }, '');
+		testResolution('{/empty_keys,var}', { empty_keys: {}, var: 'value' }, '/value');
+		testResolution('{/var,empty_keys}', { empty_keys: {}, var: 'value' }, '/value');
+		testResolution('{/empty_list}', { empty_list: [] }, '');
+		testResolution('{/empty_list*}', { empty_list: [] }, '');
+		testResolution('{/empty_list,var}', { empty_list: [], var: 'value' }, '/value');
+		testResolution('{/var,empty_list}', { empty_list: [], var: 'value' }, '/value');
 	});
 
 	test('Level 4 - Path-style parameters with value modifiers', () => {
@@ -427,6 +447,7 @@ suite('UriTemplate', () => {
 
 		// Fragment expansion
 		testResolution('{#defined,undef,null,empty}', variables, '#value,');
+		testResolution('{#undef,null}', variables, '');
 
 		// Label expansion
 		testResolution('X{.defined,undef,null,empty}', variables, 'X.value');
@@ -442,6 +463,35 @@ suite('UriTemplate', () => {
 
 		// Form-style query continuation
 		testResolution('{&defined,undef,null,empty}', variables, '&defined=value&undef=&null=&empty=');
+	});
+
+	test('empty maps are treated as undefined', () => {
+		// RFC 6570 section 2.3: a map with no members is undefined
+		const variables = { x: '1024', y: '768', empty_keys: {} };
+
+		// Simple string, reserved and fragment expansion
+		testResolution('{empty_keys}', variables, '');
+		testResolution('{x,empty_keys}', variables, '1024');
+		testResolution('{+x,empty_keys*}', variables, '1024');
+		testResolution('{#empty_keys}', variables, '');
+		testResolution('{#empty_keys*}', variables, '');
+		testResolution('{#x,empty_keys}', variables, '#1024');
+
+		// Label expansion
+		testResolution('X{.empty_keys}', variables, 'X');
+		testResolution('X{.empty_keys*}', variables, 'X');
+
+		// Path-style parameters
+		testResolution('{;empty_keys}', variables, '');
+		testResolution('{;empty_keys*}', variables, '');
+		testResolution('{;x,empty_keys*,y}', variables, ';x=1024;y=768');
+
+		// Form-style query and continuation
+		testResolution('{?empty_keys}', variables, '');
+		testResolution('{?empty_keys*}', variables, '');
+		testResolution('{?x,empty_keys*,y}', variables, '?x=1024&y=768');
+		testResolution('{&empty_keys*}', variables, '');
+		testResolution('?fixed=yes{&x,empty_keys}', variables, '?fixed=yes&x=1024');
 	});
 
 	test('complex templates', () => {

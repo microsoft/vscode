@@ -9,11 +9,11 @@ import { ExtHostDocumentsAndEditors } from '../../common/extHostDocumentsAndEdit
 import { TestRPCProtocol } from '../common/testRPCProtocol.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
 import { mock } from '../../../../base/test/common/mock.js';
-import { IModelAddedData, MainContext, MainThreadCommandsShape, MainThreadNotebookShape, NotebookCellsChangedEventDto, NotebookOutputItemDto } from '../../common/extHost.protocol.js';
+import { IModelAddedData, MainContext, MainThreadCommandsShape, MainThreadNotebookDocumentsShape, MainThreadNotebookShape, NotebookCellsChangedEventDto, NotebookOutputItemDto } from '../../common/extHost.protocol.js';
 import { ExtHostNotebookController } from '../../common/extHostNotebook.js';
 import { ExtHostNotebookDocument } from '../../common/extHostNotebookDocument.js';
 import { CellKind, CellUri, NotebookCellsChangeType } from '../../../contrib/notebook/common/notebookCommon.js';
-import { URI } from '../../../../base/common/uri.js';
+import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { ExtHostDocuments } from '../../common/extHostDocuments.js';
 import { ExtHostCommands } from '../../common/extHostCommands.js';
 import { nullExtensionDescription } from '../../../services/extensions/common/extensions.js';
@@ -103,6 +103,37 @@ suite('NotebookCell#Document', function () {
 		disposables.add(extHostDocuments);
 	});
 
+
+	test('opening a notebook with the remote name reuses the full authority before and after caching', async () => {
+		const uri = URI.parse('vscode-remote://ssh-remote+example/project/test.ipynb');
+		const short = uri.with({ authority: 'ssh-remote' });
+		const opened: string[] = [];
+		rpcProtocol.set(MainContext.MainThreadNotebookDocuments, new class extends mock<MainThreadNotebookDocumentsShape>() {
+			override async $tryOpenNotebook(resource: UriComponents) {
+				const requested = URI.revive(resource);
+				opened.push(requested.toString());
+				extHostNotebooks.$acceptDocumentAndEditorsDelta(new SerializableObjectWithBuffers({
+					addedDocuments: [{ uri: requested, viewType: 'test', versionId: 0, cells: [] }]
+				}));
+				disposables.add(extHostNotebooks.getNotebookDocument(requested));
+				return requested;
+			}
+		});
+
+		const first = await extHostNotebooks.openNotebookDocument(short, uri.authority);
+		const editor = await extHostNotebooks.openNotebookDocument(uri, uri.authority);
+		const again = await extHostNotebooks.openNotebookDocument(short, uri.authority);
+		assert.deepStrictEqual({ opened, sameDocument: first === editor && again === editor }, { opened: [uri.toString()], sameDocument: true });
+	});
+
+	test('opening a remote notebook does not redirect an explicit different authority', async () => {
+		const other = URI.parse('vscode-remote://ssh-remote+other/project/test.ipynb');
+		extHostNotebooks.$acceptDocumentAndEditorsDelta(new SerializableObjectWithBuffers({
+			addedDocuments: [{ uri: other, viewType: 'test', versionId: 0, cells: [] }]
+		}));
+		const document = disposables.add(extHostNotebooks.getNotebookDocument(other));
+		assert.strictEqual(await extHostNotebooks.openNotebookDocument(other, 'ssh-remote+example'), document.apiNotebook);
+	});
 
 	test('cell document is vscode.TextDocument', async function () {
 

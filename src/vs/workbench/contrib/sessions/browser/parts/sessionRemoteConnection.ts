@@ -402,9 +402,11 @@ export class SessionRemoteConnection extends Disposable {
 			return undefined;
 		}
 		if (status.reason === SessionRemoteConnectionFailureReason.HostNotRunning) {
+			const stopped = provider && isAgentHostProvider(provider) ? provider.stoppedState?.read(reader) : undefined;
 			return {
-				title: localize('sessionRemoteHost.notRunningTitle', "Unable to Connect to {0}", hostLabel),
-				description: localize('sessionRemoteHost.notRunning', "{0} is not running.", hostLabel),
+				icon: stopped?.icon,
+				title: stopped?.title ?? localize('sessionRemoteHost.notRunningTitle', "Unable to Connect to {0}", hostLabel),
+				description: stopped?.description ?? localize('sessionRemoteHost.notRunning', "{0} is not running.", hostLabel),
 				action: provider && isAgentHostProvider(provider) && provider.connect
 					? {
 						label: localize('sessionRemoteHost.start', "Start {0}", hostLabel),
@@ -482,9 +484,10 @@ export class SessionRemoteConnection extends Disposable {
 				: undefined;
 		}
 		if (status.reason === SessionRemoteConnectionFailureReason.HostNotRunning) {
+			const stopped = provider && isAgentHostProvider(provider) ? provider.stoppedState?.read(reader) : undefined;
 			return {
-				icon: Codicon.debugDisconnect,
-				message: localize('sessionRemoteHost.notRunning', "{0} is not running.", hostLabel),
+				icon: stopped?.icon ?? Codicon.debugDisconnect,
+				message: stopped?.message ?? localize('sessionRemoteHost.notRunning', "{0} is not running.", hostLabel),
 				action: provider && isAgentHostProvider(provider) && provider.connect
 					? {
 						label: localize('sessionRemoteHost.start', "Start {0}", hostLabel),

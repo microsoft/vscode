@@ -44,6 +44,10 @@ export class BtwSlashCommandContribution extends Disposable {
 			executeImmediately: false,
 			executeDuringRequest: true,
 			silent: true,
+			optimisticInput: {
+				progressLabel: localize('btw.progress', "Starting side chat\u2026"),
+				appliesTo: ({ sessionResource, argument }) => !!argument.trim() && sideChatService.canAskInSideChat(sessionResource),
+			},
 			locations: [ChatAgentLocation.Chat],
 			when: ContextKeyExpr.and(
 				ChatContextKeys.enabled,

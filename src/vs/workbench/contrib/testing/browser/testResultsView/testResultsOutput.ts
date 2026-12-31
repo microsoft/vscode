@@ -6,7 +6,7 @@
 import * as dom from '../../../../../base/browser/dom.js';
 import { Delayer } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { Disposable, DisposableStore, IDisposable, IReference, MutableDisposable, combinedDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ScrollEvent } from '../../../../../base/common/scrollable.js';
@@ -31,11 +31,13 @@ import { parseMarkSequence, ShellIntegrationOscPs } from '../../../../../platfor
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IEditorConfiguration } from '../../../../browser/parts/editor/textEditor.js';
 import { EditorModel } from '../../../../common/editor/editorModel.js';
-import { PANEL_BACKGROUND, SIDE_BAR_BACKGROUND } from '../../../../common/theme.js';
+import { PANEL_BACKGROUND } from '../../../../common/theme.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../common/views.js';
 import { CALL_STACK_WIDGET_HEADER_HEIGHT } from '../../../debug/browser/callStackWidget.js';
 import { DetachedProcessInfo } from '../../../terminal/browser/detachedTerminal.js';
 import { IDetachedTerminalInstance, ITerminalService } from '../../../terminal/browser/terminal.js';
+import { getTerminalSideBarBackground } from '../../../terminal/browser/terminalInstance.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { getXtermScaledDimensions } from '../../../terminal/browser/xterm/xtermTerminal.js';
 import { TERMINAL_BACKGROUND_COLOR } from '../../../terminal/common/terminalColorRegistry.js';
 import { Testing } from '../../common/constants.js';
@@ -109,7 +111,7 @@ const diffEditorOptions: IDiffEditorConstructionOptions = {
 	useInlineViewWhenSpaceIsLimited: false,
 	originalAriaLabel: localize('testingOutputExpected', 'Expected result'),
 	modifiedAriaLabel: localize('testingOutputActual', 'Actual result'),
-	diffAlgorithm: 'advanced',
+	diffAlgorithm: 'advanced-wasm',
 };
 
 function applyEditorMirrorOptions<T extends IEditorOptions>(base: T, cfg: IConfigurationService, update: (options: Partial<IEditorOptions>) => void) {
@@ -257,6 +259,9 @@ export class MarkdownTestMessagePeek extends Disposable implements IPeekOutputRe
 
 	private element?: HTMLElement;
 
+	private readonly _onDidContentSizeChange = this._register(new Emitter<void>());
+	public readonly onDidContentSizeChange = this._onDidContentSizeChange.event;
+
 	constructor(
 		private readonly container: HTMLElement,
 		@IMarkdownRendererService private readonly markdownRendererService: IMarkdownRendererService,
@@ -277,7 +282,10 @@ export class MarkdownTestMessagePeek extends Disposable implements IPeekOutputRe
 		}
 
 
-		const rendered = this.rendered.add(this.markdownRendererService.render(message.message, {}));
+		const rendered = this.rendered.add(this.markdownRendererService.render(message.message, {
+			// Code blocks and images render after the initial layout and change the height.
+			asyncRenderCallback: () => this._onDidContentSizeChange.fire(),
+		}));
 		rendered.element.style.userSelect = 'text';
 		rendered.element.classList.add('preview-text');
 		this.container.appendChild(rendered.element);
@@ -436,6 +444,8 @@ export class TerminalMessagePeek extends Disposable implements IPeekOutputRender
 		@ITerminalService private readonly terminalService: ITerminalService,
 		@IViewDescriptorService private readonly viewDescriptorService: IViewDescriptorService,
 		@IWorkspaceContextService private readonly workspaceContext: IWorkspaceContextService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 	}
@@ -481,7 +491,7 @@ export class TerminalMessagePeek extends Disposable implements IPeekOutputRender
 					const location = this.viewDescriptorService.getViewLocationById(Testing.ResultsViewId);
 					return location === ViewContainerLocation.Panel
 						? theme.getColor(PANEL_BACKGROUND)
-						: theme.getColor(SIDE_BAR_BACKGROUND);
+						: getTerminalSideBarBackground(theme, this.configurationService, this.environmentService);
 				},
 			}
 		});

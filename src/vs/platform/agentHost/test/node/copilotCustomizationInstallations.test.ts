@@ -1818,9 +1818,10 @@ suite('CopilotCustomizationInstallations', () => {
 		const { service, request, added, requests, planSources, response } = createLocalMcpCardFixture();
 		const review = await prepareReview(service, request);
 		assert.deepStrictEqual(added, []);
-		await applyReview(service, review);
+		const result = await applyReview(service, review);
 		await assert.rejects(applyReview(service, review), /review expired/);
-		assert.deepStrictEqual({ review, added, requests, planSources }, {
+		assert.deepStrictEqual({ result, review, added, requests, planSources }, {
+			result: { kind: 'receipt', installationId: 'mcp-config:microsoft%2Fmarkitdown' },
 			review: {
 				operationId: review.operationId, action: 'install', kind: 'mcp', displayName: 'Markitdown',
 				serverName: 'microsoft/markitdown', target: 'microsoft/markitdown',
@@ -1907,6 +1908,21 @@ suite('CopilotCustomizationInstallations', () => {
 			redirect: 'Could not read the MCP server card (HTTP 302).',
 			json: 'The MCP server card contains invalid JSON.',
 			oversize: 'The MCP server card is too large to install.',
+		});
+	});
+
+	test('input-free MCP receipts use the written configuration alias rather than the server name', async () => {
+		const { service, request, plan, added } = createLocalMcpCardFixture();
+		plan.target.configKey = 'local-alias/docs';
+		plan.configurationChanges[0].configKey = plan.target.configKey;
+		const review = await prepareReview(service, request);
+		assert.ok(review.kind === 'mcp');
+		const result = await applyReview(service, review);
+		assert.deepStrictEqual({ serverName: review.serverName, target: review.target, writtenKeys: added.map(entry => entry.name), result }, {
+			serverName: 'microsoft/markitdown',
+			target: 'local-alias/docs',
+			writtenKeys: ['local-alias/docs'],
+			result: { kind: 'receipt', installationId: 'mcp-config:local-alias%2Fdocs' },
 		});
 	});
 
@@ -2284,44 +2300,45 @@ suite('CopilotCustomizationInstallations', () => {
 			{ kind: 'scalar', key: 'path', category: 'url-variable', valueType: 'string', required: false, isRepeated: false },
 		];
 
-		function createPackageFixture(options: { readonly requiredValues?: McpInstallPlan['transportChoices'][number]['requiredValues']; readonly secret?: boolean; readonly remote?: boolean; readonly sse?: boolean; readonly packageArguments?: readonly object[] } = {}) {
+		function createPackageFixture(options: { readonly requiredValues?: McpInstallPlan['transportChoices'][number]['requiredValues']; readonly secret?: boolean; readonly remote?: boolean; readonly sse?: boolean; readonly packageArguments?: readonly object[]; readonly bareServerCard?: boolean } = {}) {
 			const expiresAt = new Date(Date.now() + 60_000).toISOString();
 			const observedAt = new Date().toISOString();
 			const secretHeader = { name: 'Authorization', value: 'Bearer {api_key}', isRequired: true, variables: { api_key: { isRequired: true, isSecret: true } } };
-			const document = {
-				_meta: {},
-				server: {
-					name: 'io.github.example/local',
-					description: 'Local MCP',
-					version: '1.0.0',
-					...(options.remote ? {
-						remotes: [{
-							type: options.sse ? 'sse' : 'streamable-http',
-							url: 'https://example.test/{region}/{path}/mcp',
-							variables: { region: { isRequired: true, choices: ['us', 'eu'] }, path: { description: 'Optional path' } },
-							// A header template whose variable is fixed by the card is not a value the user supplies.
-							headers: [{ name: 'X-Tenant', isRequired: true }, { name: 'X-Debug', format: 'boolean', default: 'false' }, { name: 'X-Region', value: 'r-{fixed}', variables: { fixed: { value: 'us' } } }, ...(options.secret ? [secretHeader] : [])],
-						}],
-					} : {
-						packages: [{
-							registryType: 'npm',
-							identifier: '@example/local',
-							version: '1.2.3',
-							transport: { type: 'stdio' },
-							packageArguments: options.packageArguments ?? (options.requiredValues ? [
-								{ type: 'positional', valueHint: 'directory', description: 'Root directory' },
-								{ type: 'named', name: '--port', description: 'Port', default: '3000' },
-								{ type: 'named', name: '--headless', description: 'Run headless' },
-								{ type: 'named', name: '--verbose', description: 'Verbose logging' },
-							] : [{ type: 'named', name: '--headless' }]),
-							environmentVariables: options.packageArguments ? [] : options.requiredValues ? [
-								{ name: 'LOG_LEVEL', description: 'Log level', choices: ['info', 'debug'] },
-								{ name: 'OPTIONAL_TAG', description: 'Optional tag' },
-							] : [{ name: 'MODE', value: 'stdio' }],
-						}],
-					}),
-				},
+			const server = {
+				...(options.bareServerCard ? { $schema: 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json' } : {}),
+				name: 'io.github.example/local',
+				description: 'Local MCP',
+				version: '1.0.0',
+				...(options.remote ? {
+					remotes: [{
+						type: options.sse ? 'sse' : 'streamable-http',
+						url: 'https://example.test/{region}/{path}/mcp',
+						variables: { region: { isRequired: true, choices: ['us', 'eu'] }, path: { description: 'Optional path' } },
+						// A header template whose variable is fixed by the card is not a value the user supplies.
+						headers: [{ name: 'X-Tenant', isRequired: true }, { name: 'X-Debug', format: 'boolean', default: 'false' }, { name: 'X-Region', value: 'r-{fixed}', variables: { fixed: { value: 'us' } } }, ...(options.secret ? [secretHeader] : [])],
+					}],
+				} : {
+					packages: [{
+						registryType: 'npm',
+						identifier: '@example/local',
+						version: '1.2.3',
+						transport: { type: 'stdio' },
+						packageArguments: options.packageArguments ?? (options.requiredValues ? [
+							{ type: 'positional', valueHint: 'directory', description: 'Root directory' },
+							{ type: 'named', name: '--port', description: 'Port', default: '3000' },
+							{ type: 'named', name: '--headless', description: 'Run headless' },
+							{ type: 'named', name: '--verbose', description: 'Verbose logging' },
+						] : [{ type: 'named', name: '--headless' }]),
+						environmentVariables: options.packageArguments ? [] : options.requiredValues ? [
+							{ name: 'LOG_LEVEL', description: 'Log level', choices: ['info', 'debug'] },
+							{ name: 'OPTIONAL_TAG', description: 'Optional tag' },
+						] : [{ name: 'MODE', value: 'stdio' }],
+					}],
+				}),
 			};
+			// The runtime wraps a bare server.json as `{ server }` before hashing (normalise_server_card).
+			const normalizedDocument = options.bareServerCard ? { server } : { _meta: {}, server };
+			const wireDocument = options.bareServerCard ? server : normalizedDocument;
 			const candidate: McpCatalogCandidate = {
 				handle: 'candidate-handle', handleExpiresAt: expiresAt, kind: 'mcp-server', mediaType: 'application/mcp-server+json', installability: 'installable',
 				displayName: 'Local MCP', description: 'Local MCP', source: { kind: 'url', url: cardUrl },
@@ -2331,8 +2348,8 @@ suite('CopilotCustomizationInstallations', () => {
 			const plan: McpInstallPlan = {
 				planHandle: 'plan-handle',
 				planHandleExpiresAt: expiresAt,
-				identity: { canonicalName: document.server.name, serverName: document.server.name, version: document.server.version },
-				provenance: { authority: 'api.mcp.github.com', validatedAt: observedAt, cardDigest: { algorithm: 'sha256-rfc8785', value: createHash('sha256').update(stableStringify(document)).digest('hex') }, mediaType: 'application/mcp-server+json' },
+				identity: { canonicalName: server.name, serverName: server.name, version: server.version },
+				provenance: { authority: 'api.mcp.github.com', validatedAt: observedAt, cardDigest: { algorithm: 'sha256-rfc8785', value: createHash('sha256').update(stableStringify(normalizedDocument)).digest('hex') }, mediaType: 'application/mcp-server+json' },
 				transportChoices: [options.remote ? {
 					choiceId: 'remote:0', transport: options.sse ? 'sse' : 'streamable-http', installMethod: 'remote', endpoint: 'https://example.test/{region}/{path}/mcp',
 					requiredValues: remoteValues,
@@ -2343,11 +2360,11 @@ suite('CopilotCustomizationInstallations', () => {
 					secretPlaceholders: options.secret ? [{ key: 'API_KEY', placeholder: '${secret:abc}' }] : [],
 				}],
 				// The configuration key the runtime planned can differ from the server name.
-				target: { scope: 'user', configKey: options.remote ? 'local-alias' : document.server.name },
+				target: { scope: 'user', configKey: options.remote ? 'local-alias' : server.name },
 				policy: { decision: 'allowed', source: 'none' },
 				configurationChanges: [options.remote
 					? { operation: 'add', scope: 'user', configKey: 'local-alias', changedFields: ['headers', 'tools', 'type', 'url'], secretReferences: options.secret ? ['${secret:abc}'] : [] }
-					: { operation: 'add', scope: 'user', configKey: document.server.name, changedFields: ['args', 'command', 'env', 'tools', 'type'], secretReferences: [] }],
+					: { operation: 'add', scope: 'user', configKey: server.name, changedFields: ['args', 'command', 'env', 'tools', 'type'], secretReferences: [] }],
 				reloadRequired: true,
 				requiresInteractiveConfiguration: !!options.requiredValues?.length,
 			};
@@ -2368,7 +2385,7 @@ suite('CopilotCustomizationInstallations', () => {
 				},
 			};
 			const requests: ICardRequest[] = [];
-			const response = { statusCode: 200, text: JSON.stringify(document) };
+			const response = { statusCode: 200, text: JSON.stringify(wireDocument) };
 			const service = store.add(new CopilotCustomizationInstallations(async () => client, new TestPolicySessions().create, createCardRequestService(response, requests), getMcpGalleryUrl));
 			const request = { mediaType: candidate.mediaType, identifier: cardUrl, displayName: 'Local MCP', description: 'Local MCP', itemUrl: cardUrl, installation: { kind: 'mcp' as const } };
 			return { service, request, added, requests, response };
@@ -2397,6 +2414,21 @@ suite('CopilotCustomizationInstallations', () => {
 			assert.deepStrictEqual({ review: review.kind === 'mcp' ? [review.command, review.args, review.env] : undefined, added }, {
 				review: ['npx', ['@example/local@1.2.3', '--headless'], { MODE: 'stdio' }],
 				added: [{ name: 'io.github.example/local', config: { type: 'stdio', command: 'npx', args: ['@example/local@1.2.3', '--headless'], env: { MODE: 'stdio' }, tools: ['*'] } }],
+			});
+		});
+
+		test('installs an input-free catalog package from a bare server.json card normalized by the runtime', async () => {
+			const { service, request, added } = createPackageFixture({ bareServerCard: true });
+			const review = await prepareReview(service, request);
+			assert.deepStrictEqual(added, []);
+			await applyReview(service, review);
+			const tampered = createPackageFixture({ bareServerCard: true });
+			tampered.response.text = tampered.response.text.replace('Local MCP', 'Changed MCP');
+			const tamperedError = await tampered.service.prepare(tampered.request).then(() => 'accepted', errorMessage);
+			assert.deepStrictEqual({ review: review.kind === 'mcp' ? [review.command, review.args, review.env] : undefined, added, tamperedError }, {
+				review: ['npx', ['@example/local@1.2.3', '--headless'], { MODE: 'stdio' }],
+				added: [{ name: 'io.github.example/local', config: { type: 'stdio', command: 'npx', args: ['@example/local@1.2.3', '--headless'], env: { MODE: 'stdio' }, tools: ['*'] } }],
+				tamperedError: 'The MCP server card changed after installation review. Refresh Browse and try again.',
 			});
 		});
 
@@ -2493,8 +2525,9 @@ suite('CopilotCustomizationInstallations', () => {
 			const { service, request, added, requests } = createPackageFixture({ requiredValues: declaredValues });
 			const configuration = await service.prepare({ ...request, installation: { kind: 'mcp', source: { kind: 'url', mediaType: 'application/mcp-server+json', url: cardUrl } } });
 			assert.strictEqual(configuration.kind, 'configuration');
-			await service.apply({ hostGeneration: configuration.hostGeneration, ownershipToken: configuration.ownershipToken, operationId: configuration.operationId, answers: { choiceId: 'package:0', inputs: submitted, secrets: [] } });
-			assert.deepStrictEqual({ configs: added.map(entry => entry.config), requests: requests.length }, {
+			const result = await service.apply({ hostGeneration: configuration.hostGeneration, ownershipToken: configuration.ownershipToken, operationId: configuration.operationId, answers: { choiceId: 'package:0', inputs: submitted, secrets: [] } });
+			assert.deepStrictEqual({ result, configs: added.map(entry => entry.config), requests: requests.length }, {
+				result: { kind: 'receipt', installationId: 'mcp-config:io.github.example%2Flocal' },
 				configs: [{ type: 'stdio', command: 'npx', args: ['@example/local@1.2.3', 'C:\\work', '--port', '3000', '--headless'], env: { LOG_LEVEL: 'debug' }, tools: ['*'] }],
 				requests: 1,
 			});

@@ -49,15 +49,17 @@ steps:
     displayName: Install build dependencies
 
   - pwsh: |
-      $publishAuthTokens = (node build/azure-pipelines/common/getPublishAuthTokens.ts)
-      Write-Host "##vso[task.setvariable variable=PUBLISH_AUTH_TOKENS;issecret=true]$publishAuthTokens"
+      $releaseAuthTokens = (node build/azure-pipelines/common/getPublishAuthTokens.ts --release-only)
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      $cosmosDBAccessToken = ($releaseAuthTokens | ConvertFrom-Json).cosmosDBAccessToken.token
+      Write-Host "##vso[task.setvariable variable=COSMOSDB_ACCESS_TOKEN;issecret=true]$cosmosDBAccessToken"
     env:
       AZURE_TENANT_ID: "$(AZURE_TENANT_ID)"
       AZURE_CLIENT_ID: "$(AZURE_CLIENT_ID)"
       AZURE_ID_TOKEN: "$(AZURE_ID_TOKEN)"
-    displayName: Get publish auth tokens
+    displayName: Get release auth token
 
   - script: node build/azure-pipelines/common/releaseBuild.ts ${{ parameters.VSCODE_RELEASE }}
     displayName: Release build
     env:
-      PUBLISH_AUTH_TOKENS: "$(PUBLISH_AUTH_TOKENS)"
+      COSMOSDB_ACCESS_TOKEN: "$(COSMOSDB_ACCESS_TOKEN)"

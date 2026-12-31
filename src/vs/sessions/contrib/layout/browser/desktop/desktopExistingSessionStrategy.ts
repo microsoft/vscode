@@ -538,6 +538,8 @@ export class DesktopExistingSessionStrategy extends DesktopLayoutStrategy {
 			const target = this._computeTarget(reader, activeEditor, mainPartEmpty, editorMaximized, editorPartVisible, workspace, floatingDetailsObs.read(reader));
 			if (target === DetailPanelTarget.EditorHidden && activeEditor && isChangesEditorInput(activeEditor, this._sessionChangesService)) {
 				detailVisibleObs.read(reader);
+			} else if (target === DetailPanelTarget.EditorHidden) {
+				this._detailPanel.detailsRevealed.read(reader);
 			}
 			const revealOnly = this._multipleLayoutOwnersVisible(reader);
 			if (!isWorkspaceConversion) {

@@ -14,11 +14,12 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
-import { GitHubEnvironmentsAvailableContext, GitHubEnvironmentsEnabledSettingId, IMissionControlEnvironmentService, IMissionControlHost, IMissionControlSharingService, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentsAvailableContext, GitHubEnvironmentsEnabledSettingId, IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService, IMissionControlHost, IMissionControlSharingService, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { NullGitHubEnvironmentDevTunnelService } from '../../../../../../platform/agentHost/test/common/testGitHubEnvironmentDevTunnelService.js';
 import { IAgentConnection, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostConnectionsService } from '../../../../../../platform/agentHost/browser/agentHostConnectionsService.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { agentHostAuthority, toAgentHostContentUri, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IPathService } from '../../../../../../platform/path/common/pathService.js';
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostAutoConnectSettingId, RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -111,7 +112,7 @@ suite('Mission Control native provider inventory', () => {
 		assert.deepStrictEqual(labels, ['GitHub Environments...', 'Connect to Environment...']);
 	});
 
-	for (const { name, quality, development, hostsEnabled, environmentsEnabled = true, chatEnabled, aiDisabled, available } of [
+	for (const { name, quality, development, hostsEnabled, environmentsEnabled = true, hostPolicyAllows = true, chatEnabled, aiDisabled, available } of [
 		{ name: 'source', quality: '', development: true, hostsEnabled: true, chatEnabled: true, aiDisabled: false, available: true },
 		{ name: 'built OSS', quality: '', development: false, hostsEnabled: true, chatEnabled: true, aiDisabled: false, available: true },
 		{ name: 'Insiders', quality: 'insider', development: false, hostsEnabled: true, chatEnabled: true, aiDisabled: false, available: true },
@@ -119,6 +120,7 @@ suite('Mission Control native provider inventory', () => {
 		{ name: 'Stable in development mode', quality: 'stable', development: true, hostsEnabled: true, chatEnabled: true, aiDisabled: false, available: true },
 		{ name: 'remote hosts disabled', quality: 'insider', development: false, hostsEnabled: false, chatEnabled: true, aiDisabled: false, available: false },
 		{ name: 'GitHub Environments disabled', quality: 'stable', development: false, hostsEnabled: true, environmentsEnabled: false, chatEnabled: true, aiDisabled: false, available: false },
+		{ name: 'denied by host policy', quality: 'stable', development: false, hostsEnabled: true, hostPolicyAllows: false, chatEnabled: true, aiDisabled: false, available: false },
 		{ name: 'chat disabled', quality: 'insider', development: false, hostsEnabled: true, chatEnabled: false, aiDisabled: false, available: false },
 		{ name: 'AI master setting disabled', quality: 'insider', development: false, hostsEnabled: true, chatEnabled: true, aiDisabled: true, available: false },
 	]) {
@@ -129,7 +131,7 @@ suite('Mission Control native provider inventory', () => {
 			context.setValue(ChatContextKeys.enabled.key, chatEnabled);
 			context.setValue(`config.${RemoteAgentHostsEnabledSettingId}`, hostsEnabled);
 			context.setValue(`config.${GitHubEnvironmentsEnabledSettingId}`, environmentsEnabled);
-			context.setValue(GitHubEnvironmentsAvailableContext.key, true);
+			context.setValue(GitHubEnvironmentsAvailableContext.key, hostPolicyAllows);
 			context.setValue('config.chat.disableAIFeatures', aiDisabled);
 			const availability = [
 				{ menu: MenuId.CommandPalette, command: ConnectMissionControlEnvironmentCommand },
@@ -166,6 +168,7 @@ suite('Mission Control native provider inventory', () => {
 				return toDisposable(() => keepSharingHandlers.delete(handler));
 			}
 		}());
+		instantiation.stub(IGitHubEnvironmentDevTunnelService, new NullGitHubEnvironmentDevTunnelService());
 		let account = 'first';
 		const created: { provider: TestProvider; options: IEntryDrivenProviderOptions }[] = [];
 		const actions: string[] = [];
@@ -429,6 +432,73 @@ suite('Mission Control native provider inventory', () => {
 			actions: ['connect:kept', 'disconnect:kept', 'connect:kept'],
 			listedByEnvironment: 0,
 			adoptions: { replaced: [], remote: [`${environment.id} /session /${environment.id}/session->/session/chat`] },
+		});
+	});
+
+	test('points a shared remote\'s environment at its direct connection while connected, mapping only the environment\'s resources and keeping their metadata, also when another address shares it', () => {
+		const { hosts, sharedRemoteEnvironmentIds, shares, created, providersService, setAddressStatus } = fixture();
+		// The remote added again under another address shares the same environment.
+		shares.set(new Map([['ssh:old', { state: 'enabled', environmentId: 'kept' }], ['ssh:kept', { state: 'enabled', environmentId: 'kept' }]]), undefined);
+		hosts.set([{ id: 'kept', name: 'Kept SSH Host', kind: 'user-local', status: 'online' }], undefined);
+		const folder = URI.from({ scheme: 'file', path: '/home/project' });
+		const environmentFolder = toAgentHostUri(folder, agentHostAuthority('cloudsandbox:kept'));
+		const otherFolder = toAgentHostUri(folder, agentHostAuthority('cloudsandbox:other'));
+		// An attached snapshot is read with `resourceRead` and shows its file's path.
+		const content = URI.from({ scheme: 'ahp-session', path: '/session/changeset/1' });
+		const file = URI.joinPath(folder, 'a.ts');
+		const environmentSnapshot = toAgentHostContentUri(content, agentHostAuthority('cloudsandbox:kept'), file);
+		const successor = created[0].options.successor!;
+		const read = () => {
+			const value = successor.get();
+			return value && { providerId: value.providerId, folder: value.mapResource(environmentFolder)?.toString(), snapshot: value.mapResource(environmentSnapshot)?.toString(), other: value.mapResource(otherFolder)?.toString() };
+		};
+		sharedRemoteEnvironmentIds.set(new Set(['kept']), undefined);
+		setAddressStatus('ssh:kept', RemoteAgentHostConnectionStatus.connected);
+		const unregistered = read();
+		const remote = store.add(new TestProvider('ssh:kept', 'Kept SSH Host', {}));
+		store.add(providersService.registerProvider(remote));
+		setAddressStatus('ssh:kept', RemoteAgentHostConnectionStatus.connecting);
+		const connecting = read();
+		setAddressStatus('ssh:kept', RemoteAgentHostConnectionStatus.connected);
+		const connected = read();
+		setAddressStatus('ssh:kept', undefined);
+		assert.deepStrictEqual({ unregistered, connecting, connected, disconnected: read() }, {
+			unregistered: undefined,
+			connecting: undefined,
+			connected: { providerId: remote.id, folder: toAgentHostUri(folder, agentHostAuthority('ssh:kept')).toString(), snapshot: toAgentHostContentUri(content, agentHostAuthority('ssh:kept'), file).toString(), other: undefined },
+			disconnected: undefined,
+		});
+	});
+
+	test('points a remote disconnected with Keep Sharing at its environment until the remote is gone, instead of the environment at the remote', () => {
+		const { hosts, sharedRemoteEnvironmentIds, shares, created, providersService, setAddressStatus, keepSharing } = fixture();
+		shares.set(new Map([['ssh:kept', { state: 'enabled', environmentId: 'kept' }]]), undefined);
+		sharedRemoteEnvironmentIds.set(new Set(['kept']), undefined);
+		hosts.set([{ id: 'kept', name: 'Kept SSH Host', kind: 'user-local', status: 'online' }], undefined);
+		const remote = store.add(new TestProvider('ssh:kept', 'Kept SSH Host', {}));
+		const registration = providersService.registerProvider(remote);
+		setAddressStatus('ssh:kept', RemoteAgentHostConnectionStatus.connected);
+		const folder = URI.from({ scheme: 'file', path: '/home/project' });
+		const remoteFolder = toAgentHostUri(folder, agentHostAuthority('ssh:kept'));
+		const environmentFolder = toAgentHostUri(folder, agentHostAuthority('cloudsandbox:kept'));
+		const { successor, predecessor } = created[0].options;
+		const read = () => {
+			const continued = predecessor!.get();
+			return {
+				successor: successor!.get()?.providerId,
+				predecessor: continued && { providerId: continued.providerId, folder: continued.mapResource(remoteFolder)?.toString(), other: continued.mapResource(environmentFolder)?.toString() },
+			};
+		};
+		const connected = read();
+		keepSharing('ssh:kept', 'kept');
+		const keptSharing = read();
+		sharedRemoteEnvironmentIds.set(new Set(), undefined);
+		registration.dispose();
+		setAddressStatus('ssh:kept', undefined);
+		assert.deepStrictEqual({ connected, keptSharing, disconnected: read() }, {
+			connected: { successor: remote.id, predecessor: undefined },
+			keptSharing: { successor: undefined, predecessor: { providerId: remote.id, folder: environmentFolder.toString(), other: undefined } },
+			disconnected: { successor: undefined, predecessor: undefined },
 		});
 	});
 

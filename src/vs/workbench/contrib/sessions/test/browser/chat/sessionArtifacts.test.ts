@@ -12,7 +12,7 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { ActionBar } from '../../../../../../base/browser/ui/actionbar/actionbar.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, IReference, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, constObservable, derived, observableValue, type IReader } from '../../../../../../base/common/observable.js';
 import { isMacintosh, isWeb, isWindows } from '../../../../../../base/common/platform.js';
 import { basename, extname } from '../../../../../../base/common/resources.js';
@@ -23,7 +23,7 @@ import { LOCAL_AGENT_HOST_AUTHORITY, toAgentHostUri } from '../../../../../../pl
 import { ArtifactIntegrationsSettingId, ArtifactRun, ArtifactSnapshot, IArtifactModel } from '../../../../../../platform/artifactIntegrations/common/artifactIntegration.js';
 import { IClipboardService } from '../../../../../../platform/clipboard/common/clipboardService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
-import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IFileDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IFileContent, IFileService, IFileStatWithMetadata } from '../../../../../../platform/files/common/files.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
@@ -99,8 +99,9 @@ suite('Session Artifacts', () => {
 		};
 	}
 
-	function createPresentation(entries: readonly ISessionArtifact[], info?: IGitHubInfo, commit?: GitHubCommit, getCommit?: ISessionsGitHubService['getCommit'], fromChat = false, workbenchGitHubService?: IWorkbenchGitHubService, followChat = false, integrations: boolean | ((artifactId: string) => ArtifactSnapshot) = false) {
+	function createPresentation(entries: readonly ISessionArtifact[], info?: IGitHubInfo, commit?: GitHubCommit, getCommit?: ISessionsGitHubService['getCommit'], fromChat = false, workbenchGitHubService?: IWorkbenchGitHubService, followChat = false, integrations: boolean | ((artifactId: string) => ArtifactSnapshot) = false, configuration?: TestConfigurationService) {
 		const withIntegrations = !!integrations;
+		let acquireIntegration: ((artifactId: string) => Promise<IReference<IArtifactModel>>) | undefined;
 		const artifacts = observableValue('artifacts', entries);
 		const loading = observableValue('loading', false);
 		const removed: string[] = [];
@@ -148,9 +149,9 @@ suite('Session Artifacts', () => {
 			override readonly capabilities = constObservable({ supportsMultipleChats: false, supportsRemoveArtifacts: true, supportsArtifactIntegrations: withIntegrations });
 			override readonly workspace = workspace;
 		}());
-		const configurationService = new TestConfigurationService();
+		const configurationService = configuration ?? new TestConfigurationService();
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
-		if (withIntegrations) {
+		if (withIntegrations && !configuration) {
 			void configurationService.setUserConfiguration(ArtifactIntegrationsSettingId, true);
 		}
 		// Like the chat input toolbar, `followChat` resolves the dedicated GitHub pills for the focused chat.
@@ -178,6 +179,9 @@ suite('Session Artifacts', () => {
 			new class extends mock<ISessionsManagementService>() {
 				override readonly onDidChangeSessions = Event.None;
 				override async acquireArtifactIntegration(_session: ITestSessionWithChat, artifactId: string) {
+					if (acquireIntegration) {
+						return acquireIntegration(artifactId);
+					}
 					return withIntegrations ? { object: upcastPartial<IArtifactModel>({ snapshot: constObservable(typeof integrations === 'function' ? integrations(artifactId) : integratedSnapshot(artifactId, 'integration')) }), dispose() { } } : undefined;
 				}
 				override async removeSessionArtifact(_session: ITestSessionWithChat, artifactId: string): Promise<void> {
@@ -251,6 +255,7 @@ suite('Session Artifacts', () => {
 			presentation, session, chat, chatModels, openedImages, openedResources, configurationService, artifacts, loading, workspace, gitHubInfo, gitHubReferences, browserUrls, removed, errors, telemetryEvents, downloadedResources, savedImages, executedCommands, activatedSessions, resourceDownloads, copied,
 			setWriteText: (write: (text: string) => Promise<void>) => { writeText = write; },
 			setRemovalError: (error: Error | undefined) => { removalError = error; },
+			setAcquireIntegration: (acquire: (artifactId: string) => Promise<IReference<IArtifactModel>>) => { acquireIntegration = acquire; },
 			setCancelDownload: () => { cancelDownload = true; },
 			setDownloadError: (error: Error) => { downloadError = error; },
 		};
@@ -665,6 +670,29 @@ suite('Session Artifacts', () => {
 		});
 	}
 
+	test('names artifact row actions by what they do, not by the artifact they act on', () => {
+		const artifacts: readonly ISessionArtifact[] = [
+			{ id: 'https://github.com/microsoft/vscode/pull/12', kind: SessionArtifactKind.PullRequest, label: 'PR #12', isArtifact: true, link: URI.parse('https://github.com/microsoft/vscode/pull/12') },
+			{ id: '/home/alice/repo/report.md', kind: SessionArtifactKind.File, label: 'report.md', uri: URI.file('/home/alice/repo/report.md'), isArtifact: true },
+			{ id: 'my-server:/home/bob/demo.mp4', kind: SessionArtifactKind.File, label: 'demo.mp4', uri: toAgentHostUri(URI.file('/home/bob/demo.mp4'), 'my-server'), isArtifact: true },
+			{ id: 'https://example.com/dashboard', kind: SessionArtifactKind.Resource, label: 'Dashboard', uri: URI.parse('https://example.com/dashboard'), isArtifact: true },
+		];
+
+		const entries = buildSessionArtifactSections(artifacts, {
+			...actions,
+			revealInOS: () => { },
+			downloadResource: async () => { },
+			remove: async () => { },
+		}, labelService, true, new Set()).flatMap(section => section.entries);
+
+		assert.deepStrictEqual(entries.map(entry => [...entry.toolbarActions ?? [], ...entry.hoverActions ?? [], ...entry.promotedAction ? [entry.promotedAction] : []].map(action => action.id)), [
+			['sessions.artifacts.copyLink', 'sessions.artifacts.remove'],
+			['sessions.artifacts.revealInOS', 'sessions.artifacts.copyFilePath', 'sessions.artifacts.copyFileRelativePath', 'sessions.artifacts.remove'],
+			['sessions.artifacts.download', 'sessions.artifacts.copyFilePath', 'sessions.artifacts.copyFileRelativePath', 'sessions.artifacts.remove'],
+			['sessions.artifacts.copyResourceUri', 'sessions.artifacts.remove'],
+		]);
+	});
+
 	test('reads files as paths and leaves every other location whole', () => {
 		const locations = [
 			URI.file('/home/alice/repo/src/app.ts'),
@@ -1075,6 +1103,58 @@ suite('Session Artifacts', () => {
 		});
 	});
 
+	test('releases artifact integrations that finish acquiring after their artifact or session went away', async () => {
+		const site = (id: string): ISessionArtifact => ({ id, kind: SessionArtifactKind.Website, label: id, isArtifact: true, link: URI.parse(`https://example.test/${id}`) });
+		const { presentation, artifacts, session, setAcquireIntegration } = createPresentation([], undefined, undefined, undefined, false, undefined, false, true);
+		const acquisitions = new Map<string, DeferredPromise<IReference<IArtifactModel>>>();
+		setAcquireIntegration(artifactId => {
+			const acquisition = new DeferredPromise<IReference<IArtifactModel>>();
+			acquisitions.set(artifactId, acquisition);
+			return acquisition.p;
+		});
+		const released: string[] = [];
+		const complete = async (id: string) => {
+			await acquisitions.get(id)!.complete({ object: upcastPartial<IArtifactModel>({ snapshot: constObservable(integratedSnapshot(id, 'integration')) }), dispose: () => released.push(id) });
+			await timeout(0);
+		};
+		const snapshot = () => ({ released: [...released], integrated: presentation.integratedEntries.get().map(entry => entry.id) });
+
+		artifacts.set([site('removed'), site('kept'), site('switched')], undefined);
+		artifacts.set([site('kept'), site('switched')], undefined);
+		await complete('removed');
+		await complete('kept');
+		const afterRemoval = snapshot();
+		session.set(undefined, undefined);
+		await complete('switched');
+
+		assert.deepStrictEqual({ afterRemoval, afterSessionChange: snapshot() }, {
+			afterRemoval: { released: ['removed'], integrated: ['kept'] },
+			afterSessionChange: { released: ['removed', 'kept', 'switched'], integrated: [] },
+		});
+	});
+
+	test('logs the artifact integrations experiment trigger in every arm when the chat has a GitHub pull request artifact, unless the user configured the setting', async () => {
+		const pullRequest = (isArtifact: boolean): ISessionArtifact => ({ id: 'pr', kind: SessionArtifactKind.PullRequest, label: 'PR #12', isArtifact, isGitHub: true, link: URI.parse('https://github.com/microsoft/vscode/pull/12') });
+		const site: ISessionArtifact = { id: 'site', kind: SessionArtifactKind.Website, label: 'Site', isArtifact: true, link: URI.parse('https://example.test/') };
+		const assigned = (enabled: boolean) => new TestExperimentConfigurationService({ [ArtifactIntegrationsSettingId]: enabled });
+		const triggers = (entries: readonly ISessionArtifact[], configuration: TestConfigurationService, supportsIntegrations = true) => {
+			const { telemetryEvents } = createPresentation(entries, undefined, undefined, undefined, false, undefined, false, supportsIntegrations, configuration);
+			return telemetryEvents.filter(event => event.name === 'experimentTrigger').map(event => event.data);
+		};
+		const logged = {
+			control: triggers([site, pullRequest(true)], assigned(false)),
+			treatment: triggers([pullRequest(true)], assigned(true)),
+			configured: triggers([pullRequest(true)], new TestExperimentConfigurationService({}, { [ArtifactIntegrationsSettingId]: true })),
+			reference: triggers([pullRequest(false)], assigned(true)),
+			otherArtifact: triggers([site], assigned(true)),
+			unsupportedSession: triggers([pullRequest(true)], assigned(true), false),
+		};
+		await timeout(0);
+
+		const trigger = [{ treatmentName: `config.${ArtifactIntegrationsSettingId}` }];
+		assert.deepStrictEqual(logged, { control: trigger, treatment: trigger, configured: [], reference: [], otherArtifact: [], unsupportedSession: [] });
+	});
+
 	test('lists integrated records without a group ID in the artifacts and references pills, once per resource, even when a browser shows them', async () => {
 		const site = (id: string, isArtifact: boolean): ISessionArtifact => ({ id, kind: SessionArtifactKind.Website, label: id, isArtifact, link: URI.parse(`https://example.test/${id}`) });
 		const snapshots: Record<string, ArtifactSnapshot> = {
@@ -1293,7 +1373,7 @@ suite('Session Artifacts', () => {
 	});
 
 	test('reference row copy actions render feedback after success and restore it independently', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const issue = URI.parse('https://github.com/microsoft/vscode/issues/349857');
 		const resource = URI.parse('vscode://settings/chat');
 		const harness = createPresentation([

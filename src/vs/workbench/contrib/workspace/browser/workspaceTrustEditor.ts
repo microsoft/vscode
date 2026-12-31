@@ -971,8 +971,8 @@ export class WorkspaceTrustEditor extends EditorPane {
 				return false;
 			}
 
-			// If deprecated include only those configured in the workspace
-			if (property.deprecationMessage || property.markdownDeprecationMessage) {
+			// Match the Settings editor: hidden deprecated settings only appear when configured.
+			if (!property.deprecationMessageShowInSettings && (property.deprecationMessage || property.markdownDeprecationMessage)) {
 				if (restrictedSettings.workspace?.includes(key)) {
 					return true;
 				}

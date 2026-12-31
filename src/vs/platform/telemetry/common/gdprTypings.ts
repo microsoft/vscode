@@ -7,7 +7,9 @@ export interface IPropertyData {
 	purpose: 'PerformanceAndHealth' | 'FeatureInsight' | 'BusinessInsight';
 	comment: string;
 	expiration?: string;
-	endpoint?: string;
+	endPoint?: string;
+	/** @deprecated The telemetry extractor only reads `endPoint`. */
+	endpoint?: never;
 }
 
 export interface IGDPRProperty {

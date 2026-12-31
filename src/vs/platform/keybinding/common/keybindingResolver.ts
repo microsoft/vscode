@@ -22,16 +22,15 @@ export const enum ResultKind {
 
 export type ResolutionResult =
 	| { kind: ResultKind.NoMatchingKb }
-	| { kind: ResultKind.MoreChordsNeeded }
-	| { kind: ResultKind.KbFound; commandId: string | null; commandArgs: any; isBubble: boolean };
+	| { kind: ResultKind.MoreChordsNeeded; item?: ResolvedKeybindingItem }
+	| { kind: ResultKind.KbFound; commandId: string | null; commandArgs: any; isBubble: boolean; item?: ResolvedKeybindingItem };
 
 
 // util definitions to make working with the above types easier within this module:
 
 export const NoMatchingKb: ResolutionResult = { kind: ResultKind.NoMatchingKb };
-const MoreChordsNeeded: ResolutionResult = { kind: ResultKind.MoreChordsNeeded };
-function KbFound(commandId: string | null, commandArgs: any, isBubble: boolean): ResolutionResult {
-	return { kind: ResultKind.KbFound, commandId, commandArgs, isBubble };
+function KbFound(commandId: string | null, commandArgs: any, isBubble: boolean, item: ResolvedKeybindingItem): ResolutionResult {
+	return { kind: ResultKind.KbFound, commandId, commandArgs, isBubble, item };
 }
 
 //#endregion
@@ -192,7 +191,7 @@ export class KeybindingResolver {
 				result.push(rule);
 				for (const alias of aliases) {
 					if (rule.command === alias.source) {
-						result.push(new ResolvedKeybindingItem(rule.resolvedKeybinding, alias.command, undefined, alias.when, true, rule.extensionId, rule.isBuiltinExtension));
+						result.push(new ResolvedKeybindingItem(rule.resolvedKeybinding, alias.command, undefined, alias.when, true, rule.extensionId, rule.isBuiltinExtension, false, undefined, rule.isUserDefined));
 					}
 				}
 			}
@@ -405,12 +404,12 @@ export class KeybindingResolver {
 		if (pressedChords.length < result.chords.length) {
 			// The chord sequence is not complete
 			this._log(`\\ From ${lookupMap.length} keybinding entries, awaiting ${result.chords.length - pressedChords.length} more chord(s), when: ${printWhenExplanation(result.when)}, source: ${printSourceExplanation(result)}.`);
-			return MoreChordsNeeded;
+			return { kind: ResultKind.MoreChordsNeeded, item: result };
 		}
 
 		this._log(`\\ From ${lookupMap.length} keybinding entries, matched ${result.command}, when: ${printWhenExplanation(result.when)}, source: ${printSourceExplanation(result)}.`);
 
-		return KbFound(result.command, result.commandArgs, result.bubble);
+		return KbFound(result.command, result.commandArgs, result.bubble, result);
 	}
 
 	private _findCommand(context: IContext, matches: ResolvedKeybindingItem[]): ResolvedKeybindingItem | null {

@@ -138,6 +138,17 @@ export function withAgentHostOneTimeRun(meta: Record<string, unknown> | undefine
 	return { ...meta, [AgentHostOneTimeRunMetaKey]: run };
 }
 
+const AgentHostRelayWorkspaceGrantsMetaKey = 'vscode.relayWorkspaceGrants';
+
+/** Whether a relay client limited to the host's workspace grants created or edited the automation. */
+export function usesAgentHostRelayWorkspaceGrants(automation: AutomationEntry): boolean {
+	return automation._meta?.[AgentHostRelayWorkspaceGrantsMetaKey] === true;
+}
+
+export function withAgentHostRelayWorkspaceGrants(meta: Record<string, unknown> | undefined): Record<string, unknown> {
+	return { ...meta, [AgentHostRelayWorkspaceGrantsMetaKey]: true };
+}
+
 /**
  * The protocol's automation session origin has no `_meta`, so VS Code hosts
  * and clients exchange scheduled-chat provenance as this extra member.

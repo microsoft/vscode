@@ -9,6 +9,7 @@ import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { revive } from '../../../../../base/common/marshalling.js';
+import { equals } from '../../../../../base/common/objects.js';
 import { isEqual, joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
@@ -65,8 +66,7 @@ export class ChatSessionStore extends Disposable {
 	) {
 		super();
 
-		const workspace = this.workspaceContextService.getWorkspace();
-		const isEmptyWindow = !workspace.configuration && workspace.folders.length === 0;
+		const isEmptyWindow = this.isEmptyWindow();
 		const workspaceId = this.workspaceContextService.getWorkspace().id;
 		this.storageRoot = isEmptyWindow ?
 			joinPath(this.userDataProfilesService.defaultProfile.globalStorageHome, 'emptyWindowChatSessions') :
@@ -77,6 +77,14 @@ export class ChatSessionStore extends Disposable {
 			undefined;
 
 		this.transferredSessionStorageRoot = joinPath(this.userDataProfilesService.defaultProfile.globalStorageHome, 'transferredChatSessions');
+
+		// Empty windows share the index in application storage. When another window
+		// overwrites it, write this window's index again on the next flush.
+		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION, ChatIndexStorageKey, this._store)(e => {
+			if (e.external) {
+				this.indexDirty = true;
+			}
+		}));
 
 		// Listen to workspace transitions to migrate chat sessions
 		this._register(this.workspaceEditingService.onDidEnterWorkspace(event => {
@@ -104,6 +112,9 @@ export class ChatSessionStore extends Disposable {
 		const newWorkspaceId = newWorkspace.id;
 
 		this.logService.info(`ChatSessionStore: Workspace transition from ${oldWorkspaceId} to ${newWorkspaceId}`);
+
+		// The index is stored per workspace, so write it to the new workspace's storage on the next flush
+		this.indexDirty = true;
 
 		// Determine the old storage location based on the old workspace
 		const oldStorageRoot = wasEmptyWindow ?
@@ -395,8 +406,7 @@ export class ChatSessionStore extends Disposable {
 			}
 
 			// Write succeeded, update index
-			const newMetadata = getSessionMetadata(session, index.entries[session.sessionId]?.stats);
-			index.entries[session.sessionId] = newMetadata;
+			this.setIndexEntry(index, session.sessionId, getSessionMetadata(session, index.entries[session.sessionId]?.stats));
 		} catch (e) {
 			this.reportError('sessionWrite', 'Error writing chat session', e);
 		}
@@ -413,26 +423,58 @@ export class ChatSessionStore extends Disposable {
 
 			// TODO get this class on sessionResource
 			const externalSessionId = session.sessionResource.toString();
-			index.entries[externalSessionId] = getSessionMetadata(session, index.entries[externalSessionId]?.stats);
+			this.setIndexEntry(index, externalSessionId, getSessionMetadata(session, index.entries[externalSessionId]?.stats));
 		} catch (e) {
 			this.reportError('sessionMetadataWrite', 'Error writing chat session metadata', e);
 		}
 	}
 
+	private setIndexEntry(index: IChatSessionIndexData, key: string, metadata: IChatSessionEntryMetadata): void {
+		if (!equals(index.entries[key], metadata)) {
+			index.entries[key] = metadata;
+			this.indexDirty = true;
+		}
+	}
+
+	private deleteIndexEntry(index: IChatSessionIndexData, key: string): void {
+		if (index.entries[key]) {
+			delete index.entries[key];
+			this.indexDirty = true;
+		}
+	}
+
 	private async flushIndex(): Promise<void> {
+		this.flushIndexIfChanged('Error writing index');
+	}
+
+	/**
+	 * Writes the index to storage unless it is unchanged since it was last
+	 * written. Storing serializes the whole index, which is expensive when
+	 * it has many entries.
+	 */
+	private flushIndexIfChanged(errorMessage: string): void {
 		const index = this.internalGetIndex();
+		if (!this.indexDirty) {
+			return;
+		}
+
 		try {
 			this.storageService.store(ChatIndexStorageKey, index, this.getIndexStorageScope(), StorageTarget.MACHINE);
+			this.indexDirty = false;
 		} catch (e) {
 			// Only if JSON.stringify fails, AFAIK
-			this.reportError('indexWrite', 'Error writing index', e);
+			this.reportError('indexWrite', errorMessage, e);
 		}
 	}
 
 	private getIndexStorageScope(): StorageScope {
+		return this.isEmptyWindow() ? StorageScope.APPLICATION : StorageScope.WORKSPACE;
+	}
+
+	/** A window without folders and without a workspace file. */
+	private isEmptyWindow(): boolean {
 		const workspace = this.workspaceContextService.getWorkspace();
-		const isEmptyWindow = !workspace.configuration && workspace.folders.length === 0;
-		return isEmptyWindow ? StorageScope.APPLICATION : StorageScope.WORKSPACE;
+		return workspace.folders.length === 0 && !workspace.configuration;
 	}
 
 	private async trimEntries(): Promise<void> {
@@ -445,7 +487,7 @@ export class ChatSessionStore extends Disposable {
 		if (entries.length > maxPersistedSessions) {
 			const entriesToDelete = entries.slice(maxPersistedSessions);
 			for (const entry of entriesToDelete) {
-				delete index.entries[entry];
+				this.deleteIndexEntry(index, entry);
 			}
 
 			this.logService.trace(`ChatSessionStore: Trimmed ${entriesToDelete.length} old chat sessions from index`);
@@ -463,7 +505,7 @@ export class ChatSessionStore extends Disposable {
 			storageLocation = this.getStorageLocation(sessionId);
 		} catch (e) {
 			this.reportError('invalidSessionId', `Removing invalid chat session from index: ${sessionId}`, e);
-			delete index.entries[sessionId];
+			this.deleteIndexEntry(index, sessionId);
 			return;
 		}
 		for (const uri of [storageLocation.flat, storageLocation.log]) {
@@ -477,7 +519,7 @@ export class ChatSessionStore extends Disposable {
 				}
 			}
 
-			delete index.entries[sessionId];
+			this.deleteIndexEntry(index, sessionId);
 		}
 	}
 
@@ -510,8 +552,10 @@ export class ChatSessionStore extends Disposable {
 	public async setSessionTitle(sessionId: string, title: string): Promise<void> {
 		await this.storeQueue.queue(async () => {
 			const index = this.internalGetIndex();
-			if (index.entries[sessionId]) {
-				index.entries[sessionId].title = title;
+			const entry = index.entries[sessionId];
+			if (entry && entry.title !== title) {
+				entry.title = title;
+				this.indexDirty = true;
 			}
 		});
 	}
@@ -545,10 +589,19 @@ export class ChatSessionStore extends Disposable {
 	}
 
 	private indexCache: IChatSessionIndexData | undefined;
+
+	/**
+	 * Whether {@link indexCache} may differ from what was last written to storage.
+	 */
+	private indexDirty = false;
+
 	private internalGetIndex(): IChatSessionIndexData {
 		if (this.indexCache) {
 			return this.indexCache;
 		}
+
+		// Write the freshly loaded index on the next flush, which persists any normalization below
+		this.indexDirty = true;
 
 		const data = this.storageService.get(ChatIndexStorageKey, this.getIndexStorageScope(), undefined);
 		if (!data) {
@@ -641,7 +694,7 @@ export class ChatSessionStore extends Disposable {
 				this.reportError('invalidSessionId', `Ignoring invalid chat session from index: ${sessionId}`, e);
 				const index = this.internalGetIndex();
 				if (index.entries[sessionId]) {
-					delete index.entries[sessionId];
+					this.deleteIndexEntry(index, sessionId);
 					await this.flushIndex();
 				}
 				return undefined;
@@ -751,25 +804,21 @@ export class ChatSessionStore extends Disposable {
 
 	/**
 	 * Synchronously update the in-memory index entries for the given sessions
-	 * and flush the index to storage. This ensures the index is persisted
-	 * even when called from a synchronous `onWillSaveState` handler where
-	 * async file-write work would complete after the storage service has
+	 * and flush the index to storage if it changed. This ensures the index is
+	 * persisted even when called from a synchronous `onWillSaveState` handler
+	 * where async file-write work would complete after the storage service has
 	 * already flushed.
 	 */
 	updateAndFlushIndexSync(localSessions: ChatModel[], externalSessions: ChatModel[]): void {
 		const index = this.internalGetIndex();
 		for (const session of localSessions) {
-			index.entries[session.sessionId] = getSessionMetadataSync(session, index.entries[session.sessionId]?.stats);
+			this.setIndexEntry(index, session.sessionId, getSessionMetadataSync(session, index.entries[session.sessionId]?.stats));
 		}
 		for (const session of externalSessions) {
 			const externalSessionId = session.sessionResource.toString();
-			index.entries[externalSessionId] = getSessionMetadataSync(session, index.entries[externalSessionId]?.stats);
+			this.setIndexEntry(index, externalSessionId, getSessionMetadataSync(session, index.entries[externalSessionId]?.stats));
 		}
-		try {
-			this.storageService.store(ChatIndexStorageKey, index, this.getIndexStorageScope(), StorageTarget.MACHINE);
-		} catch (e) {
-			this.reportError('indexWrite', 'Error writing index synchronously', e);
-		}
+		this.flushIndexIfChanged('Error writing index synchronously');
 	}
 
 	public getChatStorageFolder(): URI {
@@ -922,10 +971,6 @@ export interface IChatTransfer {
 	toWorkspace: URI;
 	sessionResource: URI;
 	timestampInMilliseconds: number;
-}
-
-export interface IChatTransfer2 extends IChatTransfer {
-	chat: ISerializableChatData;
 }
 
 type IChatTransferDto = Dto<IChatTransfer>;

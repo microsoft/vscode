@@ -311,7 +311,7 @@ suite('Terminal chat agent tools configuration', () => {
 		[AgentSandboxSettingId.AgentSandboxAuthenticateGit, true],
 		[AgentSandboxSettingId.AgentSandboxAuthenticateGh, true],
 		[AgentSandboxSettingId.AgentSandboxAllowDevToolAccess, true],
-		[AgentSandboxSettingId.AgentSandboxAllowLocalNetwork, false],
+		[AgentSandboxSettingId.AgentSandboxAllowLocalNetwork, true],
 	] as const) {
 		test(`defaults ${key} to ${defaultValue} while preserving explicit choices`, async () => {
 			const logService = new NullLogService();

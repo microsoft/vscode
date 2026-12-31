@@ -244,16 +244,19 @@ export class MainThreadDebugService implements MainThreadDebugServiceShape, IDeb
 	}
 
 	public $unregisterBreakpoints(breakpointIds: string[], functionBreakpointIds: string[], dataBreakpointIds: string[]): Promise<void> {
-		breakpointIds.forEach(id => this.debugService.removeBreakpoints(id));
+		if (breakpointIds.length) {
+			this.debugService.removeBreakpoints(breakpointIds);
+		}
 		functionBreakpointIds.forEach(id => this.debugService.removeFunctionBreakpoints(id));
 		dataBreakpointIds.forEach(id => this.debugService.removeDataBreakpoints(id));
 		return Promise.resolve();
 	}
 
-	public $registerDebugConfigurationProvider(debugType: string, providerTriggerKind: DebugConfigurationProviderTriggerKind, hasProvide: boolean, hasResolve: boolean, hasResolve2: boolean, handle: number): Promise<void> {
+	public $registerDebugConfigurationProvider(debugType: string, providerTriggerKind: DebugConfigurationProviderTriggerKind, hasProvide: boolean, hasResolve: boolean, hasResolve2: boolean, handle: number, extensionId: string): Promise<void> {
 
 		const provider: IDebugConfigurationProvider = {
 			type: debugType,
+			extensionId,
 			triggerKind: providerTriggerKind
 		};
 		if (hasProvide) {

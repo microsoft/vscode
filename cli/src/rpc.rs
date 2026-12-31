@@ -246,7 +246,7 @@ impl<S: Serialization, C: Send + Sync + 'static> RpcMethodBuilder<S, C> {
 				let mut servers = Vec::with_capacity(streams);
 
 				for _ in 0..streams {
-					let (client, server) = tokio::io::duplex(8192);
+					let (client, server) = tokio::io::duplex(STREAM_READ_BUFFER_SIZE);
 					servers.push(server);
 					dto.streams.push((next_message_id(), client));
 				}
@@ -481,7 +481,7 @@ impl<S: Serialization, C: Send + Sync> RpcDispatcher<S, C> {
 			let write_tx = write_tx.clone();
 			let serial = self.serializer.clone();
 			tokio::spawn(async move {
-				let mut buf = vec![0; 4096];
+				let mut buf = vec![0; STREAM_READ_BUFFER_SIZE];
 				loop {
 					match read.read(&mut buf).await {
 						Ok(0) | Err(_) => break,
@@ -633,6 +633,11 @@ async fn write_loop(
 const METHOD_STREAMS_STARTED: &str = "streams_started";
 const METHOD_STREAM_DATA: &str = "stream_data";
 const METHOD_STREAM_ENDED: &str = "stream_ended";
+
+/// Pipe capacity and read size for forwarded streams. Larger reads let bulk
+/// transfers go out as fewer stream_data messages, while small writes are still
+/// sent immediately.
+const STREAM_READ_BUFFER_SIZE: usize = 32 * 1024;
 
 #[allow(dead_code)] // false positive
 trait AssertIsSync: Sync {}

@@ -70,6 +70,19 @@ suite('Debug - REPL', () => {
 		repl.removeReplExpressions();
 	});
 
+	test('repl appending to a long incomplete line stays linear', () => {
+		const session = disposables.add(createTestSession(model));
+		const repl = new ReplModel(configurationService);
+		// quadratic appending took tens of seconds here, far beyond the test timeout
+		for (let i = 0; i < 50000; i++) {
+			repl.appendToRepl(session, { output: `\rlooped ${i} times.`, sev: severity.Info });
+		}
+		repl.appendToRepl(session, { output: '\n', sev: severity.Info });
+		repl.appendToRepl(session, { output: 'next', sev: severity.Info });
+		const elements = <ReplOutputElement[]>repl.getReplElements();
+		assert.deepStrictEqual([elements.length, elements[0].value.endsWith('\rlooped 49999 times.\n'), elements[1].value], [2, true, 'next']);
+	});
+
 	test('repl output count', () => {
 		const session = disposables.add(createTestSession(model));
 		const repl = new ReplModel(configurationService);
@@ -274,6 +287,22 @@ suite('Debug - REPL', () => {
 		assert.strictEqual(elements.length, 1);
 		assert.strictEqual(elements[0].value, 'test\n');
 		assert.strictEqual(elements[0].count, 3);
+	});
+
+	test('repl identical line collapsing - enabled after multiline output', async () => {
+		const session = disposables.add(createTestSession(model));
+		const configurationService = new TestConfigurationService({ debug: { console: { collapseIdenticalLines: false } } });
+		const repl = new ReplModel(configurationService);
+
+		repl.appendToRepl(session, { output: 'repeat\nrepeat\ntail', sev: severity.Info });
+		await configurationService.setUserConfiguration('debug', { console: { collapseIdenticalLines: true } });
+		repl.appendToRepl(session, { output: '!', sev: severity.Info });
+
+		const elements = <ReplOutputElement[]>repl.getReplElements();
+		assert.deepStrictEqual(elements.map(element => ({ value: element.value, count: element.count })), [
+			{ value: 'repeat\n', count: 2 },
+			{ value: 'tail!', count: 1 }
+		]);
 	});
 
 	test('repl filter', async () => {

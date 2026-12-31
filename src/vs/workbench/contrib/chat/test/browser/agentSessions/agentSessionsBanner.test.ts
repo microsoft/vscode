@@ -15,7 +15,7 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
-import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
@@ -27,7 +27,8 @@ import { NullWorkbenchAssignmentService } from '../../../../../services/assignme
 import { ChatEntitlement, IChatEntitlementService, IChatSentiment } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { createAgentsBanner, isAgentsWindowAvailable } from '../../../browser/agentSessions/agentSessionsBanner.js';
 import { AGENTS_WINDOW_BANNER_DESCRIPTION_TREATMENT, AGENTS_WINDOW_BANNER_TITLE_TREATMENT, AgentsWindowGraphic } from '../../../browser/agentSessions/agentsWindowGraphic.js';
-import { AgentsWindowGraphicVariant, ChatConfiguration, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID } from '../../../common/constants.js';
+import { resetWelcomeSignInCardHidden, WelcomeSignInCard } from '../../../browser/agentSessions/welcomeSignInCard.js';
+import { AgentsWindowGraphicVariant, ChatConfiguration, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, WelcomeSignInStyle } from '../../../common/constants.js';
 
 suite('AgentsBanner', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -404,11 +405,11 @@ suite('AgentsBanner graphic', () => {
 	}
 
 	/** Creates the banner with the graphic, like the Welcome page does. The user is signed in unless `signedIn` is false. */
-	function createBannerWithGraphic(variant: string, telemetryService: TestExperimentTriggerTelemetryService, options: { agentEnabled?: boolean; exposed?: boolean; signedIn?: boolean; getTreatment?: (name: string) => Promise<string | undefined> } = {}) {
-		const configurationService = new TestConfigurationService({
+	function createBannerWithGraphic(variant: string, telemetryService: TestExperimentTriggerTelemetryService, options: { agentEnabled?: boolean; exposed?: boolean; signedIn?: boolean; getTreatment?: (name: string) => Promise<string | undefined>; userSettings?: Record<string, unknown> } = {}) {
+		const configurationService = new TestExperimentConfigurationService({
 			[ChatConfiguration.WelcomePageAgentsWindowGraphic]: variant,
 			[ChatConfiguration.AgentEnabled]: options.agentEnabled ?? true,
-		});
+		}, options.userSettings);
 		store.add(configurationService.onDidChangeConfigurationEmitter);
 		store.add(CommandsRegistry.registerCommand(OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, () => { }));
 		const signedIn = options.signedIn ?? true;
@@ -439,9 +440,22 @@ suite('AgentsBanner graphic', () => {
 				menus.push(delegate);
 			}
 		}();
+		/** The calls that record that the user saw the banner and opened the Agents window, in order. */
+		const marks: string[] = [];
 		const banner = createAgentsBanner(
-			{ cssClass: 'agents-banner', graphic: { element: graphic.element, design: graphic.design, shownDesign: graphic.shownDesign, signedIn: graphic.signedIn, isExposed: exposed, bannerCopyResolved: graphic.bannerCopyResolved, hide: () => graphic.hide() } },
-			new class extends mock<ICommandService>() { }(),
+			{
+				cssClass: 'agents-banner',
+				graphic: {
+					element: graphic.element, design: graphic.design, shownDesign: graphic.shownDesign, signedIn: graphic.signedIn, isExposed: exposed, bannerCopyResolved: graphic.bannerCopyResolved, hide: () => graphic.hide(),
+					markBannerSeen: () => { marks.push('seen'); graphic.markBannerSeen(); },
+					markAgentsWindowOpened: () => { marks.push('opened'); graphic.markAgentsWindowOpened(); },
+				},
+			},
+			new class extends mock<ICommandService>() {
+				override async executeCommand<R>(): Promise<R | undefined> {
+					return undefined;
+				}
+			}(),
 			telemetryService,
 			configurationService,
 			chatEntitlementService,
@@ -469,6 +483,8 @@ suite('AgentsBanner graphic', () => {
 			graphicElement: graphic.element,
 			shownDesign: () => graphic.shownDesign.get(),
 			title: () => banner.element.querySelector('.agents-window-banner-title')?.textContent,
+			newBadge: () => banner.element.querySelector('.agents-window-graphic-badge')?.textContent,
+			marks,
 			hide: () => graphic.hide(),
 			rightClick: () => openMenu(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })),
 			pressShiftF10: () => openMenu(new KeyboardEvent('keydown', { key: 'F10', code: 'F10', keyCode: 121, shiftKey: true, bubbles: true, cancelable: true })),
@@ -501,7 +517,7 @@ suite('AgentsBanner graphic', () => {
 		await banner.setAgentEnabled(false);
 		states.push(banner.layout());
 
-		const children = ['agents-window-graphic-container', 'agents-banner-button'];
+		const children = ['agents-window-graphic-container', 'agents-banner-button', 'agents-banner-close'];
 		assert.deepStrictEqual(states, [
 			{ visible: true, display: '', children },
 			{ visible: false, display: 'none', children },
@@ -618,6 +634,22 @@ suite('AgentsBanner graphic', () => {
 		});
 	}
 
+	test('logs no trigger for a setting that the user configured, since its experiment then does not change what they see', async () => {
+		const triggers = [];
+		for (const [variant, userSettings] of [
+			[AgentsWindowGraphicVariant.WindowComparison, { [ChatConfiguration.WelcomePageAgentsWindowSectionStyle]: 'card' }],
+			[AgentsWindowGraphicVariant.Banner, { [ChatConfiguration.WelcomePageAgentsWindowGraphic]: 'banner', [ChatConfiguration.WelcomePageCardSurface]: 'tint' }],
+		] as const) {
+			const telemetryService = new TestExperimentTriggerTelemetryService();
+			createBannerWithGraphic(variant, telemetryService, { userSettings });
+			await timeout(0);
+			triggers.push(telemetryService.triggers);
+		}
+
+		// The banner's copy comes from treatments, which users can't configure.
+		assert.deepStrictEqual(triggers, [[graphicTreatment], bannerCopyTreatments]);
+	});
+
 	test('offers to hide the graphic from its context menu, with the mouse or the keyboard, and keeps the button', async () => {
 		const telemetryService = new RecordingTelemetryService();
 		const banner = createBannerWithGraphic(AgentsWindowGraphicVariant.Banner, telemetryService);
@@ -644,13 +676,73 @@ suite('AgentsBanner graphic', () => {
 			menus: { rightClick: { actions: ['Hide'], autoSelectItem: false }, keyboard: { actions: ['Hide'], autoSelectItem: true } },
 			afterHide: {
 				shown: undefined,
-				children: ['agents-window-graphic-container', 'agents-banner-button'],
+				children: ['agents-window-graphic-container', 'agents-banner-button', 'agents-banner-close'],
 				buttonFocused: true,
 				button: { label: 'Try out the new Agents window', title: 'Try out the new Agents window', classes: 'agents-banner-button', icon: '' },
 				events: [{ name: 'agentsBanner.clicked', data: { source: 'welcomePage', action: 'hideGraphic' } }],
 				menus: { rightClick: undefined, keyboard: undefined },
 			},
 		});
+	});
+
+	test('shows a close action only with the banner, which hides the banner, keeps the button and moves focus to it', async () => {
+		const telemetryService = new RecordingTelemetryService();
+		const banner = createBannerWithGraphic(AgentsWindowGraphicVariant.WindowComparison, telemetryService);
+		mainWindow.document.body.append(banner.element);
+		store.add(toDisposable(() => banner.element.remove()));
+		const close = banner.element.querySelector<HTMLElement>('.agents-banner-close')!;
+		const closeLabel = close.querySelector<HTMLElement>('.action-label')!;
+		const shown = [close.style.display];
+		await banner.setVariant(AgentsWindowGraphicVariant.Banner);
+		shown.push(close.style.display);
+		closeLabel.focus();
+		closeLabel.click();
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			shown,
+			label: closeLabel.getAttribute('aria-label'),
+			afterHide: {
+				shown: banner.shownDesign(),
+				close: close.style.display,
+				buttonFocused: mainWindow.document.activeElement === banner.element.querySelector('.agents-banner-button'),
+				button: banner.button().label,
+				events: telemetryService.events,
+			},
+		}, {
+			shown: ['none', ''],
+			label: 'Hide',
+			afterHide: {
+				shown: undefined,
+				close: 'none',
+				buttonFocused: true,
+				button: 'Try out the new Agents window',
+				events: [{ name: 'agentsBanner.clicked', data: { source: 'welcomePage', action: 'hideGraphic' } }],
+			},
+		});
+	});
+
+	test('records that the banner was seen while the page is shown, and removes its New badge once the button opens the Agents window', async () => {
+		const banner = createBannerWithGraphic(AgentsWindowGraphicVariant.WindowComparison, new TestExperimentTriggerTelemetryService(), { exposed: false });
+		const steps = [{ marks: [...banner.marks], badge: banner.newBadge() }];
+		// The window comparison isn't the banner.
+		banner.setExposed(true);
+		steps.push({ marks: [...banner.marks], badge: banner.newBadge() });
+		banner.setExposed(false);
+		await banner.setVariant(AgentsWindowGraphicVariant.Banner);
+		steps.push({ marks: [...banner.marks], badge: banner.newBadge() });
+		banner.setExposed(true);
+		steps.push({ marks: [...banner.marks], badge: banner.newBadge() });
+		banner.element.querySelector<HTMLButtonElement>('.agents-banner-button')!.click();
+		steps.push({ marks: [...banner.marks], badge: banner.newBadge() });
+
+		assert.deepStrictEqual(steps, [
+			{ marks: [], badge: 'New' },
+			{ marks: [], badge: 'New' },
+			{ marks: [], badge: 'New' },
+			{ marks: ['seen'], badge: 'New' },
+			{ marks: ['seen', 'opened'], badge: undefined },
+		]);
 	});
 
 	test('offers no context menu while the page drops the graphic or no graphic is selected', async () => {
@@ -687,5 +779,177 @@ suite('AgentsBanner graphic', () => {
 		store.add(banner.disposables);
 
 		assert.deepStrictEqual({ triggers: telemetryService.triggers, children: [...banner.element.children].map(child => child.className) }, { triggers: [], children: ['agents-banner-button'] });
+	});
+});
+
+suite('AgentsBanner sign-in card', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const styleTreatment = `config.${ChatConfiguration.WelcomePageSignInStyle}`;
+	const signInEnabledTreatment = `config.${ChatConfiguration.WelcomePageSignInEnabled}`;
+	const signInCardSurfaceTreatment = `config.${ChatConfiguration.WelcomePageCardSurface}`;
+	const account = new class extends mock<IDefaultAccount>() { }();
+
+	/** Records the events other than experiment triggers. */
+	class RecordingTelemetryService extends TestExperimentTriggerTelemetryService {
+		readonly events: { name: string | undefined; data: object | undefined }[] = [];
+		override publicLog2(eventName?: string, data?: object): void {
+			super.publicLog2(eventName, data);
+			if (eventName !== 'experimentTrigger') {
+				this.events.push({ name: eventName, data });
+			}
+		}
+	}
+
+	/** Creates the banner with the sign-in card, like the Welcome page does. The user is signed out unless `signedIn` is true. */
+	function createBannerWithSignInCard(style: string, options: { signedIn?: boolean; signInEnabled?: boolean; exposed?: boolean; storageService?: InMemoryStorageService; userSettings?: Record<string, unknown> } = {}) {
+		const configurationService = new TestExperimentConfigurationService({
+			[ChatConfiguration.WelcomePageSignInStyle]: style,
+			[ChatConfiguration.WelcomePageSignInEnabled]: options.signInEnabled ?? true,
+		}, options.userSettings);
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		store.add(CommandsRegistry.registerCommand(OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, () => { }));
+		const onDidChangeDefaultAccount = store.add(new Emitter<IDefaultAccount | null>());
+		const defaultAccountService = new class extends mock<IDefaultAccountService>() {
+			override currentDefaultAccount: IDefaultAccount | null = options.signedIn ? account : null;
+			override onDidChangeDefaultAccount = onDidChangeDefaultAccount.event;
+			override async getDefaultAccount(): Promise<IDefaultAccount | null> {
+				return this.currentDefaultAccount;
+			}
+		}();
+		const telemetryService = new RecordingTelemetryService();
+		const card = store.add(new WelcomeSignInCard(configurationService, options.storageService ?? store.add(new InMemoryStorageService())));
+		const exposed = observableValue('exposed', options.exposed ?? true);
+		const menus: IContextMenuDelegate[] = [];
+		const banner = createAgentsBanner(
+			{ cssClass: 'agents-banner', signInCard: { element: card.element, style: card.style, hidden: card.hidden, isExposed: exposed, hide: () => card.hide() } },
+			new class extends mock<ICommandService>() { }(),
+			telemetryService,
+			configurationService,
+			new class extends mock<IChatEntitlementService>() {
+				override sentiment = {};
+				override onDidChangeSentiment = Event.None;
+			}(),
+			defaultAccountService,
+			new class extends mock<IContextMenuService>() {
+				override showContextMenu(delegate: IContextMenuDelegate): void {
+					menus.push(delegate);
+				}
+			}(),
+		);
+		store.add(banner.disposables);
+		const button = banner.element.querySelector<HTMLButtonElement>('.agents-banner-button')!;
+		return {
+			telemetryService,
+			setExposed: (value: boolean) => exposed.set(value, undefined),
+			signIn: () => {
+				defaultAccountService.currentDefaultAccount = account;
+				onDidChangeDefaultAccount.fire(account);
+			},
+			rightClick: () => {
+				const count = menus.length;
+				button.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+				return menus.length > count ? menus[menus.length - 1].getActions().map(action => action.label) : undefined;
+			},
+			runMenuAction: async (label: string) => {
+				await menus[menus.length - 1].getActions().find(action => action.label === label)!.run();
+			},
+			/** Lets the banner resolve the default account, then returns what it shows. */
+			state: async () => {
+				await timeout(0);
+				return {
+					card: banner.shownSignInCard.get(),
+					text: card.element.style.display === 'none' ? '' : card.element.textContent,
+					button: button.textContent,
+					primary: button.classList.contains('emphasis'),
+					triggers: [...telemetryService.triggers],
+				};
+			},
+		};
+	}
+
+	test('shows signed-out users the card of the selected style, and logs the triggers in every arm once the page is shown', async () => {
+		const states = [];
+		for (const style of [WelcomeSignInStyle.Button, WelcomeSignInStyle.CopilotCard, WelcomeSignInStyle.GitHubCard, WelcomeSignInStyle.CompactCard, WelcomeSignInStyle.ModelsCard, WelcomeSignInStyle.GitHubModelsCard, WelcomeSignInStyle.CopilotModelsCard, WelcomeSignInStyle.CompactModelsCard, 'unknown']) {
+			const banner = createBannerWithSignInCard(style, { exposed: false });
+			const beforeExposure = (await banner.state()).triggers;
+			banner.setExposed(true);
+			states.push({ style, beforeExposure, ...await banner.state() });
+		}
+
+		// Whether sign-in is offered is an experiment too, and the card surface only applies to cards, so its trigger waits for one.
+		const button = { button: 'Sign in to GitHub', primary: false, text: '', card: undefined, beforeExposure: [], triggers: [signInEnabledTreatment, styleTreatment] };
+		const cardTriggers = [signInEnabledTreatment, styleTreatment, signInCardSurfaceTreatment];
+		assert.deepStrictEqual(states, [
+			{ style: 'button', ...button },
+			{ style: 'copilotCard', card: 'copilotCard', text: 'Build software with GitHub Copilot agentsTry the free GitHub Copilot featuresHand off tasks to powerful agents that plan, code and testRun several agents at once in the new Agents window', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'githubCard', card: 'githubCard', text: 'Connect VS Code to GitHubWork with your pull requests and issuesClone and publish your repositoriesUse GitHub Copilot to chat, edit and run agents', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'compactCard', card: 'compactCard', text: 'Sign in with GitHub to use GitHub Copilot and work with your pull requests, issues and repositories.', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'modelsCard', card: 'modelsCard', text: 'Use leading AI models with GitHub CopilotChat with GPT\u00a0Astra, Claude\u00a0Opus, Gemini\u00a0Neon and moreHand off tasks to powerful agents that plan, code and testWork with your pull requests, issues and repositories', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'githubModelsCard', card: 'githubModelsCard', text: 'Connect VS Code to GitHubWork with your pull requests and issuesClone and publish your repositoriesChat with GPT\u00a0Astra, Claude\u00a0Opus, Gemini\u00a0Neon and more', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'copilotModelsCard', card: 'copilotModelsCard', text: 'Build software with GitHub Copilot agentsPick from GPT\u00a0Astra, Claude\u00a0Opus, Gemini\u00a0Neon and moreHand off tasks to powerful agents that plan, code and testRun several agents at once in the new Agents window', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'compactModelsCard', card: 'compactModelsCard', text: 'Sign in with GitHub to use GitHub Copilot with GPT\u00a0Astra, Claude\u00a0Opus, Gemini\u00a0Neon and more.', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			// Values that are no longer supported show the button.
+			{ style: 'unknown', ...button },
+		]);
+	});
+
+	test('shows no card while signed in or while sign-in is disabled, and removes the card on sign-in', async () => {
+		const signedOut = createBannerWithSignInCard(WelcomeSignInStyle.GitHubCard);
+		const beforeSignIn = await signedOut.state();
+		signedOut.signIn();
+
+		assert.deepStrictEqual({
+			signedIn: await createBannerWithSignInCard(WelcomeSignInStyle.GitHubCard, { signedIn: true }).state(),
+			signInDisabled: await createBannerWithSignInCard(WelcomeSignInStyle.GitHubCard, { signInEnabled: false }).state(),
+			beforeSignIn: { card: beforeSignIn.card, button: beforeSignIn.button },
+			afterSignIn: await signedOut.state(),
+		}, {
+			signedIn: { card: undefined, text: '', button: 'Try out the new Agents window', primary: false, triggers: [] },
+			// Signed-out users see whether sign-in is offered in every arm of its experiment, but only offered sign-in shows a style.
+			signInDisabled: { card: undefined, text: '', button: 'Try out the new Agents window', primary: false, triggers: [signInEnabledTreatment] },
+			beforeSignIn: { card: 'githubCard', button: 'Sign in to GitHub' },
+			// The user was offered sign-in, so the triggers stay logged.
+			afterSignIn: { card: undefined, text: '', button: 'Try out the new Agents window', primary: false, triggers: [signInEnabledTreatment, styleTreatment, signInCardSurfaceTreatment] },
+		});
+	});
+
+	test('logs no trigger for a setting that the user configured, since its experiment then does not change what they see', async () => {
+		const triggers = [];
+		for (const userSettings of [
+			{ [ChatConfiguration.WelcomePageSignInEnabled]: true },
+			{ [ChatConfiguration.WelcomePageSignInStyle]: WelcomeSignInStyle.GitHubCard, [ChatConfiguration.WelcomePageCardSurface]: 'neutral' },
+		]) {
+			triggers.push((await createBannerWithSignInCard(WelcomeSignInStyle.GitHubCard, { userSettings }).state()).triggers);
+		}
+
+		assert.deepStrictEqual(triggers, [[styleTreatment, signInCardSurfaceTreatment], [signInEnabledTreatment]]);
+	});
+
+	test('hides the card from its context menu in the profile, keeps the sign-in button, and still logs the trigger', async () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const banner = createBannerWithSignInCard(WelcomeSignInStyle.CopilotCard, { storageService });
+		await banner.state();
+		const menu = banner.rightClick();
+		await banner.runMenuAction('Hide');
+		const afterHide = { ...await banner.state(), menu: banner.rightClick(), events: banner.telemetryService.events };
+		const otherPage = await createBannerWithSignInCard(WelcomeSignInStyle.CompactCard, { storageService }).state();
+		resetWelcomeSignInCardHidden(storageService);
+
+		assert.deepStrictEqual({
+			menu,
+			afterHide,
+			otherPage,
+			afterReset: (await banner.state()).card,
+		}, {
+			menu: ['Hide'],
+			afterHide: {
+				card: undefined, text: '', button: 'Sign in to GitHub', primary: false, triggers: [signInEnabledTreatment, styleTreatment, signInCardSurfaceTreatment],
+				menu: undefined,
+				events: [{ name: 'agentsBanner.clicked', data: { source: 'welcomePage', action: 'hideSignInCard' } }],
+			},
+			// Hiding the card applies to every style, but doesn't change who counts in the experiment.
+			otherPage: { card: undefined, text: '', button: 'Sign in to GitHub', primary: false, triggers: [signInEnabledTreatment, styleTreatment, signInCardSurfaceTreatment] },
+			afterReset: 'copilotCard',
+		});
 	});
 });

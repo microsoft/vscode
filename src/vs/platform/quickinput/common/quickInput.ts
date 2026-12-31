@@ -79,6 +79,11 @@ export interface IQuickPickItem extends IQuickItem {
 	 */
 	detail?: string;
 	/**
+	 * Whether icon syntax such as `$(zap)` in the texts of the item renders as an icon. Defaults to true.
+	 * Set it to false when the texts are not under your control, such as file names.
+	 */
+	supportIcons?: boolean;
+	/**
 	 * The tooltip for the quick pick item.
 	 */
 	tooltip?: string | IMarkdownString;
@@ -386,7 +391,8 @@ export interface IQuickInput extends IDisposable {
 	ignoreFocusOut: boolean;
 
 	/**
-	 * An optional anchor for the quick input.
+	 * An optional anchor for the quick input. Anchored placement is sized for pickers and input boxes:
+	 * show custom content beside a control in a context view rather than in an anchored quick widget.
 	 */
 	anchor?: unknown /* HTMLElement */ | { x: number; y: number };
 

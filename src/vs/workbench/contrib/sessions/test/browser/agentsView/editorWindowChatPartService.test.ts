@@ -17,7 +17,7 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { IWorkbenchLayoutService, Parts } from '../../../../../services/layout/browser/layoutService.js';
 import { ILifecycleService } from '../../../../../services/lifecycle/common/lifecycle.js';
 import { IChatViewHostService } from '../../../../chat/browser/chatViewHost.js';
-import { IAgentsChatPartService } from '../../../browser/agentsView/agentsChatPart.js';
+import { IAgentsChatPartChat, IAgentsChatPartService } from '../../../browser/agentsView/agentsChatPart.js';
 import { AgentsChatPartPresenter, EditorWindowChatPartService } from '../../../browser/agentsView/agentsChatPartContribution.js';
 import { AgentsChatPartFrame, IAgentsChatPartFrame } from '../../../browser/agentsView/agentsChatPartFrame.js';
 import { ChangesMultiDiffSourceResolver } from '../../../../sessionChanges/browser/changesMultiDiffSourceResolver.js';
@@ -104,7 +104,7 @@ suite('EditorWindowChatPartService', () => {
 		}
 		const services = disposables.add(new TestInstantiationService(undefined, true));
 		services.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({ setChatPartAnchor: () => { }, onDidChangePartVisibility: Event.None, isVisible: () => false, setPartHidden: () => { } }));
-		services.stub(IContextKeyService, upcastPartial<IContextKeyService>({ contextMatchesRules: () => true }));
+		services.stub(IContextKeyService, upcastPartial<IContextKeyService>({ createKey: <T extends ContextKeyValue>() => upcastPartial<IContextKey<T>>({ set: () => { }, reset: () => { } }), contextMatchesRules: () => true }));
 		services.stub(ILifecycleService, upcastPartial<ILifecycleService>({ when: () => Promise.resolve() }));
 		services.stub(IChatViewHostService, upcastPartial<IChatViewHostService>({}));
 		services.stub(IEditorWindowSessionsPresenterService, upcastPartial<IEditorWindowSessionsPresenterService>({}));
@@ -256,6 +256,25 @@ suite('EditorWindowChatPartService', () => {
 		await timeout(0);
 
 		assert.deepStrictEqual({ onlyPlain, withViewlet, viewletOff }, { onlyPlain: false, withViewlet: true, viewletOff: false });
+	});
+
+	test('has a chat while its active tab shows one or it has a new-session composer with a draft, but not for an empty composer, as it shows by default, and none before its content exists', () => {
+		const hasChat = (content: { readonly chat?: boolean; readonly composer?: 'empty' | 'draft' } | undefined) => createService({ visible: true }, upcastPartial<IAgentsChatPartFrame>({
+			contentCreated: constObservable(!!content),
+			content: constObservable(content && upcastPartial<IAgentsChatPartService>({
+				activeChat: constObservable(content.chat ? upcastPartial<IAgentsChatPartChat>({}) : undefined),
+				hasComposer: () => !!content.composer,
+				hasDraftComposer: () => content.composer === 'draft',
+			})),
+		})).service.hasChat();
+
+		assert.deepStrictEqual({
+			noContent: hasChat(undefined),
+			empty: hasChat({}),
+			chat: hasChat({ chat: true }),
+			emptyComposer: hasChat({ composer: 'empty' }),
+			draftComposer: hasChat({ composer: 'draft' }),
+		}, { noContent: false, empty: false, chat: true, emptyComposer: false, draftComposer: true });
 	});
 
 	test('restores the chats it showed as the window last closed, while chats open in it', async () => {

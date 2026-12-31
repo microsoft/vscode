@@ -13,7 +13,7 @@ import { CancellationError } from '../../../../base/common/errors.js';
 import { basename, join, resolve } from '../../../../base/common/path.js';
 import { localize } from '../../../../nls.js';
 import { AgentHostCodexAgentBinaryArgsEnvVar, AgentHostCodexAgentCodexHomeEnvVar } from '../../common/agentService.js';
-import type { Thread } from './protocol/generated/v2/Thread.js';
+import type { Thread } from './protocol/generated/codexProtocol.js';
 
 // Native storage versions used by the bundled Codex protocol (0.157).
 const STATE_DATABASE = 'state_5.sqlite';

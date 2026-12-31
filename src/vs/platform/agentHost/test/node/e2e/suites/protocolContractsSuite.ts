@@ -13,6 +13,7 @@
 
 import assert from 'assert';
 import { tmpdir } from 'os';
+import { Schemas } from '../../../../../../base/common/network.js';
 import { join } from '../../../../../../base/common/path.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
@@ -778,7 +779,7 @@ export function defineProtocolContractTests(context: IAgentHostE2ETestContext): 
 
 	conformanceTest(context, 'terminal output is streamed to every subscribed client', async function () {
 		const { sessionUri, workspace } = await createSession('multi-client-terminal');
-		const terminalUri = URI.from({ scheme: 'agenthost-terminal', authority: 'e2e', path: `/${sessionUri.split('/').at(-1)}` }).toString();
+		const terminalUri = URI.from({ scheme: Schemas.agentHostTerminal, authority: 'e2e', path: `/${sessionUri.split('/').at(-1)}` }).toString();
 		const client = await initializeAdditionalClient('multi-client-terminal');
 		try {
 			await context.client.call('createTerminal', {
@@ -1109,7 +1110,7 @@ export function defineProtocolContractTests(context: IAgentHostE2ETestContext): 
 		// A channel that never existed stands in for one disposed while the client
 		// was away: either way the server cannot resume it, and the client has to
 		// be told rather than left waiting on a dead channel.
-		const goneUri = URI.from({ scheme: 'agenthost-terminal', authority: 'e2e', path: '/never-existed' }).toString();
+		const goneUri = URI.from({ scheme: Schemas.agentHostTerminal, authority: 'e2e', path: '/never-existed' }).toString();
 
 		const { carried: seenThrough, revived } = await afterConnectionDrop(droppedClientId, async first => {
 			const subscribed = await first.call<SubscribeResult>('subscribe', { channel: chatUri });

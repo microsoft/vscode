@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { renderAsPlaintext } from '../../../../../base/browser/markdownRenderer.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -53,7 +54,7 @@ export const deleteButton: IQuickInputButton = {
 	tooltip: localize('deleteSession', "Delete")
 };
 
-export function getSessionDescription(session: IAgentSession): string {
+function getSessionDescription(session: IAgentSession): string {
 	const descriptionText = typeof session.description === 'string' ? session.description : session.description ? renderAsPlaintext(session.description) : undefined;
 	const timeAgo = sessionDateFromNow(session.timing.created);
 	const descriptionParts = [descriptionText, session.providerLabel, timeAgo].filter(part => !!part);
@@ -97,7 +98,11 @@ export class AgentSessionsPicker {
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) { }
 
-	async pickAgentSession(): Promise<void> {
+	async pickAgentSession(token: CancellationToken): Promise<void> {
+		if (token.isCancellationRequested) {
+			return;
+		}
+
 		const disposables = new DisposableStore();
 		const picker = disposables.add(this.quickInputService.createQuickPick<ISessionPickItem>({ useSeparators: true }));
 		const filter = disposables.add(this.instantiationService.createInstance(AgentSessionsFilter, {}));
@@ -147,12 +152,13 @@ export class AgentSessionsPicker {
 
 			if (reopenResolved) {
 				await this.agentSessionsService.model.resolve(session.providerType);
-				this.pickAgentSession();
+				this.pickAgentSession(token);
 			} else {
 				picker.items = this.createPickerItems(filter);
 			}
 		}));
 
+		disposables.add(token.onCancellationRequested(() => picker.hide()));
 		disposables.add(picker.onDidHide(() => disposables.dispose()));
 		picker.show();
 	}

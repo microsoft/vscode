@@ -27,6 +27,11 @@ export interface IConfigurationOverrides {
 	resource?: URI | null;
 }
 
+export interface IConfigurationInspectOverrides extends IConfigurationOverrides {
+	/** Defaults to true for settings editors. Set to false to respect Workspace Trust and scope filtering. */
+	includeFilteredWorkspaceSettings?: boolean;
+}
+
 export function isConfigurationUpdateOverrides(obj: unknown): obj is IConfigurationUpdateOverrides {
 	const thing = obj as IConfigurationUpdateOverrides | IConfigurationOverrides;
 	return thing
@@ -46,7 +51,11 @@ export const enum ConfigurationTarget {
 	WORKSPACE,
 	WORKSPACE_FOLDER,
 	DEFAULT,
-	MEMORY
+	MEMORY,
+	/**
+	 * Settings of the named layout that is active in the window.
+	 */
+	LAYOUT
 }
 export function ConfigurationTargetToString(configurationTarget: ConfigurationTarget) {
 	switch (configurationTarget) {
@@ -58,6 +67,7 @@ export function ConfigurationTargetToString(configurationTarget: ConfigurationTa
 		case ConfigurationTarget.WORKSPACE_FOLDER: return 'WORKSPACE_FOLDER';
 		case ConfigurationTarget.DEFAULT: return 'DEFAULT';
 		case ConfigurationTarget.MEMORY: return 'MEMORY';
+		case ConfigurationTarget.LAYOUT: return 'LAYOUT';
 	}
 }
 
@@ -91,6 +101,7 @@ export interface IConfigurationValue<T> {
 	readonly workspaceValue?: T;
 	readonly workspaceFolderValue?: T;
 	readonly memoryValue?: T;
+	readonly layoutValue?: T;
 	readonly policyValue?: T;
 	readonly value?: T;
 
@@ -102,6 +113,7 @@ export interface IConfigurationValue<T> {
 	readonly workspace?: IInspectValue<T>;
 	readonly workspaceFolder?: IInspectValue<T>;
 	readonly memory?: IInspectValue<T>;
+	readonly layout?: IInspectValue<T>;
 	readonly policy?: { value?: T };
 
 	readonly overrideIdentifiers?: string[];
@@ -125,6 +137,8 @@ export function getConfigValueInTarget<T>(configValue: IConfigurationValue<T>, s
 			return configValue.defaultValue;
 		case ConfigurationTarget.MEMORY:
 			return configValue.memoryValue;
+		case ConfigurationTarget.LAYOUT:
+			return configValue.layoutValue;
 		default:
 			assertNever(scope);
 	}
@@ -136,7 +150,8 @@ export function isConfigured<T>(configValue: IConfigurationValue<T>): configValu
 		configValue.userLocalValue !== undefined ||
 		configValue.userRemoteValue !== undefined ||
 		configValue.workspaceValue !== undefined ||
-		configValue.workspaceFolderValue !== undefined;
+		configValue.workspaceFolderValue !== undefined ||
+		configValue.layoutValue !== undefined;
 }
 
 export interface IConfigurationUpdateOptions {
@@ -148,6 +163,13 @@ export interface IConfigurationUpdateOptions {
 	 * How to handle dirty file when updating the configuration.
 	 */
 	handleDirtyFile?: 'save' | 'revert';
+	/**
+	 * The settings file of the named layout to write to when the target is {@link ConfigurationTarget.LAYOUT}.
+	 * Defaults to the settings file of the layout that is active when the value is updated. The write fails
+	 * if another layout, or none, is active when the write starts. A write that has started completes in
+	 * that layout, also if another layout becomes active meanwhile.
+	 */
+	layoutSettingsResource?: URI;
 }
 
 export interface IConfigurationService {
@@ -193,7 +215,7 @@ export interface IConfigurationService {
 	updateValue(key: string, value: unknown, overrides: IConfigurationOverrides | IConfigurationUpdateOverrides): Promise<void>;
 	updateValue(key: string, value: unknown, overrides: IConfigurationOverrides | IConfigurationUpdateOverrides, target: ConfigurationTarget, options?: IConfigurationUpdateOptions): Promise<void>;
 
-	inspect<T>(key: string, overrides?: IConfigurationOverrides): IConfigurationValue<Readonly<T>>;
+	inspect<T>(key: string, overrides?: IConfigurationInspectOverrides): IConfigurationValue<Readonly<T>>;
 
 	reloadConfiguration(target?: ConfigurationTarget | IWorkspaceFolder): Promise<void>;
 
@@ -228,6 +250,10 @@ export interface IConfigurationData {
 	userRemote: IConfigurationModel;
 	workspace: IConfigurationModel;
 	folders: [UriComponents, IConfigurationModel][];
+	/**
+	 * Settings of the named layout that is active in the window.
+	 */
+	layout?: IConfigurationModel;
 }
 
 export interface IConfigurationCompareResult {

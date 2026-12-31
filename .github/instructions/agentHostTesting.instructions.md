@@ -46,4 +46,5 @@ By default this will listen on `ws://127.0.0.1:8081`. You can then use the `ahp-
 
 ## Learnings
 
+- Registering a tool does not give it a chat label. When adding or renaming a visible tool, follow the [tool presentation and testing checklist](../../src/vs/platform/agentHost/AGENTS.md#checklist-adding-or-changing-a-tool) rather than teaching the renderer about individual tool IDs.
 - Provider-owned session configuration inheritance must be selected by the owning `IAgent`; `AgentService` only orchestrates transfer and must not encode provider-specific configuration keys.

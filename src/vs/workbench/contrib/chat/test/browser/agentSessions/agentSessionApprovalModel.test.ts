@@ -24,6 +24,7 @@ import { ChatAgentLocation } from '../../../common/constants.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { ChatAgentService, IChatAgentService } from '../../../common/participants/chatAgents.js';
 import { ToolDataSource, ToolInvocationPresentation } from '../../../common/tools/languageModelToolsService.js';
+import { ConfirmationOptionKind } from '../../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
 
 function makeToolInvocationPart(options: {
 	state: IChatToolInvocation.State;
@@ -611,6 +612,35 @@ suite('AgentSessionApprovalModel', () => {
 			confirmed: { type: ToolConfirmKind.UserAction, selectedButton: 'Allow' },
 			choiceState: IChatToolInvocation.StateKind.WaitingForConfirmation,
 			remainingApproval: undefined,
+		});
+	});
+
+	test('approving a connector suggestion from the sessions list chooses its Connect option', () => {
+		const approvalModel = createModel();
+		const chatModel = addLiveChatModel();
+		const request = chatModel.addRequest({ text: 'File this bug in Linear', parts: [] }, { variables: [] }, 0);
+		const suggestion = new ChatToolInvocation({
+			confirmationMessages: {
+				title: 'Connect Linear?',
+				message: new MarkdownString('I can file this bug in Linear.'),
+				customOptions: [
+					{ id: 'connect', label: 'Connect', kind: ConfirmationOptionKind.Approve },
+					{ id: 'notNow', label: 'Not Now', kind: ConfirmationOptionKind.Deny },
+				],
+			},
+			toolSpecificData: { kind: 'connectorSuggestion', name: 'githubcopilotlinearmcp', displayName: 'Linear', description: 'Linear issues', reason: 'I can file this bug in Linear.' },
+		}, { id: 'vscode_suggestConnector', displayName: 'Suggest Connector', modelDescription: 'Suggest a connector', source: ToolDataSource.Internal }, 'suggest', undefined, {});
+		request.response!.updateContent(suggestion);
+		const approval = getApproval(approvalModel, chatModel);
+		approval?.confirm();
+		const state = suggestion.state.get();
+
+		assert.deepStrictEqual({
+			label: approval?.label,
+			confirmed: state.type === IChatToolInvocation.StateKind.Executing ? state.confirmed : undefined,
+		}, {
+			label: 'Connect Linear?',
+			confirmed: { type: ToolConfirmKind.UserAction, selectedButton: 'connect', selectedButtonKind: ConfirmationOptionKind.Approve },
 		});
 	});
 

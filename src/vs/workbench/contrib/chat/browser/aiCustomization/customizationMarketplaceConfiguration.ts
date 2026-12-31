@@ -10,6 +10,7 @@ import { IConfigurationChangeEvent, IConfigurationService } from '../../../../..
 import { ConfigurationScope, IConfigurationPropertySchema } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { ICustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { affectsCustomizationMarketplaceSources, CustomizationMarketplaceConfiguration, getVisibleCustomizationMarketplaceSources } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
+import product from '../../../../../platform/product/common/product.js';
 import { IPluginMarketplaceService } from '../../common/plugins/pluginMarketplaceService.js';
 
 export const customizationMarketplaceConfigurationProperties = {
@@ -52,6 +53,14 @@ export const customizationMarketplaceConfigurationProperties = {
 				},
 			},
 		},
+	},
+	[CustomizationMarketplaceConfiguration.CopilotConnectorSuggestionsEnabled]: {
+		type: 'boolean',
+		tags: ['experimental'],
+		markdownDescription: localize('chat.customizations.copilotConnectors.suggestions.enabled', "Lets the agent in Copilot sessions list Copilot connectors and suggest connecting one when a request needs a service it has no tools for. Requires `#chat.customizations.copilotConnectors.enabled#`."),
+		default: product.quality !== 'stable',
+		scope: ConfigurationScope.APPLICATION,
+		experiment: { mode: 'auto' },
 	},
 	[CustomizationMarketplaceConfiguration.AgentFinderPublicFeedEnabled]: {
 		type: 'boolean',

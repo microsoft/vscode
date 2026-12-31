@@ -225,6 +225,7 @@ suite('Sessions - EditorPart', () => {
 							const cap = mainWindow.getComputedStyle(firstActive ? firstEdge : secondEdge);
 							const frame = mainWindow.getComputedStyle(group, '::after');
 							assert.deepStrictEqual({
+								outerBackgroundClip: mainWindow.getComputedStyle(card).backgroundClip,
 								outerBorder: mainWindow.getComputedStyle(card).borderTopColor,
 								frame: [frame.borderTopColor, frame.borderRightColor, frame.borderBottomColor, frame.borderLeftColor],
 								frameInsets: [frame.top, frame.right, frame.bottom, frame.left],
@@ -237,6 +238,7 @@ suite('Sessions - EditorPart', () => {
 								firstBackgroundClip: mainWindow.getComputedStyle(firstFill).backgroundClip,
 								firstLeftBorder: mainWindow.getComputedStyle(firstFill).borderLeftColor,
 							}, {
+								outerBackgroundClip: 'padding-box',
 								outerBorder: 'rgba(0, 0, 0, 0)',
 								frame: [frameBorder, frameBorder, frameBorder, frameBorder],
 								frameInsets: ['0px', '0px', '0px', '0px'],
@@ -283,7 +285,10 @@ suite('Sessions - EditorPart', () => {
 		for (const excluded of ['phone-layout', 'modal-editor-part']) {
 			const target = excluded === 'phone-layout' ? workbench : card;
 			target.classList.add(excluded);
-			assert.strictEqual(mainWindow.getComputedStyle(group, '::after').content, 'none');
+			assert.deepStrictEqual({
+				frame: mainWindow.getComputedStyle(group, '::after').content,
+				outerBackgroundClip: mainWindow.getComputedStyle(card).backgroundClip,
+			}, { frame: 'none', outerBackgroundClip: 'border-box' });
 			target.classList.remove(excluded);
 		}
 		workbench.classList.remove('modern-ui-connected-editor-tabs');

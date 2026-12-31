@@ -4,16 +4,25 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { constObservable } from '../../../../../base/common/observable.js';
+import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ISessionGridPane } from '../../../../services/sessions/browser/sessionGridPane.js';
-import { ISessionHost } from '../../../../services/sessions/browser/sessionHost.js';
+import { ISessionGridPane, SessionGridPaneKind } from '../../../../services/sessions/browser/sessionGridPane.js';
+import { ISessionHost, ISessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
+import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { InstantiationService } from '../../../../../platform/instantiation/common/instantiationService.js';
+import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
+import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { ISessionsPartService, ISessionView } from '../../../../services/sessions/browser/sessionsPartService.js';
-import { IChat, ISession } from '../../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionFolder, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
 import { SessionsServiceNavigationService } from '../../browser/sessionsServiceNavigationService.js';
 import { ISessionsService } from '../../browser/sessionsService.js';
+import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { INewSessionComposerService } from '../../browser/newSessionComposerService.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ISessionsNavigationService } from '../../browser/sessionsNavigationService.js';
+import { SessionHostService } from '../../browser/sessionHostService.js';
 
 suite('SessionsServiceNavigationService', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -21,6 +30,11 @@ suite('SessionsServiceNavigationService', () => {
 	const session = upcastPartial<ISession>({ sessionId: 'a', resource: URI.parse('session:/a') });
 	const other = upcastPartial<ISession>({ sessionId: 'b', resource: URI.parse('session:/b') });
 	const chat = upcastPartial<IChat>({ resource: URI.parse('chat:/a/side') });
+
+	/** The navigation over `sessionsService` and `sessionsPartService`, whose other services do nothing. */
+	function navigation(sessionsService: ISessionsService, sessionsPartService: ISessionsPartService, sessionsManagementService = upcastPartial<ISessionsManagementService>({})) {
+		return new SessionsServiceNavigationService(sessionsService, sessionsPartService, sessionsManagementService, upcastPartial<INewSessionComposerService>({ notifyUserWorkspaceSelection: () => { } }), upcastPartial<ICommandService>({}));
+	}
 
 	/** The navigation over a sessions service that records what it is asked, with the grid's active pane showing `active` and its open chats. */
 	function create(active?: { readonly session: ISession; readonly openChats: readonly IChat[] }) {
@@ -41,8 +55,32 @@ suite('SessionsServiceNavigationService', () => {
 		});
 		const pane = active && upcastPartial<ISessionGridPane>({ session: constObservable(active.session), tabs: upcastPartial<ISessionGridPane['tabs']>({ openChats: constObservable(active.openChats) }) });
 		const sessionsPartService = upcastPartial<ISessionsPartService>({ getActiveSessionView: () => pane && upcastPartial<ISessionView>({ pane: constObservable(pane) }) });
-		return { host: new SessionsServiceNavigationService(sessionsService, sessionsPartService), calls, gridHost, slotPanes };
+		return { host: navigation(sessionsService, sessionsPartService), calls, gridHost, slotPanes };
 	}
+
+	test('is created with the real session host service of the Agents window, which depends on it, without a cycle', () => {
+		const gridHost = upcastPartial<ISessionHost>({});
+		const services = new ServiceCollection(
+			[ISessionsNavigationService, new SyncDescriptor(SessionsServiceNavigationService)],
+			[ISessionHostService, new SyncDescriptor(SessionHostService)],
+			[ISessionsService, upcastPartial<ISessionsService>({ gridHost })],
+			[ISessionsPartService, upcastPartial<ISessionsPartService>({})],
+			[ISessionsManagementService, upcastPartial<ISessionsManagementService>({})],
+			[INewSessionComposerService, upcastPartial<INewSessionComposerService>({})],
+			[ICommandService, upcastPartial<ICommandService>({})],
+			[IEditorGroupsService, upcastPartial<IEditorGroupsService>({})],
+		);
+		const instantiationService = new InstantiationService(services, true);
+		try {
+			const created = instantiationService.invokeFunction(accessor => ({
+				hostService: accessor.get(ISessionHostService),
+				navigation: accessor.get(ISessionsNavigationService),
+			}));
+			assert.deepStrictEqual({ hostWindow: created.hostService.hosts.get()[0] === gridHost, navigationWindow: created.navigation.mainWindowHost === gridHost }, { hostWindow: true, navigationWindow: true });
+		} finally {
+			instantiationService.dispose();
+		}
+	});
 
 	test('forwards every navigation to the sessions service of the Agents window as is', async () => {
 		const { host, calls, gridHost, slotPanes } = create();
@@ -84,10 +122,80 @@ suite('SessionsServiceNavigationService', () => {
 			otherSession: await closed({ session: other, openChats: [chat] }),
 			noPane: await closed(undefined),
 		}, {
-			shown: [['closeChat', session, { resource: chat.resource }]],
+			shown: [['closeChat', session, { resource: chat.resource }, { showNewSession: true }]],
 			notOpen: [],
 			otherSession: [],
 			noPane: [],
+		});
+	});
+
+	test('closes a session with its detached panes, and leaves the grid alone when it does not show the session; Reopen Closed Chat or Session does not bring it back', async () => {
+		const closed = async (panes: readonly { readonly session: ISession; readonly kind: SessionGridPaneKind }[]) => {
+			const calls: string[] = [];
+			const live = observableValue<readonly ISessionGridPane[]>('panes', panes.map(({ session, kind }) => upcastPartial<ISessionGridPane>({ session: constObservable(session), kind })));
+			const sessionsService = upcastPartial<ISessionsService>({
+				panes: live,
+				// A detached pane closes by returning its chat to its session's slot, which shows when it did not.
+				closePane: pane => {
+					calls.push(`closePane ${pane.kind} ${pane.session.get()?.sessionId}`);
+					const remaining = live.get().filter(candidate => candidate !== pane);
+					const hasSlot = remaining.some(candidate => candidate.kind === SessionGridPaneKind.Slot && candidate.session.get() === pane.session.get());
+					live.set(hasSlot ? remaining : [...remaining, upcastPartial<ISessionGridPane>({ session: pane.session, kind: SessionGridPaneKind.Slot })], undefined);
+				},
+				closeSession: (target, options) => { calls.push(`closeSession ${target?.sessionId} skipHistory=${options?.skipHistory}`); },
+				forgetClosedSession: target => { calls.push(`forgetClosedSession ${target.sessionId}`); },
+			});
+			await navigation(sessionsService, upcastPartial<ISessionsPartService>({})).closeSession(session);
+			return calls;
+		};
+
+		assert.deepStrictEqual({
+			slotAndDetached: await closed([{ session, kind: SessionGridPaneKind.Slot }, { session, kind: SessionGridPaneKind.Detached }, { session: other, kind: SessionGridPaneKind.Slot }]),
+			detachedOnly: await closed([{ session, kind: SessionGridPaneKind.Detached }]),
+			notShown: await closed([{ session: other, kind: SessionGridPaneKind.Slot }]),
+		}, {
+			slotAndDetached: ['forgetClosedSession a', 'closePane detached a', 'closeSession a skipHistory=true'],
+			detachedOnly: ['forgetClosedSession a', 'closePane detached a', 'closeSession a skipHistory=true'],
+			notShown: ['forgetClosedSession a'],
+		});
+	});
+	test('opens a new session like a session in the new-session view: in its folder, or where its provider creates them, else with its environment only', async () => {
+		const folder = URI.file('/b');
+		const alternate = URI.parse('sandbox://host/b');
+		const like = (sessionId: string, providerId: string, root: URI | undefined) => upcastPartial<ISession>({ sessionId, providerId, sessionType: `${providerId}-type`, resource: URI.parse(`session:/${sessionId}`), workspace: constObservable(root && upcastPartial<ISessionWorkspace>({ folders: [upcastPartial<ISessionFolder>({ root })] })) });
+		const opened = async (session: ISession | undefined, environmentOnly: boolean) => {
+			const calls: string[] = [];
+			const sessionsService = upcastPartial<ISessionsService>({
+				gridHost: upcastPartial<ISessionHost>({ session: constObservable(upcastPartial<ISession>({ sessionId: 'new' })) }),
+				openNewSession: async () => { calls.push('openNewSession'); return undefined!; },
+				focusActiveSession: () => { calls.push('focusActiveSession'); },
+			});
+			const sessionsPartService = upcastPartial<ISessionsPartService>({
+				getSessionView: sessionId => upcastPartial<ISessionView>({
+					selectWorkspace: (folderUri, options) => { calls.push(`selectWorkspace ${sessionId} ${folderUri.toString()} ${options?.providerId}`); return undefined!; },
+					selectEnvironment: providerId => { calls.push(`selectEnvironment ${sessionId} ${providerId}`); return undefined!; },
+				}),
+			});
+			const sessionsManagementService = upcastPartial<ISessionsManagementService>({
+				getNewSessionTarget: providerId => providerId === 'cloud' ? { providerId: 'cloud', sessionTypeId: 'cloud-type', folderUri: alternate } : undefined,
+				isNewSessionTargetAvailable: (_folderUri, target) => target?.providerId !== 'gone',
+			});
+			await navigation(sessionsService, sessionsPartService, sessionsManagementService).openNewSessionLike(session, environmentOnly);
+			return calls;
+		};
+
+		assert.deepStrictEqual({
+			folder: await opened(like('s', 'local', folder), false),
+			providerAlternate: await opened(like('s', 'cloud', folder), false),
+			unavailableAgent: await opened(like('s', 'gone', folder), false),
+			environmentOnly: await opened(like('s', 'jobs', undefined), true),
+			none: await opened(undefined, false),
+		}, {
+			folder: ['openNewSession', 'selectWorkspace new file:///b local', 'focusActiveSession'],
+			providerAlternate: ['openNewSession', 'selectWorkspace new sandbox://host/b cloud', 'focusActiveSession'],
+			unavailableAgent: ['openNewSession', 'selectWorkspace new file:///b undefined', 'focusActiveSession'],
+			environmentOnly: ['openNewSession', 'selectEnvironment new jobs', 'focusActiveSession'],
+			none: ['openNewSession', 'focusActiveSession'],
 		});
 	});
 });

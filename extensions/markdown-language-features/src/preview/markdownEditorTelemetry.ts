@@ -9,6 +9,12 @@ import type { MarkdownDocumentFeatures } from './markdownDocumentFeatures';
 
 export type MarkdownEditorMode = 'read' | 'edit';
 
+export type MarkdownEditorInsertActionTrigger = 'button' | 'shortcut';
+
+export type MarkdownEditorInsertActionTelemetryEvent =
+	| { readonly kind: 'opened'; readonly trigger: MarkdownEditorInsertActionTrigger }
+	| { readonly kind: 'executed'; readonly trigger: MarkdownEditorInsertActionTrigger; readonly actionId: string };
+
 /**
  * Why a session ended. Closing the editor and switching it to another editor type both
  * dispose the webview panel and cannot be told apart, so both are `closed`.
@@ -93,6 +99,32 @@ export class MarkdownEditorSessionTelemetry {
 		this.#reporter.sendTelemetryEvent('markdownEditor.modeChanged', {
 			sessionId: this.#sessionId,
 			to: mode,
+		}, {
+			msSinceOpen: this.#now() - this.#openedAt,
+		});
+	}
+
+	/** Records opening or executing an action in the rich Markdown editor insert menu. */
+	recordInsertAction(event: MarkdownEditorInsertActionTelemetryEvent): void {
+		if (this.#ended) {
+			return;
+		}
+		/* __GDPR__
+			"markdownEditor.insertAction" : {
+				"owner": "hediet",
+				"comment": "Sent when the user opens the rich Markdown editor insert menu or executes an insert action.",
+				"sessionId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Random id of the Markdown editor session, to correlate with markdownEditor.session." },
+				"kind": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Whether the insert menu was opened or an action was executed: opened or executed." },
+				"trigger": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "How the insert menu was opened: button or shortcut." },
+				"actionId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Stable built-in identifier of the executed insert action (for example heading, table, link, codeBlock.ts, mermaid, taskProgress). Absent when kind is opened." },
+				"msSinceOpen": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "Milliseconds since the editor was opened." }
+			}
+		*/
+		this.#reporter.sendTelemetryEvent('markdownEditor.insertAction', {
+			sessionId: this.#sessionId,
+			kind: event.kind,
+			trigger: event.trigger,
+			...(event.kind === 'executed' ? { actionId: event.actionId } : {}),
 		}, {
 			msSinceOpen: this.#now() - this.#openedAt,
 		});

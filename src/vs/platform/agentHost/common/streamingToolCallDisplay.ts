@@ -5,7 +5,7 @@
 
 import { escapeMarkdownLinkLabel } from '../../../base/common/htmlContent.js';
 import { basename } from '../../../base/common/resources.js';
-import { splitLines } from '../../../base/common/strings.js';
+import { splitLines, truncate } from '../../../base/common/strings.js';
 import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import type { StringOrMarkdown } from './state/protocol/state.js';
@@ -22,6 +22,11 @@ export const STREAMING_TOOL_DISPLAY_INTERVAL_MS = 100;
 /** Flattens a display message so equal updates can be suppressed. */
 export function streamingToolDisplayText(message: StringOrMarkdown): string {
 	return typeof message === 'string' ? message : message.markdown;
+}
+
+export function formatToolMessageWithDescription(label: string, description: unknown): string {
+	const text = typeof description === 'string' ? description.trim().replace(/\s+/g, ' ') : undefined;
+	return text ? localize('toolMessage.withDescription', "{0}: {1}", label, truncate(text, 80)) : label;
 }
 
 export function formatGenericToolInput(input: Record<string, unknown> | undefined, rawFallback?: string): string | undefined {

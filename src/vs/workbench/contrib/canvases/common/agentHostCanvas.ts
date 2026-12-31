@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { arrayEquals, equalsIfDefined } from '../../../../base/common/equals.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -73,7 +74,12 @@ export class AgentHostCanvasCollection extends Disposable {
 	}
 
 	createContext(owner: ICanvasOwner, references: IObservable<readonly CanvasReference[] | undefined>, chat?: IObservable<ChatState | undefined>, onDidChangeDefinitions: Event<void> = Event.None): ICanvasContext {
-		const states = mapObservableArrayCached(this, references.map(value => value ?? []), canvas => {
+		const hasReferences = derived(this, reader => references.read(reader) !== undefined);
+		const referenceList = derivedOpts<readonly CanvasReference[]>({
+			owner: this,
+			equalsFn: (first, second) => arrayEquals(first, second, (a, b) => a.resource === b.resource),
+		}, reader => references.read(reader) ?? []);
+		const states = mapObservableArrayCached(this, referenceList, canvas => {
 			const resource = URI.parse(canvas.resource, true);
 			const subscription = derived(this, reader => {
 				this.connection.initializeResult.read(reader);
@@ -85,7 +91,10 @@ export class AgentHostCanvasCollection extends Disposable {
 				return new AgentHostCanvas(resource, state && !(state instanceof Error) ? state : undefined, this.logService);
 			});
 		}, canvas => canvas.resource);
-		const canvases = derived(this, reader => references.read(reader) === undefined ? undefined : states.read(reader).map(state => state.read(reader)));
+		const canvases = derivedOpts<readonly ICanvas[] | undefined>({
+			owner: this,
+			equalsFn: (first, second) => equalsIfDefined(first, second, arrayEquals),
+		}, reader => hasReferences.read(reader) ? states.read(reader).map(state => state.read(reader)) : undefined);
 		const openRequests = chat ? derivedOpts<ReadonlyMap<string, ICanvasOpenRequest>>({
 			owner: this,
 			equalsFn: (first, second) => first.size === second.size && [...first].every(([key, value]) => {

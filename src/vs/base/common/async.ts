@@ -303,6 +303,30 @@ export class Sequencer {
 }
 
 /**
+ * Runs exclusive tasks one at a time and shared tasks alongside each other,
+ * in the order they are queued: a shared task waits for the exclusive tasks
+ * queued before it, and an exclusive task waits for all tasks queued before
+ * it. A task that fails does not prevent later tasks from running.
+ */
+export class SharedExclusiveSequencer {
+
+	private lastExclusive: Promise<unknown> = Promise.resolve();
+	private all: Promise<unknown> = Promise.resolve();
+
+	queueShared<T>(promiseTask: ITask<Promise<T>>): Promise<T> {
+		const result = this.lastExclusive.then(() => promiseTask());
+		this.all = Promise.all([this.all, result.catch(() => undefined)]);
+		return result;
+	}
+
+	queueExclusive<T>(promiseTask: ITask<Promise<T>>): Promise<T> {
+		const result = this.all.then(() => promiseTask());
+		this.lastExclusive = this.all = result.catch(() => undefined);
+		return result;
+	}
+}
+
+/**
  * A {@link Throttler} per key. Calls for the same key coalesce (only the most
  * recently queued task runs after the active one settles); calls for different
  * keys are independent. Idle keys are cleaned up automatically.

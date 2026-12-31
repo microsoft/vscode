@@ -23,6 +23,8 @@ export interface ApiEndpoint {
 	readonly feedApiBaseUri?: string;
 	/** Approved credential gateway for identity-token exchanges and token sealing. */
 	readonly identityApiBaseUri?: string;
+	/** Approved gateway for environment port forwarding. */
+	readonly portsApiBaseUri?: string;
 	/** The integration identity supplied by the hosting application. */
 	readonly integrationId: string;
 	/** The optional GitHub API version; omitted unless explicitly configured. */
@@ -151,7 +153,7 @@ export class MissionControlClient {
 
 export const parseMissionControlOptions = parse.object<MissionControlClientOptions>({
 	endpoint: parse.object<ApiEndpoint>({
-		apiBaseUri: parse.nonEmptyString, feedApiBaseUri: parse.optional(parse.nonEmptyString), identityApiBaseUri: parse.optional(parse.nonEmptyString), integrationId: parse.nonEmptyString, apiVersion: parse.optional(parse.string),
+		apiBaseUri: parse.nonEmptyString, feedApiBaseUri: parse.optional(parse.nonEmptyString), identityApiBaseUri: parse.optional(parse.nonEmptyString), portsApiBaseUri: parse.optional(parse.nonEmptyString), integrationId: parse.nonEmptyString, apiVersion: parse.optional(parse.string),
 	}),
 });
 
@@ -222,6 +224,7 @@ function normalizeEndpoint(endpoint: ApiEndpoint): ApiEndpoint {
 		apiBaseUri, integrationId: endpoint.integrationId, apiVersion: endpoint.apiVersion,
 		...(endpoint.feedApiBaseUri ? { feedApiBaseUri: normalizeReadApiBaseUri(endpoint.feedApiBaseUri) } : {}),
 		...(endpoint.identityApiBaseUri ? { identityApiBaseUri: normalizeReadApiBaseUri(endpoint.identityApiBaseUri) } : {}),
+		...(endpoint.portsApiBaseUri ? { portsApiBaseUri: normalizeReadApiBaseUri(endpoint.portsApiBaseUri) } : {}),
 	});
 }
 

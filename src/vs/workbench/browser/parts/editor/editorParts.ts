@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../../nls.js';
-import { EditorGroupLayout, GroupActivationReason, GroupDirection, GroupLocation, GroupOrientation, GroupsArrangement, GroupsOrder, IAuxiliaryEditorPart, IEditorGroupContextKeyProvider, IEditorDropTargetDelegate, IEditorGroupsService, IEditorSideGroup, IEditorWorkingSet, IFindGroupScope, IMergeGroupOptions, IEditorWorkingSetOptions, IEditorPart, IModalEditorPart, IEditorGroupActivationEvent, ICreateEditorPartOptions, IContentPart, IResolvedEditorWorkingSet, getWindowMainPart } from '../../../services/editor/common/editorGroupsService.js';
+import { EditorGroupLayout, GroupActivationReason, GroupDirection, GroupLocation, GroupOrientation, GroupsArrangement, GroupsOrder, IAuxiliaryEditorPart, IEditorGroupContextKeyProvider, IEditorDropTargetDelegate, IEditorGroupsService, IEditorSideGroup, IEditorWorkingSet, IFindGroupScope, IMergeGroupOptions, IEditorWorkingSetOptions, IEditorWorkingSetScopeOptions, IEditorPart, IModalEditorPart, IEditorGroupActivationEvent, ICreateEditorPartOptions, IContentPart, IResolvedEditorWorkingSet, getWindowMainPart } from '../../../services/editor/common/editorGroupsService.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
+import { CancellationError } from '../../../../base/common/errors.js';
 import { DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { EditorsOrder, GroupIdentifier, IEditorPartOptions } from '../../../common/editor.js';
+import { EditorCloseContext, EditorsOrder, GroupIdentifier, IEditorPartOptions } from '../../../common/editor.js';
 import { ISerializedNode } from '../../../../base/browser/ui/grid/gridview.js';
 import { EditorGroupModel, isSerializedEditorGroupModel } from '../../../common/editor/editorGroupModel.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
@@ -28,7 +29,7 @@ import { IThemeService } from '../../../../platform/theme/common/themeService.js
 import { IAuxiliaryWindowService } from '../../../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { ContextKeyValue, IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
-import { addDisposableListener, EventType, getActiveElement, getWindow, getWindowById, IDimension, isAncestor, isAncestorOfActiveElement, isHTMLElement } from '../../../../base/browser/dom.js';
+import { addDisposableListener, EventType, getActiveElement, getActiveWindow, getWindow, getWindowById, IDimension, isAncestor, isAncestorOfActiveElement, isHTMLElement } from '../../../../base/browser/dom.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { DeepPartial } from '../../../../base/common/types.js';
@@ -56,7 +57,7 @@ interface IAuxiliaryEditorPartState extends IAuxiliaryEditorPartOpenOptions {
 
 interface IEditorWorkingSetState extends IEditorWorkingSet {
 	readonly main: IEditorPartUIState;
-	readonly auxiliary: IEditorPartsUIState;
+	readonly auxiliary?: IEditorPartsUIState;
 }
 
 interface IModalEditorPartState {
@@ -138,7 +139,6 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 	//#region Scoped Instantiation Services
 
 	private readonly mapPartToInstantiationService = new Map<IEditorPart, IInstantiationService>();
-	private modalPartInstantiationService: IInstantiationService | undefined;
 
 	getScopedInstantiationService(part: IEditorPart): IInstantiationService {
 
@@ -161,11 +161,6 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 			}
 
 			return mainPartInstantiationService;
-		}
-
-		// Modal Part (if opened)
-		if (part === this.modalEditorPart && this.modalPartInstantiationService) {
-			return this.modalPartInstantiationService;
 		}
 
 		// Each part has its own scoped instantiation service. A part that has none
@@ -255,8 +250,12 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 
 	//#region Modal Editor Part
 
-	private modalEditorPart: IModalEditorPart | undefined;
-	get activeModalEditorPart(): IModalEditorPart | undefined { return this.modalEditorPart; }
+	private readonly modalEditorParts = new Map<number, IModalEditorPart>();
+	get activeModalEditorPart(): IModalEditorPart | undefined { return this.getModalEditorPart(getActiveWindow().vscodeWindowId); }
+
+	getModalEditorPart(windowId: number): IModalEditorPart | undefined {
+		return this.modalEditorParts.get(windowId);
+	}
 
 	private modalEditorMaximized = false;
 	private modalEditorSize: IDimension | undefined;
@@ -264,41 +263,24 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 	private modalEditorSidebarWidth: number | undefined;
 	private modalEditorSidebarHidden: boolean | undefined;
 
-	// Tracks an in-flight creation so concurrent callers await and reuse the
-	// same singleton instance instead of each racing to create their own.
-	private modalEditorPartCreatePromise: Promise<IModalEditorPart> | undefined;
-
 	async createModalEditorPart(options?: IModalEditorPartOptions): Promise<IModalEditorPart> {
-
-		// Reuse existing modal editor part if it exists
-		if (this.modalEditorPart) {
-			this.modalEditorPart.updateOptions(options);
-
-			return this.modalEditorPart;
+		const windowId = options?.windowId ?? getActiveWindow().vscodeWindowId;
+		const existing = this.getModalEditorPart(windowId);
+		if (existing) {
+			existing.updateOptions(options);
+			return existing;
 		}
 
-		// Another creation is already in flight: await it instead of starting
-		// a second one, then apply this call's options to the shared instance
-		if (this.modalEditorPartCreatePromise) {
-			const part = await this.modalEditorPartCreatePromise;
-			part.updateOptions(options);
-
-			return part;
+		const auxiliaryWindow = windowId !== mainWindow.vscodeWindowId ? this.auxiliaryWindowService.getWindow(windowId) : undefined;
+		if (windowId !== mainWindow.vscodeWindowId && !auxiliaryWindow) {
+			throw new CancellationError(); // the originating window closed while the editor was resolving
 		}
 
-		const createPromise = this.doCreateModalEditorPart(options).finally(() => {
-			this.modalEditorPartCreatePromise = undefined;
-		});
-		this.modalEditorPartCreatePromise = createPromise;
-
-		return createPromise;
-	}
-
-	private async doCreateModalEditorPart(options: IModalEditorPartOptions | undefined): Promise<IModalEditorPart> {
+		// Create and register synchronously so concurrent opens share one modal per window.
 		this.modalEditorVisibleContext.set(true);
 		let result;
 		try {
-			result = await this.instantiationService.createInstance(ModalEditorPart, this).create({
+			result = this.instantiationService.createInstance(ModalEditorPart, this).create(auxiliaryWindow, auxiliaryWindow ? options : {
 				...options,
 				maximized: options?.maximized ?? this.modalEditorMaximized,
 				size: options?.size ?? this.modalEditorSize,
@@ -310,28 +292,21 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 				} : undefined
 			});
 		} catch (error) {
-			this.modalEditorVisibleContext.set(false);
+			this.modalEditorVisibleContext.set(this.modalEditorParts.size > 0);
 			throw error;
 		}
 		const { part, instantiationService, disposables } = result;
 
-		// Keep instantiation service and reference to reuse
-		this.modalEditorPart = part;
-		this.modalPartInstantiationService = instantiationService;
-
-		// Remember state on dispose to restore when opening next time
+		this.modalEditorParts.set(windowId, part);
+		this.mapPartToInstantiationService.set(part, instantiationService);
 		disposables.add(toDisposable(() => {
-			this.modalEditorMaximized = part.maximized;
-			this.modalEditorSize = part.size;
-			this.modalEditorPosition = part.position;
-			if (part.hasSidebar) {
-				this.modalEditorSidebarWidth = part.sidebarWidth;
-				this.modalEditorSidebarHidden = part.sidebarHidden || undefined;
+			if (!auxiliaryWindow) {
+				this.rememberModalState(part);
 			}
 
-			this.modalPartInstantiationService = undefined;
-			this.modalEditorPart = undefined;
-			this.modalEditorVisibleContext.set(false);
+			this.mapPartToInstantiationService.delete(part);
+			this.modalEditorParts.delete(windowId);
+			this.modalEditorVisibleContext.set(this.modalEditorParts.size > 0);
 		}));
 
 		// Events
@@ -449,7 +424,7 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		}
 
 		const target = e.target;
-		const documentParts = this.parts.filter(part => part.element?.ownerDocument === document && (part as IEditorPart) !== this.modalEditorPart);
+		const documentParts = this.parts.filter(part => part.element?.ownerDocument === document && (part as IEditorPart) !== this.modalEditorParts.get(part.windowId));
 		if (documentParts.some(part => { const container = part.getContainer(); return !!container && isAncestor(target, container); })) {
 			return; // focus moving into a part is announced by the part
 		}
@@ -616,10 +591,9 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		await this.mainPart.whenReady;
 
 		// Only attempt to restore auxiliary editor parts
-		// when the main part did restore. It is possible
-		// that restoring was not attempted because specific
-		// editors were opened.
-		if (this.mainPart.willRestoreState) {
+		// when the main part did restore, unless a subclass opts in
+		// to restoring floating auxiliary windows independently.
+		if (this.shouldRestoreAuxiliaryParts()) {
 			const state = this.loadState();
 			if (state) {
 				await this.restoreState(state);
@@ -637,6 +611,10 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		this.whenRestoredPromise.complete();
 	}
 
+	protected shouldRestoreAuxiliaryParts(): boolean {
+		return this.mainPart.willRestoreState;
+	}
+
 	private loadState(): IEditorPartsUIState | undefined {
 		return this.workspaceMemento[EditorParts.EDITOR_PARTS_UI_STATE_STORAGE_KEY];
 	}
@@ -652,17 +630,20 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		this.saveModalState();
 	}
 
-	private saveModalState(): void {
+	private rememberModalState(part: IModalEditorPart): void {
+		this.modalEditorMaximized = part.maximized;
+		this.modalEditorSize = part.size;
+		this.modalEditorPosition = part.position;
+		if (part.hasSidebar) {
+			this.modalEditorSidebarWidth = part.sidebarWidth;
+			this.modalEditorSidebarHidden = part.sidebarHidden || undefined;
+		}
+	}
 
-		// Also capture state from any currently open modal editor part
-		if (this.modalEditorPart) {
-			this.modalEditorMaximized = this.modalEditorPart.maximized;
-			this.modalEditorSize = this.modalEditorPart.size;
-			this.modalEditorPosition = this.modalEditorPart.position;
-			if (this.modalEditorPart.hasSidebar) {
-				this.modalEditorSidebarWidth = this.modalEditorPart.sidebarWidth;
-				this.modalEditorSidebarHidden = this.modalEditorPart.sidebarHidden || undefined;
-			}
+	private saveModalState(): void {
+		const modalEditorPart = this.modalEditorParts.get(mainWindow.vscodeWindowId);
+		if (modalEditorPart) {
+			this.rememberModalState(modalEditorPart);
 		}
 
 		// Only persist when there is meaningful state to restore.
@@ -738,30 +719,35 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		}
 	}
 
-	private async applyState(state: IEditorPartsUIState | 'empty', options?: { preserveFocus?: boolean }): Promise<boolean> {
+	private async applyState(state: IEditorPartsUIState | 'empty', options?: IEditorWorkingSetOptions): Promise<boolean> {
+		const mainWindowOnly = options?.scope === 'mainWindow';
 
 		// Before closing windows, try to close as many editors as
 		// possible, but skip over those that would trigger a dialog
 		// (for example when being dirty). This is to be able to have
 		// them merge into the main part.
 
+		const closeContext = options?.switchesEditors ? EditorCloseContext.SWITCH : undefined;
 		for (const part of this.parts) {
 			if (part === this.mainPart || part.isTransient) {
 				continue; // main part takes care on its own and transient parts are managed by their owner
 			}
-
-			for (const group of part.getGroups(GroupsOrder.MOST_RECENTLY_ACTIVE)) {
-				await group.closeAllEditors({ excludeConfirming: true, force: true });
+			if (mainWindowOnly && part.windowId !== mainWindow.vscodeWindowId) {
+				continue; // leave floating auxiliary windows untouched while still closing main-window modals
 			}
 
-			const closed = (part as unknown as IAuxiliaryEditorPart).close(options); // will move remaining editors to main part
+			for (const group of part.getGroups(GroupsOrder.MOST_RECENTLY_ACTIVE)) {
+				await group.closeAllEditors({ excludeConfirming: true, force: true, context: closeContext });
+			}
+
+			const closed = (part as unknown as IAuxiliaryEditorPart).close({ preserveFocus: options?.preserveFocus, closeContext }); // will move remaining editors to main part
 			if (!closed) {
 				return false; // this indicates that closing was vetoed
 			}
 		}
 
-		// Restore auxiliary state unless we are in an empty state
-		if (state !== 'empty') {
+		// Restore auxiliary state unless we are in an empty state or scoped to the main window
+		if (!mainWindowOnly && state !== 'empty') {
 			await this.restoreState(state);
 		}
 
@@ -776,12 +762,12 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 
 	private editorWorkingSets: IEditorWorkingSetState[];
 
-	saveWorkingSet(name: string): IEditorWorkingSet {
+	saveWorkingSet(name: string, options?: IEditorWorkingSetScopeOptions): IEditorWorkingSet {
 		const workingSet: IEditorWorkingSetState = {
 			id: generateUuid(),
 			name,
 			main: this.mainPart.createState(),
-			auxiliary: this.createState()
+			auxiliary: options?.scope === 'mainWindow' ? undefined : this.createState()
 		};
 
 		this.editorWorkingSets.push(workingSet);
@@ -905,26 +891,29 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 			return false;
 		}
 
+		const mainWindowOnly = options?.scope === 'mainWindow';
+		const isParticipatingPart = (part: EditorPart) => !part.isTransient && (!mainWindowOnly || part.windowId === mainWindow.vscodeWindowId);
+
 		// Applying removes the editors in place, so focus that is inside of an editor
 		// part would be lost: it is recovered afterwards if it ended up lost or still in an editor.
 		const isEditorFocus = () => this.parts.some(part => {
 			const container = part.getContainer();
-			return !part.isTransient && !!container && isAncestorOfActiveElement(container);
+			return isParticipatingPart(part) && !!container && isAncestorOfActiveElement(container);
 		});
 
 		// Apply state: begin with auxiliary windows first because it helps to keep
 		// editors around that need confirmation by moving them into the main part.
 		// Also, in rare cases, the auxiliary part may not be able to apply the state
 		// for certain editors that cannot move to the main part.
-		const applied = await this.applyState(workingSetState === 'empty' ? workingSetState : workingSetState.auxiliary, options);
+		const applied = await this.applyState(workingSetState === 'empty' ? workingSetState : (workingSetState.auxiliary ?? 'empty'), options);
 		if (!applied) {
 			return false;
 		}
-		await this.mainPart.applyState(workingSetState === 'empty' ? workingSetState : workingSetState.main, options);
+		await this.mainPart.applyState(workingSetState === 'empty' ? workingSetState : workingSetState.main, options, options?.switchesEditors ? EditorCloseContext.SWITCH : undefined);
 
 		// Restore Focus unless instructed otherwise
 		{
-			const mostRecentActivePart = this.mostRecentActiveParts.find(part => !part.isTransient); // parts owned by someone else are not part of working sets
+			const mostRecentActivePart = this.mostRecentActiveParts.find(isParticipatingPart); // parts owned by someone else are not part of working sets
 			if (mostRecentActivePart) {
 				await mostRecentActivePart.whenReady;
 
@@ -935,7 +924,8 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 				// With preserved focus, only recover focus that is lost or still in an editor
 				// part: the user may have moved it elsewhere while the state was applied.
 				const activeElement = getActiveElement();
-				if (!options?.preserveFocus || !activeElement || activeElement === activeElement.ownerDocument.body || isEditorFocus()) {
+				const lostFocus = !activeElement || (activeElement === activeElement.ownerDocument.body && (!mainWindowOnly || activeElement.ownerDocument === mainWindow.document));
+				if (!options?.preserveFocus || lostFocus || isEditorFocus()) {
 					mostRecentActivePart.activeGroup.focus();
 				}
 			}
@@ -1065,6 +1055,10 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		return this.getPart(group).getSize(group);
 	}
 
+	resizeGroup(group: IEditorGroupView | GroupIdentifier, direction: GroupDirection, amount: number): void {
+		this.getPart(group).resizeGroup(group, direction, amount);
+	}
+
 	setSize(group: IEditorGroupView | GroupIdentifier, size: { width: number; height: number }): void {
 		this.getPart(group).setSize(group, size);
 	}
@@ -1085,8 +1079,8 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		return this.getPart(group).restoreGroup(group);
 	}
 
-	applyLayout(layout: EditorGroupLayout): void {
-		this.activePart.applyLayout(layout);
+	applyLayout(layout: EditorGroupLayout): boolean {
+		return this.activePart.applyLayout(layout);
 	}
 
 	getLayout(): EditorGroupLayout {

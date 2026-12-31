@@ -6,6 +6,9 @@ import type { LanguageModelChatInformation, LanguageModelDataPart, LanguageModel
 import { CopilotToken } from '../../../platform/authentication/common/copilotToken';
 import { EndpointEditToolName, IChatModelInformation, IChatModelRequestOptions, ModelSupportedEndpoint } from '../../../platform/endpoint/common/endpointProvider';
 import { TokenizerType } from '../../../util/common/tokenizer';
+import { resolveModelTokenLimits } from '../../../util/vs/platform/agentHost/common/byokModelTokenLimits';
+
+export { resolveModelTokenLimits };
 
 export const enum BYOKAuthType {
 	/**
@@ -68,33 +71,6 @@ export interface BYOKModelCapabilities {
 
 // Many model providers don't have robust model lists. This allows us to map id -> information about models, and then if we don't know the model just let the user enter a custom id
 export type BYOKKnownModels = Record<string, BYOKModelCapabilities>;
-
-/**
- * Resolves a model's token limits from its BYOK capabilities, honoring an explicit
- * {@link BYOKModelCapabilities.contextWindow} when provided.
- *
- * - When `contextWindow` is set it is the source of truth for the full window and, if
- *   `maxInputTokens` is omitted, the prompt budget is derived as
- *   `contextWindow - maxOutputTokens`.
- * - Otherwise the window falls back to `maxInputTokens + maxOutputTokens` for backward
- *   compatibility.
- *
- * The returned limits are always internally consistent: `maxOutputTokens` is clamped so
- * it never exceeds the context window, and `maxInputTokens` is clamped to the remaining
- * budget (`contextWindow - maxOutputTokens`). This prevents invalid combinations such as
- * `maxOutputTokens > contextWindow`, or a `maxInputTokens` supplied alongside a smaller
- * `contextWindow` overflowing the window.
- */
-export function resolveModelTokenLimits(capabilities: Pick<BYOKModelCapabilities, 'maxInputTokens' | 'maxOutputTokens' | 'contextWindow'>): { contextWindow: number; maxInputTokens: number; maxOutputTokens: number } {
-	const contextWindow = capabilities.contextWindow ?? ((capabilities.maxInputTokens ?? 0) + capabilities.maxOutputTokens);
-	// The output budget can never exceed the full window.
-	const maxOutputTokens = Math.min(capabilities.maxOutputTokens, contextWindow);
-	// The prompt budget is whatever remains after the output reservation; an explicitly
-	// provided maxInputTokens is clamped to that remaining budget.
-	const remainingInputBudget = Math.max(0, contextWindow - maxOutputTokens);
-	const maxInputTokens = Math.min(capabilities.maxInputTokens ?? remainingInputBudget, remainingInputBudget);
-	return { contextWindow, maxInputTokens, maxOutputTokens };
-}
 
 export function resolveModelInfo(modelId: string, providerName: string, knownModels: BYOKKnownModels | undefined, modelCapabilities?: BYOKModelCapabilities): IChatModelInformation {
 	// Model Capabilities are something the user has decided on so those take precedence, then we rely on known model info, then defaults.

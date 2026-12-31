@@ -5,11 +5,11 @@
 
 import { groupByMap } from '../../../../../base/common/collections.js';
 import { localize } from '../../../../../nls.js';
-import { cloudSandboxAddress } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { agentHostAuthority, normalizeRemoteAgentHostAddress } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { getEntryAddress, IRemoteAgentHostConnectionInfo, IRemoteAgentHostEntry, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { type IAutomationDescriptor, type IAutomationRun, type IAutomationSchedule, isAutomationVisible } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import type { IAutomationProviderDescriptor } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
+import { automationTriggerSummary } from '../../../../../workbench/contrib/chat/common/automations/automationTriggers.js';
 import { automationScheduleToLocal, DAYS_OF_WEEK } from '../../../../../workbench/contrib/chat/common/automations/schedule.js';
 
 export function formatAutomationRunStatus(run: IAutomationRun): string {
@@ -73,6 +73,14 @@ export function getAutomationsViewContent(automations: readonly IAutomationDescr
 	};
 }
 
+export function hasOtherSharedSchedules(automations: readonly IAutomationDescriptor[], sendLaterEnabled: boolean): boolean {
+	return automations.some(item => !isAutomationVisible(item, false) && !(sendLaterEnabled && item.purpose === 'scheduledChat'));
+}
+
+export function describeAutomationSchedule(item: IAutomationDescriptor): string {
+	return automationTriggerSummary(item.cloudTrigger?.triggers ?? {}) ?? formatSchedule(item.schedule);
+}
+
 export function getAutomationOwnershipGroups(automations: readonly IAutomationDescriptor[]) {
 	return [
 		{ ownership: 'user', label: localize('automations.yours', "Your automations"), automations: automations.filter(automation => automation.ownership !== 'repository') },
@@ -94,7 +102,6 @@ export function hasEmptyAutomationSection(automations: readonly IAutomationDescr
 export interface IAutomationRemoteStatusPresentation {
 	readonly tunnelEntries: readonly IRemoteAgentHostEntry[];
 	readonly replacedTunnelProviderIds: ReadonlySet<string>;
-	readonly ignoredGitHubEnvironmentProviderIds: ReadonlySet<string>;
 	readonly visibleUnavailableProviders: readonly IAutomationProviderDescriptor[];
 	readonly suppressedAllReasons: boolean;
 }
@@ -102,28 +109,20 @@ export interface IAutomationRemoteStatusPresentation {
 export function getAutomationRemoteStatusPresentation(
 	unavailableProviders: readonly IAutomationProviderDescriptor[],
 	configuredEntries: readonly IRemoteAgentHostEntry[],
-	githubEnvironmentIds: readonly string[],
 	replaceTunnelWarnings: boolean,
 ): IAutomationRemoteStatusPresentation {
 	const tunnelEntries = configuredEntries.filter(entry => entry.connection.type === RemoteAgentHostEntryType.Tunnel);
 	const tunnelProviderIds = new Set(tunnelEntries.map(entry => `agenthost-${agentHostAuthority(getEntryAddress(entry))}`));
-	const githubEnvironmentProviderIds = new Set(githubEnvironmentIds
-		.map(environmentId => `agenthost-${agentHostAuthority(cloudSandboxAddress(environmentId))}`));
 	const replacedTunnelProviderIds = new Set(replaceTunnelWarnings
 		? unavailableProviders
 			.filter(provider => provider.unavailableReasonCode === 'disconnected' && tunnelProviderIds.has(provider.id))
 			.map(provider => provider.id)
 		: []);
-	const ignoredGitHubEnvironmentProviderIds = new Set(unavailableProviders
-		.filter(provider => provider.unavailableReasonCode === 'disconnected' && githubEnvironmentProviderIds.has(provider.id))
-		.map(provider => provider.id));
 	const visibleUnavailableProviders = unavailableProviders.filter(provider =>
-		!ignoredGitHubEnvironmentProviderIds.has(provider.id)
-		&& !replacedTunnelProviderIds.has(provider.id));
+		provider.unavailableReasonCode !== 'disconnected');
 	return {
 		tunnelEntries,
 		replacedTunnelProviderIds,
-		ignoredGitHubEnvironmentProviderIds,
 		visibleUnavailableProviders,
 		suppressedAllReasons: unavailableProviders.length > 0 && visibleUnavailableProviders.length === 0,
 	};
@@ -132,7 +131,7 @@ export function getAutomationRemoteStatusPresentation(
 export function getUnavailableAutomationsReasons(unavailableProviders: readonly IAutomationProviderDescriptor[]): string[] {
 	const reasons: string[] = [];
 	const groups = groupByMap(
-		[...unavailableProviders],
+		unavailableProviders.filter(provider => provider.unavailableReasonCode !== 'disconnected'),
 		provider => provider.unavailableMessage !== undefined
 			? `message:${provider.unavailableMessage}`
 			: provider.unavailableReasonCode !== undefined
@@ -147,9 +146,6 @@ export function getUnavailableAutomationsReasons(unavailableProviders: readonly 
 		}
 		const labels = providers.map(provider => provider.label).join(', ');
 		switch (providers[0].unavailableReasonCode) {
-			case 'disconnected':
-				reasons.push(localize('automationsProvidersDisconnected', "The agent host is disconnected on {0}.", labels));
-				break;
 			case 'initializing':
 				reasons.push(localize('automationsProvidersInitializing', "The agent host is still connecting on {0}.", labels));
 				break;
@@ -179,5 +175,5 @@ export function formatUnavailableAutomationsMessage(unavailableProviders: readon
 	}
 	return reasons.length > 0
 		? reasons.map(reason => `- ${reason}`).join('\n')
-		: localize('automationsPartialUnavailable', "Some automations are unavailable.");
+		: unavailableProviders.length > 0 ? '' : localize('automationsPartialUnavailable', "Some automations are unavailable.");
 }

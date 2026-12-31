@@ -40,7 +40,8 @@
         "id": "microsoft",
         "authorizationServerGlobs": [
           "https://login.microsoftonline.com/*",
-          "https://login.microsoftonline.com/*/v2.0"
+          "https://login.microsoftonline.com/*/v2.0",
+          "https://login.microsoftonline.com/*/oauth21/*"
         ]
       },
       {
@@ -145,11 +146,10 @@
   },
   "dependencies": {
     "@azure/ms-rest-azure-env": "^2.0.0",
-    "@azure/msal-node": "~5.4.0",
+    "@azure/msal-node": "~5.4.3",
     "@azure/msal-node-extensions": "~5.3.2",
     "@azure/msal-node-runtime": "^0.20.0",
     "@vscode/extension-telemetry": "^0.9.8",
-    "keytar": "file:./packageMocks/keytar",
     "vscode-tas-client": "^0.1.84"
   },
   "repository": {

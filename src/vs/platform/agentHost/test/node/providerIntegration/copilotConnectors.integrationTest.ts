@@ -122,11 +122,13 @@ async function startConnectorFixture(connectors: readonly string[]): Promise<ICo
 		tlsErrors: [],
 		mailEndpoint: 'mail',
 		mailConnected: true,
-		serveApi(_request, response, path, apiUrl) {
+		serveApi(request, response, path, apiUrl) {
 			if (path === '/copilot_internal/user') {
 				json(response, { login: 'connector-test', copilot_plan: 'individual_pro', is_mcp_enabled: true, endpoints: { api: apiUrl } });
 			} else if (path === '/user') {
 				json(response, { login: 'connector-test', id: 1 });
+			} else if (path === '/copilot-connectors/api/v1/connectors' && request.method === 'GET') {
+				json(response, { connectors: [] });
 			} else if (path === '/copilot-connectors/api/v1/plugins') {
 				json(response, {
 					plugins: connectors.map(name => ({
@@ -320,6 +322,7 @@ suite('Agent Host Copilot Connector tool calls (mock LLM)', function () {
 				definition: {
 					type: 'multi-turn',
 					turns: [
+						{ kind: 'tool-calls', toolCalls: [{ toolNamePattern: /^tool_search_tool$/, arguments: { query: 'mail_ping' } }] },
 						// Connector server IDs embed a runtime-generated hash, so match the tool by its MCP tool name.
 						{ kind: 'tool-calls', toolCalls: [{ toolNamePattern: /^github-copilot-connector-[0-9a-f]+-mail_ping$/, arguments: {} }] },
 						{ kind: 'content', chunks: [{ content: 'CONNECTOR_TOOL_DONE', delayMs: 0 }] },

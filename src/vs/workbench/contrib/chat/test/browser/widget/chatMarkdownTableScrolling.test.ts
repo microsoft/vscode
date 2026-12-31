@@ -112,7 +112,20 @@ suite('wrapTablesWithScrollable', () => {
 		wrap(container);
 		await afterNextAnimationFrame();
 
-		assert.deepStrictEqual(describeScrollbars(container, 200), ['scrollable', 'fits']);
+		assert.deepStrictEqual({
+			scrollbars: describeScrollbars(container, 200),
+			accessibility: Array.from(container.querySelectorAll<HTMLElement>('.rendered-markdown-table-scroll-wrapper'), wrapper => ({
+				tabIndex: wrapper.tabIndex,
+				role: wrapper.getAttribute('role'),
+				label: wrapper.getAttribute('aria-label'),
+			})),
+		}, {
+			scrollbars: ['scrollable', 'fits'],
+			accessibility: [
+				{ tabIndex: -1, role: 'presentation', label: null },
+				{ tabIndex: -1, role: 'presentation', label: null },
+			],
+		});
 	});
 
 	test('measures a table in the window it moved to when the window it was wrapped in has paused animation frames', async () => {

@@ -5,6 +5,8 @@
 
 import { decodeHex } from '../../../../base/common/buffer.js';
 import { Schemas } from '../../../../base/common/network.js';
+import { posix } from '../../../../base/common/path.js';
+import { equalsIgnoreCase } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { getRemoteName } from '../../../../platform/remote/common/remoteHosts.js';
@@ -107,6 +109,18 @@ function splitDevContainerAuthority(authority: string): { readonly config: strin
 		: { config: remainder.slice(0, separator), parentAuthority: remainder.slice(separator + 1) || undefined };
 }
 
+/** Decodes a Dev Containers authority configuration, or returns undefined when it isn't hex-encoded. */
+function decodeDevContainerConfig(config: string): string | undefined {
+	try {
+		return decodeHex(config).toString();
+	} catch (error) {
+		if (error instanceof SyntaxError) {
+			return undefined;
+		}
+		throw error;
+	}
+}
+
 /**
  * Reads the Docker host's workspace path from a Dev Containers authority
  * configuration. Mirrors `parseAuthority` in the Dev Containers extension: the
@@ -114,14 +128,9 @@ function splitDevContainerAuthority(authority: string): { readonly config: strin
  * opened from a volume or a cloned repository carry no host path.
  */
 function readDevContainerHostPath(config: string): string | undefined {
-	let decoded: string;
-	try {
-		decoded = decodeHex(config).toString();
-	} catch (error) {
-		if (error instanceof SyntaxError) {
-			return undefined;
-		}
-		throw error;
+	const decoded = decodeDevContainerConfig(config);
+	if (decoded === undefined) {
+		return undefined;
 	}
 	if (!decoded.startsWith('{')) {
 		return decoded || undefined;
@@ -133,6 +142,83 @@ function readDevContainerHostPath(config: string): string | undefined {
 		// A configuration that opens like JSON but does not parse is not a path either.
 		return undefined;
 	}
+}
+
+/** One of a folder's default Dev Container configuration files, relative to the folder. */
+export type DefaultDevContainerConfigFile = '.devcontainer/devcontainer.json' | '.devcontainer.json';
+
+/**
+ * Whether a Dev Containers authority selects the container of a default configuration file of its source folder on the
+ * default Docker host, which this window uses for the folder if the Dev Containers CLI selects that file for the folder.
+ * Only the JSON form of the configuration can name a configuration file or Docker settings. Reopen in Container
+ * names the configuration file it opened. Returns the default configuration file it names, if any, or `undefined` if it
+ * selects another container.
+ */
+export function getDefaultDevContainerSelection(remoteAuthority: string): { readonly configFile: DefaultDevContainerConfigFile | undefined } | undefined {
+	if (!remoteAuthority.startsWith(DEV_CONTAINER_REMOTE_AUTHORITY_PREFIX)) {
+		return undefined;
+	}
+	const { config, parentAuthority } = splitDevContainerAuthority(remoteAuthority);
+	const decoded = decodeDevContainerConfig(config);
+	if (!decoded?.startsWith('{')) {
+		return decoded ? { configFile: undefined } : undefined;
+	}
+	try {
+		const parsed: unknown = JSON.parse(decoded);
+		if (typeof parsed !== 'object' || parsed === null) {
+			return undefined;
+		}
+		const { hostPath, localDocker, settings, configFile, ...others } = parsed as Record<string, unknown>;
+		if (typeof hostPath !== 'string' || !hostPath || Object.keys(others).length || localDocker || !isDefaultDockerHostSettings(settings)) {
+			return undefined;
+		}
+		if (configFile === undefined) {
+			return { configFile: undefined };
+		}
+		const defaultConfigFile = getDefaultConfigFile(hostPath, parentAuthority, configFile);
+		return defaultConfigFile ? { configFile: defaultConfigFile } : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Whether the Docker settings of a Dev Containers authority select the default Docker host, which this window's Docker
+ * commands use. Unless configured otherwise, Dev Containers names the Docker CLI's active context there when it isn't
+ * `default`, e.g., `desktop-linux` with Docker Desktop, and this window uses the active context too. Settings with a
+ * Docker host, as from `DOCKER_HOST`, select another one.
+ */
+function isDefaultDockerHostSettings(settings: unknown): boolean {
+	if (settings === undefined) {
+		return true;
+	}
+	if (typeof settings !== 'object' || settings === null) {
+		return false;
+	}
+	const { context, ...others } = settings as Record<string, unknown>;
+	return typeof context === 'string' && !!context && !Object.keys(others).length;
+}
+
+/** Which of its folder's default configuration files the configuration file of a Dev Containers authority, a URI as JSON, is. */
+function getDefaultConfigFile(hostPath: string, parentAuthority: string | undefined, configFile: unknown): DefaultDevContainerConfigFile | undefined {
+	const { path, authority } = typeof configFile === 'object' && configFile !== null ? configFile as { readonly path?: unknown; readonly authority?: unknown } : { path: undefined, authority: undefined };
+	if (typeof path !== 'string' || (authority !== undefined && typeof authority !== 'string')) {
+		return undefined;
+	}
+	// Dev Containers names the configuration file of a WSL folder by its Linux path.
+	const wslSource = parentAuthority ? undefined : parseWSLHostPath(hostPath);
+	const source = URI.file(hostPath.replace(/\\/g, '/'));
+	// The configuration file of another UNC folder is on its server; that of others has no authority.
+	if (!equalsIgnoreCase(authority ?? '', wslSource ? '' : source.authority)) {
+		return undefined;
+	}
+	const folder = wslSource?.path ?? source.path;
+	const ignoreCase = /^\/[a-zA-Z]:\//.test(folder);
+	return (['.devcontainer/devcontainer.json', '.devcontainer.json'] as const)
+		.find(defaultConfigFile => {
+			const defaultPath = posix.join(folder, defaultConfigFile);
+			return ignoreCase ? equalsIgnoreCase(defaultPath, path) : defaultPath === path;
+		});
 }
 
 export function resolveAgentsWindowFolderIntent(workspaceUri: URI | undefined, configurationService: IConfigurationService): IAgentsWindowFolderIntent {

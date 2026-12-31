@@ -51,7 +51,7 @@ export class SessionSyncStatus extends Disposable {
 
 	private _updateVisibility(): void {
 		const localEnabled = this._configService.getExperimentBasedConfig(ConfigKey.LocalIndexEnabled, this._expService);
-		if (!localEnabled || vscode.workspace.isAgentSessionsWorkspace) {
+		if (!localEnabled || vscode.workspace.isAgentManaged) {
 			this._statusItem.hide();
 		} else {
 			this._statusItem.show();
@@ -86,6 +86,12 @@ export class SessionSyncStatus extends Disposable {
 				this._statusItem.description = `$(warning) ${l10n.t('Disabled by your organization')}`;
 				this._statusItem.detail = '';
 				this._statusItem.tooltip = l10n.t('Session sync is disabled by your organization\'s policy.');
+				break;
+
+			case 'disabled-by-telemetry':
+				this._statusItem.description = l10n.t('Usage telemetry is off');
+				this._statusItem.detail = l10n.t('Session sync requires usage telemetry.');
+				this._statusItem.tooltip = '';
 				break;
 
 			case 'on':

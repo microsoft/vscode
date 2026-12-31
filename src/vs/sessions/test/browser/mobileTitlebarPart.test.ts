@@ -7,6 +7,7 @@ import assert from 'assert';
 import * as dom from '../../../base/browser/dom.js';
 import { mainWindow } from '../../../base/browser/window.js';
 import { timeout } from '../../../base/common/async.js';
+import { IDefaultAccount } from '../../../base/common/defaultAccount.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../base/common/observable.js';
@@ -32,6 +33,7 @@ import { MobileTitlebarPart as MobileWorkbenchTitlebarPart } from '../../browser
 import { MOBILE_OPEN_CHANGES_VIEW_COMMAND_ID } from '../../browser/parts/mobile/contributions/mobileChangesView.js';
 import { MobileTitlebarPart } from '../../browser/parts/mobile/mobileTitlebarPart.js';
 import { IsNewChatSessionContext } from '../../../workbench/contrib/sessions/common/contextkeys.js';
+import { CustomViewVisibleContext } from '../../common/agentsWindowContextKeys.js';
 import { IChat, ISession, ISessionFileChange, SessionStatus } from '../../../workbench/services/sessions/common/session.js';
 import { stubSessionHosts } from '../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 
@@ -41,7 +43,7 @@ function query<T extends HTMLElement>(container: ParentNode, selector: string): 
 	return element;
 }
 
-async function createHarness(store: Pick<DisposableStore, 'add'>, ctor: typeof MobileTitlebarPart) {
+async function createHarness(store: Pick<DisposableStore, 'add'>, ctor: typeof MobileTitlebarPart, defaultAccount: IDefaultAccount | null = null) {
 	const container = dom.append(mainWindow.document.body, dom.$('div'));
 	store.add(toDisposable(() => container.remove()));
 	const instantiationService = store.add(new TestInstantiationService());
@@ -53,8 +55,10 @@ async function createHarness(store: Pick<DisposableStore, 'add'>, ctor: typeof M
 	instantiationService.stub(IContextKeyService, contextKeyService);
 	const isNewChat = IsNewChatSessionContext.bindTo(contextKeyService);
 	const sidebarVisible = SideBarVisibleContext.bindTo(contextKeyService);
+	const customViewVisible = CustomViewVisibleContext.bindTo(contextKeyService);
 	isNewChat.set(true);
 	sidebarVisible.set(false);
+	customViewVisible.set(false);
 
 	const title = observableValue('title', 'First session');
 	const changes = observableValue<readonly ISessionFileChange[]>('changes', []);
@@ -71,7 +75,8 @@ async function createHarness(store: Pick<DisposableStore, 'add'>, ctor: typeof M
 	});
 	instantiationService.stub(IDefaultAccountService, {
 		onDidChangeDefaultAccount: Event.None,
-		getDefaultAccount: async () => null,
+		currentDefaultAccount: defaultAccount,
+		getDefaultAccount: async () => defaultAccount,
 	});
 	instantiationService.stub(IAuthenticationService, {
 		onDidChangeSessions: Event.None,
@@ -123,7 +128,7 @@ async function createHarness(store: Pick<DisposableStore, 'add'>, ctor: typeof M
 	const bar = store.add(instantiationService.createInstance(ctor, container));
 	await timeout(0);
 	return {
-		bar, container, title, changes, session, activeSession, isNewChat, sidebarVisible, commands,
+		bar, container, title, changes, session, activeSession, isNewChat, sidebarVisible, customViewVisible, commands,
 		getDashboardDisposals: () => dashboardDisposals,
 		getToolbarFocusCount: () => toolbarFocusCount,
 		setToolbarItems: (count: number) => { itemCount = count; menuChanged.fire(toolbar); },
@@ -153,6 +158,9 @@ suite('Sessions - MobileTitlebarPart isolation', () => {
 			titles.push(titleElement.textContent);
 			h.title.set('', undefined);
 			titles.push(titleElement.textContent);
+			h.customViewVisible.set(true);
+			titles.push(titleElement.style.visibility === 'hidden' ? '<hidden>' : titleElement.textContent);
+			h.customViewVisible.set(false);
 			h.bar.setTitle('Override');
 			titles.push(titleElement.textContent);
 			h.bar.dispose();
@@ -162,8 +170,8 @@ suite('Sessions - MobileTitlebarPart isolation', () => {
 			titles.push(titleElement.textContent);
 
 			assert.deepStrictEqual(titles, mobileWorkbench
-				? ['Agents', 'Agents', 'First session', 'Sessions', 'Sessions', 'Renamed session', 'New Session', 'Override', 'Override']
-				: ['New Session', 'First session', 'First session', 'First session', 'Renamed session', 'Renamed session', 'New Session', 'Override', 'Override']);
+				? ['Agents', 'Agents', 'First session', 'Sessions', 'Sessions', 'Renamed session', 'New Session', '<hidden>', 'Override', 'Override']
+				: ['New Session', 'First session', 'First session', 'First session', 'Renamed session', 'Renamed session', 'New Session', 'New Session', 'Override', 'Override']);
 		});
 
 		test(`${titlebar} preserves the shared toolbar, changes pill and navigation actions`, async () => {
@@ -202,17 +210,46 @@ suite('Sessions - MobileTitlebarPart isolation', () => {
 			titleElement.click();
 			query<HTMLButtonElement>(h.bar.element, '.mobile-top-bar-button').click();
 			h.isNewChat.set(true);
+			h.customViewVisible.set(true);
+			const customView = {
+				showActions: h.bar.element.classList.contains('show-actions'),
+				newSession: newSession.style.display, account: account.style.display,
+			};
+			h.customViewVisible.set(false);
 			h.setToolbarItems(0);
 			h.bar.focus();
 			assert.deepStrictEqual({
-				welcome, inChat, newSessionClicks, titleClicks, sidebarClicks, commands: h.commands,
+				welcome, inChat, customView, newSessionClicks, titleClicks, sidebarClicks, commands: h.commands,
 				emptyToolbar: !h.bar.element.classList.contains('show-actions') && dom.getActiveElement() === titleElement,
 				changesHidden: changes.style.display,
 			}, {
 				welcome: { showActions: true, newSession: 'none', account: '', changes: 'none', toolbarFocusCount: 1 },
-				inChat: { showActions: false, newSession: '', account: 'none', changes: '', titleFocused: true, added: '+3', removed: '-1' },
+				inChat: { showActions: false, newSession: '', account: '', changes: '', titleFocused: true, added: '+3', removed: '-1' },
+				customView: { showActions: false, newSession: '', account: '' },
 				newSessionClicks: 1, titleClicks: 1, sidebarClicks: 1, commands: [MOBILE_OPEN_CHANGES_VIEW_COMMAND_ID],
 				emptyToolbar: true, changesHidden: 'none',
+			});
+		});
+
+		test(`${titlebar} shows the account dashboard only for an account with a GitHub credential`, async () => {
+			const sheetShowsDashboard = async (providerId: string, providerName: string) => {
+				const h = await createHarness(store, ctor, {
+					authenticationProvider: { id: providerId, name: providerName, enterprise: false },
+					accountName: 'Alex',
+					sessionId: 'test-session',
+					enterprise: false,
+				});
+				query<HTMLButtonElement>(h.container, '.mobile-account-indicator').click();
+				const sheet = query(h.container, '.mobile-account-sheet');
+				return { provider: query(sheet, '.mobile-account-sheet-provider').textContent, dashboard: !!sheet.textContent?.includes('Account status') };
+			};
+
+			assert.deepStrictEqual({
+				microsoft: await sheetShowsDashboard('microsoft', 'Microsoft'),
+				github: await sheetShowsDashboard('github', 'GitHub'),
+			}, {
+				microsoft: { provider: 'Microsoft', dashboard: false },
+				github: { provider: 'GitHub', dashboard: true },
 			});
 		});
 

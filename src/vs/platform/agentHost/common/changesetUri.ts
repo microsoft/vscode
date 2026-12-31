@@ -6,6 +6,7 @@
 import { localize } from '../../../nls.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../base/common/buffer.js';
 import { URI as ResourceURI } from '../../../base/common/uri.js';
+import { getBaseBranchLabel } from './agentHostGitService.js';
 import { readAgentMergeFolderState } from './agentMerge.js';
 import { getWorkingDirectoryKey } from './agentHostWorkingDirectories.js';
 import { isAgentMergeMessage } from './meta/agentMergeMessageMeta.js';
@@ -104,10 +105,11 @@ const agentMergeChangesetLabel = (): string => localize('agentMergeChangeset.lab
 const agentMergeChangesetDescription = (): string => localize('agentMergeChangeset.description', "Show changes made by Agent Merge since the last user message");
 
 /**
- * Describes Branch Changes using the explicitly resolved base rather than inferring it from Git state.
+ * Describes Branch Changes using the explicitly resolved base rather than inferring it from Git state, shown as
+ * {@link getBaseBranchLabel} shows it.
  */
-export function formatBranchChangesetDescription(branchName: string | undefined, baseBranchName: string | undefined): string | undefined {
-	return branchName && baseBranchName ? `${branchName} → ${baseBranchName}` : branchName;
+export function formatBranchChangesetDescription(branchName: string | undefined, baseBranch: string | undefined): string | undefined {
+	return branchName && baseBranch ? `${branchName} → ${getBaseBranchLabel(baseBranch)}` : branchName;
 }
 
 /** Marker injected into a changeset URI's path. */
@@ -246,6 +248,16 @@ export function buildWorkingSetChangesetUri(ownerUri: URI): URI {
 /** Returns the subscribable URI for the uncommitted-changes changeset. */
 export function buildUncommittedChangesetUri(sessionUri: URI): URI {
 	return `${sessionUri}${CHANGESET_PATH_SEGMENT}${UNCOMMITTED_CHANGESET_ID}`;
+}
+
+/** Returns the catalogue entry of the uncommitted-changes changeset of a session, chat or folder scope. */
+export function buildUncommittedChangeset(ownerUri: URI): Changeset {
+	return {
+		label: uncommittedChangesetLabel(),
+		description: uncommittedChangesetDescription(),
+		uriTemplate: buildUncommittedChangesetUri(ownerUri),
+		changeKind: ChangesetKind.Uncommitted,
+	};
 }
 
 /**
@@ -425,9 +437,11 @@ export function parseCompareTurnsChangesetUri(uri: URI): { ownerUri: URI; origin
  * chat, in place of the session's cumulative entry.
  *
  * The first two chat entries (`Branch`, `Uncommitted`) are
- * included only when Git state is available. The backing per-changeset states
- * are still registered for every owner; only the catalogue advertisement is
- * conditional.
+ * included only when Git state is available. An owner without Git state of its
+ * own whose folders have repositories inside them (`hasNestedRepositories`)
+ * lists their `Uncommitted` changes, after its checkpoint entries. The backing
+ * per-changeset states are still registered for every owner; only the
+ * catalogue advertisement is conditional.
  *
  * The Agent Merge entry is advertised by the chat that owns the enabled folder.
  * It uses the chat-owned compare-turns URI template because the repair range
@@ -439,7 +453,7 @@ export function parseCompareTurnsChangesetUri(uri: URI): { ownerUri: URI; origin
  * `workspaceless` is the owner's own decision: the per-chat decision for a chat channel, the session marker for the session channel.
  * `branchChangesetBaseBranch` is resolved by the host using the same precedence as the branch diff.
  */
-export function buildDefaultChangesetCatalog(ownerUri: URI, isDefaultChat: boolean, workspaceless: boolean, state?: ISessionWithDefaultChat, branchChangesetOwnerUri: URI = ownerUri, resolveAgentMergeOwner?: (folderKey: string, recordedChat: URI | undefined) => URI | undefined, branchChangesetBaseBranch?: string): Changeset[] {
+export function buildDefaultChangesetCatalog(ownerUri: URI, isDefaultChat: boolean, workspaceless: boolean, state?: ISessionWithDefaultChat, branchChangesetOwnerUri: URI = ownerUri, resolveAgentMergeOwner?: (folderKey: string, recordedChat: URI | undefined) => URI | undefined, branchChangesetBaseBranch?: string, hasNestedRepositories = false): Changeset[] {
 	// Session that failed to create
 	if (!state || state.lifecycle === SessionLifecycle.Failed) {
 		return [];
@@ -470,12 +484,7 @@ export function buildDefaultChangesetCatalog(ownerUri: URI, isDefaultChat: boole
 		}
 
 		// Uncommitted changes
-		return [{
-			label: uncommittedChangesetLabel(),
-			description: uncommittedChangesetDescription(),
-			uriTemplate: buildUncommittedChangesetUri(ownerUri),
-			changeKind: ChangesetKind.Uncommitted
-		}];
+		return [buildUncommittedChangeset(ownerUri)];
 	}
 
 	const gitState = readSessionGitState(state._meta);
@@ -497,13 +506,14 @@ export function buildDefaultChangesetCatalog(ownerUri: URI, isDefaultChat: boole
 		: [];
 
 	if (!gitState) {
-		// No git repository
+		// No git repository, or only repositories inside its folders
 		return [...chatSessionChangeset, {
 			label: thisTurnChangesetLabel(),
 			description: thisTurnChangesetDescription(),
 			uriTemplate: buildTurnChangesetUriTemplate(ownerUri),
 			changeKind: ChangesetKind.Turn
 		},
+		...(hasNestedRepositories ? [buildUncommittedChangeset(ownerUri)] : []),
 		...agentMergeChangeset] satisfies Changeset[];
 	}
 
@@ -515,12 +525,7 @@ export function buildDefaultChangesetCatalog(ownerUri: URI, isDefaultChat: boole
 			changeKind: ChangesetKind.Branch,
 			capabilities: { review: {} }
 		},
-		{
-			label: uncommittedChangesetLabel(),
-			description: uncommittedChangesetDescription(),
-			uriTemplate: buildUncommittedChangesetUri(ownerUri),
-			changeKind: ChangesetKind.Uncommitted
-		},
+		buildUncommittedChangeset(ownerUri),
 		...chatSessionChangeset,
 		{
 			label: thisTurnChangesetLabel(),

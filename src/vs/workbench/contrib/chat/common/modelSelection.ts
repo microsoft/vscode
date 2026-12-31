@@ -5,12 +5,21 @@
 
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, isLanguageModelVendorAbsenceConclusive } from './languageModels.js';
 import { isAgentHostTarget } from './chatSessionsService.js';
+import { ChatConfiguration } from './constants.js';
 import { localize } from '../../../../nls.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { getManagedDefaultModelId, getManagedModelDefaultMode, ManagedModelDefaultMode, ManagedSettingsData } from '../../../../platform/policy/common/copilotManagedSettings.js';
 
-export function getDefaultModelPolicyDescription(policyValue: unknown, configuredValue: unknown): string {
-	return typeof configuredValue === 'string' && configuredValue.trim() && configuredValue.trim().toLowerCase() !== String(policyValue).trim().toLowerCase()
-		? localize('chat.defaultModel.policyOverrideDescription', "Your organization sets \"{0}\" as the default for new conversations. Your saved preference \"{1}\" is preserved but does not apply while this policy is in effect. You can choose another model for each conversation.", String(policyValue), configuredValue)
-		: localize('chat.defaultModel.policyValueDescription', "Your organization sets \"{0}\" as the default for new conversations. You can choose another model for each conversation.", String(policyValue));
+/** Names a configured model value as the model it selects, or `undefined` when it selects no published model. */
+export type ConfiguredModelNamer = (value: string) => string | undefined;
+
+function nameConfiguredModel(value: string, nameModel: ConfiguredModelNamer | undefined): string {
+	return nameModel?.(value) ?? value;
+}
+
+/** Explains a policy-locked `chat.defaultModel`. A saved preference is irrelevant while it applies, so it is not mentioned. */
+export function getDefaultModelPolicyDescription(policyValue: unknown, nameModel?: ConfiguredModelNamer): string {
+	return localize('chat.defaultModel.policyValueDescription', "Your organization sets \"{0}\" as the default for new conversations. You can choose another model for each conversation.", nameConfiguredModel(String(policyValue).trim(), nameModel));
 }
 
 export type ModelIdentifierResolution =
@@ -162,6 +171,119 @@ export function resolveConfiguredModel(
 	return family.length > 0
 		? family.reduce((latest, candidate) => compareModelVersions(candidate.metadata.version, latest.metadata.version) > 0 ? candidate : latest)
 		: undefined;
+}
+
+/**
+ * The name of the model a configured value (`auto`, a family, or an id) selects. Each harness
+ * publishes its own models, so the value is resolved in each harness's models as chat would. Auto is
+ * named as the Copilot Fusion a harness presents it as, like the model picker does.
+ */
+export function getConfiguredModelDisplayName(value: string, models: readonly ILanguageModelChatMetadataAndIdentifier[]): string | undefined {
+	const pools = new Map<string | undefined, ILanguageModelChatMetadataAndIdentifier[]>();
+	for (const model of models) {
+		const pool = pools.get(model.metadata.targetChatSessionType);
+		if (pool) {
+			pool.push(model);
+		} else {
+			pools.set(model.metadata.targetChatSessionType, [model]);
+		}
+	}
+	const selected = [...pools.values()].map(pool => resolveConfiguredModel(value, pool)).filter(model => model !== undefined);
+	return (selected.find(model => model.metadata.autoModelFusion)
+		?? selected.find(model => !model.metadata.targetChatSessionType)
+		?? selected[0])?.metadata.name;
+}
+
+/** A `chat.defaultModel` value, which settings files do not validate, so anything but a non-blank string is unset. */
+function readConfiguredModel(value: unknown): string | undefined {
+	return typeof value === 'string' ? value.trim() || undefined : undefined;
+}
+
+/** The model the organization sets as the default for new chats, and how it ranks against the user's own preferences. */
+export interface IOrganizationDefaultModelValue {
+	/** `auto`, a model family name, or a full model id. */
+	readonly value: string;
+	readonly mode: ManagedModelDefaultMode;
+}
+
+/**
+ * The organization's default model. A policy that locks `chat.defaultModel`, whether from managed
+ * settings in `enforced` mode or from system policy, always enforces it. Otherwise the model and its
+ * mode come from managed settings.
+ */
+export function getOrganizationDefaultModelValue(
+	configurationService: Pick<IConfigurationService, 'inspect'>,
+	managedSettings: ManagedSettingsData,
+): IOrganizationDefaultModelValue | undefined {
+	const policyValue = readConfiguredModel(configurationService.inspect<unknown>(ChatConfiguration.DefaultModel).policyValue);
+	if (policyValue) {
+		return { value: policyValue, mode: 'enforced' };
+	}
+	const value = getManagedDefaultModelId(managedSettings);
+	return value ? { value, mode: getManagedModelDefaultMode(managedSettings) } : undefined;
+}
+
+/**
+ * Explains in the Settings editor an organization default the user can override, so the setting
+ * shows it without being locked. Nothing in `enforced` mode, where the policy indicator explains it.
+ */
+export function getDefaultModelManagedDefaultDescription(managedSettings: ManagedSettingsData, nameModel?: ConfiguredModelNamer): string | undefined {
+	const value = getManagedDefaultModelId(managedSettings);
+	const mode = getManagedModelDefaultMode(managedSettings);
+	if (!value || mode === 'enforced') {
+		return undefined;
+	}
+	const name = nameConfiguredModel(value, nameModel);
+	return mode === 'soft'
+		? localize('chat.defaultModel.organizationDefaultSoft', "Your organization sets \"{0}\" as the default for new chats. If you set a model here, new chats start on it instead.", name)
+		: localize('chat.defaultModel.organizationDefaultLastUsed', "Your organization sets \"{0}\" as the default for new chats. If you set a model here, new chats start on it instead. Otherwise, they start on the model you last chose, if you have one.", name);
+}
+
+/**
+ * The `chat.defaultModel` values that seed a new conversation. The precedence is
+ * {@link personal}, then {@link configured}, then the model the user last picked deliberately, then
+ * {@link organizationFallback}.
+ */
+export interface IDefaultModelPreference {
+	/**
+	 * The user's own saved `chat.defaultModel`, set only when the organization lets it outrank the
+	 * organization's model (`soft` and `last-used` modes). The organization's model still applies when
+	 * it is unset or names a model the pool does not offer.
+	 */
+	readonly personal: string | undefined;
+	/**
+	 * The organization's model in `soft` mode, nothing in `last-used` mode, else the effective
+	 * `chat.defaultModel` (policy-forced in `enforced` mode).
+	 */
+	readonly configured: string | undefined;
+	/** The organization's model in `last-used` mode, where it applies only once nothing else does. */
+	readonly organizationFallback: string | undefined;
+}
+
+/**
+ * Where a new conversation's default model comes from. Only an organization model with a mode other
+ * than `enforced` changes anything: `chat.defaultModel` then stays editable (see
+ * `managedDefaultModelPolicyValue`), so the organization's model is read from managed settings and
+ * only the user-settings value counts as a personal default, not a workspace value or an experiment
+ * default.
+ */
+export function getDefaultModelPreference(
+	configurationService: Pick<IConfigurationService, 'getValue' | 'inspect'>,
+	managedSettings: ManagedSettingsData,
+): IDefaultModelPreference {
+	const organization = getOrganizationDefaultModelValue(configurationService, managedSettings);
+	if (organization && organization.mode !== 'enforced') {
+		return {
+			personal: readConfiguredModel(configurationService.inspect<unknown>(ChatConfiguration.DefaultModel).userValue),
+			configured: organization.mode === 'soft' ? organization.value : undefined,
+			organizationFallback: organization.mode === 'last-used' ? organization.value : undefined,
+		};
+	}
+	return {
+		personal: undefined,
+		configured: readConfiguredModel(configurationService.getValue<unknown>(ChatConfiguration.DefaultModel)),
+		organizationFallback: undefined,
+	};
 }
 
 export const enum ModelSelectionReason {

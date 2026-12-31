@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { insert } from '../../../../../base/common/arrays.js';
 import { hash } from '../../../../../base/common/hash.js';
@@ -213,6 +214,7 @@ suite('WorkingCopyBackupService', () => {
 	});
 
 	teardown(() => {
+		sinon.restore();
 		disposables.clear();
 	});
 
@@ -828,6 +830,28 @@ suite('WorkingCopyBackupService', () => {
 
 	suite('resolve', () => {
 
+		test('reuses the initial backup scan once and rescans on reinitialization', async () => {
+			const identifier = toUntypedWorkingCopyId(fooFile);
+			await service.backup(identifier, bufferToReadable(VSBuffer.fromString('unsaved')));
+			const backup = service.toBackupResource(identifier);
+			const root = dirname(dirname(backup));
+			const environmentService = new TestNativeWorkbenchEnvironmentService(testDir, workspaceBackupPath);
+			const resolve = sinon.spy(fileService, 'resolve');
+
+			NativeWorkingCopyBackupService.preload(environmentService, fileService);
+			const scansBeforeConstruction = resolve.callCount;
+			const restored = disposables.add(new NativeWorkingCopyBackupService(environmentService, fileService, new NullLogService(), disposables.add(new TestLifecycleService())));
+			const result = await restored.resolve(identifier);
+			const content = result && (await streamToBuffer(result.value)).toString();
+			const rootScans = resolve.getCalls().filter(call => isEqual(call.args[0], root)).length;
+
+			await fileService.del(backup);
+			restored.reinitialize(root);
+			assert.deepStrictEqual({ scansBeforeConstruction, rootScans, content, afterRescan: await restored.resolve(identifier) }, {
+				scansBeforeConstruction: 1, rootScans: 1, content: 'unsaved', afterRescan: undefined
+			});
+		});
+
 		interface IBackupTestMetaData extends IWorkingCopyBackupMeta {
 			mtime?: number;
 			size?: number;
@@ -1178,6 +1202,18 @@ suite('WorkingCopyBackupService', () => {
 	});
 
 	suite('WorkingCopyBackupsModel', () => {
+
+		test('does not reuse a preloaded scan for a different backup root', async () => {
+			const otherRoot = joinPath(backupHome, 'other');
+			const backup = joinPath(otherRoot, Schemas.file, 'backup');
+			await fileService.createFolder(dirname(backup));
+			await fileService.writeFile(backup, VSBuffer.fromString('unsaved'));
+
+			WorkingCopyBackupsModel.preload(workspaceBackupPath, fileService);
+			const model = await WorkingCopyBackupsModel.create(otherRoot, fileService);
+
+			assert.deepStrictEqual(model.get(), [backup]);
+		});
 
 		test('simple', async () => {
 			const model = await WorkingCopyBackupsModel.create(workspaceBackupPath, service.testGetFileService());
