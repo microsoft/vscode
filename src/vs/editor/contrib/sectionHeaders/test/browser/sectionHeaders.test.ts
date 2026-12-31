@@ -5,11 +5,11 @@
 
 import assert from 'assert';
 import { timeout } from '../../../../../base/common/async.js';
-import { Emitter } from '../../../../../base/common/event.js';
 import { mock } from '../../../../../base/test/common/mock.js';
-import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ILanguageConfigurationService, LanguageConfigurationServiceChangeEvent, ResolvedLanguageConfiguration } from '../../../../common/languages/languageConfigurationRegistry.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
+import { ILanguageConfigurationService } from '../../../../common/languages/languageConfigurationRegistry.js';
+import { ITextModel } from '../../../../common/model.js';
 import { IEditorWorkerService } from '../../../../common/services/editorWorker.js';
 import { SectionHeader } from '../../../../common/services/findSectionHeaders.js';
 import { withAsyncTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
@@ -18,49 +18,45 @@ import { SectionHeaderDetector } from '../../browser/sectionHeaders.js';
 suite('SectionHeaderDetector', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function countAfterLanguageChanges(change: (setLanguage: (languageId: string) => void, fireConfigurationChange: () => void) => void): Promise<number[]> {
-		return runWithFakedTimers({ useFakeTimers: true }, async () => {
+	/** The number of section headers before, directly after and some time after the change. */
+	function countSectionHeaders(change: (model: ITextModel, languageConfigurationService: ILanguageConfigurationService) => void): Promise<number[]> {
+		return runWithFakedTimers({}, async () => {
 			const counts: number[] = [];
-			await withAsyncTestCodeEditor('// MARK: one\n// MARK: two', {}, async editor => {
-				const model = editor.getModel()!;
-				const onDidChange = store.add(new Emitter<LanguageConfigurationServiceChangeEvent>());
-				const languageConfigurationService = new class extends mock<ILanguageConfigurationService>() {
-					override readonly onDidChange = onDidChange.event;
-					override getLanguageConfiguration(languageId: string) {
-						return new ResolvedLanguageConfiguration(languageId, { comments: { lineComment: '//' } });
-					}
-				};
+			await withAsyncTestCodeEditor('// MARK: one', {}, async (editor, _viewModel, instantiationService) => {
+				const model = editor.getModel();
+				const languageConfigurationService = instantiationService.get(ILanguageConfigurationService);
+				for (const languageId of [model.getLanguageId(), 'other']) {
+					store.add(languageConfigurationService.register(languageId, { comments: { lineComment: '//' } }));
+				}
 				const editorWorkerService = new class extends mock<IEditorWorkerService>() {
 					override async findSectionHeaders(): Promise<SectionHeader[]> {
-						return [1, 2].map(line => ({
-							range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 13 },
-							text: `header ${line}`,
+						return [{
+							range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 13 },
+							text: 'one',
 							hasSeparatorLine: false,
 							shouldBeInComments: false
-						}));
+						}];
 					}
 				};
-				const countHeaders = () => model.getAllDecorations().filter(decoration => decoration.options.description === 'section-header').length;
+				const count = () => counts.push(model.getAllDecorations().filter(decoration => decoration.options.description === 'section-header').length);
 
 				store.add(new SectionHeaderDetector(editor, languageConfigurationService, editorWorkerService));
 				await timeout(1000);
-				counts.push(countHeaders());
-				for (let i = 0; i < 3; i++) {
-					change(languageId => model.setLanguage(languageId), () => onDidChange.fire(new LanguageConfigurationServiceChangeEvent(undefined)));
-					await timeout(1000);
-					counts.push(countHeaders());
-				}
+				count();
+				change(model, languageConfigurationService);
+				count();
+				await timeout(1000);
+				count();
 			});
 			return counts;
 		});
 	}
 
 	test('replaces the section headers when the language changes', async () => {
-		let i = 0;
-		assert.deepStrictEqual(await countAfterLanguageChanges(setLanguage => setLanguage(`language${i++}`)), [2, 2, 2, 2]);
+		assert.deepStrictEqual(await countSectionHeaders(model => model.setLanguage('other')), [1, 0, 1]);
 	});
 
 	test('replaces the section headers when the language configuration changes', async () => {
-		assert.deepStrictEqual(await countAfterLanguageChanges((_, fireConfigurationChange) => fireConfigurationChange()), [2, 2, 2, 2]);
+		assert.deepStrictEqual(await countSectionHeaders((model, languageConfigurationService) => store.add(languageConfigurationService.register(model.getLanguageId(), {}))), [1, 0, 1]);
 	});
 });
