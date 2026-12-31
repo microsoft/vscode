@@ -5,15 +5,11 @@
 
 import assert from 'assert';
 import { $ } from '../../../../../base/browser/dom.js';
-import { getBaseLayerHoverDelegate, setBaseLayerHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegate2.js';
-import { Event } from '../../../../../base/common/event.js';
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CodeEditorWidget } from '../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
-import { Range } from '../../../../../editor/common/core/range.js';
-import { ITextModel } from '../../../../../editor/common/model.js';
+import { withTestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
 import { TestContextMenuService } from '../../../../test/browser/workbenchTestServices.js';
 import { MergeEditorLineRange } from '../../browser/model/lineRange.js';
 import { InputState } from '../../browser/model/modifiedBaseRange.js';
@@ -21,59 +17,34 @@ import { EditorGutter } from '../../browser/view/editorGutter.js';
 import { MergeConflictGutterItemView, ModifiedBaseRangeGutterItemModel } from '../../browser/view/editors/inputCodeEditorView.js';
 
 suite('MergeConflictGutterItemView', () => {
-	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	ensureNoDisposablesAreLeakedInTestSuite();
 
-	let hovers: Set<HTMLElement>;
-
-	setup(() => {
-		hovers = new Set();
-		const previous = getBaseLayerHoverDelegate();
-		setBaseLayerHoverDelegate({
-			...previous,
-			setupDelayedHover: target => {
-				hovers.add(target);
-				return toDisposable(() => hovers.delete(target));
-			},
+	test('disposes the checkboxes that scroll out of view or are visible when the gutter is disposed', () => {
+		const createItem = (id: string, lineCount: number) => upcastPartial<ModifiedBaseRangeGutterItemModel>({
+			id,
+			range: MergeEditorLineRange.fromLength(1, lineCount),
+			enabled: observableValue('enabled', true),
+			toggleState: constObservable<InputState>(InputState.excluded),
+			state: constObservable({ handled: false, focused: false }),
 		});
-		disposables.add(toDisposable(() => setBaseLayerHoverDelegate(previous)));
-	});
+		const items = [createItem('0', 1), createItem('1', 100)];
 
-	const item = upcastPartial<ModifiedBaseRangeGutterItemModel>({
-		id: '0',
-		range: MergeEditorLineRange.fromLength(1, 1),
-		enabled: observableValue('enabled', true),
-		toggleState: constObservable<InputState>(InputState.excluded),
-		state: constObservable({ handled: false, focused: false }),
-	});
+		withTestCodeEditor('\n'.repeat(100), {}, editor => {
+			assert.ok(editor instanceof CodeEditorWidget);
+			const domNode = $('div');
+			const gutter = new EditorGutter(editor, domNode, {
+				getIntersectingGutterItems: () => items,
+				createView: (item, target) => new MergeConflictGutterItemView(item, target, new TestContextMenuService()),
+			});
+			const countCheckboxes = () => domNode.querySelectorAll('.accept-conflict-group').length;
 
-	test('removes the hover of the checkbox when disposed', () => {
-		const view = new MergeConflictGutterItemView(item, $('div'), new TestContextMenuService());
-		const hoversBefore = hovers.size;
-		view.dispose();
+			const counts = [countCheckboxes()];
+			editor.setScrollTop(500); // the item on line 1 leaves the view
+			counts.push(countCheckboxes());
+			gutter.dispose();
 
-		assert.deepStrictEqual([hoversBefore, hovers.size], [1, 0]);
-	});
-
-	test('is disposed with the gutter', () => {
-		const editor = upcastPartial<CodeEditorWidget>({
-			onDidScrollChange: Event.None,
-			onDidChangeModel: Event.None,
-			onDidChangeViewZones: Event.None,
-			onDidContentSizeChange: Event.None,
-			hasModel: (() => true) as CodeEditorWidget['hasModel'],
-			getModel: () => upcastPartial<ITextModel>({ getLineCount: () => 1 }),
-			getScrollTop: () => 0,
-			getVisibleRanges: () => [new Range(1, 1, 1, 1)],
-			getTopForLineNumber: () => 0,
-			getBottomForLineNumber: () => 20,
+			// ensureNoDisposablesAreLeakedInTestSuite reports a checkbox that is not disposed
+			assert.deepStrictEqual(counts, [2, 1]);
 		});
-		const gutter = new EditorGutter(editor, $('div'), {
-			getIntersectingGutterItems: () => [item],
-			createView: (item, target) => new MergeConflictGutterItemView(item, target, new TestContextMenuService()),
-		});
-		const hoversBefore = hovers.size;
-		gutter.dispose();
-
-		assert.deepStrictEqual([hoversBefore, hovers.size], [1, 0]);
 	});
 });
