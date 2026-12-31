@@ -7,12 +7,13 @@ import assert from 'assert';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
+import { extUri } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IFileService } from '../../../files/common/files.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { UriIdentityService } from '../../../uriIdentity/common/uriIdentityService.js';
+import { IUriIdentityService } from '../../../uriIdentity/common/uriIdentity.js';
 import { DidChangeProfilesEvent, IUserDataProfile, IUserDataProfilesService } from '../../../userDataProfile/common/userDataProfile.js';
 import { IExtensionsProfileScannerService } from '../../common/extensionsProfileScannerService.js';
 import { IExtensionsScannerService } from '../../common/extensionsScannerService.js';
@@ -23,18 +24,16 @@ suite('ExtensionsWatcher', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('stops watching the extensions of a profile that is removed', async () => {
+	test('only stops watching the extensions of a profile that is removed', async () => {
 		const watched: string[] = [];
 		const fileService = upcastPartial<IFileService>({
 			onDidFilesChange: Event.None,
-			onDidChangeFileSystemProviderRegistrations: Event.None,
-			onDidChangeFileSystemProviderCapabilities: Event.None,
 			watch: resource => {
 				watched.push(resource.path);
 				return toDisposable(() => watched.splice(watched.indexOf(resource.path), 1));
 			}
 		});
-		const profile = upcastPartial<IUserDataProfile>({ id: 'test', extensionsResource: URI.file('/profiles/test/extensions.json') });
+		const [removed, other] = ['removed', 'other'].map(id => upcastPartial<IUserDataProfile>({ id, extensionsResource: URI.file(`/profiles/${id}/extensions.json`) }));
 		const onDidChangeProfiles = disposables.add(new Emitter<DidChangeProfilesEvent>());
 		const initialized = new DeferredPromise<void>();
 
@@ -54,19 +53,15 @@ suite('ExtensionsWatcher', () => {
 				onDidRemoveExtensions: Event.None,
 				scanProfileExtensions: async () => []
 			}),
-			disposables.add(new UriIdentityService(fileService)),
+			upcastPartial<IUriIdentityService>({ extUri }),
 			fileService,
 			new NullLogService()
 		));
 		await initialized.p;
 
-		onDidChangeProfiles.fire({ added: [profile], removed: [], updated: [], all: [profile] });
-		const watchedAfterAdd = [...watched];
-		onDidChangeProfiles.fire({ added: [], removed: [profile], updated: [], all: [] });
+		onDidChangeProfiles.fire({ added: [removed, other], removed: [], updated: [], all: [removed, other] });
+		onDidChangeProfiles.fire({ added: [], removed: [removed], updated: [], all: [other] });
 
-		assert.deepStrictEqual({ watchedAfterAdd, watched }, {
-			watchedAfterAdd: ['/profiles/test', '/profiles/test/extensions.json'],
-			watched: []
-		});
+		assert.deepStrictEqual(watched, ['/profiles/other', '/profiles/other/extensions.json']);
 	});
 });
