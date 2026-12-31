@@ -484,8 +484,8 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 			}
 		}
 		// resolve variables requiring user input
-		await this._configurationResolverService.resolveWithInteraction(folder, expr, section, undefined, target);
-		if (!isCurrent()) {
+		const resolvedInputs = await this._configurationResolverService.resolveWithInteraction(folder, expr, section, undefined, target);
+		if (!resolvedInputs || !isCurrent()) {
 			return undefined;
 		}
 
