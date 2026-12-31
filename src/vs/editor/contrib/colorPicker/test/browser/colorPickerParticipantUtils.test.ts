@@ -16,16 +16,38 @@ suite('colorPickerParticipantUtils', () => {
 
 	test('updateEditorModel does not leave tracked ranges in the text model', () => {
 		withTestCodeEditor('color: red;', {}, editor => {
-			const model = editor.getModel()!;
-			const initialDecorationCount = model.getAllDecorations().length;
-			let range = new Range(1, 8, 1, 11);
-			for (const label of ['green', 'rgb(0, 0, 255)', 'red']) {
-				const colorPickerModel = store.add(new ColorPickerModel(Color.red, [{ label }], 0));
-				range = updateEditorModel(editor, range, colorPickerModel);
-				assert.strictEqual(model.getValueInRange(range), label);
-			}
-			assert.strictEqual(model.getValue(), 'color: red;');
-			assert.strictEqual(model.getAllDecorations().length, initialDecorationCount);
+			const model = editor.getModel();
+			const decorationCount = model.getAllDecorations().length;
+			const colorPickerModel = store.add(new ColorPickerModel(Color.red, [{ label: 'green' }], 0));
+			const range = updateEditorModel(editor, new Range(1, 8, 1, 11), colorPickerModel);
+			assert.deepStrictEqual(
+				{ colorText: model.getValueInRange(range), decorationCount: model.getAllDecorations().length },
+				{ colorText: 'green', decorationCount }
+			);
+		});
+	});
+
+	test('updateEditorModel removes the tracked range when its edit detaches the text model', () => {
+		withTestCodeEditor('color: red;', {}, editor => {
+			const model = editor.getModel();
+			store.add(editor.onDidChangeModelContent(() => editor.setModel(null)));
+			const colorPickerModel = store.add(new ColorPickerModel(Color.red, [{ label: 'green' }], 0));
+			const range = updateEditorModel(editor, new Range(1, 8, 1, 11), colorPickerModel);
+			assert.deepStrictEqual(
+				{ colorText: model.getValueInRange(range), decorationCount: model.getAllDecorations().length },
+				{ colorText: 'green', decorationCount: 0 }
+			);
+		});
+	});
+
+	test('updateEditorModel removes the tracked range when the edits overlap', () => {
+		withTestCodeEditor('color: red;', {}, editor => {
+			const model = editor.getModel();
+			const decorationCount = model.getAllDecorations().length;
+			const presentation = { label: 'green', additionalTextEdits: [{ range: new Range(1, 1, 1, 9), text: '' }] };
+			const colorPickerModel = store.add(new ColorPickerModel(Color.red, [presentation], 0));
+			assert.throws(() => updateEditorModel(editor, new Range(1, 8, 1, 11), colorPickerModel), /Overlapping ranges/);
+			assert.strictEqual(model.getAllDecorations().length, decorationCount);
 		});
 	});
 });

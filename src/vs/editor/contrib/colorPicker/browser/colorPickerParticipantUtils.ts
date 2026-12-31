@@ -57,11 +57,13 @@ export function updateEditorModel(editor: IActiveCodeEditor, range: Range, model
 	} else {
 		textEdits.push(edit);
 	}
-	editor.executeEdits('colorpicker', textEdits);
-	editor.pushUndoStop();
-	const newRange = textModel._getTrackedRange(trackedRange) ?? replaceRange;
-	textModel._setTrackedRange(trackedRange, null, TrackedRangeStickiness.GrowsOnlyWhenTypingAfter);
-	return newRange;
+	try {
+		editor.executeEdits('colorpicker', textEdits);
+		editor.pushUndoStop();
+		return textModel._getTrackedRange(trackedRange) ?? replaceRange;
+	} finally {
+		textModel._setTrackedRange(trackedRange, null, TrackedRangeStickiness.GrowsOnlyWhenTypingAfter);
+	}
 }
 
 export async function updateColorPresentations(editorModel: ITextModel, colorPickerModel: ColorPickerModel, color: Color, range: Range, colorHover: BaseColor): Promise<void> {
