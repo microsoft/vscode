@@ -1483,6 +1483,12 @@ suite('McpResourceManagementService', () => {
 		}, null, '\t')));
 	});
 
+	test('does not watch the file when it is disposed while it loads', async () => {
+		const installed = service.getInstalled();
+		service.dispose();
+		await installed;
+	});
+
 	test('fires update when root sandbox changes', async () => {
 		const initial = await service.getInstalled();
 		assert.strictEqual(initial.length, 1);
@@ -1685,15 +1691,16 @@ suite('McpResourceManagementService - install policy enforcement', () => {
 suite('McpManagementService - profiles', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('disposes the service of a removed profile unless another profile uses the same resource', async () => {
-		const disposed: string[] = [];
-		const createProfile = (id: string, path: string) => upcastPartial<IUserDataProfile>({ id, mcpResource: URI.from({ scheme: Schemas.inMemory, path }) });
-		const defaultProfile = createProfile('default', '/mcp.json');
-		const sharedProfile = createProfile('shared', '/mcp.json');
-		const ownProfile = createProfile('own', '/own/mcp.json');
+	test('disposes the service of a file that no profile uses anymore', async () => {
+		const log: string[] = [];
+		const createProfile = (path: string) => upcastPartial<IUserDataProfile>({ mcpResource: URI.from({ scheme: Schemas.inMemory, path }) });
+		const defaultProfile = createProfile('/mcp.json');
+		const ownProfile = createProfile('/own/mcp.json');
+		const updatedProfile = createProfile('/mcp.json');
 		const onDidChangeProfiles = disposables.add(new Emitter<DidChangeProfilesEvent>());
 		const service = disposables.add(new class extends McpManagementService {
 			protected override createMcpResourceManagementService(mcpResource: URI): McpUserResourceManagementService {
+				log.push(`create ${mcpResource.path}`);
 				return upcastPartial<McpUserResourceManagementService>({
 					onInstallMcpServer: Event.None,
 					onDidInstallMcpServers: Event.None,
@@ -1701,20 +1708,24 @@ suite('McpManagementService - profiles', () => {
 					onUninstallMcpServer: Event.None,
 					onDidUninstallMcpServer: Event.None,
 					getInstalled: async () => [],
-					dispose: () => disposed.push(mcpResource.path)
+					dispose: () => log.push(`dispose ${mcpResource.path}`)
 				});
 			}
 		}(
-			upcastPartial<IAllowedMcpServersService>({ onDidChangeAllowedMcpServers: Event.None }),
+			upcastPartial<IAllowedMcpServersService>({}),
 			new NullLogService(),
-			upcastPartial<IUserDataProfilesService>({ defaultProfile, onDidChangeProfiles: onDidChangeProfiles.event }),
+			upcastPartial<IUserDataProfilesService>({ onDidChangeProfiles: onDidChangeProfiles.event }),
 			upcastPartial<IInstantiationService>({})
 		));
-		await service.getInstalled(sharedProfile.mcpResource);
+		await service.getInstalled(updatedProfile.mcpResource);
 		await service.getInstalled(ownProfile.mcpResource);
 
-		onDidChangeProfiles.fire({ added: [], removed: [sharedProfile, ownProfile], updated: [], all: [defaultProfile] });
+		// The profile switches to the MCP servers of the default profile
+		onDidChangeProfiles.fire({ added: [], removed: [], updated: [updatedProfile], all: [defaultProfile, updatedProfile] });
+		await service.getInstalled(ownProfile.mcpResource);
+		onDidChangeProfiles.fire({ added: [], removed: [updatedProfile], updated: [], all: [defaultProfile] });
+		await service.getInstalled(defaultProfile.mcpResource);
 
-		assert.deepStrictEqual(disposed, ['/own/mcp.json']);
+		assert.deepStrictEqual(log, ['create /mcp.json', 'create /own/mcp.json', 'dispose /own/mcp.json', 'create /own/mcp.json', 'dispose /own/mcp.json']);
 	});
 });

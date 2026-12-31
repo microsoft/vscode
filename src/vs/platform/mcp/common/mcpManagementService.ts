@@ -405,6 +405,9 @@ export abstract class AbstractMcpResourceManagementService extends AbstractCommo
 	}
 
 	private startWatching(): void {
+		if (this._store.isDisposed) {
+			return;
+		}
 		this._register(this.fileService.watch(this.mcpResource));
 		this._register(this.fileService.onDidFilesChange(e => {
 			if (e.affects(this.mcpResource)) {
@@ -707,11 +710,11 @@ export class McpManagementService extends AbstractMcpManagementService implement
 		@IInstantiationService protected readonly instantiationService: IInstantiationService,
 	) {
 		super(allowedMcpServersService, logService);
-		this._register(this.userDataProfilesService.onDidChangeProfiles(({ removed, all }) => {
-			for (const { mcpResource } of removed) {
-				// A profile can use the MCP servers of the default profile
+		this._register(this.userDataProfilesService.onDidChangeProfiles(({ all }) => {
+			for (const [mcpResource, service] of this.mcpResourceManagementServices) {
+				// Several profiles can use the MCP servers of the default profile
 				if (!all.some(profile => isEqual(profile.mcpResource, mcpResource))) {
-					this.mcpResourceManagementServices.get(mcpResource)?.dispose();
+					service.dispose();
 					this.mcpResourceManagementServices.delete(mcpResource);
 				}
 			}
