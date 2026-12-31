@@ -1156,9 +1156,10 @@ export namespace McpResourceURI {
 	const emptyAuthorityPlaceholder = 'dylo78gyp'; // chosen by a fair dice roll. Guaranteed to be random.
 
 	export function fromServer(def: McpDefinitionReference, resourceURI: URI | string): URI {
-		if (typeof resourceURI === 'string') {
-			resourceURI = URI.parse(resourceURI);
-		}
+		const serverURI = typeof resourceURI === 'string' ? resourceURI : resourceURI.toString();
+		// URI.parse decodes escapes that are part of the server's resource identifier.
+		// Preserve them inside the wrapper so toServer can serialize the same escapes.
+		resourceURI = URI.parse(serverURI.replace(/%/g, '%25'));
 		return resourceURI.with({
 			scheme,
 			authority: encodeHex(VSBuffer.fromString(def.id)),
