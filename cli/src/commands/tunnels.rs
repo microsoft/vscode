@@ -682,6 +682,9 @@ async fn serve_with_csa(
 		match r.next {
 			Next::Respawn => {
 				warning!(log, "respawn requested, starting new server");
+				// Release the singleton before spawning, so the new process
+				// becomes the singleton instead of connecting to this one.
+				server.shutdown().await;
 				// reuse current args, but specify no-forward since tunnels will
 				// already be running in this process, and we cannot do a login
 				let args = std::env::args().skip(1).collect::<Vec<String>>();

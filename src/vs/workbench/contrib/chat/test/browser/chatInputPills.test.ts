@@ -7,6 +7,7 @@ import assert from 'assert';
 import sinon from 'sinon';
 import { timeout } from '../../../../../base/common/async.js';
 import { Action, SubmenuAction, toAction, type IAction } from '../../../../../base/common/actions.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
 import { AnchorPosition } from '../../../../../base/common/layout.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
@@ -199,6 +200,20 @@ suite('StandardChatInputPillSources', () => {
 		})));
 	});
 
+	test('renders the Customizations pill with the Agents Window Customizations icon', () => {
+		const pills = createPills({
+			customizations: {
+				sections: constObservable([{
+					title: 'Customizations',
+					entries: [{ id: 'skill', label: 'Skill', open: () => { } }],
+				}]),
+			},
+		});
+		pills.visibility.toggle(SessionChatPillKind.Customizations);
+
+		assert.strictEqual(pills.inputPills.element.querySelector('.chat-pill-icon')?.classList.contains(`codicon-${Codicon.extensions.id}`), true);
+	});
+
 	test('background shells are visible by default and a single shell still opens a picker', () => {
 		const pills = createPills({
 			backgroundShells: { sections: constObservable([{ title: 'Active background shells', entries: [{ id: 'shell', label: 'Run tests', open: () => { } }] }]) },
@@ -324,7 +339,7 @@ suite('StandardChatInputPillSources', () => {
 		assert.deepStrictEqual({
 			stable: descriptor === updatedDescriptor,
 			labels: pills.labels(),
-			unpin: contextActions.find(action => action.id.includes('.unpin.'))?.label,
+			unpin: contextActions.find(action => action.id.endsWith('.unpin'))?.label,
 		}, {
 			stable: true,
 			labels: ['Documentation', 'Other'],

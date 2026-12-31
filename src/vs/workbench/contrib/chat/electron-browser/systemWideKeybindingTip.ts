@@ -120,7 +120,7 @@ export class SystemWideKeybindingTip extends Disposable implements IChatTipProvi
 
 		// Chords can't be system-wide.
 		const keybinding = this._options.getKeybinding();
-		const keybindingLabel = keybinding?.getElectronAccelerator() ? keybinding.getLabel() : undefined;
+		const keybindingLabel = keybinding?.getElectronGlobalShortcutAccelerator() ? keybinding.getLabel() : undefined;
 		if (!keybindingLabel) {
 			return undefined;
 		}
@@ -199,7 +199,7 @@ export class SystemWideKeybindingTip extends Disposable implements IChatTipProvi
 	private async _doEnable(): Promise<void> {
 		const sessionGeneration = this._sessionGeneration;
 		const keybinding = this._options.getKeybinding();
-		const accelerator = keybinding?.getElectronAccelerator();
+		const accelerator = keybinding?.getElectronGlobalShortcutAccelerator();
 		const key = keybinding?.getUserSettingsLabel();
 		if (!keybinding || !accelerator || !key) {
 			this._notificationService.error(localize('systemWideKeybindingTip.unresolved', "Unable to enable the keybinding in all apps because its key combination could not be resolved."));

@@ -9,12 +9,13 @@ import { join } from '../../../../base/common/path.js';
 import { disposableLongTimeout, raceTimeout, Sequencer, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, cancelOnDispose } from '../../../../base/common/cancellation.js';
 import { combinedDisposable, Disposable, DisposableStore, MutableDisposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
-import type { Event } from '../../../../base/common/event.js';
+import { Emitter, type Event } from '../../../../base/common/event.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { Promises as FSPromises } from '../../../../base/node/pfs.js';
 import { CloudSandboxRequestError } from '../../common/cloudSandboxAgentHost.js';
 import { emitConnectionDiagnostic, getConnectionDiagnosticError, traceConnectionOperation, type ConnectionDiagnosticObserver, type IConnectionDiagnosticEvent } from '../../common/connectionDiagnostics.js';
 import { parseGitHubRequestId, parseRetryAfter } from '../../../github/common/client/headers.js';
+import { getNextPagePath } from '../../../github/common/client/pagination.js';
 import { isRetryableMissionControlError, MISSION_CONTROL_RETRY_BUDGET_MS, missionControlMaxRetries, missionControlRetryDelay, parseMissionControlError } from '../../../github/common/missionControl/missionControlError.js';
 import type { IMissionControlOptions } from '../../common/agentService.js';
 import { parseGroupName, type ParsedGroup } from '../../common/webPubSub/groups.js';
@@ -25,7 +26,8 @@ import { MissionControlProtocolServer, type IMissionControlRelayDetails, type IM
 import { MissionControlAuthentication, MissionControlSealing, resolveMissionControlOwner } from './missionControlAuthentication.js';
 import { MissionControlSessionMirror } from './missionControlSessionMirror.js';
 import type { AhpJsonlLogger } from '../../common/ahpJsonlLogger.js';
-import { MissionControlOwnerMismatchError } from '../../common/missionControlEnvironment.js';
+import { MissionControlOwnerMismatchError, MissionControlPolicyDisabledError } from '../../common/missionControlEnvironment.js';
+import { evaluateRemoteControlPolicy, type IRemoteControlAuthContext } from '../../common/missionControlRemoteControlPolicy.js';
 import { CategorizedConnectionError, type CategorizedConnectionErrorCode } from '../../common/connectionTelemetry.js';
 
 interface IEnvironmentResponse {
@@ -61,12 +63,19 @@ export interface IMissionControlEnvironmentHost {
 	/** Applies an owner-validated credential choice and reports whether the effective mode changed. */
 	readonly configureExecutionAuthentication?: (useLocalCredentials: boolean) => boolean;
 	readonly updateProjects?: () => Promise<void>;
+	/** Resolves a shared root, project or default directory. Defaults to the native `realpath`. */
+	readonly realpath?: (path: string) => Promise<string>;
+	/** Reports a resolved root or project that is not shared because it is network-backed. */
+	readonly onExcludedDirectory?: (path: string) => void;
 	readonly onError: (error: unknown) => void;
 	readonly onDiagnostic?: ConnectionDiagnosticObserver;
 	readonly onPublishDiagnostic?: MissionControlPublishDiagnosticObserver;
 	readonly socketFactory?: (url: string, protocol: string) => IMissionControlSocket;
 	readonly getSessionCount?: () => Promise<number>;
-	readonly getRemoteControlPolicy?: () => Promise<Record<string, unknown> | undefined>;
+	/** Effective device and account remote-control policy for the registering credential; rejects when it cannot be established. */
+	readonly getRemoteControlPolicy?: (credential: string) => Promise<Record<string, unknown> | undefined>;
+	/** Auth context (organization logins and GHE.com host) used to evaluate `requireSSO` locally. */
+	readonly getRemoteControlAuth?: (credential: string) => Promise<IRemoteControlAuthContext | undefined>;
 	readonly onReady?: (environmentId: string) => void;
 	readonly getIdentityApiBase?: () => string;
 	readonly onDidChangeIdentityAuthority?: Event<void>;
@@ -80,6 +89,45 @@ interface IEnvironmentCapabilities {
 	readonly ahp_version: string;
 	readonly features: readonly string[];
 	readonly current_sessions: number;
+}
+
+/** A Mission Control API response; `nextPath` is the base-relative path of an advertised next page. */
+export interface IMissionControlApiResponse {
+	readonly data: unknown;
+	readonly nextPath?: string;
+}
+
+async function readResponse(response: Response, allowEmptyBody = false): Promise<unknown> {
+	if (!response.ok) {
+		const metadata = parseMissionControlError(await response.text().catch(() => undefined), response.headers.get('x-github-request-id'));
+		const retryAfterSeconds = parseRetryAfter(response.headers.get('Retry-After'), Date.now());
+		throw new CloudSandboxRequestError(response.status,
+			`Mission Control request failed (${response.status})${metadata.code ? ` code=${metadata.code}` : ''}${metadata.requestId ? ` (requestId=${metadata.requestId})` : ''}`,
+			retryAfterSeconds, metadata);
+	}
+	try {
+		if (allowEmptyBody) {
+			const text = await response.text();
+			return text.trim() ? JSON.parse(text) : undefined;
+		}
+		return await response.json();
+	} catch (error) {
+		if (error instanceof SyntaxError) {
+			throw new CategorizedConnectionError('AgentHostInvalidResponse', 'Mission Control returned invalid JSON', { cause: error });
+		}
+		throw error;
+	}
+}
+
+/** Resolves a base-relative Mission Control API path, or `undefined` if it leaves the API base's origin or path. */
+function resolveApiUrl(baseUrl: string, path: string): URL | undefined {
+	try {
+		const base = new URL(baseUrl);
+		const url = new URL(path, base);
+		return url.origin === base.origin && url.pathname.startsWith(base.pathname) ? url : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 function heartbeatRetryAfter(value: string, now: number): number | undefined {
@@ -100,6 +148,34 @@ async function withErrorCategory<T>(code: CategorizedConnectionErrorCode, messag
 	} catch (error) {
 		throw new CategorizedConnectionError(code, message, { cause: error });
 	}
+}
+
+type MissionControlDirectories = Pick<IMissionControlOptions, 'roots' | 'projects' | 'defaultDirectory'>;
+
+function isLocalDirectory(path: string): boolean {
+	return path.startsWith('/') || /^[A-Za-z]:\\/.test(path);
+}
+
+/**
+ * Keeps the resolved directories that are local. Network-backed (UNC) roots and projects are
+ * excluded instead of failing the configuration, but the default directory must be local and at
+ * least one requested root must remain.
+ */
+export function selectLocalMissionControlDirectories(directories: MissionControlDirectories): MissionControlDirectories & { readonly excluded: readonly string[] } {
+	const { roots, projects, defaultDirectory } = directories;
+	if (defaultDirectory !== undefined && !isLocalDirectory(defaultDirectory)) {
+		throw new CategorizedConnectionError('AgentHostInvalidConfiguration', 'Mission Control default directory must be a local directory');
+	}
+	const localRoots = roots.filter(isLocalDirectory);
+	if (roots.length && !localRoots.length) {
+		throw new CategorizedConnectionError('AgentHostInvalidConfiguration', 'Mission Control requires at least one local root directory');
+	}
+	return {
+		roots: localRoots,
+		projects: projects?.filter(isLocalDirectory),
+		defaultDirectory,
+		excluded: [...new Set([...roots, ...projects ?? []].filter(path => !isLocalDirectory(path)))],
+	};
 }
 
 function parseLane(name: string, uid: string, eid: string): ParsedGroup {
@@ -150,6 +226,8 @@ export class MissionControlEnvironment extends Disposable {
 	private readonly _configurationWait = this._register(new MutableDisposable<DisposableStore>());
 	private readonly _heartbeat = this._register(new MutableDisposable<IDisposable>());
 	private _heartbeatNotBefore = 0;
+	/** When {@link requestApi} may send again, after an API response asked to wait with `Retry-After`. */
+	private _apiNotBefore = 0;
 	private _nextHeartbeatAt = 0;
 	private _ownerAccount: string | undefined;
 	private _canonicalOwner: string | undefined;
@@ -174,6 +252,10 @@ export class MissionControlEnvironment extends Disposable {
 	private _verifier: MissionControlControlVerifier | undefined;
 	private _tokenExpiresAt: number | undefined;
 	private _requiresBootstrap = false;
+
+	private readonly _onDidWithdrawForPolicy = this._register(new Emitter<string>());
+	/** Fires with the reason when enterprise policy withdraws an existing registration. */
+	readonly onDidWithdrawForPolicy = this._onDidWithdrawForPolicy.event;
 
 	constructor(private readonly _host: IMissionControlEnvironmentHost) {
 		super();
@@ -223,6 +305,8 @@ export class MissionControlEnvironment extends Disposable {
 	get environmentId(): string | undefined { return this._environment?.id; }
 	get environmentName(): string { return this._options?.name ?? this._host.name; }
 	get isEnabled(): boolean { return this._options?.live === true; }
+	/** The GitHub account the environment is configured for. */
+	get accountId(): string | undefined { return this._options?.accountId; }
 	get isRepositoryMetadataEnabled(): boolean { return this._options?.disableRepositoryMetadata !== true; }
 
 	get cloneRoot(): string | undefined { return this._options?.cloneRoot; }
@@ -250,6 +334,52 @@ export class MissionControlEnvironment extends Disposable {
 			...(this._sealing.value ? { encryption_keys: this._sealing.value.advertisedKeys } : {}),
 			...(remoteControl ? { managed_settings: { remoteControl } } : {}),
 		};
+	}
+
+	/** Returns the remote-control policy to forward, or throws when it prohibits this registration. */
+	private async _enforcePolicy(options: IMissionControlOptions): Promise<Record<string, unknown> | undefined> {
+		if (!this._host.getRemoteControlPolicy) {
+			throw new CategorizedConnectionError('AgentHostUnavailable', 'Cannot register before reading remote-control policy');
+		}
+		let remoteControl: Record<string, unknown> | undefined;
+		try {
+			remoteControl = await this._boundedRegistrationWork(this._host.getRemoteControlPolicy(options.credential), 'remote-control policy');
+		} catch (error) {
+			if (this._options !== options || this._store.isDisposed) {
+				return undefined;
+			}
+			throw error;
+		}
+		if (this._options !== options || this._store.isDisposed) {
+			return undefined;
+		}
+		let reason = remoteControl?.mode === 'disabled'
+			? 'GitHub environments are disabled by your organization\'s remote-control policy'
+			: undefined;
+		if (remoteControl?.mode === 'requireSSO' && this._host.getRemoteControlAuth) {
+			const auth = await this._boundedRegistrationWork(this._host.getRemoteControlAuth(options.credential), 'remote-control SSO auth');
+			if (this._options !== options || this._store.isDisposed) {
+				return undefined;
+			}
+			const evaluation = evaluateRemoteControlPolicy(remoteControl, auth);
+			if (evaluation === 'requireSSOUnsatisfied') {
+				reason = 'GitHub environments require an account in an organization approved by your administrator';
+			}
+		}
+		if (reason) {
+			this._withdrawForPolicy(reason);
+			throw new MissionControlPolicyDisabledError(reason);
+		}
+		// Mission Control enforces the other remote-control modes.
+		return remoteControl;
+	}
+
+	private _withdrawForPolicy(reason: string): void {
+		const registered = this._environment !== undefined;
+		void this.configure(undefined).catch(this._host.onError);
+		if (registered) {
+			this._onDidWithdrawForPolicy.fire(reason);
+		}
 	}
 
 	private _withdraw(): void {
@@ -308,20 +438,23 @@ export class MissionControlEnvironment extends Disposable {
 		if (this._canonicalOwner && this._canonicalOwner !== owner) {
 			throw new MissionControlOwnerMismatchError('Credential does not match the Agent Host owner');
 		}
-		const resolveDirectory = (path: string) => withErrorCategory('AgentHostFileSystem', 'Mission Control could not resolve a shared directory', () => realpath(path));
-		const roots = await Promise.all(options.roots.map(resolveDirectory));
-		const projects = options.projects === undefined ? undefined : await Promise.all(options.projects.map(resolveDirectory));
-		const defaultDirectory = options.defaultDirectory === undefined ? undefined : await resolveDirectory(options.defaultDirectory);
-		options = { ...options, projects, defaultDirectory };
+		const resolveDirectory = (path: string) => withErrorCategory('AgentHostFileSystem', 'Mission Control could not resolve a shared directory', () => this._host.realpath ? this._host.realpath(path) : realpath(path));
+		const resolved = {
+			roots: await Promise.all(options.roots.map(resolveDirectory)),
+			projects: options.projects === undefined ? undefined : await Promise.all(options.projects.map(resolveDirectory)),
+			defaultDirectory: options.defaultDirectory === undefined ? undefined : await resolveDirectory(options.defaultDirectory),
+		};
 		if (epoch !== this._configurationEpoch || this._store.isDisposed) {
 			return;
 		}
 		if (options.live && identityApiBase !== this._getIdentityApiBase()) {
 			throw new CategorizedConnectionError('AgentHostConflict', 'GitHub identity authority changed during Mission Control configuration');
 		}
-		if (!roots.every(root => root.startsWith('/') || /^[A-Za-z]:\\/.test(root))) {
-			throw new CategorizedConnectionError('AgentHostInvalidConfiguration', 'Mission Control projects must be absolute local directories');
+		const { roots, projects, defaultDirectory, excluded } = selectLocalMissionControlDirectories(resolved);
+		for (const path of excluded) {
+			this._host.onExcludedDirectory?.(path);
 		}
+		options = { ...options, projects, defaultDirectory };
 		if (this._options && (this._options.baseUrl !== options.baseUrl || this._options.name !== options.name || this._options.live !== options.live || this._options.requireConnectionBinding !== options.requireConnectionBinding
 			|| (!options.live && JSON.stringify(this._roots) !== JSON.stringify(roots)))) {
 			throw new CategorizedConnectionError('AgentHostConflict', 'Mission Control is already configured; disable it before changing its scope');
@@ -337,15 +470,10 @@ export class MissionControlEnvironment extends Disposable {
 		}
 		if (this._options) {
 			this._roots = [...new Set([...this._roots, ...roots])];
-			const remoteControlPolicyOverrideChanged = (this._options.ignoreRemoteControlPolicy === true) !== (options.ignoreRemoteControlPolicy === true);
-			if (remoteControlPolicyOverrideChanged) {
-				this._policyRefresh++;
-			}
 			if (this._options.credential !== options.credential
 				|| this._options.defaultDirectory !== options.defaultDirectory
 				|| executionAuthenticationChanged
-				|| (this._options.useLocalCredentials === true) !== (options.useLocalCredentials === true)
-				|| remoteControlPolicyOverrideChanged) {
+				|| (this._options.useLocalCredentials === true) !== (options.useLocalCredentials === true)) {
 				this._generation++;
 				this._handler.clear();
 				this._mirrorAttachment.clear();
@@ -525,21 +653,51 @@ export class MissionControlEnvironment extends Disposable {
 				detail: `environmentId=${path.split('/').at(-2)}; advertisedStatus=${advertisedStatus}; httpStatus=${response.status}; relayConnected=${!!this._server.value && !this._server.value.isClosed}; nextHeartbeatInMs=${Math.max(0, this._nextHeartbeatAt - Date.now())}; retryAfterMs=${Math.max(0, this._heartbeatNotBefore - Date.now())}; requestId=${parseGitHubRequestId(response.headers.get('x-github-request-id')) ?? 'none'}`,
 			});
 		}
-		if (!response.ok) {
-			const metadata = parseMissionControlError(await response.text().catch(() => undefined), response.headers.get('x-github-request-id'));
-			const retryAfterSeconds = parseRetryAfter(response.headers.get('Retry-After'), Date.now());
-			throw new CloudSandboxRequestError(response.status,
-				`Mission Control request failed (${response.status})${metadata.code ? ` code=${metadata.code}` : ''}${metadata.requestId ? ` (requestId=${metadata.requestId})` : ''}`,
-				retryAfterSeconds, metadata);
+		return readResponse(response);
+	}
+
+	/**
+	 * Sends a GET or body-less POST to a Mission Control API route with the live registration's credential, without the
+	 * registration side effects of heartbeats. An empty success body reads as `undefined`. Rejects with a
+	 * {@link CloudSandboxRequestError} for an error response, and without sending while an earlier response's
+	 * `Retry-After` has not passed.
+	 */
+	async requestApi(method: 'GET' | 'POST', path: string): Promise<IMissionControlApiResponse> {
+		const options = this._options;
+		if (!options?.live) {
+			throw new CategorizedConnectionError('AgentHostUnavailable', 'Mission Control is disabled');
 		}
+		const wait = Math.ceil((this._apiNotBefore - Date.now()) / 1000);
+		if (wait > 0) {
+			throw new CloudSandboxRequestError(undefined, `Mission Control asked to wait ${wait}s before the next request`, wait);
+		}
+		const baseUrl = `${options.baseUrl.replace(/\/$/, '')}/`;
+		const url = resolveApiUrl(baseUrl, path);
+		if (!url) {
+			throw new CategorizedConnectionError('AgentHostInvalidConfiguration', 'Mission Control API paths must stay within the API base');
+		}
+		const response = await this._host.fetch(url, {
+			method,
+			headers: { Authorization: `Bearer ${options.credential}` },
+			redirect: 'error',
+			signal: AbortSignal.timeout(15_000),
+		});
+		let data: unknown;
 		try {
-			return await response.json();
+			data = await readResponse(response, true);
 		} catch (error) {
-			if (error instanceof SyntaxError) {
-				throw new CategorizedConnectionError('AgentHostInvalidResponse', 'Mission Control returned invalid JSON', { cause: error });
+			if (error instanceof CloudSandboxRequestError && error.retryAfterSeconds) {
+				this._apiNotBefore = Math.max(this._apiNotBefore, Date.now() + error.retryAfterSeconds * 1000);
 			}
 			throw error;
 		}
+		const nextPage = getNextPagePath(baseUrl, url.toString(), response.headers.get('Link') ?? undefined);
+		const nextPath = nextPage?.slice(1);
+		// A continuation such as `//host/page` passes the link check but would resolve to another origin.
+		if (nextPage === null || (nextPath !== undefined && !resolveApiUrl(baseUrl, nextPath))) {
+			throw new CategorizedConnectionError('AgentHostInvalidResponse', 'Mission Control returned an invalid pagination link');
+		}
+		return { data, nextPath };
 	}
 
 	private async _checkInForConfiguration(epoch: number): Promise<void> {
@@ -549,7 +707,8 @@ export class MissionControlEnvironment extends Disposable {
 		try {
 			await this._checkIn(token);
 		} catch (error) {
-			if (!token.isCancellationRequested || epoch === this._configurationEpoch && !this._store.isDisposed) {
+			// A policy refusal withdraws, and so cancels, this configuration; the caller still needs to see it.
+			if (error instanceof MissionControlPolicyDisabledError || !token.isCancellationRequested || epoch === this._configurationEpoch && !this._store.isDisposed) {
 				throw error;
 			}
 		} finally {
@@ -562,6 +721,14 @@ export class MissionControlEnvironment extends Disposable {
 	private async _checkIn(waitForRetry?: CancellationToken): Promise<void> {
 		const notBefore = Math.max(this._requestNotBefore, waitForRetry ? 0 : this._recoveryNotBefore);
 		if (Date.now() < notBefore) {
+			// Pacing applies to Mission Control requests; a policy denial withdraws locally without waiting for it.
+			const options = this._options;
+			if (options?.live) {
+				await this._enforcePolicy(options);
+				if (this._options !== options || this._store.isDisposed) {
+					return;
+				}
+			}
 			if (waitForRetry) {
 				await timeout(notBefore - Date.now(), waitForRetry);
 				return this._checkIn(waitForRetry);
@@ -640,7 +807,15 @@ export class MissionControlEnvironment extends Disposable {
 		if (waiting && !refreshToken && this._appliedPolicyRefresh === policyRefresh) {
 			return false;
 		}
-		if (refreshToken && this._environment) {
+		// Policy gates relay recovery and credential refreshes too, not only registration and heartbeats.
+		const remoteControl = options.live ? await this._enforcePolicy(options) : undefined;
+		if (generation !== this._generation || this._options !== options || this._store.isDisposed) {
+			return false;
+		}
+		const policy = JSON.stringify(remoteControl ?? null);
+		// A changed policy must reach Mission Control through registration before the relay reconnects.
+		const policyChanged = !!options.live && this._environment !== undefined && policy !== this._policy;
+		if (refreshToken && this._environment && !policyChanged) {
 			const reply = await this._request(`cmc_internal/api/agents/environments/${encodeURIComponent(this._environment.id)}/token`, {}, options);
 			if (generation !== this._generation || this._options !== options || this._store.isDisposed) {
 				return false;
@@ -672,18 +847,10 @@ export class MissionControlEnvironment extends Disposable {
 			}
 		}
 		const capabilities = { ahp_version: PROTOCOL_VERSION, features: [], current_sessions: await this._boundedRegistrationWork(this._host.getSessionCount?.() ?? Promise.resolve(0), 'session count') };
-		let remoteControl: Record<string, unknown> | undefined;
-		if (options.live && options.ignoreRemoteControlPolicy !== true) {
-			if (!this._host.getRemoteControlPolicy) {
-				throw new CategorizedConnectionError('AgentHostUnavailable', 'Cannot register before reading device remote-control policy');
-			}
-			remoteControl = await this._boundedRegistrationWork(this._host.getRemoteControlPolicy(), 'remote-control policy');
-		}
 		if (generation !== this._generation || this._options !== options || this._store.isDisposed) {
 			return false;
 		}
-		const policy = JSON.stringify(remoteControl ?? null);
-		const register = !this._environment || (options.live && policy !== this._policy);
+		const register = !this._environment || policyChanged;
 		if (waiting && !register) {
 			this._appliedPolicyRefresh = policyRefresh;
 			if (recovering) {

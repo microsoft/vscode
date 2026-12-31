@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { buildChatErrorInfoFromCopilotSdkFields, buildForwardedChatErrorFromCopilotSdkFields } from '../../node/copilot/copilotSdkChatError.js';
+import { getCopilotRuntimeOpenSslErrorMessage } from '../../node/copilot/copilotRuntimeOpenSsl.js';
 import type { IForwardedChatError } from '../../node/shared/proxyChatError.js';
 
 suite('copilotSdkChatError', () => {
@@ -21,6 +22,22 @@ suite('copilotSdkChatError', () => {
 			{ errorType: 'authorization', message: 'a' },
 		].map(data => buildForwardedChatErrorFromCopilotSdkFields(data)?.fetchError.type);
 		assert.deepStrictEqual(actual, ['quotaExceeded', 'rateLimited', 'length', 'agent_unauthorized', 'agent_unauthorized']);
+	});
+
+	test('attributes 401 and 403 only to the selected model source, not Copilot requests', () => {
+		const model = 'modelsource~test/org/model';
+		const error = { errorType: 'authentication', message: 'Provider details', statusCode: 401 };
+		assert.deepStrictEqual([
+			buildForwardedChatErrorFromCopilotSdkFields(error, model)?.fetchError,
+			buildForwardedChatErrorFromCopilotSdkFields({ ...error, statusCode: 403 }, model)?.fetchError,
+			buildForwardedChatErrorFromCopilotSdkFields({ ...error, serviceRequestId: 'copilot' }, model)?.fetchError.modelSourceStatusCode,
+			buildForwardedChatErrorFromCopilotSdkFields({ ...error, providerCallId: 'copilot' }, model)?.fetchError.modelSourceStatusCode,
+			buildForwardedChatErrorFromCopilotSdkFields(error, 'gpt-5')?.fetchError.modelSourceStatusCode,
+		], [
+			{ type: 'agent_unauthorized', modelSourceStatusCode: 401 },
+			{ type: 'agent_unauthorized', modelSourceStatusCode: 403 },
+			undefined, undefined, undefined,
+		]);
 	});
 
 	test('carries code, message, and request ids for a quota error', () => {
@@ -55,6 +72,15 @@ suite('copilotSdkChatError', () => {
 
 	test('returns undefined for an unclassifiable error', () => {
 		assert.strictEqual(buildForwardedChatErrorFromCopilotSdkFields({ errorType: 'query', message: 'bad input' }), undefined);
+	});
+
+	test('replaces an OS OpenSSL failure with what Copilot needs', () => {
+		const message = 'Execution failed: invalid proxy TLS configuration: native certificate parsing unavailable: native OpenSSL certificate parsing unavailable: no supported OS OpenSSL runtime';
+		assert.deepStrictEqual(buildChatErrorInfoFromCopilotSdkFields({ errorType: 'query', message, stack: 'stack' }), {
+			errorType: 'query',
+			message: getCopilotRuntimeOpenSslErrorMessage(message),
+			stack: 'stack',
+		});
 	});
 
 	test('builds protocol error info with stack and structured metadata', () => {

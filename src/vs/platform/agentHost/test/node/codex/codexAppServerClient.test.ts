@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { PassThrough } from 'stream';
+import { DeferredPromise } from '../../../../../base/common/async.js';
 import { CancellationError } from '../../../../../base/common/errors.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -76,7 +77,8 @@ function makeFakePeer(): IFakePeer {
 			fireExit({ code, signal });
 		},
 		dispose() {
-			onceExitListeners.length = 0;
+			// A client that is disposed later would otherwise start a timer to kill the process, which outlives the test.
+			fireExit({ code: 0, signal: null });
 			exitEmitter.dispose();
 			clientStdin.destroy();
 			clientStdout.destroy();
@@ -268,6 +270,35 @@ suite('CodexAppServerClient', () => {
 		handle.dispose();
 	});
 
+	test('a server request that is repeated before or after its answer is handled once', async () => {
+		const peer = store.add(makeFakePeer());
+		const client = store.add(new CodexAppServerClient(peer.transport));
+		const answer = new DeferredPromise<void>();
+		const handled: string[] = [];
+		const handle = client.onRequest('item/tool/requestUserInput', async params => {
+			handled.push(params.itemId);
+			await answer.p;
+			return { result: { answers: {} } };
+		});
+		const question = { id: 3, method: 'item/tool/requestUserInput', params: { itemId: 'question', questions: [] } };
+		peer.push(question);
+		peer.push(question);
+		await new Promise(r => setImmediate(r));
+		const firstReply = readNextMessage(peer.outbound);
+		await answer.complete();
+		const replies = [await firstReply];
+		const secondReply = readNextMessage(peer.outbound);
+		peer.push(question);
+		peer.push({ ...question, id: 4, params: { itemId: 'next question', questions: [] } });
+		replies.push(await secondReply);
+
+		assert.deepStrictEqual({ handled, replies }, {
+			handled: ['question', 'next question'],
+			replies: [{ id: 3, result: { answers: {} } }, { id: 4, result: { answers: {} } }],
+		});
+		handle.dispose();
+	});
+
 	test('server request handler throwing is converted to InternalError', async () => {
 		const peer = store.add(makeFakePeer());
 		const client = store.add(new CodexAppServerClient(peer.transport));
@@ -340,6 +371,44 @@ suite('CodexAppServerClient', () => {
 		peer.transport.stdout.emit('data', json.slice(10));
 		await new Promise(r => setImmediate(r));
 		assert.deepStrictEqual(received, [{ thread: { id: 'split' } }]);
+		handle.dispose();
+	});
+
+	test('large response split into many small chunks is assembled once', async () => {
+		const peer = store.add(makeFakePeer());
+		const client = store.add(new CodexAppServerClient(peer.transport));
+		const responsePromise = client.request('getAuthStatus', { refreshToken: false, includeToken: false });
+		const sent = await readNextMessage(peer.outbound) as { id: number };
+		const history = 'x'.repeat(8 * 1024 * 1024);
+		const json = JSON.stringify({ id: sent.id, result: { history } }) + '\n';
+		const start = Date.now();
+		for (let i = 0; i < json.length; i += 1024) {
+			peer.transport.stdout.emit('data', json.slice(i, i + 1024));
+		}
+		const elapsed = Date.now() - start;
+		const result = await responsePromise as { history: string };
+		assert.deepStrictEqual({ length: result.history.length, fast: elapsed < 5_000 }, { length: history.length, fast: true });
+	});
+
+	test('chunk boundaries keep message order, CRLF, Unicode and recover from malformed lines', async () => {
+		const peer = store.add(makeFakePeer());
+		const client = store.add(new CodexAppServerClient(peer.transport));
+		const received: unknown[] = [];
+		const handle = client.onNotification('thread/started', params => received.push(params));
+		const wire = '\r\n'
+			+ JSON.stringify({ method: 'thread/started', params: { thread: { id: '🐦 ü\nα' } } }) + '\r\n'
+			+ 'not json\n'
+			+ JSON.stringify({ method: 'thread/started', params: { thread: { id: 'b' } } }) + '\n'
+			+ JSON.stringify({ method: 'thread/started', params: { thread: { id: 'c' } } }) + '\n';
+		for (const size of [1, 2, 3, 7, wire.length]) {
+			for (let i = 0; i < wire.length; i += size) {
+				const piece = wire.slice(i, i + size);
+				peer.transport.stdout.emit('data', size === wire.length ? Buffer.from(piece, 'utf8') : piece);
+			}
+		}
+		await new Promise(r => setImmediate(r));
+		const ids = (received as { thread: { id: string } }[]).map(p => p.thread.id);
+		assert.deepStrictEqual(ids, Array.from({ length: 5 }, () => ['🐦 ü\nα', 'b', 'c']).flat());
 		handle.dispose();
 	});
 });

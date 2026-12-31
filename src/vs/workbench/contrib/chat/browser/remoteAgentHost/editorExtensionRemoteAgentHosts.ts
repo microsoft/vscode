@@ -37,6 +37,7 @@ export class EditorExtensionRemoteAgentHostsContribution extends Disposable impl
 			RemoteAgentHostEntryType.Extension,
 			extensionRemoteAgentHostsService.connectableEntries,
 			() => editorWindowAgentHostClientInfo,
+			undefined,
 		))));
 	}
 }

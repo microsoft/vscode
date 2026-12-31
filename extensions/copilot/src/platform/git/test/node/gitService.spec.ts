@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { suite, test } from 'vitest';
-import { AdoRepoId, getAdoRepoIdFromFetchUrl, getGithubRepoIdFromFetchUrl, GithubRepoId, normalizeFetchUrl, parseRemoteUrl } from '../../common/gitService';
+import { AdoRepoId, getAdoRepoIdFromFetchUrl, getGithubRepoIdFromFetchUrl, getOrderedRemoteUrlsFromContext, GithubRepoId, normalizeFetchUrl, parseRemoteUrl, RepoContext } from '../../common/gitService';
 
 function assertGitIdEquals(a: GithubRepoId | undefined, b: { org: string; repo: string; host?: string } | undefined, message?: string) {
 	assert.strictEqual(a?.org, b?.org, message);
@@ -523,5 +523,28 @@ suite('getAdoRepoIdFromFetchUrl', () => {
 		assert.deepStrictEqual(
 			getAdoRepoIdFromFetchUrl('git@organization.visualstudio.com:v3/organization/project/_full/repository'),
 			new AdoRepoId('organization', 'project', 'repository'));
+	});
+});
+
+suite('getOrderedRemoteUrlsFromContext', () => {
+	function remoteContext(remotes: string[], remoteFetchUrls: Array<string | undefined>, upstreamRemote?: string): RepoContext {
+		return { remotes, remoteFetchUrls, upstreamRemote } as Partial<RepoContext> as RepoContext;
+	}
+
+	test('Should skip a single remote that has no fetch url', () => {
+		// A remote with only a `pushurl` in .git/config has no fetch url
+		assert.deepStrictEqual([...getOrderedRemoteUrlsFromContext(remoteContext(['origin'], [undefined]))], []);
+	});
+
+	test('Should order upstream and origin remotes first and skip remotes without a fetch url', () => {
+		assert.deepStrictEqual([...getOrderedRemoteUrlsFromContext(remoteContext(
+			['fork', 'origin', 'upstream', 'pushOnly'],
+			['https://github.com/me/repo.git', 'https://github.com/org/repo.git', 'https://github.com/up/repo.git', undefined],
+			'upstream'
+		))], ['https://github.com/up/repo.git', 'https://github.com/org/repo.git', 'https://github.com/me/repo.git']);
+	});
+
+	test('Should use a single remote', () => {
+		assert.deepStrictEqual([...getOrderedRemoteUrlsFromContext(remoteContext(['origin'], ['https://github.com/org/repo.git']))], ['https://github.com/org/repo.git']);
 	});
 });

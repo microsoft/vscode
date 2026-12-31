@@ -1593,7 +1593,7 @@ suite('GitHub authenticated IPC clients', () => {
 			id: 'PR_1', number: 1, url: 'https://github.com/o/r/pull/1', title: 'First pull request',
 			author: { __typename: 'User', login: 'author', avatarUrl: 'https://avatars.githubusercontent.com/u/1', url: 'https://github.com/author' },
 			headRefName: 'feature/one', isCrossRepository: true, isDraft: true,
-			updatedAt: '2026-10-14T00:00:00+01:00', additions: 7, deletions: 0,
+			createdAt: '2026-10-13T00:00:00Z', updatedAt: '2026-10-14T00:00:00+01:00', additions: 7, deletions: 0,
 		};
 		const firstPage = { nodes: [pullRequest, null], pageInfo: { endCursor: 'opaque+/=', hasNextPage: true } };
 		const secondPage = {
@@ -1627,7 +1627,7 @@ suite('GitHub authenticated IPC clients', () => {
 			'repository(owner: $owner, name: $name) {',
 			'pullRequests(first: $first, after: $after, states: OPEN, orderBy: { field: UPDATED_AT, direction: DESC }) {',
 			'nodes { id number url title author { __typename login avatarUrl url }',
-			'headRefName isCrossRepository isDraft updatedAt additions deletions }',
+			'headRefName isCrossRepository isDraft createdAt updatedAt additions deletions }',
 			'pageInfo { endCursor hasNextPage } } } }',
 		].join(' ');
 		assert.deepStrictEqual({
@@ -1815,7 +1815,7 @@ suite('GitHub authenticated IPC clients', () => {
 			id: 'PR_1', number: 1, url: 'https://github.com/o/r/pull/1', title: 'Review this change',
 			author: { __typename: 'User', login: 'author', avatarUrl: '', url: 'https://github.com/author' },
 			headRefName: 'feature', isCrossRepository: true, isDraft: false,
-			updatedAt: '2026-10-14T01:00:00Z', additions: 3, deletions: 2,
+			createdAt: '2026-10-13T01:00:00Z', updatedAt: '2026-10-14T01:00:00Z', additions: 3, deletions: 2,
 			mergeable: 'CONFLICTING',
 			commits: { nodes: [{ commit: { committedDate: '2026-10-14T00:30:00+01:00', statusCheckRollup: { state: 'FAILURE' } } }] },
 		};
@@ -1858,7 +1858,7 @@ suite('GitHub authenticated IPC clients', () => {
 			'query SearchPullRequests($query: String!, $first: Int! = 100, $after: String) {',
 			'search(query: $query, type: ISSUE, first: $first, after: $after) {',
 			'nodes { ... on PullRequest { id number url title author { __typename login avatarUrl url }',
-			'headRefName isCrossRepository isDraft updatedAt additions deletions',
+			'headRefName isCrossRepository isDraft createdAt updatedAt additions deletions',
 			'mergeable commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } } } }',
 			'pageInfo { endCursor hasNextPage } } }',
 		].join(' ');
@@ -2325,6 +2325,37 @@ suite('GitHub authenticated IPC clients', () => {
 			};
 			const client = store.add(await remote.acquireClient(authorization, cancellationToken()));
 			assert.deepStrictEqual(await client.tasks.connectFeed(cancellationToken()), feed);
+		});
+
+		test('environment port operations preserve the approved gateway and private response shape through IPC', async () => {
+			const forwarded = { port: 3030, url: 'https://preview.example.test', visibility: 'private' };
+			const requests: { path: string; method: string | undefined; body: NonNullable<Parameters<RequestFetch>[1]>['body'] }[] = [];
+			const { connect } = setup(async (input, init = {}) => {
+				const path = new URL(String(input)).pathname;
+				if (path === '/user') {
+					return Response.json({ id: 101 });
+				}
+				requests.push({ path, method: init.method, body: init.body });
+				return init.method === 'DELETE' ? new Response(null, { status: 204 })
+					: Response.json(init.method === 'PUT' ? forwarded : { ports: [forwarded] });
+			});
+			const { broker, remote } = connect();
+			broker.options = {
+				...broker.options,
+				missionControl: { endpoint: { ...options.endpoint, portsApiBaseUri: 'https://api.github.com/cmc_internal/api/agents' } },
+			};
+			const client = store.add(await remote.acquireClient(authorization, cancellationToken()));
+			const port = await client.environments.forwardPort('env', 3030, cancellationToken());
+			const ports = await client.environments.listPorts('env', cancellationToken());
+			await client.environments.stopForwardingPort('env', 3030, cancellationToken());
+			assert.deepStrictEqual({ port, ports, requests }, {
+				port: forwarded, ports: [forwarded],
+				requests: [
+					{ path: '/cmc_internal/api/agents/environments/env/ports/3030', method: 'PUT', body: '{"visibility":"private"}' },
+					{ path: '/cmc_internal/api/agents/environments/env/ports', method: 'GET', body: undefined },
+					{ path: '/cmc_internal/api/agents/environments/env/ports/3030', method: 'DELETE', body: undefined },
+				],
+			});
 		});
 
 		test('bounded task lists retain full tasks and conservative metadata through IPC', async () => {

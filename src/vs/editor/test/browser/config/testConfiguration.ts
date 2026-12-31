@@ -14,7 +14,7 @@ import { MenuId } from '../../../../platform/actions/common/actions.js';
 export class TestConfiguration extends EditorConfiguration {
 
 	constructor(opts: Readonly<TestCodeEditorCreationOptions>) {
-		super(false, MenuId.EditorContext, opts, null, new TestAccessibilityService());
+		super(false, MenuId.EditorContext, opts, null, undefined, new TestAccessibilityService());
 	}
 
 	protected override _readEnvConfiguration(): IEnvConfiguration {

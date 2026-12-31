@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as sqlite3 from '@vscode/sqlite3';
+import * as assert from 'assert';
 import * as fs from 'fs';
 import { Suite, Context } from 'mocha';
 import { tmpdir } from 'os';
@@ -370,6 +371,62 @@ export function timeout(i: number) {
 			resolve();
 		}, i);
 	});
+}
+
+/**
+ * A rendered row of a tree, as the driver returns it.
+ */
+export interface ITreeRow {
+	readonly className: string;
+	readonly attributes: { readonly [name: string]: string };
+}
+
+/**
+ * Describes a rendered row of a tree the way a screen reader announces it: indented by its `aria-level`, with its
+ * label, its `aria-posinset` and `aria-setsize`, and whether it's expanded, collapsed or focused. The tree computes
+ * these from its model.
+ */
+export function describeTreeRow(row: ITreeRow, { label, position = true, focus = true }: { label?: string; position?: boolean; focus?: boolean } = {}): string {
+	const expanded = row.attributes['aria-expanded'];
+	const parts = [
+		label,
+		position ? `${row.attributes['aria-posinset']}/${row.attributes['aria-setsize']}` : undefined,
+		expanded === 'true' ? 'expanded' : expanded === 'false' ? 'collapsed' : undefined,
+		focus && row.className.split(' ').includes('focused') ? 'focused' : undefined,
+	];
+	return '  '.repeat(Number(row.attributes['aria-level']) - 1) + parts.filter(part => part !== undefined).join(' ');
+}
+
+function describeTreeRows(rows: readonly ITreeRow[], describe: (row: ITreeRow) => string | undefined): string[] {
+	return [...rows]
+		.sort((a, b) => Number(a.attributes['data-index']) - Number(b.attributes['data-index']))
+		.map(describe)
+		.filter(description => description !== undefined);
+}
+
+/**
+ * Returns the rendered rows matching `selector`, in their order and as `describe` describes them. Rows that `describe`
+ * describes as `undefined` are left out.
+ */
+export async function getTreeRows(app: Application, selector: string, describe: (row: ITreeRow) => string | undefined): Promise<string[]> {
+	return describeTreeRows(await app.code.waitForElements(selector, false), describe);
+}
+
+/**
+ * Waits until the rendered rows matching `selector`, in their order and as `describe` describes them, are the expected
+ * ones, and otherwise fails with the difference. Rows that `describe` describes as `undefined` are left out.
+ */
+export async function waitForTreeRows(app: Application, selector: string, describe: (row: ITreeRow) => string | undefined, expected: readonly string[]): Promise<void> {
+	let actual: string[] = [];
+	try {
+		await app.code.waitForElements(selector, false, rows => {
+			actual = describeTreeRows(rows, describe);
+			return actual.join('\n') === expected.join('\n');
+		});
+	} catch (error) {
+		assert.deepStrictEqual(actual, expected);
+		throw error;
+	}
 }
 
 export async function retryWithRestart(app: Application, testFn: () => Promise<unknown>, retries = 3, timeoutMs = 20000): Promise<unknown> {

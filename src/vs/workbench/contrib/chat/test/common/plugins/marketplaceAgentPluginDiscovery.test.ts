@@ -85,6 +85,10 @@ suite('MarketplaceAgentPluginDiscovery', () => {
 					const userHome = URI.from({ scheme: Schemas.inMemory, path: '/home' });
 					return options?.preferLocal ? userHome : Promise.resolve(userHome);
 				}
+
+				override getOperatingSystem(): Promise<undefined> {
+					return Promise.resolve(undefined);
+				}
 			}(),
 			logService,
 			new TestContextService(testWorkspace(workspaceUri)),

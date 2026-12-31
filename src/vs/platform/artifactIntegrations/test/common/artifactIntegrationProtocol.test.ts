@@ -153,6 +153,40 @@ suite('Artifact Integration Protocol', () => {
 		assert.deepStrictEqual({ sent, labels }, { sent: [1, 2], labels: ['Old', 'New', 'Newer'] });
 	});
 
+	test('one transport listener routes each update to its own subscription only', async () => {
+		const f = model();
+		const server = store.add(new ArtifactIntegrationServer(f.access));
+		let listeners = 0;
+		const updates = store.add(new Emitter<ArtifactIntegrationUpdate>({ onDidAddListener: () => listeners++, onWillRemoveListener: () => listeners-- }));
+		store.add(server.onDidUpdate(update => updates.fire(update)));
+		const subscriptions: string[] = [];
+		const client = store.add(new ArtifactIntegrationClient({
+			onDidUpdate: updates.event,
+			request: request => {
+				if (request.kind === 'acquire') {
+					subscriptions.push(request.subscription);
+				}
+				return server.request(request);
+			},
+		}, new NullLogService()));
+		const references = [
+			store.add(await client.acquireArtifact('session', 'artifact')),
+			store.add(await client.acquireArtifact('session', 'artifact')),
+			store.add(await client.acquireArtifact('session', 'artifact')),
+		];
+		const details = store.add(await references[0].object.acquireDetails('integration', 'details'));
+		const open = listeners;
+		updates.fire({ kind: 'artifact', subscription: subscriptions[1], revision: 5, snapshot: { ...f.snapshot.get(), artifact: { ...f.snapshot.get().artifact, label: 'Routed' } } });
+		const routed = references.map(reference => reference.object.snapshot.get().artifact.label);
+		f.details.set({ ...f.details.get(), title: 'Updated' }, undefined);
+		const title = details.details.get().title;
+		details.dispose();
+		for (const reference of references) {
+			reference.dispose();
+		}
+		assert.deepStrictEqual({ open, routed, title, closed: listeners }, { open: 1, routed: ['Old', 'Routed', 'Old'], title: 'Updated', closed: 1 });
+	});
+
 	test('details keep their parent subscription alive until the last independent lease closes', async () => {
 		const f = model();
 		const server = store.add(new ArtifactIntegrationServer(f.access));

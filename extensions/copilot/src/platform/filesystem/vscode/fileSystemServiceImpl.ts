@@ -16,6 +16,10 @@ export class VSCodeFileSystemService implements IFileSystemService {
 		return vscode.workspace.fs.stat(uri);
 	}
 
+	async realpath(uri: URI): Promise<URI | undefined> {
+		return vscode.commands.executeCommand<URI | undefined>('_chat.resolveReadPath', uri);
+	}
+
 	async readDirectory(uri: URI): Promise<[string, FileType][]> {
 		return vscode.workspace.fs.readDirectory(uri);
 	}

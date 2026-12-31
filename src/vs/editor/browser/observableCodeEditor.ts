@@ -154,6 +154,7 @@ export class ObservableCodeEditor extends Disposable {
 
 		this._widgetCounter = 0;
 		this.openedPeekWidgets = observableValue(this, 0);
+		this.isRenameInputVisible = observableValue(this, false);
 
 		this._register(this.editor.onBeginUpdate(() => this._beginUpdate()));
 		this._register(this.editor.onEndUpdate(() => this._endUpdate()));
@@ -435,6 +436,7 @@ export class ObservableCodeEditor extends Disposable {
 	}
 
 	public readonly openedPeekWidgets;
+	public readonly isRenameInputVisible;
 
 	isTargetHovered(predicate: (target: IEditorMouseEvent) => boolean, store: DisposableStore): IObservable<boolean> {
 		const isHovered = observableValue('isInjectedTextHovered', false);

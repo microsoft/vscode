@@ -23,7 +23,7 @@ export function usesHostApprovalPolicy(schema: SessionConfigSchema | undefined):
 
 /** A schema default is not an explicit preference that overrides the host's managed default. */
 export function getAgentHostApprovalDefault(configurationService: IConfigurationService): ChatPermissionLevel | undefined {
-	const inspected = configurationService.inspect<IChatDefaultConfiguration>(ChatConfiguration.DefaultConfiguration);
+	const inspected = configurationService.inspect<IChatDefaultConfiguration>(ChatConfiguration.DefaultConfiguration, { includeFilteredWorkspaceSettings: false });
 	const configured = [inspected.policyValue, inspected.memoryValue, inspected.workspaceFolderValue, inspected.workspaceValue, inspected.userRemoteValue,
 	inspected.userLocalValue, inspected.userValue, inspected.applicationValue].find(value => value?.approvals !== undefined);
 	return getChatPermissionLevelFromDefaultConfiguration(configured?.approvals);
@@ -35,7 +35,7 @@ export function getAgentHostApprovalDefault(configurationService: IConfiguration
  * configured scopes, as it would without policy.
  */
 export function getChatDefaultConfiguration(configurationService: IConfigurationService): IChatDefaultConfiguration | undefined {
-	const inspected = configurationService.inspect<IChatDefaultConfiguration>(ChatConfiguration.DefaultConfiguration);
+	const inspected = configurationService.inspect<IChatDefaultConfiguration>(ChatConfiguration.DefaultConfiguration, { includeFilteredWorkspaceSettings: false });
 	const policy = inspected.policyValue;
 	if (!policy) {
 		return inspected.value;
@@ -62,18 +62,13 @@ function getDefaultApprovalsLabel(value: unknown): string | undefined {
 	}
 }
 
-/** Explains an organization-managed `chat.defaultConfiguration`, including a saved preference it supersedes. */
-export function getDefaultConfigurationPolicyDescription(policyValue: unknown, configuredValue: unknown): string {
+/** Explains an organization-managed `chat.defaultConfiguration`. A saved approval preference is irrelevant while it applies, so it is not mentioned. */
+export function getDefaultConfigurationPolicyDescription(policyValue: unknown): string {
 	const policy = isObject(policyValue) ? policyValue as IChatDefaultConfiguration : undefined;
-	const configured = isObject(configuredValue) ? configuredValue as IChatDefaultConfiguration : undefined;
 	const managed = getDefaultApprovalsLabel(policy?.approvals);
-	if (!managed) {
-		return localize('chat.defaultConfiguration.policy.generic', "Your organization sets the default configuration for new agent sessions. You can change it for each session.");
-	}
-	const saved = configured?.approvals !== policy?.approvals ? getDefaultApprovalsLabel(configured?.approvals) : undefined;
-	return saved
-		? localize('chat.defaultConfiguration.policy.overrideDescription', "Your organization sets {0} as the default for new agent sessions. Your saved preference {1} is preserved but does not apply while this policy is in effect. You can choose other permissions for each session.", managed, saved)
-		: localize('chat.defaultConfiguration.policy.description', "Your organization sets {0} as the default for new agent sessions. You can choose other permissions for each session.", managed);
+	return managed
+		? localize('chat.defaultConfiguration.policy.description', "Your organization sets {0} as the default for new agent sessions. You can choose other permissions for each session.", managed)
+		: localize('chat.defaultConfiguration.policy.generic', "Your organization sets the default configuration for new agent sessions. You can change it for each session.");
 }
 
 export function autoApprovePolicyValue(policyData: IPolicyData): false | undefined {

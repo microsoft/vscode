@@ -441,7 +441,7 @@
 
 .customization-discovery-show-all:focus-visible,
 .customization-discovery-card-primary:focus-visible,
-.customization-discovery-list .monaco-list-row.focused > .customization-discovery-result-content > .customization-discovery-result-primary,
+.customization-discovery-list .monaco-list:focus .monaco-list-row.focused > .customization-discovery-result-content > .customization-discovery-result-primary,
 .customization-discovery-result-primary:focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness));
@@ -472,6 +472,18 @@
 	border-radius: var(--vscode-cornerRadius-small);
 }
 
+.customization-discovery-list .monaco-list .monaco-list-row.customization-discovery-result-row.linked-connector {
+	border-radius: var(--vscode-cornerRadius-medium) var(--vscode-cornerRadius-medium) 0 0;
+}
+
+.customization-discovery-list .monaco-list .monaco-list-row.customization-discovery-result-row.linked-alternative {
+	border-radius: 0;
+}
+
+.customization-discovery-list .monaco-list .monaco-list-row.customization-discovery-result-row.linked-alternative.last-alternative {
+	border-radius: 0 0 var(--vscode-cornerRadius-medium) var(--vscode-cornerRadius-medium);
+}
+
 .customization-discovery-result-content {
 	position: relative;
 	display: flex;
@@ -486,41 +498,25 @@
 }
 
 .customization-discovery-result-content.linked-connector {
+	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border, color-mix(in srgb, var(--vscode-foreground) 20%, transparent));
+	border-bottom: 0;
 	border-radius: var(--vscode-cornerRadius-medium) var(--vscode-cornerRadius-medium) 0 0;
 }
 
-.customization-discovery-list .monaco-list-row:has(> .customization-discovery-result-content.linked-alternative) {
-	overflow: visible;
-}
-
 .customization-discovery-result-content.linked-alternative {
+	border-left: var(--vscode-strokeThickness) solid var(--vscode-widget-border, color-mix(in srgb, var(--vscode-foreground) 20%, transparent));
+	border-right: var(--vscode-strokeThickness) solid var(--vscode-widget-border, color-mix(in srgb, var(--vscode-foreground) 20%, transparent));
+	border-radius: 0;
+}
+
+.customization-discovery-result-content.first-alternative {
 	padding-top: var(--vscode-spacing-size240);
-	border-radius: 0 0 var(--vscode-cornerRadius-medium) var(--vscode-cornerRadius-medium);
-}
-
-.customization-discovery-result-content.linked-alternative::before {
-	content: '';
-	position: absolute;
-	z-index: 2;
-	right: 0;
-	bottom: 0;
-	left: 0;
-	height: calc(100% + 56px);
-	box-sizing: border-box;
-	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border, color-mix(in srgb, var(--vscode-foreground) 20%, transparent));
-	border-radius: var(--vscode-cornerRadius-medium);
-	pointer-events: none;
-}
-
-.customization-discovery-result-content.linked-alternative::after {
-	content: '';
-	position: absolute;
-	z-index: 2;
-	top: 0;
-	right: var(--vscode-strokeThickness);
-	left: var(--vscode-strokeThickness);
 	border-top: var(--vscode-strokeThickness) solid var(--vscode-widget-border, color-mix(in srgb, var(--vscode-foreground) 20%, transparent));
-	pointer-events: none;
+}
+
+.customization-discovery-result-content.last-alternative {
+	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-widget-border, color-mix(in srgb, var(--vscode-foreground) 20%, transparent));
+	border-radius: 0 0 var(--vscode-cornerRadius-medium) var(--vscode-cornerRadius-medium);
 }
 
 .customization-discovery-result-linked-label {
@@ -537,7 +533,7 @@
 	cursor: pointer;
 }
 
-.customization-discovery-result-content.linked-alternative > .customization-discovery-result-linked-label {
+.customization-discovery-result-content.first-alternative > .customization-discovery-result-linked-label {
 	position: absolute;
 	top: var(--vscode-spacing-size60);
 	left: var(--vscode-spacing-size80);
@@ -692,9 +688,9 @@
 	border-color: var(--vscode-contrastBorder);
 }
 
-.hc-black .customization-discovery-result-content.linked-alternative::before,
-.hc-light .customization-discovery-result-content.linked-alternative::before,
-.hc-black .customization-discovery-result-content.linked-alternative::after,
-.hc-light .customization-discovery-result-content.linked-alternative::after {
+.hc-black .customization-discovery-result-content.linked-connector,
+.hc-light .customization-discovery-result-content.linked-connector,
+.hc-black .customization-discovery-result-content.linked-alternative,
+.hc-light .customization-discovery-result-content.linked-alternative {
 	border-color: var(--vscode-contrastBorder);
 }

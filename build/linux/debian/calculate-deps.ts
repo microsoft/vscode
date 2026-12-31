@@ -50,12 +50,6 @@ function calculatePackageDeps(binaryPath: string, arch: DebianArchString, chromi
 				`-l${vscodeSysroot}/usr/lib/x86_64-linux-gnu`,
 				`-l${vscodeSysroot}/lib/x86_64-linux-gnu`);
 			break;
-		case 'armhf':
-			cmd.push(`-l${chromiumSysroot}/usr/lib/arm-linux-gnueabihf`,
-				`-l${chromiumSysroot}/lib/arm-linux-gnueabihf`,
-				`-l${vscodeSysroot}/usr/lib/arm-linux-gnueabihf`,
-				`-l${vscodeSysroot}/lib/arm-linux-gnueabihf`);
-			break;
 		case 'arm64':
 			cmd.push(`-l${chromiumSysroot}/usr/lib/aarch64-linux-gnu`,
 				`-l${chromiumSysroot}/lib/aarch64-linux-gnu`,

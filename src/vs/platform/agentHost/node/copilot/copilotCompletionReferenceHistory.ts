@@ -52,9 +52,9 @@ export function storeCopilotCompletionReferences(db: ISessionDatabase, turnId: s
 	return references.length ? db.setMetadata(completionReferencesMetadataKey, JSON.stringify({ text, references } satisfies ICopilotCompletionReferenceMessage), turnId) : Promise.resolve();
 }
 
-export async function readCopilotCompletionReferences(db: ISessionDatabase | undefined): Promise<ReadonlyMap<string, ICopilotCompletionReferenceMessage>> {
+export async function readCopilotCompletionReferences(db: ISessionDatabase | undefined, turnOrEventId?: string): Promise<ReadonlyMap<string, ICopilotCompletionReferenceMessage>> {
 	const result = new Map<string, ICopilotCompletionReferenceMessage>();
-	for (const [id, raw] of await db?.getTurnMetadata(completionReferencesMetadataKey) ?? []) {
+	for (const [id, raw] of await db?.getTurnMetadata(completionReferencesMetadataKey, turnOrEventId) ?? []) {
 		const message = JSON.parse(raw) as ICopilotCompletionReferenceMessage;
 		result.set(id, {
 			...message,

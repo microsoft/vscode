@@ -76,6 +76,13 @@ export interface ICodeWindow extends IBaseWindow {
 	ready(): Promise<ICodeWindow>;
 	setReady(): void;
 
+	/**
+	 * The experiment assignment context that the window's workbench puts on its telemetry,
+	 * so that main-process events about the window are attributed to the same experiments.
+	 */
+	readonly assignmentContext: string | undefined;
+	setAssignmentContext(assignmentContext: string | undefined): void;
+
 	addTabbedWindow(window: ICodeWindow): void;
 
 	load(config: INativeWindowConfiguration, options?: { isReload?: boolean }): void;

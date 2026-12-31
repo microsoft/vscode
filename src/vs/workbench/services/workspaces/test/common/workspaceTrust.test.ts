@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
@@ -20,7 +20,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { IRemoteAuthorityResolverService, WebSocketRemoteConnection } from '../../../../../platform/remote/common/remoteAuthorityResolver.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
-import { IWorkspaceContextService, toWorkspaceFolder, Workspace as BaseWorkspace } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, toWorkspaceFolder, Workspace as BaseWorkspace, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustInfo, IWorkspaceTrustManagementService, WorkspaceTrustUriResponse } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { Memento } from '../../../../common/memento.js';
@@ -28,11 +28,12 @@ import { IWorkbenchEnvironmentService } from '../../../environment/common/enviro
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
 import { WorkspaceTrustEnablementService, WorkspaceTrustManagementService, WorkspaceTrustRequestService, WORKSPACE_TRUST_STORAGE_KEY } from '../../common/workspaceTrust.js';
-import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { AGENT_HOST_SCHEME, toAgentHostContentUri, toAgentHostUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { TestContextService, TestStorageService, TestWorkspaceTrustEnablementService } from '../../../../test/common/workbenchTestServices.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Mutable } from '../../../../../base/common/types.js';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { ICanonicalUriService } from '../../../../../platform/workspace/common/canonicalUri.js';
 import { CanonicalUriService } from '../../common/canonicalUriService.js';
 import { encodeHex, VSBuffer } from '../../../../../base/common/buffer.js';
@@ -40,6 +41,25 @@ import { INotificationService, NotificationMessage } from '../../../../../platfo
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
+
+/**
+ * A window that shows another workspace in place under its own workspace id, as an editor window in Agents mode does.
+ */
+class ShowingTestContextService extends TestContextService implements IDisposable {
+
+	private readonly workspaceNameEmitter = new Emitter<void>();
+	override get onDidChangeWorkspaceName(): Event<void> { return this.workspaceNameEmitter.event; }
+
+	/** Shows `workspace`, which has the same folders and state as the workspace shown: only its name changes. */
+	show(workspace: Workspace): void {
+		this.setWorkspace(workspace);
+		this.workspaceNameEmitter.fire();
+	}
+
+	dispose(): void {
+		this.workspaceNameEmitter.dispose();
+	}
+}
 
 suite('Workspace Trust', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -160,6 +180,81 @@ suite('Workspace Trust', () => {
 			const testObject = await initializeTestObject();
 
 			assert.strictEqual(false, testObject.isWorkspaceTrusted());
+		});
+
+		test('workspace without folders and workspace file - untrusted like an empty window', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, false));
+			workspaceService.setWorkspace(new Workspace('agents-mode-workspace'));
+			workspaceService.getWorkbenchState = () => WorkbenchState.WORKSPACE;
+			const testObject = await initializeTestObject();
+
+			assert.strictEqual(false, testObject.isWorkspaceTrusted());
+		});
+
+		test('workspace without folders and workspace file - trusted like an empty window', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
+			workspaceService.setWorkspace(new Workspace('agents-mode-workspace'));
+			workspaceService.getWorkbenchState = () => WorkbenchState.WORKSPACE;
+			const testObject = await initializeTestObject();
+
+			assert.strictEqual(true, testObject.isWorkspaceTrusted());
+		});
+
+		test('workspace file without folders - not trusted like an empty window', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
+			environmentService.untitledWorkspacesHome = URI.file('/untitled-workspaces');
+			workspaceService.setWorkspace(new Workspace('saved-workspace', [], URI.file('/saved.code-workspace')));
+			workspaceService.getWorkbenchState = () => WorkbenchState.WORKSPACE;
+			const testObject = await initializeTestObject();
+
+			assert.strictEqual(false, testObject.isWorkspaceTrusted());
+		});
+
+		test('a resources trust request for the folders and the saved file of a workspace trusts that workspace as an editor window does', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
+			environmentService.untitledWorkspacesHome = URI.file('/untitled-workspaces');
+			const alpha = URI.file('/ws/alpha');
+			const beta = URI.file('/ws/beta');
+			const workspaceFile = URI.file('/ws/ab.code-workspace');
+			workspaceService.setWorkspace(new Workspace('saved-workspace', [toWorkspaceFolder(alpha), toWorkspaceFolder(beta)], workspaceFile));
+			workspaceService.getWorkbenchState = () => WorkbenchState.WORKSPACE;
+			const testObject = await initializeTestObject();
+			instantiationService.stub(IWorkspaceTrustManagementService, testObject);
+			const requests = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
+			// What the dialog is asked to show: the folders not yet trusted, and the workspace file while it is not
+			const trust = async (file: URI | undefined) => {
+				const shown = Event.toPromise(requests.onDidInitiateResourcesTrustRequest);
+				const request = requests.requestResourcesTrust({ uri: alpha, uris: [alpha, beta], workspaceFile: file });
+				const options = await shown;
+				await requests.completeResourcesTrustRequest(options.uri, WorkspaceTrustUriResponse.Open);
+				await request;
+				return { shown: { uris: options.uris?.map(uri => uri.path), workspaceFile: options.workspaceFile?.path }, workspaceTrusted: testObject.isWorkspaceTrusted() };
+			};
+
+			assert.deepStrictEqual({ foldersOnly: await trust(undefined), withWorkspaceFile: await trust(workspaceFile) }, {
+				foldersOnly: { shown: { uris: ['/ws/alpha', '/ws/beta'], workspaceFile: undefined }, workspaceTrusted: false },
+				withWorkspaceFile: { shown: { uris: [], workspaceFile: '/ws/ab.code-workspace' }, workspaceTrusted: true },
+			});
+		});
+
+		test('showing another workspace file with the same folders checks the workspace file\'s trust again', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, false));
+			const folder = URI.file('/repo');
+			const trustedWorkspace = new Workspace('window', [toWorkspaceFolder(folder)], URI.file('/trusted.code-workspace'));
+			const contextService = store.add(new ShowingTestContextService(trustedWorkspace));
+			instantiationService.stub(IWorkspaceContextService, contextService);
+			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces') });
+			const testObject = await initializeTestObject();
+			await testObject.setUrisTrust([folder, URI.file('/trusted.code-workspace')], true);
+			const isTrustedBefore = testObject.isWorkspaceTrusted();
+			const trustChanged = Event.toPromise(testObject.onDidChangeTrust);
+
+			contextService.show(new Workspace('window', [toWorkspaceFolder(folder)], URI.file('/other.code-workspace')));
+
+			const notCheckedAgain = timeout(50);
+			const trustAfterShowing = await Promise.race([trustChanged, notCheckedAgain.then(() => 'not checked again')]);
+			notCheckedAgain.cancel();
+			assert.deepStrictEqual({ isTrustedBefore, trustAfterShowing, isTrusted: testObject.isWorkspaceTrusted() }, { isTrustedBefore: true, trustAfterShowing: false, isTrusted: false });
 		});
 
 		suite('virtual repository source trust', () => {
@@ -1497,6 +1592,161 @@ suite('Workspace Trust', () => {
 			});
 		});
 
+		test('authority mapping shares trust between vscode-remote and agent host folders, including parents, alternates, and legacy entries', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
+			workspaceService.setWorkspace(new Workspace('empty-workspace'));
+			const remoteParent = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+mybox', path: '/home/dev' });
+			const tunnelAltFolder = URI.from({ scheme: Schemas.vscodeRemote, authority: 'tunnel+id123.usw2', path: '/work/app' });
+			const legacyAgentHost = toAgentHostUri(URI.file('/legacy/repo'), 'ssh__mybox').with({ query: null });
+			const trustInfo: IWorkspaceTrustInfo = {
+				uriTrustInfo: [
+					{ uri: remoteParent, trusted: true },
+					{ uri: tunnelAltFolder, trusted: true },
+					{ uri: legacyAgentHost, trusted: true },
+				],
+			};
+			storageService.store(WORKSPACE_TRUST_STORAGE_KEY, JSON.stringify(trustInfo), StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE);
+			const testObject = await initializeTestObject();
+
+			const sshMapping = store.add(testObject.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'ssh__mybox',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'ssh-remote+mybox',
+			}));
+			store.add(testObject.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'tunnel__id123',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'tunnel+my-laptop',
+				alternateTargetAuthorities: ['tunnel+id123.usw2'],
+			}));
+
+			const sshChild = toAgentHostUri(URI.file('/home/dev/project'), 'ssh__mybox');
+			const sshUntrusted = toAgentHostUri(URI.file('/other/project'), 'ssh__mybox');
+			const sshOtherHost = toAgentHostUri(URI.file('/home/dev/project'), 'ssh__otherbox');
+			const sshNonFile = toAgentHostUri(URI.from({ scheme: 'git-blob', path: '/home/dev/project' }), 'ssh__mybox');
+			const sshContentRef = toAgentHostContentUri(URI.file('/home/dev/project'), 'ssh__mybox');
+			const tunnelChild = toAgentHostUri(URI.file('/work/app/sub'), 'tunnel__id123');
+			const legacyChild = toAgentHostUri(URI.file('/legacy/repo/src'), 'ssh__mybox');
+
+			const beforeGrant = {
+				sshChild: (await testObject.getUriTrustInfo(sshChild)).trusted,
+				sshUntrusted: (await testObject.getUriTrustInfo(sshUntrusted)).trusted,
+				sshOtherHost: (await testObject.getUriTrustInfo(sshOtherHost)).trusted,
+				sshNonFile: (await testObject.getUriTrustInfo(sshNonFile)).trusted,
+				sshContentRef: (await testObject.getUriTrustInfo(sshContentRef)).trusted,
+				tunnelChild: (await testObject.getUriTrustInfo(tunnelChild)).trusted,
+				legacyChild: (await testObject.getUriTrustInfo(legacyChild)).trusted,
+			};
+
+			// Granting trust on an agent-host folder persists the canonical vscode-remote URI so Editor windows inherit it.
+			await testObject.setUrisTrust([sshUntrusted], true);
+			const remoteOfNewlyTrusted = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+mybox', path: '/other/project' });
+			const afterGrant = {
+				agentHostTrusted: (await testObject.getUriTrustInfo(sshUntrusted)).trusted,
+				editorRemoteTrusted: (await testObject.getUriTrustInfo(remoteOfNewlyTrusted)).trusted,
+				persistedCanonical: testObject.getTrustedUris().some(uri => uri.toString() === remoteOfNewlyTrusted.toString()),
+			};
+
+			// Revoking clears both canonical vscode-remote and legacy vscode-agent-host entries.
+			await testObject.setUrisTrust([legacyAgentHost, sshUntrusted], false);
+			const afterRevoke = {
+				legacyTrusted: (await testObject.getUriTrustInfo(legacyChild)).trusted,
+				revokedTrusted: (await testObject.getUriTrustInfo(sshUntrusted)).trusted,
+				remoteRevokedTrusted: (await testObject.getUriTrustInfo(remoteOfNewlyTrusted)).trusted,
+			};
+
+			// Disposing the mapping stops inheriting remote trust for that host.
+			sshMapping.dispose();
+			const afterDispose = (await testObject.getUriTrustInfo(sshChild)).trusted;
+
+			assert.deepStrictEqual({ beforeGrant, afterGrant, afterRevoke, afterDispose }, {
+				beforeGrant: {
+					sshChild: true,
+					sshUntrusted: false,
+					sshOtherHost: false,
+					sshNonFile: false,
+					sshContentRef: false,
+					tunnelChild: true,
+					legacyChild: true,
+				},
+				afterGrant: {
+					agentHostTrusted: true,
+					editorRemoteTrusted: true,
+					persistedCanonical: true,
+				},
+				afterRevoke: {
+					legacyTrusted: false,
+					revokedTrusted: false,
+					remoteRevokedTrusted: false,
+				},
+				afterDispose: false,
+			});
+		});
+
+		test('separate Agents and Editor trust services share verified remote trust without leaking across ambiguous tunnels or distinct SSH ports', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
+			workspaceService.setWorkspace(new Workspace('empty-workspace'));
+
+			// Agents window trust service registers host authority mappings.
+			const agentsTrust = await initializeTestObject();
+			const hexPlainMybox = `ssh-remote+${encodeHex(VSBuffer.fromString(JSON.stringify({ hostName: 'mybox' })))}`;
+			const explicitPort22 = `ssh-remote+${encodeHex(VSBuffer.fromString(JSON.stringify({ hostName: 'box.example.com', user: 'dev', port: 22 })))}`;
+			const omittedPort = `ssh-remote+${encodeHex(VSBuffer.fromString(JSON.stringify({ hostName: 'box.example.com', user: 'dev' })))}`;
+			store.add(agentsTrust.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'ssh__mybox',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'ssh-remote+mybox',
+				alternateTargetAuthorities: [hexPlainMybox],
+			}));
+			store.add(agentsTrust.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'ssh__box22',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: explicitPort22,
+			}));
+			// Two tunnels sharing a display label register only their unique tunnelId.clusterId primary authorities.
+			store.add(agentsTrust.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'tunnel__gh1',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'tunnel+gh1.usw2',
+			}));
+			store.add(agentsTrust.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'tunnel__ms2',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'tunnel+ms2.eus',
+			}));
+
+			await agentsTrust.setUrisTrust([
+				toAgentHostUri(URI.file('/home/dev/repo'), 'ssh__mybox'),
+				toAgentHostUri(URI.file('/srv/app'), 'ssh__box22'),
+				toAgentHostUri(URI.file('/work/project'), 'tunnel__gh1'),
+			], true);
+
+			// Separate Editor window trust service sharing the same APPLICATION_SHARED storage, with NO registered mappings.
+			const editorTrust = await initializeTestObject();
+
+			assert.deepStrictEqual({
+				editorPlainSsh: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+mybox', path: '/home/dev/repo' }))).trusted,
+				editorHexSsh: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: hexPlainMybox, path: '/home/dev/repo' }))).trusted,
+				editorExplicitPort22: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: explicitPort22, path: '/srv/app' }))).trusted,
+				editorOmittedPort: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: omittedPort, path: '/srv/app' }))).trusted,
+				editorTunnelGh1: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: 'tunnel+gh1.usw2', path: '/work/project' }))).trusted,
+				agentsOtherTunnelMs2: (await agentsTrust.getUriTrustInfo(toAgentHostUri(URI.file('/work/project'), 'tunnel__ms2'))).trusted,
+			}, {
+				editorPlainSsh: true,
+				editorHexSsh: true,
+				editorExplicitPort22: true,
+				editorOmittedPort: false,
+				editorTunnelGh1: true,
+				agentsOtherTunnelMs2: false,
+			});
+		});
+
 		test('setWorkspaceTrust waits for trust transition participants before resolving', async () => {
 			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
 			workspaceService.setWorkspace(new Workspace('folder-workspace', [toWorkspaceFolder(URI.parse('file:///Folder'))]));
@@ -1593,6 +1843,225 @@ suite('Workspace Trust', () => {
 
 			return workspaceTrustManagementService;
 		}
+	});
+
+	suite('Resources trust request', () => {
+		test('asks for the untrusted resources of a request together, and trusts or not all of them in one change', async () => {
+			const trusted = URI.file('/trusted');
+			const alpha = URI.file('/alpha');
+			const beta = URI.file('/beta');
+			const changes: { uris: string[]; trusted: boolean }[] = [];
+			const trustedPaths = new Set<string>([trusted.path]);
+			instantiationService.stub(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
+				override async getUriTrustInfo(uri: URI) { return { uri, trusted: trustedPaths.has(uri.path) }; }
+				override async setUrisTrust(uris: URI[], value: boolean) {
+					changes.push({ uris: uris.map(uri => uri.path), trusted: value });
+					for (const uri of uris) {
+						if (value) {
+							trustedPaths.add(uri.path);
+						}
+					}
+				}
+			});
+			const requests = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
+			const asked: { uri: string; uris: string[] | undefined }[] = [];
+			store.add(requests.onDidInitiateResourcesTrustRequest(options => asked.push({ uri: options.uri.path, uris: options.uris?.map(uri => uri.path) })));
+			const answer = async (response: WorkspaceTrustUriResponse) => {
+				trustedPaths.clear();
+				trustedPaths.add(trusted.path);
+				const request = requests.requestResourcesTrust({ uri: trusted, uris: [trusted, alpha, beta] });
+				await Event.toPromise(requests.onDidInitiateResourcesTrustRequest);
+				await requests.completeResourcesTrustRequest(alpha, response);
+				return request;
+			};
+
+			assert.deepStrictEqual({
+				accepted: await answer(WorkspaceTrustUriResponse.Open),
+				declined: await answer(WorkspaceTrustUriResponse.Cancel),
+				allTrusted: await requests.requestResourcesTrust({ uri: trusted, uris: [trusted] }),
+				asked,
+				changes,
+			}, {
+				accepted: true,
+				declined: false,
+				allTrusted: true,
+				asked: [{ uri: '/alpha', uris: ['/alpha', '/beta'] }, { uri: '/alpha', uris: ['/alpha', '/beta'] }],
+				changes: [{ uris: ['/alpha', '/beta'], trusted: true }, { uris: ['/alpha', '/beta'], trusted: false }],
+			});
+		});
+	});
+
+	suite('Resources trust requests at the same time', () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		const gamma = URI.file('/gamma');
+
+		/** Runs the requests at once, answering each dialog shown, in turn, as `answers` says; `undefined` when trusting fails. */
+		async function requestTogether(requests: readonly (readonly URI[])[], answers: readonly (boolean | undefined)[], lastShownAnswersFirst = false) {
+			const trusted = new Set<string>();
+			let failNext = false;
+			instantiationService.stub(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
+				override async getUriTrustInfo(uri: URI) { return { uri, trusted: trusted.has(uri.path) }; }
+				override async setUrisTrust(uris: URI[], value: boolean) {
+					if (failNext) {
+						failNext = false;
+						throw new Error('Could not trust');
+					}
+					for (const uri of uris) {
+						if (value) {
+							trusted.add(uri.path);
+						}
+					}
+				}
+			});
+			const service = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
+			const shown: string[][] = [];
+			const remaining = [...answers];
+			store.add(service.onDidInitiateResourcesTrustRequest(options => {
+				shown.push((options.uris ?? [options.uri]).map(uri => uri.path));
+				const answer = remaining.shift();
+				failNext = answer === undefined;
+				// As the dialog answers once it is shown, or the dialog shown last answers first
+				const delay = lastShownAnswersFirst ? (answers.length - shown.length) * 10 : 0;
+				setTimeout(() => service.completeResourcesTrustRequest(options.uri, answer !== false ? WorkspaceTrustUriResponse.Open : WorkspaceTrustUriResponse.Cancel), delay);
+			}));
+			const results = await Promise.all(requests.map(uris => service.requestResourcesTrust({ uri: uris[0], uris })));
+			return { results, shown, trusted: [...trusted].sort() };
+		}
+
+		test('a request is answered only for what its dialog showed', async () => {
+			assert.deepStrictEqual({
+				singleThenBoth: await requestTogether([[alpha], [alpha, beta]], [true, true]),
+				bothThenSingle: await requestTogether([[alpha, beta], [alpha]], [true]),
+				sameTwice: await requestTogether([[alpha, beta], [alpha, beta]], [true]),
+				overlapping: await requestTogether([[alpha, beta], [alpha, gamma]], [true, true]),
+				singleDeclinedThenBoth: await requestTogether([[alpha], [alpha, beta]], [false]),
+				singleFailedThenBoth: await requestTogether([[alpha], [alpha, beta]], [undefined, true]),
+				// The second dialog is refused first: the batch waits for both and asks for neither again
+				twoSinglesThenBoth: await requestTogether([[alpha], [beta], [alpha, beta]], [true, false], true),
+			}, {
+				// The batch waits for the dialog of the one folder, then asks for the folder that is still untrusted
+				singleThenBoth: { results: [true, true], shown: [['/alpha'], ['/beta']], trusted: ['/alpha', '/beta'] },
+				bothThenSingle: { results: [true, true], shown: [['/alpha', '/beta']], trusted: ['/alpha', '/beta'] },
+				sameTwice: { results: [true, true], shown: [['/alpha', '/beta']], trusted: ['/alpha', '/beta'] },
+				overlapping: { results: [true, true], shown: [['/alpha', '/beta'], ['/gamma']], trusted: ['/alpha', '/beta', '/gamma'] },
+				// The batch needs the folder the user just refused: it is not asked for again
+				singleDeclinedThenBoth: { results: [false, false], shown: [['/alpha']], trusted: [] },
+				// A request that ended without an answer is not a decline: the batch asks for both folders
+				singleFailedThenBoth: { results: [undefined, true], shown: [['/alpha'], ['/alpha', '/beta']], trusted: ['/alpha', '/beta'] },
+				twoSinglesThenBoth: { results: [true, false, false], shown: [['/alpha'], ['/beta']], trusted: ['/alpha'] },
+			});
+		});
+	});
+
+	test('a request sharing the dialog of the folders it asks for checks its other folders again once that dialog is answered', async () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		const trusted = new Set<string>(['/alpha']);
+		instantiationService.stub(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
+			override async getUriTrustInfo(uri: URI) { return { uri, trusted: trusted.has(uri.path) }; }
+			override async setUrisTrust(uris: URI[], value: boolean) {
+				for (const uri of uris) {
+					if (value) {
+						trusted.add(uri.path);
+					}
+				}
+			}
+		});
+		const service = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
+		const shown: string[][] = [];
+		store.add(service.onDidInitiateResourcesTrustRequest(options => shown.push((options.uris ?? [options.uri]).map(uri => uri.path))));
+
+		// Beta is asked for, and the request for both shares its dialog, alpha being trusted
+		const single = service.requestResourcesTrust({ uri: beta, uris: [beta] });
+		await Event.toPromise(service.onDidInitiateResourcesTrustRequest);
+		const both = service.requestResourcesTrust({ uri: alpha, uris: [alpha, beta] });
+		await timeout(0);
+		// Alpha is no longer trusted when beta's dialog is answered
+		trusted.delete('/alpha');
+		const alphaAsked = Event.toPromise(service.onDidInitiateResourcesTrustRequest);
+		await service.completeResourcesTrustRequest(beta, WorkspaceTrustUriResponse.Open);
+		await alphaAsked;
+		await service.completeResourcesTrustRequest(alpha, WorkspaceTrustUriResponse.Cancel);
+
+		assert.deepStrictEqual({ single: await single, both: await both, shown }, {
+			single: true,
+			both: false,
+			shown: [['/beta'], ['/alpha']],
+		});
+	});
+
+	test('a request checks the resources it did not show again once its dialog is answered', async () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		const trusted = new Set<string>(['/alpha']);
+		instantiationService.stub(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
+			override async getUriTrustInfo(uri: URI) { return { uri, trusted: trusted.has(uri.path) }; }
+			override async setUrisTrust(uris: URI[], value: boolean) {
+				for (const uri of uris) {
+					if (value) {
+						trusted.add(uri.path);
+					}
+				}
+			}
+		});
+		const service = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
+		const shown: string[][] = [];
+		store.add(service.onDidInitiateResourcesTrustRequest(options => shown.push((options.uris ?? [options.uri]).map(uri => uri.path))));
+
+		// Only beta is shown, alpha being trusted, which it is no longer when beta's dialog is answered
+		const request = service.requestResourcesTrust({ uri: alpha, uris: [alpha, beta] });
+		await Event.toPromise(service.onDidInitiateResourcesTrustRequest);
+		trusted.delete('/alpha');
+		const alphaAsked = Event.toPromise(service.onDidInitiateResourcesTrustRequest);
+		await service.completeResourcesTrustRequest(beta, WorkspaceTrustUriResponse.Open);
+		await alphaAsked;
+		await service.completeResourcesTrustRequest(alpha, WorkspaceTrustUriResponse.Open);
+
+		assert.deepStrictEqual({ result: await request, shown, trusted: [...trusted].sort() }, {
+			result: true,
+			shown: [['/beta'], ['/alpha']],
+			trusted: ['/alpha', '/beta'],
+		});
+	});
+
+	test('a request waiting for a dialog of some of its resources checks all of them again once that dialog is answered', async () => {
+		const alpha = URI.file('/alpha');
+		const gamma = URI.file('/gamma');
+		const xray = URI.file('/xray');
+		const trusted = new Set<string>(['/xray']);
+		instantiationService.stub(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
+			override async getUriTrustInfo(uri: URI) { return { uri, trusted: trusted.has(uri.path) }; }
+			override async setUrisTrust(uris: URI[], value: boolean) {
+				for (const uri of uris) {
+					if (value) {
+						trusted.add(uri.path);
+					}
+				}
+			}
+		});
+		const service = store.add(instantiationService.createInstance(WorkspaceTrustRequestService));
+		const shown: string[][] = [];
+		store.add(service.onDidInitiateResourcesTrustRequest(options => shown.push((options.uris ?? [options.uri]).map(uri => uri.path))));
+
+		// Alpha is asked for; the request for alpha, gamma and xray, xray being trusted, waits for that dialog
+		const single = service.requestResourcesTrust({ uri: alpha, uris: [alpha] });
+		await Event.toPromise(service.onDidInitiateResourcesTrustRequest);
+		const waiting = service.requestResourcesTrust({ uri: alpha, uris: [alpha, gamma, xray] });
+		await timeout(0);
+		// Xray is no longer trusted when alpha's dialog is answered
+		trusted.delete('/xray');
+		const restAsked = Event.toPromise(service.onDidInitiateResourcesTrustRequest);
+		await service.completeResourcesTrustRequest(alpha, WorkspaceTrustUriResponse.Open);
+		await restAsked;
+		await service.completeResourcesTrustRequest(gamma, WorkspaceTrustUriResponse.Open);
+
+		assert.deepStrictEqual({ single: await single, waiting: await waiting, shown, trusted: [...trusted].sort() }, {
+			single: true,
+			waiting: true,
+			shown: [['/alpha'], ['/gamma', '/xray']],
+			trusted: ['/alpha', '/gamma', '/xray'],
+		});
 	});
 
 	function getUserSettings(enabled: boolean, emptyWindow: boolean) {

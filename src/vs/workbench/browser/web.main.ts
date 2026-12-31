@@ -294,11 +294,11 @@ export class BrowserMain extends Disposable {
 
 		// Environment
 		const logsPath = URI.file(toLocalISOString(new Date()).replace(/-|:|\.\d+Z$/g, '')).with({ scheme: 'vscode-log' });
-		const environmentService = new BrowserWorkbenchEnvironmentService(workspace.id, logsPath, this.configuration, productService);
+		const fileLogger = new BufferLogger();
+		const environmentService = new BrowserWorkbenchEnvironmentService(workspace.id, logsPath, this.configuration, productService, fileLogger);
 		serviceCollection.set(IBrowserWorkbenchEnvironmentService, environmentService);
 
 		// Files
-		const fileLogger = new BufferLogger();
 		const fileService = this._register(new FileService(fileLogger));
 		serviceCollection.set(IFileService, fileService);
 

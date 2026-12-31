@@ -104,6 +104,25 @@ suite('WebSocketProtocolServer', () => {
 		}
 	});
 
+	test('reports close once when the host disposes the transport', async () => {
+		const server = store.add(await WebSocketProtocolServer.create({ port: 0 }, new NullLogService()));
+		await server.whenListening;
+		const connection = Event.toPromise(server.onConnection);
+		const socket = await connect(`ws://127.0.0.1:${server.boundPort}/`);
+		store.add(toDisposable(() => socket.close()));
+		const accepted = await connection;
+		let closeCount = 0;
+		store.add(accepted.onClose(() => closeCount++));
+		const clientClosed = new Promise<void>(resolve => socket.once('close', () => resolve()));
+
+		accepted.dispose();
+		const closedOnDispose = closeCount;
+		await clientClosed;
+		accepted.dispose();
+
+		assert.deepStrictEqual({ closedOnDispose, closeCount }, { closedOnDispose: 1, closeCount: 1 });
+	});
+
 	for (const query of ['', `?${connectionTokenQueryName}=wrong`]) {
 		test(`rejects ${query ? 'invalid' : 'missing'} connection tokens when a validator is configured`, async () => {
 			const server = store.add(await WebSocketProtocolServer.create({
@@ -132,7 +151,47 @@ suite('WebSocketProtocolServer', () => {
 
 		assert.strictEqual(response.split('\r\n', 1)[0], 'HTTP/1.1 400 Bad Request');
 	});
+
+	test('passes plain requests with a valid token to the request handler and answers the rest with 426', async () => {
+		const server = store.add(await WebSocketProtocolServer.create({
+			port: 0,
+			connectionTokenValidate: token => token === 'valid',
+		}, new NullLogService()));
+		await server.whenListening;
+		const registration = server.setRequestHandler((request, response) => {
+			if (!request.url?.startsWith('/handled')) {
+				return false;
+			}
+			response.writeHead(204).end();
+			return true;
+		});
+		const send = (path: string) => sendPlainRequest(server.boundPort!, path);
+
+		const handled = await send(`/handled?${connectionTokenQueryName}=valid`);
+		const wrongToken = await send(`/handled?${connectionTokenQueryName}=wrong`);
+		const unhandled = await send(`/other?${connectionTokenQueryName}=valid`);
+		registration.dispose();
+		const afterDispose = await send(`/handled?${connectionTokenQueryName}=valid`);
+		const transport = Event.toPromise(server.onConnection);
+		const socket = await connect(`ws://127.0.0.1:${server.boundPort}/?${connectionTokenQueryName}=valid`);
+		store.add(toDisposable(() => socket.close()));
+		store.add(await transport);
+
+		assert.deepStrictEqual({ handled, wrongToken, unhandled, afterDispose }, { handled: 204, wrongToken: 403, unhandled: 426, afterDispose: 426 });
+	});
 });
+
+async function sendPlainRequest(port: number, path: string): Promise<number | undefined> {
+	const http = await import('http');
+	return new Promise((resolve, reject) => {
+		const request = http.request({ host: '127.0.0.1', port, method: 'POST', path }, response => {
+			response.resume();
+			resolve(response.statusCode);
+		});
+		request.on('error', reject);
+		request.end();
+	});
+}
 
 async function connect(url: string): Promise<wsTypes.WebSocket> {
 	const { WebSocket } = await import('ws');

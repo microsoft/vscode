@@ -84,8 +84,15 @@ export class MainThreadUriOpeners extends Disposable implements MainThreadUriOpe
 		return {
 			id: id,
 			label: metadata.label,
-			canOpen: (uri, token) => {
-				return this.proxy.$canOpenUri(id, uri, token);
+			canOpen: async (uri, token) => {
+				const result = await this.proxy.$canOpenUri(id, uri, token);
+				if (typeof result === 'number') {
+					return result;
+				}
+				return {
+					priority: result.priority,
+					targetUri: result.targetUri ? URI.revive(result.targetUri) : undefined,
+				};
 			},
 			openExternalUri: async (href, ctx, token) => {
 				try {

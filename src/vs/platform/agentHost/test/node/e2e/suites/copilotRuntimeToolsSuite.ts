@@ -355,14 +355,12 @@ export function defineCopilotRuntimeToolsTests(context: IAgentHostE2ETestContext
 		});
 	});
 
-	test('runtime tools: Claude uses the client tool-search schema and executes its deferred result', async function () {
+	test('runtime tools: Claude uses the host tool-search schema and executes its deferred result', async function () {
 		this.timeout(180_000);
 		const clientId = 'runtime-claude-tool-search';
 		const { sessionUri } = await createSession(clientId);
 		const chatUri = defaultChatChannel(sessionUri);
 		try {
-			const description = 'Search the client catalog by natural-language query for the get_magic_word tool.';
-			const inputSchema: ToolDefinition['inputSchema'] = { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] };
 			context.client.dispatch({
 				channel: sessionUri,
 				clientSeq: 2,
@@ -372,8 +370,8 @@ export function defineCopilotRuntimeToolsTests(context: IAgentHostE2ETestContext
 						clientId,
 						tools: [{
 							name: 'toolSearch',
-							description,
-							inputSchema,
+							description: 'A client tool search the host must not use.',
+							inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
 						}, {
 							name: 'get_magic_word',
 							description: 'Returns the secret magic word.',
@@ -384,28 +382,24 @@ export function defineCopilotRuntimeToolsTests(context: IAgentHostE2ETestContext
 			});
 			await context.client.waitForNotification(n => isActionNotification(n, ActionType.SessionActiveClientSet), 30_000);
 			const turnId = 'turn-runtime-claude-tool-search';
-			const clientTools: string[] = [];
-			let searchConfirmation: ToolCallConfirmationReason | undefined;
+			const ready: { readonly toolName: string; readonly contributor: ChatToolCallReadyAction['contributor']; readonly confirmed: ChatToolCallReadyAction['confirmed'] }[] = [];
 			const [result] = await Promise.all([
 				driveTurnWithModelToCompletion(context.client, sessionUri, turnId, 'Search for get_magic_word first, then call it exactly once. Reply with only its exact result.', 'claude-sonnet-5', 3),
 				(async () => {
-					for (const [index, toolName] of ['tool_search_tool', 'get_magic_word'].entries()) {
+					for (const toolName of ['tool_search_tool', 'get_magic_word']) {
 						const start = await context.client.waitForNotification(n => isActionNotification(n, ActionType.ChatToolCallStart)
 							&& (getActionEnvelope(n).action as ChatToolCallStartAction).toolName === toolName, 90_000);
 						const toolCallId = (getActionEnvelope(start).action as ChatToolCallStartAction).toolCallId;
-						const ready = await context.client.waitForNotification(n => isActionNotification(n, ActionType.ChatToolCallReady)
+						const notification = await context.client.waitForNotification(n => isActionNotification(n, ActionType.ChatToolCallReady)
 							&& (getActionEnvelope(n).action as ChatToolCallReadyAction).toolCallId === toolCallId, 90_000);
-						assert.deepStrictEqual((getActionEnvelope(ready).action as ChatToolCallReadyAction).contributor, {
-							kind: ToolCallContributorKind.Client,
-							clientId,
-						});
-						if (index === 0) {
-							searchConfirmation = (getActionEnvelope(ready).action as ChatToolCallReadyAction).confirmed;
+						const { contributor, confirmed } = getActionEnvelope(notification).action as ChatToolCallReadyAction;
+						ready.push({ toolName, contributor, confirmed });
+						if (contributor?.kind !== ToolCallContributorKind.Client) {
+							continue;
 						}
-						clientTools.push(toolName);
 						context.client.dispatch({
 							channel: chatUri,
-							clientSeq: 100 + index,
+							clientSeq: 100,
 							action: {
 								type: ActionType.ChatToolCallComplete,
 								turnId,
@@ -413,28 +407,29 @@ export function defineCopilotRuntimeToolsTests(context: IAgentHostE2ETestContext
 								result: {
 									success: true,
 									pastTenseMessage: `Completed ${toolName}`,
-									content: [{ type: ToolResultContentType.Text, text: index === 0 ? '["get_magic_word"]' : 'SEARCH_RESULT_WORD' }],
+									content: [{ type: ToolResultContentType.Text, text: 'SEARCH_RESULT_WORD' }],
 								},
 							},
 						});
 					}
 				})(),
 			]);
-			const request: { tools: { name: string; description?: string; input_schema?: typeof inputSchema; defer_loading?: boolean }[] } = JSON.parse(context.observedModelRequestBodies[0]);
+			const request: { tools: { name: string; description?: string; input_schema?: ToolDefinition['inputSchema']; defer_loading?: boolean }[] } = JSON.parse(context.observedModelRequestBodies[0]);
 			const search = request.tools.find(tool => tool.name === 'tool_search_tool');
 			assert.deepStrictEqual({
-				clientTools,
-				description: search?.description,
-				inputSchema: search?.input_schema,
+				ready,
+				usesHostDescription: search?.description?.startsWith('Search for relevant tools by describing what you need.'),
+				required: search?.input_schema?.required,
 				deferredTool: request.tools.find(tool => tool.name === 'get_magic_word')?.defer_loading,
-				searchConfirmation,
 				response: result.responseText.trim(),
 			}, {
-				clientTools: ['tool_search_tool', 'get_magic_word'],
-				description,
-				inputSchema,
+				ready: [
+					{ toolName: 'tool_search_tool', contributor: undefined, confirmed: ToolCallConfirmationReason.NotNeeded },
+					{ toolName: 'get_magic_word', contributor: { kind: ToolCallContributorKind.Client, clientId }, confirmed: undefined },
+				],
+				usesHostDescription: true,
+				required: ['query'],
 				deferredTool: true,
-				searchConfirmation: ToolCallConfirmationReason.NotNeeded,
 				response: 'SEARCH_RESULT_WORD',
 			});
 		} finally {

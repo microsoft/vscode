@@ -5,7 +5,6 @@
 
 import * as assert from 'assert';
 import * as fs from 'fs';
-import 'mocha';
 import { join, normalize } from 'path';
 import { commands, Uri, workspace, ConfigurationTarget } from 'vscode';
 
@@ -93,4 +92,15 @@ suite('colorization', () => {
 			});
 		});
 	}
+
+	// The snapshot comparison above ignores scope changes that don't change a color, which a
+	// regression of this scope wouldn't.
+	test('diff: scopes the index line of SHA-1 and SHA-256 diffs', async () => {
+		await commands.executeCommand('workbench.action.closeAllEditors');
+		const tokens = await commands.executeCommand<{ c: string; t: string }[]>('_workbench.captureSyntaxTokens', Uri.file(join(fixturesPath, 'test.diff')));
+		assert.deepStrictEqual(tokens.filter(token => token.c.startsWith('index ')).map(token => token.t), [
+			'source.diff meta.diff.index.git',
+			'source.diff meta.diff.index.git'
+		]);
+	});
 });

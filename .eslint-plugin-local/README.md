@@ -111,6 +111,14 @@ rules: {
 
 In these cases make sure to update the `meta.schema` property on your rule with the JSON schema for the arguments. You can access these arguments using `context.options` in the rule `create` function
 
+## Browser fake timers
+
+`code-no-unrestricted-fake-timers` requires an explicit, non-empty `toFake` list and rejects `requestAnimationFrame` and `cancelAnimationFrame`. It checks both `useFakeTimers(options)` and clocks enabled through `createSandbox({ useFakeTimers: options })`; creating a sandbox without fake timers is allowed. It recognizes Sinon imports, constant aliases and sandboxes without matching unrelated APIs. Local `const` configs/lists, array/object spreads (with normal override order), constant keys and TypeScript assertions are supported. Unknown or directly mutated configs/lists must be made statically checkable; the rule does not evaluate arbitrary functions or follow imported configs or interprocedural mutations.
+
+Unrestricted Sinon clocks also fake RAF. Restoring them discards queued fake RAF callbacks without resetting the shared `dom.ts` animation-frame scheduler's `animFrameRequested` flag. Later suites then stop receiving frames and hang, often far from the offending test (incidents #352995/#353285 and #353489/#353546). Use only the APIs under test, for example `sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })`; restoring the clock is still required but is not sufficient to make fake RAF safe.
+
+The rule covers `src/vs/**/test/{browser,common,electron-browser}/**/*.ts`, not Node-only tests, with no legacy file exclusions. Date-only tests can use `{ now: 1000, toFake: ['Date'] }`; timeout tests typically use `{ toFake: ['setTimeout', 'clearTimeout'] }`. Keep any additional APIs tied to the test's dependencies. A frame-by-frame physics test may need a narrowly explained line disable, but must dispose its animation-owning fixtures and drain the shared RAF queue before restoring the clock, even when assertions fail.
+
 # Running the rules with oxlint
 
 The rules run with [oxlint](https://oxc.rs/docs/guide/usage/linter.html): in CI, in the pre-commit hook, in the Copilot extension's `pnpm run lint`, in the editor with the recommended oxc extension (`oxc.oxc-vscode`), and in the rule tests, with oxlint's `RuleTester` (`oxlint/plugins-dev`). The rules use the ESLint-compatible plugin API of oxlint, with the types of `@oxlint/plugins` (import them with `import type`); no ESLint package is installed. `pnpm run oxlint` lints the full repository, the given files, or with `--changed-since <ref>` the files that changed since `ref`, and reports in ESLint's compact format.

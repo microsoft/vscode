@@ -440,7 +440,7 @@ export class EmbeddedMcpServerDetail extends Disposable {
 	private renderIcon(): void {
 		const icon = this.current?.icon;
 		this.iconDisposables.clear();
-		this.iconEl.style.display = icon ? '' : 'none';
+		this.iconEl.style.display = icon ? 'flex' : 'none';
 		if (icon) {
 			renderCustomizationMarketplaceIcon(this.iconEl, mcpServerIcon, icon, this.themeService.getColorTheme().type, this.iconDisposables);
 		}

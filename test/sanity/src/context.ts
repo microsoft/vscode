@@ -7,7 +7,6 @@ import { spawn, spawnSync, SpawnSyncReturns } from 'child_process';
 import { createHash } from 'crypto';
 import fs from 'fs';
 import { test } from 'mocha';
-import fetch, { Response } from 'node-fetch';
 import os from 'os';
 import path from 'path';
 import { Browser, chromium, ElectronApplication, Page, webkit } from 'playwright';
@@ -38,7 +37,6 @@ const targetArtifacts: Readonly<Record<string, string>> = {
 	'cli-darwin-arm64': 'vscode_cli_darwin_arm64_cli',
 	'cli-darwin-x64': 'vscode_cli_darwin_x64_cli',
 	'cli-linux-arm64': 'vscode_cli_linux_arm64_cli',
-	'cli-linux-armhf': 'vscode_cli_linux_armhf_cli',
 	'cli-linux-x64': 'vscode_cli_linux_x64_cli',
 	'cli-win32-arm64': 'vscode_cli_win32_arm64_cli',
 	'cli-win32-x64': 'vscode_cli_win32_x64_cli',
@@ -49,12 +47,9 @@ const targetArtifacts: Readonly<Record<string, string>> = {
 	'darwin-universal-dmg': 'vscode_client_darwin_universal_dmg',
 	'darwin-x64-dmg': 'vscode_client_darwin_x64_dmg',
 	'linux-arm64': 'vscode_client_linux_arm64_archive-unsigned',
-	'linux-armhf': 'vscode_client_linux_armhf_archive-unsigned',
 	'linux-deb-arm64': 'vscode_client_linux_arm64_deb-package',
-	'linux-deb-armhf': 'vscode_client_linux_armhf_deb-package',
 	'linux-deb-x64': 'vscode_client_linux_x64_deb-package',
 	'linux-rpm-arm64': 'vscode_client_linux_arm64_rpm-package',
-	'linux-rpm-armhf': 'vscode_client_linux_armhf_rpm-package',
 	'linux-rpm-x64': 'vscode_client_linux_x64_rpm-package',
 	'linux-snap-x64': 'vscode_client_linux_x64_snap',
 	'linux-x64': 'vscode_client_linux_x64_archive-unsigned',
@@ -381,7 +376,7 @@ export class TestContext {
 	 * @param url The URL to fetch.
 	 * @returns The fetch Response object.
 	 */
-	public async fetchNoErrors(url: string): Promise<Response & { body: NodeJS.ReadableStream }> {
+	public async fetchNoErrors(url: string): Promise<Response> {
 		const maxRetries = 5;
 		let lastError: Error | undefined;
 
@@ -396,6 +391,7 @@ export class TestContext {
 				const response = await fetch(url);
 				if (!response.ok) {
 					lastError = new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
+					await response.body?.cancel();
 					continue;
 				}
 
@@ -404,7 +400,7 @@ export class TestContext {
 					continue;
 				}
 
-				return response as Response & { body: NodeJS.ReadableStream };
+				return response;
 			} catch (error) {
 				lastError = error instanceof Error ? error : new Error(String(error));
 				this.warn(`Fetch attempt ${attempt + 1} failed: ${lastError.message}`);

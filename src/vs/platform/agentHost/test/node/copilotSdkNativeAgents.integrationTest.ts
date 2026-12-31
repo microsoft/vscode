@@ -251,7 +251,7 @@ suite('Copilot SDK - native agent launch', function () {
 					type: CustomizationType.Agent, id: 'review-native:reviewer',
 					uri: URI.file(agentPath).toString(), name: 'Reviewer',
 				} as const;
-				const capture = (kind: string, config: ResumeSessionOptions | undefined) => {
+				const capture = (kind: string, config: CreateSessionOptions | ResumeSessionOptions | undefined) => {
 					opens.push({
 						kind, agent: config?.agents?.selected,
 						nativeDefinition: config?.agents?.definitions?.some(agent => agent.name === nativeAgent.id || agent.name === nativeAgent.name) ?? false,

@@ -78,7 +78,9 @@ async function pnpmInstallAsync(dir: string, env: NodeJS.ProcessEnv): Promise<vo
 			throw new Error('The root package.json must pin pnpm in its packageManager field.');
 		}
 		// The container gets the pinned pnpm in the mounted musl Node.js and keeps its own store
-		// inside the mounted repository, so it never writes to the host's pnpm store.
+		// inside the mounted repository, so it never writes to the host's pnpm store. The container
+		// doesn't see the CI variables, so the side-effects cache is turned off explicitly, as the
+		// pnpmfile hooks do elsewhere in CI (see createNativeBuildHooks).
 		const storeDir = '/root/vscode/.build/pnpm-store-container';
 		const containerPlatform = process.env['VSCODE_REMOTE_DEPENDENCIES_CONTAINER_PLATFORM'];
 		log(dir, `Installing dependencies inside container ${process.env['VSCODE_REMOTE_DEPENDENCIES_CONTAINER_NAME']}...`);
@@ -92,7 +94,7 @@ async function pnpmInstallAsync(dir: string, env: NodeJS.ProcessEnv): Promise<vo
 			'-v', `${process.env['VSCODE_NPMRC_PATH']}:/root/.npmrc`,
 			'-w', path.resolve('/root/vscode', dir),
 			process.env['VSCODE_REMOTE_DEPENDENCIES_CONTAINER_NAME'],
-			'sh', '-c', `\"chown -R root:root ${path.resolve('/root/vscode', dir)} && export PATH="/root/vscode/.build/nodejs-musl/usr/local/bin:$PATH" && npm i -g node-gyp-build pnpm@${pnpmVersion} && pnpm install --frozen-lockfile --store-dir ${storeDir}\"`
+			'sh', '-c', `\"chown -R root:root ${path.resolve('/root/vscode', dir)} && export PATH="/root/vscode/.build/nodejs-musl/usr/local/bin:$PATH" && npm i -g node-gyp-build pnpm@${pnpmVersion} && pnpm install --frozen-lockfile --no-side-effects-cache --store-dir ${storeDir}\"`
 		], syncOpts);
 		run('sudo', ['chown', '-R', `${userinfo.uid}:${userinfo.gid}`, `${path.resolve(root, dir)}`], syncOpts);
 		if (fs.existsSync(path.join(root, '.build', 'pnpm-store-container'))) {

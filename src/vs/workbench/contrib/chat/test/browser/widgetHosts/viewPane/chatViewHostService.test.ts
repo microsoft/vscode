@@ -582,6 +582,20 @@ suite('ChatViewHostService', () => {
 		assert.deepStrictEqual(steps, [true, false, true]);
 	});
 
+	test('Editor Area hides an existing composer without discarding it when switching back', async () => {
+		const { service, view, showView } = createService();
+		showView();
+		Object.assign(view, { newChat: async () => true });
+		await service.newChat(undefined, { ownChat: true });
+
+		const before = service.sessionsOnly.get();
+		const editorArea = service.register({ chatsOpenElsewhere: true, newChatsOpenInEditor: true });
+		const inEditorArea = service.sessionsOnly.get();
+		editorArea.dispose();
+
+		assert.deepStrictEqual([before, inEditorArea, service.sessionsOnly.get()], [false, true, false]);
+	});
+
 	test('while the chats open elsewhere, consecutive New Chats each start the Chat view\'s own new chat, which keeps showing its composer', async () => {
 		const { service, view, shownSession, showView } = createService();
 		showView();

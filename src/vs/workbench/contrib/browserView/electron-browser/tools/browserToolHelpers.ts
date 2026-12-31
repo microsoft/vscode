@@ -25,11 +25,20 @@ import type { Page } from 'playwright-core';
 export const DEFAULT_ELEMENT_LABEL = localize('browser.element', 'element');
 
 /**
- * Extracts the session ID from a tool invocation context.
- * Falls back to a default string when no session context is available.
+ * The chat that made a tool invocation: its originating chat when known (such
+ * as an agent host subagent, whichever view renders the call), otherwise its
+ * rendering context.
+ */
+export function getChatResource(invocation: IToolInvocation): URI | undefined {
+	return invocation.originatingChatResource ?? invocation.context?.sessionResource;
+}
+
+/**
+ * Extracts the session ID from a tool invocation.
+ * Falls back to a default string when no chat is known.
  */
 export function getSessionId(invocation: IToolInvocation): string {
-	return getSessionIdForResource(invocation.context?.sessionResource);
+	return getSessionIdForResource(getChatResource(invocation));
 }
 
 /** The session ID of a chat session resource, or a default string without one. */

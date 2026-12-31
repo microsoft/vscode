@@ -5,6 +5,7 @@
 
 import { URI } from '../../../../../../base/common/uri.js';
 import { onUnexpectedError } from '../../../../../../base/common/errors.js';
+import { IReader } from '../../../../../../base/common/observable.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { localize } from '../../../../../../nls.js';
 import { IActionWidgetService } from '../../../../../../platform/actionWidget/browser/actionWidget.js';
@@ -60,11 +61,15 @@ export class MobilePermissionPicker extends PermissionPicker {
 		this._showPicker();
 	}
 
+	protected override _isTriggerDisabled(reader?: IReader): boolean {
+		return !this._phonePresenter.supportsUnifiedConfiguration?.read(reader) && super._isTriggerDisabled(reader);
+	}
+
 	protected override _showPicker(): void {
-		if (!this._triggerElement || this._configurationOpen || this.actionWidgetService.isVisible || this._isResolving()) {
+		if (!this._triggerElement || this._configurationOpen || this.actionWidgetService.isVisible || this._isTriggerDisabled()) {
 			return;
 		}
-		if (this._phonePresenter.supportsUnifiedConfiguration) {
+		if (this._phonePresenter.supportsUnifiedConfiguration?.get()) {
 			const trigger = this._triggerElement;
 			this._configurationOpen = true;
 			trigger.setAttribute('aria-expanded', 'true');
@@ -85,7 +90,6 @@ export class MobilePermissionPicker extends PermissionPicker {
 			super._showPicker();
 			return;
 		}
-
 		const items: IMobilePickerSheetItem[] = this._getOfferedLevels().map(level => {
 			const meta = this._getPermissionLevelMeta(level);
 			const unavailable = this._getUnavailablePresentation(level);

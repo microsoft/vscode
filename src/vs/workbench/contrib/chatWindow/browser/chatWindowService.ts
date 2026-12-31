@@ -89,8 +89,8 @@ const CHAT_WINDOW_SIZE = { width: 1200, height: 800 };
 export interface IChatWindowHost {
 	/** Focuses the window, unless it has focus already. */
 	focusWindow(): void;
-	/** Closes the window, once its parts closed. */
-	closeWindow(): void;
+	/** Requests a window close. Unless the parts are already closed, they close on unload, after any vetoes. */
+	closeWindow(options?: { partsClosed: boolean }): void;
 	/** Whether the window unloads: its parts close with it, which must not close it again or change its layout. */
 	isUnloading(): boolean;
 	/** The window starts closing, or stays open after all: what arranges its parts waits meanwhile. */
@@ -286,7 +286,8 @@ export class ChatWindow extends Disposable implements IChatWindow {
 		// A chat that ends leaves the window, which closes with its last chat
 		this._chatListeners.set(chat, chat.onDidEnd(() => {
 			if (this._chats.get().length === 1) {
-				this.close();
+				// A dirty modal can still veto the close. Leave the chat in place until the window unloads.
+				this._host.closeWindow();
 			} else {
 				const group = this._windowGroups.groups.find(candidate => candidate.contains(chat.input));
 				if (group) {
@@ -708,7 +709,7 @@ export class ChatWindow extends Disposable implements IChatWindow {
 		}
 		this.willUnload();
 		this._closed = true;
-		this._host.closeWindow();
+		this._host.closeWindow({ partsClosed: true });
 		this._onDidClose.fire();
 		return true;
 	}
@@ -1104,8 +1105,11 @@ export class ChatWindowService extends Disposable implements IChatWindowService 
 		disposables.add(auxiliaryWindow.onUnload(() => unloading = true));
 		// What shows in its other parts, such as terminals, leaves the window as it unloads, before its parts close.
 		disposables.add(Event.once(auxiliaryWindow.onUnload)(() => window?.willUnload()));
+		// Its chats close with it rather than moving, in any of its parts, so that a chat that cannot leave the window, such
+		// as a new session not sent yet, does not keep it open.
+		const closesWithWindow = (editor: EditorInput) => !!window?.isChatEditor(editor);
 		// Closes the parts as the window unloads, unless the chat window closed them first.
-		const partsBinding = disposables.add(bindEditorPartsToWindow(auxiliaryWindow, [chatPart, mainPart], this._editorGroupsService));
+		const partsBinding = disposables.add(bindEditorPartsToWindow(auxiliaryWindow, [chatPart, mainPart], this._editorGroupsService, closesWithWindow));
 		const gridRef = observableValue<ChatWindowGrid | undefined>(this, undefined);
 
 		const editorGroupsService = this._editorGroupsService;
@@ -1127,8 +1131,10 @@ export class ChatWindowService extends Disposable implements IChatWindowService 
 					void this._hostService.focus(auxiliaryWindow.window);
 				}
 			},
-			closeWindow: () => {
-				partsBinding.dispose();
+			closeWindow: options => {
+				if (options?.partsClosed) {
+					partsBinding.dispose();
+				}
 				auxiliaryWindow.window.close();
 			},
 			isUnloading: () => unloading,
@@ -1196,7 +1202,7 @@ export class ChatWindowService extends Disposable implements IChatWindowService 
 		// regions that move the window, such as the empty space of a tab row at its top, take the drop instead.
 		disposables.add(bindDraggingClass(host, [auxiliaryWindow.window, mainWindow]));
 		// Parts for editors dropped on an edge of the window, like its main part
-		const partFactory = disposables.add(this._instantiationService.createInstance(ChatWindowPartFactory, auxiliaryWindow, services, look));
+		const partFactory = disposables.add(this._instantiationService.createInstance(ChatWindowPartFactory, auxiliaryWindow, services, look, closesWithWindow));
 		const grid = disposables.add(this._instantiationService.createInstance(ChatWindowGrid, host, {
 			main: mainPart,
 			chat: chatPart,
@@ -1418,6 +1424,11 @@ export class ChatWindowService extends Disposable implements IChatWindowService 
 		const veto = provider.moveVeto?.(chats);
 		if (veto) {
 			this._dialogService.error(veto);
+			return;
+		}
+		// Native close confirmation would come too late, after the chat parts are gone.
+		const modal = this._editorGroupsService.getModalEditorPart(chatWindow.windowId);
+		if (modal && (!await modal.close() || chatWindow.isGoingAway)) {
 			return;
 		}
 		// Serialized, as closing the chat window disposes them, and opened again in the main window

@@ -12,7 +12,7 @@ import { ILogService } from '../../log/common/logService';
 import { ITelemetryService, multiplexProperties } from '../../telemetry/common/telemetry';
 import { TelemetryData } from '../../telemetry/common/telemetryData';
 import { gitHubCopilotRequestTeProperty } from '../common/fetch';
-import { TelemetryMessage, withMessageContentMetadata } from '../common/messageTelemetry';
+import { TelemetryMessage, withMessageContentMetadata, withRequestSystemMessage } from '../common/messageTelemetry';
 import { APIJsonData, ChatCompletion } from '../common/openai';
 import { FinishedCompletion, convertToAPIJsonData } from './stream';
 
@@ -466,6 +466,7 @@ function sendModelTelemetryEvents(telemetryService: ITelemetryService, messages:
 // ===== END MODEL TELEMETRY FUNCTIONS =====
 
 export function sendEngineMessagesTelemetry(telemetryService: ITelemetryService, messages: TelemetryMessage[], telemetryData: TelemetryData, isOutput: boolean, logService?: ILogService) {
+	messages = withRequestSystemMessage(messages, telemetryData.properties['request.option.system'], isOutput);
 	const classifiedMessages = messages.map(withMessageContentMetadata);
 	const telemetryDataWithPrompt = telemetryData.extendedBy({
 		messagesJson: JSON.stringify(classifiedMessages),

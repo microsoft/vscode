@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { RemoteAgentHostConnectionStatus } from '../../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { formatSSHProxyCommandExit } from '../../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { getRemoteTroubleshootingGuide } from '../../browser/remoteTroubleshooting.js';
 import { ICustomizationRemote, IRemoteTroubleshootingInfo, RemoteKind } from '../../browser/remotesModel.js';
 
@@ -31,6 +32,8 @@ suite('getRemoteTroubleshootingGuide', () => {
 		assert.deepStrictEqual({
 			disconnected: summarize(remote('tunnel')),
 			failed: summarize(remote('tunnel', { lastConnectionError: 'Something unexpected' })),
+			retryingAfterFailure: summarize(remote('tunnel', { connectionStatus: RemoteAgentHostConnectionStatus.connecting, lastConnectionError: 'Something unexpected' })),
+			reconnectingAfterFailure: summarize(remote('tunnel', { connectionStatus: RemoteAgentHostConnectionStatus.reconnectingUntil(undefined), lastConnectionError: 'Something unexpected' })),
 			connecting: summarize(remote('tunnel', { connectionStatus: RemoteAgentHostConnectionStatus.connecting })),
 			connected: summarize(connected),
 			connectedNotInPicker: summarize({ ...connected, pickerUnavailableReason: 'Not selectable.' }),
@@ -39,7 +42,9 @@ suite('getRemoteTroubleshootingGuide', () => {
 			signIn: summarize(remote('tunnel', { requiresTunnelSignIn: true })),
 		}, {
 			disconnected: { primary: 'connect', actions: [], guidance: [] },
-			failed: { primary: 'retry', actions: [], guidance: [] },
+			failed: { primary: 'retry', actions: [], guidance: ['Check that the computer sharing this tunnel is turned on and connected to the internet, and that it still shares the tunnel with Remote Tunnel Access or the code tunnel command'] },
+			retryingAfterFailure: { primary: 'retry', actions: [], guidance: ['Check that the computer sharing this tunnel is turned on and connected to the internet, and that it still shares the tunnel with Remote Tunnel Access or the code tunnel command'] },
+			reconnectingAfterFailure: { primary: 'retry', actions: [], guidance: ['Check that the computer sharing this tunnel is turned on and connected to the internet, and that it still shares the tunnel with Remote Tunnel Access or the code tunnel command'] },
 			connecting: { primary: undefined, actions: [], guidance: ['Connecting'] },
 			connected: { primary: 'newSession', actions: ['disconnect'], guidance: [] },
 			connectedNotInPicker: { primary: undefined, actions: ['disconnect'], guidance: [] },
@@ -91,7 +96,8 @@ suite('getRemoteTroubleshootingGuide', () => {
 	});
 
 	test('SSH failures are explained from their errors, with a command to test the connection', () => {
-		const info: IRemoteTroubleshootingInfo = { ssh: { alias: 'build', hostName: 'build.example.com', user: 'dev', port: 22, identityFiles: ['~/.ssh/id_ed25519'], hasSavedHostKey: true } };
+		const ssh = { alias: 'build', hostName: 'build.example.com', user: 'dev', port: 22, identityFiles: ['~/.ssh/id_ed25519'], hasSavedHostKey: true };
+		const info: IRemoteTroubleshootingInfo = { ssh };
 		const failure = (lastConnectionError: string, details = info) => {
 			const { primary, actions, guidance, command } = summarize(remote('ssh', { lastConnectionError }), details);
 			return { primary, actions, guidance, command };
@@ -105,8 +111,12 @@ suite('getRemoteTroubleshootingGuide', () => {
 			dns: failure('getaddrinfo ENOTFOUND build.example.com'),
 			network: failure('connect ETIMEDOUT 10.0.0.1:22'),
 			proxy: failure('SSH jump process exited with code 255'),
+			proxyNotFound: failure(`Connection lost before handshake (${formatSSHProxyCommandExit(1, '\'C:\\Program\' is not recognized as an internal or external command,\r\noperable program or batch file.')})`),
+			proxyNotFoundInOtherLanguage: failure(`Connection lost before handshake (${formatSSHProxyCommandExit(127, 'sh: 1: corkscrew: introuvable')})`),
+			proxyExited: failure(`Connection lost before handshake (${formatSSHProxyCommandExit(255, 'kex_exchange_identification: Connection closed by remote host')})`),
 			key: failure('Cannot parse privateKey: Encrypted private key detected, but no passphrase given'),
-			remoteSetup: failure('Timed out waiting for the agent host to register'),
+			remoteSetup: failure('Timed out waiting for the newly spawned agent host to register itself after 10135ms (deadline 10000ms)', { ssh: { ...ssh, remoteLog: '.vscode-server/cli/agent-host-stable.log' } }),
+			remoteSetupWithoutLog: failure('Timed out waiting for the agent host to register'),
 			unknown: failure('Something unexpected'),
 			unsafeDestination: failure('Something unexpected', { ssh: { hostName: 'build.example.com', user: '$(touch pwned)', port: 22, hasSavedHostKey: false } }),
 			incompatible: summarize(remote('ssh', { connectionStatus: RemoteAgentHostConnectionStatus.incompatible('Version mismatch', ['1'], ['2']) }), info).guidance,
@@ -119,8 +129,16 @@ suite('getRemoteTroubleshootingGuide', () => {
 			dns: { primary: 'retry', actions: ['openSSHConfig'], guidance: ['The host name couldn\'t be resolved'], command: 'ssh -v -- build' },
 			network: { primary: 'retry', actions: ['openSSHConfig'], guidance: ['The remote computer couldn\'t be reached from this network'], command: 'ssh -v -- build' },
 			proxy: { primary: 'retry', actions: ['openSSHConfig'], guidance: ['The ProxyJump or ProxyCommand configuration failed'], command: 'ssh -v -- build' },
+			proxyNotFound: { primary: 'retry', actions: ['openSSHConfig'], guidance: ['The ProxyCommand program couldn\'t be started'], command: 'ssh -v -- build' },
+			proxyNotFoundInOtherLanguage: { primary: 'retry', actions: ['openSSHConfig'], guidance: ['The ProxyCommand program couldn\'t be started'], command: 'ssh -v -- build' },
+			proxyExited: { primary: 'retry', actions: ['openSSHConfig'], guidance: ['The ProxyJump or ProxyCommand configuration failed'], command: 'ssh -v -- build' },
 			key: { primary: 'retry', actions: ['openSSHConfig'], guidance: ['The SSH key couldn\'t be used'], command: 'ssh -v -- build' },
-			remoteSetup: { primary: 'retry', actions: ['openSSHConfig'], guidance: ['Signing in worked, but starting the agent host on the remote computer failed'], command: 'ssh -v -- build' },
+			remoteSetup: {
+				primary: 'retry', actions: ['openSSHConfig'],
+				guidance: ['Signing in worked, but starting the agent host on the remote computer failed', 'The agent host log on the remote computer, ~/.vscode-server/cli/agent-host-stable.log, explains the failure.'],
+				command: 'ssh -- build tail -n 50 .vscode-server/cli/agent-host-stable.log',
+			},
+			remoteSetupWithoutLog: { primary: 'retry', actions: ['openSSHConfig'], guidance: ['Signing in worked, but starting the agent host on the remote computer failed'], command: 'ssh -v -- build' },
 			unknown: { primary: 'retry', actions: ['openSSHConfig'], guidance: ['Run the command below in a terminal to see where the connection fails.'], command: 'ssh -v -- build' },
 			unsafeDestination: { primary: 'retry', actions: ['openSSHConfig'], guidance: ['Check the host, user, and port in your SSH configuration, and that the remote computer can be reached from this network.'], command: undefined },
 			incompatible: ['The agent host on the remote computer doesn\'t support this version of VS Code'],
@@ -133,6 +151,9 @@ suite('getRemoteTroubleshootingGuide', () => {
 			stopped: summarize(remote('wsl', { availability: 'offline', startsOnConnect: true }), info),
 			notInstalled: summarize(remote('wsl', { availability: 'offline' }), info),
 			download: summarize(remote('wsl', { availability: 'online', lastConnectionError: 'Failed to download the server: getaddrinfo ENOTFOUND update.code.visualstudio.com' }), info),
+			missingLibraries: summarize(remote('wsl', { detail: 'Alpine', availability: 'online', lastConnectionError: 'The VS Code server can\'t run in \'Alpine\' without libstdc++.so.6, libgcc_s.so.1. Install the libstdc++ package in the distribution as root with \'apk add --update-cache libstdc++\', then connect again.' }), info),
+			missingLibrariesWithoutApk: summarize(remote('wsl', { detail: 'Void', availability: 'online', lastConnectionError: 'The VS Code server can\'t run in \'Void\' without libstdc++.so.6. Install the libstdc++ and libgcc packages in the distribution as root, then connect again.' }), info),
+			glibcPrerequisite: summarize(remote('wsl', { detail: 'Ubuntu', availability: 'online', lastConnectionError: 'Agent host exited (code=1). Output: error: find libstdc++.so or ldconfig for GNU environments' }), info),
 			failed: summarize(remote('wsl', { availability: 'online', lastConnectionError: 'The agent host exited' }), info),
 			connected: summarize(remote('wsl', { availability: 'online', connectionStatus: RemoteAgentHostConnectionStatus.connected }), info),
 		}, {
@@ -140,9 +161,41 @@ suite('getRemoteTroubleshootingGuide', () => {
 			notInstalled: {
 				primary: undefined, actions: [], guidance: ['This distribution isn\'t installed anymore'], command: 'wsl --list --verbose', facts: { 'Distribution state': 'Not installed' },
 			},
-			download: { primary: 'retry', actions: ['restartDistribution'], guidance: ['The server couldn\'t be downloaded inside the distribution'], facts: { 'Distribution state': 'Running' } },
+			download: { primary: 'retry', actions: ['restartDistribution'], guidance: ['The VS Code CLI or server couldn\'t be downloaded'], facts: { 'Distribution state': 'Running' } },
+			missingLibraries: {
+				primary: 'retry', actions: [], guidance: ['The VS Code server needs the libstdc++ and libgcc libraries, which Alpine and other musl-based distributions don\'t install by default'],
+				command: 'wsl -d Alpine -u root apk add --update-cache libstdc++', facts: { 'Distribution state': 'Running' },
+			},
+			missingLibrariesWithoutApk: {
+				primary: 'retry', actions: [], guidance: ['The VS Code server needs the libstdc++ and libgcc libraries, which Alpine and other musl-based distributions don\'t install by default'],
+				facts: { 'Distribution state': 'Running' },
+			},
+			glibcPrerequisite: {
+				primary: 'retry', actions: [], guidance: ['The distribution\'s system libraries don\'t meet the VS Code server\'s requirements, and restarting the distribution doesn\'t change that'],
+				facts: { 'Distribution state': 'Running' },
+			},
 			failed: { primary: 'retry', actions: ['restartDistribution'], guidance: ['Restart the distribution to stop its agent host, then connect again to start a new one.'], facts: { 'Distribution state': 'Running' } },
 			connected: { primary: 'newSession', actions: ['disconnect', 'restartDistribution'], guidance: [], facts: { 'Distribution state': 'Running' } },
+		});
+	});
+
+	test('WSL distributions whose libraries can\'t run the server point to the Linux prerequisites instead of a restart', () => {
+		const info: IRemoteTroubleshootingInfo = { canRestartDistribution: true };
+		const explain = (lastConnectionError: string) => {
+			const target = remote('wsl', { availability: 'online', lastConnectionError });
+			const { primary, actions, guidance } = summarize(target, info);
+			return { primary, actions, guidance, documentation: getRemoteTroubleshootingGuide(target, info, lastConnectionError).documentation.label };
+		};
+		assert.deepStrictEqual({
+			outdatedLibrary: explain('The VS Code server can\'t run in \'Alpine\' because the distribution\'s libstdc++ is too old (_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm not found). Update the distribution\'s packages, upgrading to a newer release if needed, then connect again.'),
+			outdatedLibraries: explain('The VS Code server can\'t run in \'Ubuntu\' because the distribution\'s system libraries are too old (GLIBC_2.34 not found). Update the distribution\'s packages, upgrading to a newer release if needed, then connect again.'),
+			missingLibrary: explain('The VS Code server can\'t run in \'Fedora\' because libatomic.so.1 is missing. Install the package that provides it in the distribution as root, then connect again.'),
+			transient: explain('The agent host exited'),
+		}, {
+			outdatedLibrary: { primary: 'retry', actions: [], guidance: ['The distribution\'s system libraries don\'t meet the VS Code server\'s requirements, and restarting the distribution doesn\'t change that'], documentation: 'Linux prerequisites' },
+			outdatedLibraries: { primary: 'retry', actions: [], guidance: ['The distribution\'s system libraries don\'t meet the VS Code server\'s requirements, and restarting the distribution doesn\'t change that'], documentation: 'Linux prerequisites' },
+			missingLibrary: { primary: 'retry', actions: [], guidance: ['The VS Code server needs a system library that isn\'t installed in the distribution'], documentation: 'Linux prerequisites' },
+			transient: { primary: 'retry', actions: ['restartDistribution'], guidance: ['Restart the distribution to stop its agent host, then connect again to start a new one.'], documentation: 'WSL troubleshooting' },
 		});
 	});
 
@@ -174,6 +227,7 @@ suite('getRemoteTroubleshootingGuide', () => {
 		assert.deepStrictEqual({
 			offline: summarize(remote('environment', { canRemove: true, availability: 'offline', reportedSessionCount: 2 })),
 			denied: summarize(remote('environment', { availability: 'online', lastConnectionError: 'The environment is shared by a different GitHub account.' })),
+			failed: summarize(remote('environment', { availability: 'online', lastConnectionError: 'Connection closed' })).guidance,
 			extension: summarize(extension, { extension: { version: '1.4.2', issuesUrl: 'https://github.com/publisher/jobs/issues' } }),
 			extensionWithoutIssues: summarize(extension, { extension: {} }).actions,
 		}, {
@@ -181,6 +235,7 @@ suite('getRemoteTroubleshootingGuide', () => {
 				primary: undefined, actions: ['refresh', 'openEnvironmentSettings', 'removeEnvironment'], guidance: ['This environment is offline'], facts: { 'Reported sessions': '2' },
 			},
 			denied: { primary: 'retry', actions: ['refresh', 'openEnvironmentSettings'], guidance: ['GitHub didn\'t allow this connection'] },
+			failed: ['Check that the application that shares this environment is running on that computer, and that you\'re signed in to GitHub with an account that can use it'],
 			extension: {
 				primary: 'retry', actions: ['showExtension', 'reportExtensionIssue'], guidance: ['The Job Runner extension provides this environment and manages its connection'],
 				facts: { 'Provided by': 'Job Runner 1.4.2' },
@@ -200,6 +255,8 @@ suite('getRemoteTroubleshootingGuide', () => {
 			stoppedOnHost: summarize({ ...onHost, lastConnectionError: 'Dev Container for \'Project\' is stopped.' }, connectedHost).guidance,
 			stoppedLocally: summarize({ ...local, lastConnectionError: 'Dev Container for \'Project\' is stopped.' }, connectedHost).guidance,
 			lifecycle: summarize({ ...onHost, lastConnectionError: 'Dev Container lifecycle commands failed: exit 1' }, connectedHost).guidance,
+			failed: summarize({ ...local, lastConnectionError: 'Connection closed' }, connectedHost).guidance,
+			failedWithoutLog: summarize({ ...local, lastConnectionError: 'Connection closed' }, { devContainer: { hostName: 'This Computer', hostConnected: true } }).guidance,
 		}, {
 			hostDisconnected: {
 				primary: 'connectHost', actions: ['showLog'], guidance: ['This Dev Container runs on Build server, which isn\'t connected'], facts: { 'Host': 'Build server' },
@@ -214,6 +271,8 @@ suite('getRemoteTroubleshootingGuide', () => {
 			stoppedOnHost: ['The container is stopped.'],
 			stoppedLocally: ['The container is stopped'],
 			lifecycle: ['The container\'s setup commands failed'],
+			failed: ['Show the log to see where connecting to the container failed, then retry.'],
+			failedWithoutLog: ['Check that Docker is running on This Computer, then retry.'],
 		});
 	});
 });

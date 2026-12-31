@@ -175,7 +175,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/chat/input/' }, {
 			const voice = chatView.querySelector<HTMLElement>('.chat-voice-input-mode');
 			assert(!!model && !!voice && model.checkVisibility() && voice.checkVisibility());
 			const gap = voice.getBoundingClientRect().left - model.getBoundingClientRect().right;
-			assert(gap === 8, `The model configuration and voice control must be separated by the same 8px as the empty composer, got ${gap}px.`);
+			assert(gap === 4, `The model configuration and voice control must be separated by the same 4px as the empty composer, got ${gap}px.`);
 		},
 	}),
 	SessionsWindowModelConfiguration: defineComponentFixture({

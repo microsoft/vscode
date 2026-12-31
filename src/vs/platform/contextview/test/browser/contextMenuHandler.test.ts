@@ -35,6 +35,43 @@ suite('ContextMenuHandler', () => {
 		return element;
 	}
 
+	test('uses menu selection colors instead of list hover colors (#300372)', () => {
+		const container = appendFixed($('div'));
+		container.style.setProperty('--vscode-menu-foreground', '#dddddd');
+		container.style.setProperty('--vscode-menu-selectionForeground', '#ffffff');
+		container.style.setProperty('--vscode-menu-selectionBackground', '#264f78');
+		container.style.setProperty('--vscode-list-hoverForeground', '#000000');
+		container.style.setProperty('--vscode-list-hoverBackground', '#cccccc');
+
+		const contextViewService = upcastPartial<IContextViewService>({
+			showContextView: delegate => {
+				store.add(delegate.render(container));
+				delegate.focus?.();
+				return { close: () => delegate.onHide?.() };
+			},
+		});
+		const handler = new ContextMenuHandler(contextViewService, NullTelemetryService, new TestNotificationService(), new MockKeybindingService());
+		handler.showContextMenu({
+			getAnchor: () => container,
+			getActions: () => [store.add(new Action('first', 'First'))],
+			autoSelectItem: true,
+		});
+
+		const selectedItem = getActiveElement();
+		assert.ok(selectedItem && selectedItem.matches('.action-menu-item'));
+		const selectionColors = () => {
+			const { color, backgroundColor } = mainWindow.getComputedStyle(selectedItem);
+			return { color, backgroundColor };
+		};
+
+		const customized = selectionColors();
+		container.style.removeProperty('--vscode-menu-selectionForeground');
+		assert.deepStrictEqual({ customized, withoutSelectionForeground: selectionColors() }, {
+			customized: { color: 'rgb(255, 255, 255)', backgroundColor: 'rgb(38, 79, 120)' },
+			withoutSelectionForeground: { color: 'rgb(221, 221, 221)', backgroundColor: 'rgb(38, 79, 120)' },
+		});
+	});
+
 	for (const [selection, expected] of [
 		[undefined, undefined],
 		[false, undefined],

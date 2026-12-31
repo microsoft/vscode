@@ -5,8 +5,9 @@
 
 import { DeferredPromise, SequencerByKey } from '../../../../base/common/async.js';
 import { toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
-import { SessionArtifactCollection } from '../../common/sessionArtifactCollection.js';
-import { readSessionArtifacts, withSessionArtifacts, type ISessionArtifact } from '../../common/sessionArtifacts.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { SessionArtifactCollection, type IAddSessionArtifactResult } from '../../common/sessionArtifactCollection.js';
+import { readSessionArtifacts, SessionArtifactType, withSessionArtifacts, type ISessionArtifact } from '../../common/sessionArtifacts.js';
 import { AHP_SESSION_NOT_FOUND, ProtocolError } from '../../common/state/sessionProtocol.js';
 import type { AgentHostStateManager } from '../agentHostStateManager.js';
 
@@ -125,6 +126,23 @@ export class SessionArtifacts {
 			}
 		});
 		return result.removed;
+	}
+
+	/**
+	 * Records a pull request of the chat, such as one created or checked out in it, as its artifact. The chat is the
+	 * origin that the artifact's automation, such as Autopilot's repairs, sends its prompts to: a promoted or already
+	 * recorded entry keeps an origin it has, and one recorded without an origin gets the chat.
+	 */
+	recordPullRequest(link: string, label: string): Promise<IAddSessionArtifactResult> {
+		const origin = { chat: this._chat };
+		return this.mutate(collection => {
+			const result = collection.addOrPromoteArtifact({ type: SessionArtifactType.PullRequest, label, isArtifact: true, link }, generateUuid, origin);
+			if (result.artifact.origin) {
+				return result;
+			}
+			const artifact = { ...result.artifact, origin };
+			return { ...result, artifact, artifacts: result.artifacts.map(candidate => candidate.id === artifact.id ? artifact : candidate) };
+		});
 	}
 }
 

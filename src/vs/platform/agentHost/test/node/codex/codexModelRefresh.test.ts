@@ -44,8 +44,7 @@ import { IAgentHostOTelService } from '../../../common/otel/agentHostOTelService
 import { createNoopCustomizationEnablementService } from '../testCustomizationEnablementService.js';
 import { createTestAgentHostProxyResolver } from '../agentServiceTestUtils.js';
 import { readCodexAccountInfo } from '../../../common/codexAccount.js';
-import type { GetAccountResponse } from '../../../node/codex/protocol/generated/v2/GetAccountResponse.js';
-import type { GetAccountRateLimitsResponse } from '../../../node/codex/protocol/generated/v2/GetAccountRateLimitsResponse.js';
+import type { GetAccountRateLimitsResponse, GetAccountResponse } from '../../../node/codex/protocol/generated/codexProtocol.js';
 import { createNullSessionDataService } from '../../common/sessionTestHelpers.js';
 
 interface ITestAgentContext {
@@ -1227,13 +1226,14 @@ suite('CodexAgent model refresh', () => {
 		const second = agent['_refreshAccount'](client, false);
 		await firstStarted.p;
 		assert.strictEqual(requestIndex, 1);
-		await firstResponse.complete({ account: null, requiresOpenaiAuth: true, workspaceRouting: null });
+		await firstResponse.complete({ account: null, userId: null, requiresOpenaiAuth: true, workspaceRouting: null });
 		await first;
 
 		await secondStarted.p;
 		assert.strictEqual(requestIndex, 2);
 		await secondResponse.complete({
-			account: { type: 'chatgpt', email: 'new@example.com', planType: 'pro' },
+			account: { type: 'chatgpt', email: 'new@example.com', planType: 'pro', workspaceName: null },
+			userId: null,
 			requiresOpenaiAuth: true,
 			workspaceRouting: null,
 		});

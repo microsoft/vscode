@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import type { IframeEmbeddedEditorProvider, VirtualizedIframeEmbeddedEditorOptions } from '@vscode/markdown-editor/web-editors';
 import { LazyCodeBlockEditorFactory } from '../preview/lazyCodeBlockEditorFactory';
 

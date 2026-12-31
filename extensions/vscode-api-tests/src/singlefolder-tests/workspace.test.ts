@@ -54,6 +54,10 @@ suite('vscode API - workspace', () => {
 		assert.ok(!vscode.workspace.workspaceFile);
 	});
 
+	test('isAgentManaged', () => {
+		assert.strictEqual(vscode.workspace.isAgentManaged, false);
+	});
+
 	test('workspaceFolders', () => {
 		if (vscode.workspace.workspaceFolders) {
 			assert.strictEqual(vscode.workspace.workspaceFolders.length, 1);

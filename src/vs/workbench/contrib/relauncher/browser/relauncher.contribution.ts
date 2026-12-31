@@ -12,15 +12,13 @@ import { localize } from '../../../../nls.js';
 import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
-import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IUserDataSyncEnablementService, IUserDataSyncService, SyncStatus } from '../../../../platform/userDataSync/common/userDataSync.js';
 import { IWindowsConfiguration, IWindowSettings, MenuSettings, MenuStyleConfiguration, TitleBarSetting, TitlebarStyle } from '../../../../platform/window/common/window.js';
-import { IWorkspaceContextService, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
-import { IWorkbenchContribution, IWorkbenchContributionsRegistry, Extensions as WorkbenchExtensions } from '../../../common/contributions.js';
+import { IWorkspaceContextService, WorkbenchMode, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IHostService } from '../../../services/host/browser/host.js';
-import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { IUserDataSyncWorkbenchService } from '../../../services/userDataSync/common/userDataSync.js';
 
 interface IConfiguration extends IWindowsConfiguration {
@@ -53,6 +51,8 @@ interface IConfiguration extends IWindowsConfiguration {
 }
 
 export class SettingsChangeRelauncher extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.settingsChangeRelauncher';
 
 	private static SETTINGS = [
 		TitleBarSetting.TITLE_BAR_STYLE,
@@ -267,6 +267,8 @@ class ChangeObserver<T> {
 
 export class WorkspaceChangeExtHostRelauncher extends Disposable implements IWorkbenchContribution {
 
+	static readonly ID = 'workbench.contrib.workspaceChangeExtHostRelauncher';
+
 	private firstFolderResource?: URI;
 	private extensionHostRestarter: RunOnceScheduler;
 
@@ -287,6 +289,10 @@ export class WorkspaceChangeExtHostRelauncher extends Disposable implements IWor
 
 			if (environmentService.isSessionsWindow) {
 				return; // no restart for sessions window
+			}
+
+			if (this.contextService.getWorkbenchMode() === WorkbenchMode.Agents) {
+				return; // no restart while the folders follow the focused session in Agents mode
 			}
 
 			if (environmentService.remoteAuthority) {
@@ -317,8 +323,11 @@ export class WorkspaceChangeExtHostRelauncher extends Disposable implements IWor
 		if (this.contextService.getWorkbenchState() === WorkbenchState.WORKSPACE) {
 
 			// Update our known first folder path if we entered workspace
-			const workspace = this.contextService.getWorkspace();
-			this.firstFolderResource = workspace.folders.length > 0 ? workspace.folders[0].uri : undefined;
+			// Keep the window's own first folder while in Agents mode, whose folders follow the focused session
+			if (this.contextService.getWorkbenchMode() === WorkbenchMode.Editor) {
+				const workspace = this.contextService.getWorkspace();
+				this.firstFolderResource = workspace.folders.length > 0 ? workspace.folders[0].uri : undefined;
+			}
 
 			// Install workspace folder listener
 			if (!this.onDidChangeWorkspaceFoldersUnbind) {
@@ -338,14 +347,24 @@ export class WorkspaceChangeExtHostRelauncher extends Disposable implements IWor
 
 		// Restart extension host if first root folder changed (impact on deprecated workspace.rootPath API)
 		const newFirstFolderResource = workspace.folders.length > 0 ? workspace.folders[0].uri : undefined;
+		// Agents mode mounts the focused session's folders, and leaving it gives the window its own folders back:
+		// neither restarts the extension host
+		if (this.contextService.getWorkbenchMode() === WorkbenchMode.Agents) {
+			return;
+		}
+
 		if (!isEqual(this.firstFolderResource, newFirstFolderResource)) {
 			this.firstFolderResource = newFirstFolderResource;
+
+			// Leaving Agents mode in an empty window drops the session's folders (the window is EMPTY again by then)
+			if (this.contextService.getWorkbenchState() !== WorkbenchState.WORKSPACE) {
+				return;
+			}
 
 			this.extensionHostRestarter.schedule(); // buffer calls to extension host restart
 		}
 	}
 }
 
-const workbenchRegistry = Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench);
-workbenchRegistry.registerWorkbenchContribution(SettingsChangeRelauncher, LifecyclePhase.Restored);
-workbenchRegistry.registerWorkbenchContribution(WorkspaceChangeExtHostRelauncher, LifecyclePhase.Restored);
+registerWorkbenchContribution2(SettingsChangeRelauncher.ID, SettingsChangeRelauncher, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(WorkspaceChangeExtHostRelauncher.ID, WorkspaceChangeExtHostRelauncher, WorkbenchPhase.AfterRestored);

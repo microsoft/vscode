@@ -38,6 +38,9 @@ vscode-logs/Shared/sharedprocess.log
 ahp/*.jsonl
 ahp/mission-control/*.jsonl
 copilot-logs/*.log
+tgrep/namespaces.json
+tgrep/runtime/coordinator.json
+tgrep/runtime/control/*.json
 remote-agenthost.log
 ```
 
@@ -59,6 +62,7 @@ Window/client <-> AHP <-> Agent Host process <-> Copilot SDK
 | `ahp/mission-control/*.jsonl` | Host-side traffic for incoming Mission Control clients, including authentication failures before a session is selected. `_ahpLog.transport` is `mission-control`; `connectionId` combines the client ID and connection generation. Host exports include up to ten most recently modified files, including rotated segments, within the remaining 1,000-entry artifact budget, even for a session-specific export. These logs can contain traffic for other shared sessions. |
 | `agenthost*.log` | Local or server Agent Host process behavior: startup, auth, sessions, provider events, tools, Git/worktrees, and host-side errors. Numbered files are older rotated segments. |
 | `copilot-logs/*.log` | Copilot SDK process logs that mention the selected session ID. A process log may contain other sessions too. |
+| `tgrep/*` | Machine-wide indexed-search (tgrep) state from the runtime's `COPILOT_CACHE_HOME`, not only the selected session's. `namespaces.json` lists each repository index namespace's top-level files and sizes; `runtime/` holds the coordinator and per-namespace control journals with token-like values redacted. Use it for background CPU, disk, or index-size reports. `session.indexed_search` lines in `agenthost*.log` show each session's indexed-search startup, state changes, and server failures. |
 | `vscode-logs/Window/*` | Current and rotated files from the Window log group, including renderer/client behavior, network activity, views, and other window-owned logs. |
 | `vscode-logs/Shared/*` | Current and rotated files from the Shared log group. Usually secondary evidence and often noisy. |
 | `Agent Host (<name>).log` | Forwarded logs from a named remote Agent Host. |
@@ -74,6 +78,7 @@ Window/client <-> AHP <-> Agent Host process <-> Copilot SDK
    - Client/server state or ordering: `ahp/*.jsonl`
    - Host implementation failure: `agenthost*.log`
    - SDK behavior: `copilot-logs/*.log`
+   - Indexed search (tgrep) load or disk use: `tgrep/*`, then `rt_tgrep` lines in `copilot-logs/*.log`
    - UI behavior: `vscode-logs/Window/renderer.log` and its rotated segments
 4. Search by the known time or ID, then follow the same operation into the adjacent layer.
 

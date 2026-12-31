@@ -10,7 +10,7 @@
 		"@types/mocha": "^10.0.10",
 		"@types/node": "24.x",
 		"@vscode/v8-heap-parser": "^0.1.0",
-		"glob": "^5.0.13",
+		"glob": "^5.0.15",
 		"istanbul-lib-coverage": "^3.2.0",
 		"istanbul-lib-instrument": "^6.0.1",
 		"istanbul-lib-report": "^3.0.0",

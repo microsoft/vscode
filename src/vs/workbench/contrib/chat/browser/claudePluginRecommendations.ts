@@ -10,7 +10,12 @@ import { INotificationService, NeverShowAgainScope, Severity } from '../../../..
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IExtensionsWorkbenchService } from '../../extensions/common/extensions.js';
 import { IChatService } from '../common/chatService/chatService.js';
-import { IMarketplacePlugin, IPluginMarketplaceService } from '../common/plugins/pluginMarketplaceService.js';
+import { IMarketplacePlugin, IPluginMarketplaceService, isMarketplacePluginRecommended } from '../common/plugins/pluginMarketplaceService.js';
+
+/** Identifies a marketplace plugin by its marketplace and its name there. */
+function getMarketplacePluginKey(plugin: Pick<IMarketplacePlugin, 'name' | 'marketplaceReference'>): string {
+	return `${plugin.name}@${plugin.marketplaceReference.canonicalId}`;
+}
 
 export class AgentPluginRecommendations extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.agentPluginRecommendations';
@@ -39,12 +44,11 @@ export class AgentPluginRecommendations extends Disposable implements IWorkbench
 			return;
 		}
 
-		// Build a set of installed plugin keys ("name@marketplace") from
+		// Identify installed plugins by their marketplace and name, from
 		// storage without triggering any network fetch.
 		const installedKeys = new Set<string>();
 		for (const entry of this._pluginMarketplaceService.installedPlugins.get()) {
-			const key = `${entry.plugin.name}@${entry.plugin.marketplace}`;
-			installedKeys.add(key);
+			installedKeys.add(getMarketplacePluginKey(entry.plugin));
 		}
 
 		// Only count recommendations that resolve to a known marketplace
@@ -60,17 +64,14 @@ export class AgentPluginRecommendations extends Disposable implements IWorkbench
 				return;
 			}
 		}
-		const knownKeys = new Set<string>();
+		const uninstalledKeys = new Set<string>();
 		for (const plugin of fetched) {
-			knownKeys.add(`${plugin.name}@${plugin.marketplace}`);
-		}
-
-		let uninstalledCount = 0;
-		for (const key of recommended) {
-			if (!installedKeys.has(key) && knownKeys.has(key)) {
-				uninstalledCount++;
+			const key = getMarketplacePluginKey(plugin);
+			if (!installedKeys.has(key) && isMarketplacePluginRecommended(recommended, plugin)) {
+				uninstalledKeys.add(key);
 			}
 		}
+		const uninstalledCount = uninstalledKeys.size;
 
 		if (uninstalledCount === 0) {
 			return;

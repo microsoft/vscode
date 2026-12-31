@@ -8,7 +8,37 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
-import { AgentSessionStatus, AgentSessionsCache } from '../../../browser/agentSessions/agentSessionsModel.js';
+import { AgentSessionStatus, AgentSessionsCache, getAgentChangesSummary, getNonEmptyAgentChangesSummary } from '../../../browser/agentSessions/agentSessionsModel.js';
+
+suite('Agent session changes', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('filters empty changes for display without losing explicit zero totals', () => {
+		const zero = { files: 0, insertions: 0, deletions: 0 };
+		const changes = [undefined, zero, []];
+		assert.deepStrictEqual({
+			summaries: changes.map(getAgentChangesSummary),
+			nonEmpty: changes.map(getNonEmptyAgentChangesSummary),
+		}, {
+			summaries: [undefined, zero, zero],
+			nonEmpty: [undefined, undefined, undefined],
+		});
+	});
+
+	test('keeps file-only and line-only stats and totals both file change formats', () => {
+		const filesOnly = { files: 2, insertions: 0, deletions: 0 };
+		const linesOnly = { files: 0, insertions: 1, deletions: 0 };
+		assert.deepStrictEqual([
+			getNonEmptyAgentChangesSummary(filesOnly),
+			getNonEmptyAgentChangesSummary(linesOnly),
+			getNonEmptyAgentChangesSummary([{ modifiedUri: URI.file('/first'), insertions: 0, deletions: 0 }]),
+			getNonEmptyAgentChangesSummary([
+				{ uri: URI.file('/first'), insertions: 3, deletions: 1 },
+				{ uri: URI.file('/second'), insertions: 5, deletions: 2 },
+			]),
+		], [filesOnly, linesOnly, { files: 1, insertions: 0, deletions: 0 }, { files: 2, insertions: 8, deletions: 3 }]);
+	});
+});
 
 suite('AgentSessionsCache', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();

@@ -145,7 +145,7 @@ export function defineCopilotCoverageTests(context: IAgentHostE2ETestContext): v
 		}, 30_000);
 	}
 
-	async function driveToolSearchTurn(sessionUri: string, turnId: string, toolSearchResult: string): Promise<{ toolNames: string[]; responseText: string }> {
+	async function driveToolSearchTurn(sessionUri: string, turnId: string): Promise<{ toolNames: string[]; responseText: string }> {
 		const chatUri = defaultChatChannel(sessionUri);
 		const starts = new Map<string, string>();
 		const seen = new Set<object>();
@@ -191,10 +191,9 @@ export function defineCopilotCoverageTests(context: IAgentHostE2ETestContext): v
 			if (isActionNotification(notification, 'chat/toolCallReady')) {
 				const action = getActionEnvelope(notification).action as ChatToolCallReadyAction;
 				const toolName = starts.get(action.toolCallId);
-				if (!toolName) {
+				if (toolName !== 'get_magic_word') {
 					continue;
 				}
-				const isSearch = toolName === 'toolSearch' || toolName === 'tool_search_tool';
 				context.client.dispatch({
 					channel: chatUri,
 					clientSeq: clientSeq++,
@@ -204,10 +203,10 @@ export function defineCopilotCoverageTests(context: IAgentHostE2ETestContext): v
 						toolCallId: action.toolCallId,
 						result: {
 							success: true,
-							pastTenseMessage: isSearch ? 'Searched tools' : 'Got the magic word',
+							pastTenseMessage: 'Got the magic word',
 							content: [{
 								type: ToolResultContentType.Text,
-								text: isSearch ? toolSearchResult : 'MAGIC_WORD',
+								text: 'MAGIC_WORD',
 							}],
 						},
 					},
@@ -413,49 +412,15 @@ export function defineCopilotCoverageTests(context: IAgentHostE2ETestContext): v
 		});
 		await context.client.waitForNotification(n => isActionNotification(n, ActionType.SessionActiveClientSet), 30_000);
 
-		const result = await driveToolSearchTurn(sessionUri, 'turn-tool-search-success', '["get_magic_word"]');
+		const result = await driveToolSearchTurn(sessionUri, 'turn-tool-search-success');
 		assert.deepStrictEqual({
-			hasSearch: result.toolNames.some(name => name === 'toolSearch' || name === 'tool_search_tool'),
+			hasSearch: result.toolNames.includes('tool_search_tool'),
 			hasMagicWord: result.toolNames.includes('get_magic_word'),
 			response: result.responseText.trim(),
 		}, {
 			hasSearch: true,
 			hasMagicWord: true,
 			response: 'MAGIC_WORD',
-		});
-	});
-
-	(context.runRecordOnlyTests ? test : test.skip)('tool search tolerates a malformed client result without activating a deferred tool', async function () {
-		this.timeout(240_000);
-		const { sessionUri } = await createWorkspaceSession('tool-search-malformed');
-		context.client.dispatch({
-			channel: sessionUri,
-			clientSeq: 1,
-			action: {
-				type: ActionType.SessionActiveClientSet,
-				activeClient: {
-					clientId: 'tool-search-malformed-client',
-					tools: [{
-						name: 'toolSearch',
-						description: 'Searches deferred tools by name.',
-						inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
-					}, {
-						name: 'get_magic_word',
-						description: 'Returns the magic word.',
-						inputSchema: { type: 'object', properties: {} },
-					}],
-				},
-			},
-		});
-		await context.client.waitForNotification(n => isActionNotification(n, ActionType.SessionActiveClientSet), 30_000);
-
-		const result = await driveToolSearchTurn(sessionUri, 'turn-tool-search-malformed', 'not-json');
-		assert.deepStrictEqual({
-			hasSearch: result.toolNames.some(name => name === 'toolSearch' || name === 'tool_search_tool'),
-			hasMagicWord: result.toolNames.includes('get_magic_word'),
-		}, {
-			hasSearch: true,
-			hasMagicWord: false,
 		});
 	});
 

@@ -183,6 +183,9 @@ export class HoverWidget extends Widget implements IHoverWidget {
 		this.onkeydown(this._hover.containerDomNode, e => {
 			if (e.equals(KeyCode.Escape)) {
 				this.dispose();
+			} else if (e.keyCode === KeyCode.Tab) {
+				// HTML hovers can add their first actions after render, in onDidShow.
+				this.addFocusTrap();
 			}
 		});
 
@@ -307,12 +310,10 @@ export class HoverWidget extends Widget implements IHoverWidget {
 		if (!this._enableFocusTraps || this._addedFocusTrap) {
 			return;
 		}
-		this._addedFocusTrap = true;
-
 		// Add a hover tab loop if the hover has at least one element with a valid tabIndex
 		const firstContainerFocusElement = this._hover.containerDomNode;
-		const lastContainerFocusElement = this.findLastFocusableChild(this._hover.containerDomNode);
-		if (lastContainerFocusElement) {
+		if (this.findLastFocusableChild(firstContainerFocusElement)) {
+			this._addedFocusTrap = true;
 			const beforeContainerFocusElement = dom.prepend(this._hoverContainer, $('div'));
 			const afterContainerFocusElement = dom.append(this._hoverContainer, $('div'));
 			beforeContainerFocusElement.tabIndex = 0;
@@ -322,7 +323,7 @@ export class HoverWidget extends Widget implements IHoverWidget {
 				e.preventDefault();
 			}));
 			this._register(dom.addDisposableListener(beforeContainerFocusElement, 'focus', (e) => {
-				lastContainerFocusElement.focus();
+				(this.findLastFocusableChild(firstContainerFocusElement) ?? firstContainerFocusElement).focus();
 				e.preventDefault();
 			}));
 		}
