@@ -7,16 +7,14 @@ import assert from 'assert';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../base/common/errors.js';
-import { Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../base/common/observable.js';
-import { URI } from '../../../../../base/common/uri.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
-import { IExtensionService, nullExtensionDescription } from '../../../../services/extensions/common/extensions.js';
-import { ExtensionMessageCollector, ExtensionPoint, ExtensionsRegistry } from '../../../../services/extensions/common/extensionsRegistry.js';
+import { nullExtensionDescription, NullExtensionService } from '../../../../services/extensions/common/extensions.js';
+import { ExtensionMessageCollector, ExtensionsRegistry } from '../../../../services/extensions/common/extensionsRegistry.js';
 import { IWebviewElement, IWebviewService } from '../../../webview/browser/webview.js';
 import { IChatWidgetService } from '../../browser/chat.js';
 import { ChatOutputRendererService } from '../../browser/chatOutputItemRenderer.js';
@@ -25,38 +23,32 @@ suite('ChatOutputRendererService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function render(renderer: () => Promise<void>) {
-		const extensionPoint = ExtensionsRegistry.getExtensionPoints().find(point => point.name === 'chatOutputRenderers') as ExtensionPoint<unknown>;
+		const extensionPoint = ExtensionsRegistry.getExtensionPoints().find(point => point.name === 'chatOutputRenderers')!;
+		store.add(toDisposable(() => extensionPoint.acceptUsers([])));
 		extensionPoint.acceptUsers([{
 			description: { ...nullExtensionDescription, enabledApiProposals: ['chatOutputRenderer'] },
-			value: [{ viewType: 'test', codeBlockLanguageIdentifiers: ['diagram'] }],
-			collector: new class extends mock<ExtensionMessageCollector>() { },
+			value: [{ viewType: 'test', mimeTypes: ['text/test'] }],
+			collector: upcastPartial<ExtensionMessageCollector>({}),
 		}]);
-		store.add(toDisposable(() => extensionPoint.acceptUsers([])));
 
 		const state = { disposed: false };
 		const service = store.add(new ChatOutputRendererService(
-			store.add(new MockContextKeyService()),
-			new class extends mock<IExtensionService>() {
-				override async whenInstalledExtensionsRegistered() { return true; }
-				override async activateByEvent() { }
-			},
-			new class extends mock<IWebviewService>() {
-				override createWebviewElement() {
-					return new class extends mock<IWebviewElement>() {
-						override readonly intrinsicContentSize = constObservable(undefined);
-						override readonly onDidWheel = Event.None;
-						override setContextKeyService() { }
-						override mountTo() { }
-						override dispose() { state.disposed = true; }
-					};
-				}
-			},
-			new class extends mock<IChatWidgetService>() { },
+			new MockContextKeyService(),
+			new NullExtensionService(),
+			upcastPartial<IWebviewService>({
+				createWebviewElement: () => upcastPartial<IWebviewElement>({
+					intrinsicContentSize: constObservable(undefined),
+					setContextKeyService: () => { },
+					mountTo: () => { },
+					dispose: () => { state.disposed = true; },
+				}),
+			}),
+			upcastPartial<IChatWidgetService>({}),
 			store.add(new InMemoryStorageService()),
 		));
 		store.add(service.registerRenderer('test', { renderOutputPart: renderer }, {}));
 		const cts = store.add(new CancellationTokenSource());
-		const result = service.renderCodeBlock('diagram', new Uint8Array(), document.createElement('div'), { chatSessionResource: URI.parse('test:session') }, cts.token);
+		const result = service.renderOutputPart('text/test', new Uint8Array(), document.createElement('div'), {}, cts.token);
 		return { state, cts, result };
 	}
 
@@ -70,15 +62,13 @@ suite('ChatOutputRendererService', () => {
 
 	test('disposes the webview when rendering is cancelled', async () => {
 		const started = new DeferredPromise<void>();
-		const finish = new DeferredPromise<void>();
 		const { state, cts, result } = render(() => {
 			started.complete();
-			return finish.p;
+			return new Promise<void>(() => { });
 		});
 		await started.p;
 
 		cts.cancel();
-		finish.complete();
 
 		await assert.rejects(result, CancellationError);
 		assert.strictEqual(state.disposed, true);
