@@ -414,22 +414,25 @@ export function compareIgnoreCase(a: string, b: string): number {
 }
 
 export function compareSubstringIgnoreCase(a: string, b: string, aStart: number = 0, aEnd: number = a.length, bStart: number = 0, bEnd: number = b.length): number {
-
+	const originalAStart = aStart;
+	const originalBStart = bStart;
+	
 	for (; aStart < aEnd && bStart < bEnd; aStart++, bStart++) {
 
 		let codeA = a.charCodeAt(aStart);
 		let codeB = b.charCodeAt(bStart);
 
-		if (codeA === codeB) {
+		if (codeA === codeB && codeA < 128) {
 			// equal
 			continue;
 		}
 
 		if (codeA >= 128 || codeB >= 128) {
 			// not ASCII letters -> fallback to lower-casing strings
+			// Lowercase the complete substrings because Unicode casing can depend on context.
 			return compare(
-				a.substring(aStart, aEnd).toLowerCase(),
-				b.substring(bStart, bEnd).toLowerCase()
+				a.substring(originalAStart, aEnd).toLowerCase(),
+				b.substring(originalBStart, bEnd).toLowerCase()
 			);
 		}
 
