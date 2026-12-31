@@ -641,6 +641,33 @@ suite('Inline Completions', () => {
 			}
 		);
 	});
+
+	test('Releases the text models of suggestions for other files that are not shown', async function () {
+		const provider = new MockInlineCompletionsProvider();
+		await withAsyncTestCodeEditorAndInlineCompletionsModel('foo',
+			{ fakeClock: true, provider },
+			async ({ model, store, instantiationService }) => {
+				const uri = URI.parse('test://other-file');
+				store.add(instantiationService.get(IModelService).createModel('bar', null, uri));
+				const textModelService = instantiationService.get(ITextModelService);
+				const { object } = await textModelService.createModelReference(uri);
+				const log: string[] = [];
+				textModelService.createModelReference = async () => {
+					log.push('create');
+					return { object, dispose: () => { log.push('dispose'); } };
+				};
+
+				// only one of the equal suggestions is shown
+				const suggestion = { insertText: 'baz', range: new Range(1, 1, 1, 4), uri, isInlineEdit: true };
+				provider.setReturnValues([suggestion, suggestion]);
+				await model.triggerExplicitly();
+				log.push('stop');
+				model.stop();
+
+				assert.deepStrictEqual(log, ['create', 'create', 'dispose', 'stop', 'dispose']);
+			}
+		);
+	});
 });
 
 suite('Multi Cursor Support', () => {
@@ -909,36 +936,6 @@ suite('Multi Cursor Support', () => {
 						triggerKind: 0
 					}]
 				);
-			}
-		);
-	});
-
-	test('Releases the text models of suggestions for other files that are not shown', async function () {
-		const provider = new MockInlineCompletionsProvider();
-		await withAsyncTestCodeEditorAndInlineCompletionsModel('foo',
-			{ fakeClock: true, provider, inlineSuggest: { enabled: true } },
-			async ({ model, store, instantiationService }) => {
-				const uri = URI.parse('test://other-file');
-				store.add(instantiationService.get(IModelService).createModel('bar', null, uri));
-				const textModelService = instantiationService.get(ITextModelService);
-				const createModelReference = textModelService.createModelReference;
-				let created = 0;
-				let disposed = 0;
-				textModelService.createModelReference = async resource => {
-					const reference = await createModelReference.call(textModelService, resource);
-					created++;
-					return { object: reference.object, dispose: () => { disposed++; reference.dispose(); } };
-				};
-
-				// only one of the equal suggestions is shown
-				const suggestion = { insertText: 'baz', range: new Range(1, 1, 1, 4), uri, isInlineEdit: true };
-				provider.setReturnValues([suggestion, suggestion]);
-				await model.triggerExplicitly();
-				await timeout(1000);
-				assert.deepStrictEqual({ created, disposed }, { created: 2, disposed: 1 });
-
-				model.stop();
-				assert.deepStrictEqual({ created, disposed }, { created: 2, disposed: 2 });
 			}
 		);
 	});
