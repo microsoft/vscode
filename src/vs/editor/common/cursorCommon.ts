@@ -355,6 +355,11 @@ export class SingleCursorState {
 		this.selection = SingleCursorState._computeSelection(this.selectionStart, this.position);
 	}
 
+	/** Include the preferred columns: distinct cursors can coincide on a short line. */
+	public getSelectionKey(): string {
+		return `${this.selection}:${this.selectionStartLeftoverVisibleColumns}:${this.leftoverVisibleColumns}`;
+	}
+
 	public equals(other: SingleCursorState) {
 		return (
 			this.selectionStartLeftoverVisibleColumns === other.selectionStartLeftoverVisibleColumns
