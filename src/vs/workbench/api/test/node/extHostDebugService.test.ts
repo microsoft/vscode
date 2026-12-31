@@ -5,125 +5,81 @@
 
 import assert from 'assert';
 import type * as vscode from 'vscode';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { timeout } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
-import { toDisposable } from '../../../../base/common/lifecycle.js';
-import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { NullLogService } from '../../../../platform/log/common/log.js';
-import { ExtensionDescriptionRegistry } from '../../../services/extensions/common/extensionDescriptionRegistry.js';
-import { IDebugSessionDto, MainThreadDebugServiceShape } from '../../common/extHost.protocol.js';
-import { IExtHostCommands } from '../../common/extHostCommands.js';
 import { ExtHostConfigProvider, IExtHostConfiguration } from '../../common/extHostConfiguration.js';
-import { IExtHostEditorTabs } from '../../common/extHostEditorTabs.js';
 import { IExtHostExtensionService } from '../../common/extHostExtensionService.js';
 import { IExtHostTerminalService } from '../../common/extHostTerminalService.js';
 import { IExtHostTerminalShellIntegration } from '../../common/extHostTerminalShellIntegration.js';
-import { IExtHostTesting } from '../../common/extHostTesting.js';
-import { IExtHostVariableResolverProvider } from '../../common/extHostVariableResolverService.js';
-import { IExtHostWorkspace } from '../../common/extHostWorkspace.js';
 import { ExtHostDebugService } from '../../node/extHostDebugService.js';
 import { SingleProxyRPCProtocol } from '../common/testRPCProtocol.js';
 
 suite('ExtHostDebugService (node)', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	let service: ExtHostDebugService;
+	let createdTerminals: number;
 
-	class TestExtHostDebugService extends ExtHostDebugService {
-		terminateListenerCount = 0;
-
-		override get onDidTerminateDebugSession(): Event<vscode.DebugSession> {
-			const event = super.onDidTerminateDebugSession;
-			return (listener, thisArgs, disposables) => {
-				const registration = event(listener, thisArgs, disposables);
-				this.terminateListenerCount++;
-				return toDisposable(() => {
-					this.terminateListenerCount--;
-					registration.dispose();
-				});
-			};
-		}
-	}
-
-	function createService(processId: Promise<number | undefined>) {
-		const createdTerminals: vscode.Terminal[] = [];
-		const service = store.add(new TestExtHostDebugService(
-			SingleProxyRPCProtocol(new class extends mock<MainThreadDebugServiceShape>() {
-				override $registerDebugTypes(): void { }
-				override $sessionCached(): void { }
-			}),
-			new class extends mock<IExtHostWorkspace>() { },
-			upcastPartial<IExtHostExtensionService>({
-				async getExtensionRegistry(): Promise<ExtensionDescriptionRegistry> {
-					return new class extends mock<ExtensionDescriptionRegistry>() {
-						override readonly onDidChange = Event.None;
-						override getAllExtensionDescriptions() { return []; }
-					};
-				}
-			}),
+	setup(() => {
+		createdTerminals = 0;
+		service = store.add(new ExtHostDebugService(
+			SingleProxyRPCProtocol({ $sessionCached() { } }),
+			undefined!,
+			upcastPartial<IExtHostExtensionService>({ getExtensionRegistry: () => new Promise(() => { }) }),
 			upcastPartial<IExtHostConfiguration>({
-				async getConfigProvider() {
-					return upcastPartial<ExtHostConfigProvider>({ getConfiguration: () => upcastPartial<vscode.WorkspaceConfiguration>({ get: () => undefined }) });
-				}
+				getConfigProvider: async () => upcastPartial<ExtHostConfigProvider>({ getConfiguration: () => upcastPartial<vscode.WorkspaceConfiguration>({ get: () => undefined }) })
 			}),
 			upcastPartial<IExtHostTerminalService>({
 				onDidCloseTerminal: Event.None,
 				onDidWriteTerminalData: Event.None,
 				getDefaultShell: () => 'bash',
 				getDefaultShellArgs: () => [],
-				createTerminalFromOptions: options => {
-					const terminal = upcastPartial<vscode.Terminal>({
-						name: options.name,
-						processId,
-						state: { isInteractedWith: false, shell: undefined },
-						show() { },
-						sendText() { },
-					});
-					createdTerminals.push(terminal);
-					return terminal;
+				createTerminalFromOptions: ({ name }) => {
+					createdTerminals++;
+					// Without a process id, the terminal counts as running a program
+					return upcastPartial<vscode.Terminal>({ name, processId: Promise.resolve(undefined), state: { isInteractedWith: true, shell: undefined }, show() { }, sendText() { } });
 				}
 			}),
 			upcastPartial<IExtHostTerminalShellIntegration>({ onDidChangeTerminalShellIntegration: Event.None }),
-			new class extends mock<IExtHostEditorTabs>() { },
-			new class extends mock<IExtHostVariableResolverProvider>() { },
-			new class extends mock<IExtHostCommands>() { },
-			new class extends mock<IExtHostTesting>() { },
-			new NullLogService(),
+			undefined!, undefined!, undefined!, undefined!, undefined!
 		));
-		return { service, createdTerminals };
+	});
+
+	function run(sessionId: string): Promise<number | undefined> {
+		return service.$runInTerminal({ kind: 'integrated', cwd: '/', args: ['echo'] }, sessionId);
 	}
 
-	function createSession(id: string): IDebugSessionDto {
-		return { id, type: 'test', name: id, folderUri: undefined, configuration: { type: 'test', request: 'launch', name: id }, parent: undefined };
+	function end(sessionId: string): Promise<void> {
+		return service.$acceptDebugSessionTerminated({ id: sessionId, type: 'test', name: sessionId, folderUri: undefined, configuration: { type: 'test', request: 'launch', name: sessionId }, parent: undefined });
 	}
 
-	const args: DebugProtocol.RunInTerminalRequestArguments = { kind: 'integrated', cwd: '/', args: ['echo'] };
-
-	test('a session that ends while its terminal is created leaves no listener and its running terminal is not reused', () => runWithFakedTimers({}, async () => {
-		const processId = new DeferredPromise<number | undefined>();
-		const { service, createdTerminals } = createService(processId.p);
-
-		const first = service.$runInTerminal(args, 'first');
-		await service.$acceptDebugSessionTerminated(createSession('first'));
-		// Without a process id, the terminal counts as running a program
-		processId.complete(undefined);
+	test('does not reuse the running terminal of a session that ended while the terminal started', () => runWithFakedTimers({}, async () => {
+		const first = run('first');
+		await timeout(0); // the terminal is created and waits for its shell
+		await end('first');
 		await first;
-		const terminateListenerCount = service.terminateListenerCount;
-		await service.$runInTerminal(args, 'second');
-		await service.$acceptDebugSessionTerminated(createSession('second'));
-
-		assert.deepStrictEqual({ terminateListenerCount, createdTerminals: createdTerminals.length }, { terminateListenerCount: 0, createdTerminals: 2 });
+		// Its end is not announced, which must not leave a listener behind
+		await run('second');
+		assert.strictEqual(createdTerminals, 2);
 	}));
 
-	test('the terminal of a session that ends later is reused', () => runWithFakedTimers({}, async () => {
-		const { service, createdTerminals } = createService(Promise.resolve(undefined));
+	test('reuses the terminal of a session that ended later', () => runWithFakedTimers({}, async () => {
+		await run('first');
+		await end('first');
+		await run('second');
+		assert.strictEqual(createdTerminals, 1);
+	}));
 
-		await service.$runInTerminal(args, 'first');
-		await service.$acceptDebugSessionTerminated(createSession('first'));
-		const terminateListenerCount = service.terminateListenerCount;
-		await service.$runInTerminal(args, 'second');
-		await service.$acceptDebugSessionTerminated(createSession('second'));
-
-		assert.deepStrictEqual({ terminateListenerCount, createdTerminals: createdTerminals.length }, { terminateListenerCount: 0, createdTerminals: 1 });
+	test('does not reuse the running terminal of a restarted session that ended while the terminal was prepared', () => runWithFakedTimers({}, async () => {
+		await run('first');
+		await end('first');
+		const restarted = run('first');
+		await timeout(0);
+		await end('first');
+		await restarted;
+		await run('second');
+		assert.strictEqual(createdTerminals, 2);
 	}));
 });

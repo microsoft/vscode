@@ -5,7 +5,6 @@
 
 import * as vscode from 'vscode';
 import { createCancelablePromise, disposableTimeout, firstParallel, RunOnceScheduler, timeout } from '../../../base/common/async.js';
-import { Event } from '../../../base/common/event.js';
 import { DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
 import * as platform from '../../../base/common/platform.js';
 import * as nls from '../../../nls.js';
@@ -85,12 +84,9 @@ export class ExtHostDebugService extends ExtHostDebugServiceBase {
 				this._terminalDisposedListener = this._register(this._terminalService.onDidCloseTerminal(terminal => {
 					this._integratedTerminalInstances.onTerminalClosed(terminal);
 				}));
+				// Mark terminals as unused when their session ends, see #112055
+				this._register(this.onDidTerminateDebugSession(session => this._integratedTerminalInstances.free(session.id)));
 			}
-
-			// The session can already end while its terminal is created
-			const sessionTerminated = Event.toPromise(Event.filter(this.onDidTerminateDebugSession, s => s.id === sessionId));
-			let isSessionTerminated = false;
-			sessionTerminated.then(() => isSessionTerminated = true);
 
 			const configProvider = await this._configurationService.getConfigProvider();
 			const shell = this._terminalService.getDefaultShell(true);
@@ -204,11 +200,8 @@ export class ExtHostDebugService extends ExtHostDebugServiceBase {
 				terminal.sendText(command);
 			}
 
-			// Mark terminal as unused when its session ends, see #112055
-			// If it ended before the command was sent, nobody stops the command, so only reuse the terminal once the command finished
-			if (!isSessionTerminated) {
-				sessionTerminated.then(() => this._integratedTerminalInstances.free(terminal));
-			}
+			// Not earlier: nobody stops a command that is sent after its session ended, so that terminal is still in use
+			this._integratedTerminalInstances.setSession(terminal, sessionId);
 
 			return shellProcessId;
 
@@ -243,7 +236,7 @@ class DebugTerminalCollection {
 	 */
 	private static minUseDelay = 1000;
 
-	private _terminalInstances = new Map<vscode.Terminal, { lastUsedAt: number; config: string }>();
+	private _terminalInstances = new Map<vscode.Terminal, { lastUsedAt: number; config: string; sessionId?: string }>();
 
 	public async checkout(config: string, name: string, cleanupOthersByName = false) {
 		const entries = [...this._terminalInstances.entries()];
@@ -272,6 +265,7 @@ class DebugTerminalCollection {
 			}
 
 			termInfo.lastUsedAt = now;
+			termInfo.sessionId = undefined;
 			return terminal;
 		}));
 
@@ -282,10 +276,18 @@ class DebugTerminalCollection {
 		this._terminalInstances.set(terminal, { lastUsedAt: Date.now(), config: termConfig });
 	}
 
-	public free(terminal: vscode.Terminal) {
+	public setSession(terminal: vscode.Terminal, sessionId: string) {
 		const info = this._terminalInstances.get(terminal);
 		if (info) {
-			info.lastUsedAt = -1;
+			info.sessionId = sessionId;
+		}
+	}
+
+	public free(sessionId: string) {
+		for (const info of this._terminalInstances.values()) {
+			if (info.sessionId === sessionId) {
+				info.lastUsedAt = -1;
+			}
 		}
 	}
 
