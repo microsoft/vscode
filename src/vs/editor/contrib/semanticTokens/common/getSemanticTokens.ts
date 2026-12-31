@@ -70,7 +70,11 @@ export async function getDocumentSemanticTokens(registry: LanguageFeatureRegistr
 	// Only the selected result is returned, so the tokens of the other providers must be released here
 	for (const result of results) {
 		if (result.tokens && result !== selected) {
-			result.provider.releaseDocumentSemanticTokens(result.tokens.resultId);
+			try {
+				result.provider.releaseDocumentSemanticTokens(result.tokens.resultId);
+			} catch (err) {
+				onUnexpectedExternalError(err);
+			}
 		}
 	}
 

@@ -16,7 +16,7 @@ import { createTextModel } from '../../../../test/common/testTextModel.js';
 
 suite('getSemanticTokens', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('issue #136540: semantic highlighting flickers', async () => {
 		const disposables = new DisposableStore();
@@ -47,13 +47,12 @@ suite('getSemanticTokens', () => {
 
 	suite('several providers', () => {
 
-		async function run(results: readonly (string | Error)[]): Promise<{ returned: string | undefined; released: (string | undefined)[] }> {
-			const disposables = new DisposableStore();
+		async function run(results: readonly (string | Error)[]) {
 			const registry = new LanguageFeatureRegistry<DocumentSemanticTokensProvider>();
-			const released: (string | undefined)[] = [];
+			const released: string[] = [];
 			// the last registered provider comes first
 			for (const result of [...results].reverse()) {
-				disposables.add(registry.register('testLang', {
+				store.add(registry.register('testLang', {
 					getLegend: () => ({ tokenTypes: ['test'], tokenModifiers: [] }),
 					provideDocumentSemanticTokens: () => {
 						if (typeof result !== 'string') {
@@ -61,26 +60,29 @@ suite('getSemanticTokens', () => {
 						}
 						return { resultId: result, data: new Uint32Array(5) };
 					},
-					releaseDocumentSemanticTokens: resultId => { released.push(resultId); }
+					// result ids are only unique per provider
+					releaseDocumentSemanticTokens: resultId => {
+						released.push(`${result}:${resultId}`);
+						throw canceled(); // a failing release must not change the result
+					}
 				}));
 			}
-			const textModel = disposables.add(createTextModel('example', 'testLang'));
+			const textModel = store.add(createTextModel('example', 'testLang'));
 			let returned: string | undefined;
 			try {
 				returned = (await getDocumentSemanticTokens(registry, textModel, null, null, CancellationToken.None))?.tokens?.resultId;
 			} catch (error) {
 				returned = error.message;
 			}
-			disposables.dispose();
 			return { returned, released };
 		}
 
 		test('releases the tokens which are not returned', async () => {
-			assert.deepStrictEqual(await run(['a', 'b', 'c']), { returned: 'a', released: ['b', 'c'] });
+			assert.deepStrictEqual(await run(['a', 'b', 'c']), { returned: 'a', released: ['b:b', 'c:c'] });
 		});
 
 		test('releases all tokens when the first provider fails', async () => {
-			assert.deepStrictEqual(await run([new Error('failed'), 'b']), { returned: 'failed', released: ['b'] });
+			assert.deepStrictEqual(await run([new Error('failed'), 'b']), { returned: 'failed', released: ['b:b'] });
 		});
 	});
 
