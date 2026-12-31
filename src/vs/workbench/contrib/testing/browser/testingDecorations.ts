@@ -551,6 +551,8 @@ export class TestingDecorations extends Disposable implements IEditorContributio
 
 	private clearResults() {
 		this.errorContentWidgets.clearAndDisposeAll();
+		// The editor removes the decorations itself when it has no model anymore
+		this.loggedMessageDecorations.clear();
 	}
 
 	private isMessageInvalidated(message: ITestMessage) {
