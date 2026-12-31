@@ -69,8 +69,11 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				const comparisons = render('$a<b> c$ and $a<b>-c$', 'text/markdown');
 				const angles = render('$a <b> c$ and $a<b>+c$ and $<x>^2$ and $a^{<t>}$', 'text/markdown');
 				const subscripts = render('$<a_n>$, $<E_k>$, $<x_1>$ and $x<y_1>z$ then $a<b>c$ [link](</b>)', 'text/markdown');
+				const operands = render('$a<bc>d$ and $<xy>$\n\n<div>$a<x1>b$</div>', 'text/markdown');
+				const label = render('[<b>$a<b>c$</b>](url)', 'text/markdown');
+				const shortcut = render('$a<b>c$ ![</b>]\n\n[</b>]: image.png', 'text/markdown');
 				const afterQuote = render('> <pre>literal\n\n$x$', 'text/markdown');
-				const splitClose = render('<div><code>\n\n$$\nliteral\n\n</code\n></div>\n\n# After', 'text/markdown');
+				const splitClose = render('<div><code>\n\nprose\n$$\nliteral\n\n</code\n></div>\n\n# After', 'text/markdown');
 				const rejected = render('<div>$a<b>c<br>d$ and $e<b>f$</b></div>', 'text/markdown');
 				const splitInequality = render('Before <b>\n\n$a<b>c$<i>note</i></b> after', 'text/markdown');
 				const formatted = render('<div>$a<b>c$<i>note</i></b></div>', 'text/markdown');
@@ -106,7 +109,12 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					angles: Array.from(angles.querySelectorAll('.katex-html'), node => node.textContent),
 					subscripts: Array.from(subscripts.querySelectorAll('.katex-html'), node => node.textContent?.replaceAll('\u200b', '')),
 					subscriptCount: subscripts.querySelectorAll('.katex-html .msupsub').length,
+					operands: Array.from(operands.querySelectorAll('.katex-html'), node => node.textContent),
+					linkFormula: label.querySelector('a b .katex-html')?.textContent,
+					beforeImage: shortcut.querySelector('.katex-html')?.textContent,
+					imageAlt: shortcut.querySelector('img')?.alt,
 					mathAfterQuote: afterQuote.querySelector('blockquote ~ p .katex-html')?.textContent,
+					splitText: splitClose.textContent.match(/prose|literal|After/g),
 					headingAfterSplitClose: splitClose.querySelector('h1')?.textContent,
 					afterRejected: rejected.querySelector('b .katex-html')?.textContent,
 					splitInequality: splitInequality.querySelector('.katex-html')?.textContent,
@@ -132,7 +140,12 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 			angles: ['a<b>c', 'a<b>+c', '<x>2', 'a<t>'],
 			subscripts: ['<an>', '<Ek>', '<x1>', 'x<y1>z', 'a<b>c'],
 			subscriptCount: 4,
+			operands: ['a<bc>d', '<xy>', 'a<x1>b'],
+			linkFormula: 'a<b>c',
+			beforeImage: 'a<b>c',
+			imageAlt: '</b>',
 			mathAfterQuote: 'x',
+			splitText: ['prose', 'literal', 'After'],
 			headingAfterSplitClose: 'After',
 			afterRejected: 'e<b>f',
 			splitInequality: 'a<b>c',

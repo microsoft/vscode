@@ -13,6 +13,10 @@ const testFileName = vscode.Uri.file('test.md');
 
 suite('markdown.engine', () => {
 	suite('rendering', () => {
+		function mathAnnotations(html: string) {
+			return Array.from(html.matchAll(/<annotation encoding="application\/x-tex">([^<]+)<\/annotation>/g), match => match[1]);
+		}
+
 		const input = '# hello\n\nworld!';
 		const output = '<h1 data-line="0" class="code-line" dir="auto" id="hello">hello</h1>\n'
 			+ '<p data-line="2" class="code-line" dir="auto">world!</p>\n';
@@ -51,7 +55,7 @@ suite('markdown.engine', () => {
 			const markdown = '$a<b> c$ and $a<b>-c$ and $a <b> c$ and $a<b>+c$ and $<x>^2$ and $a^{<t>}$';
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
 			assert.deepStrictEqual({
-				formulas: Array.from(html.matchAll(/<annotation encoding="application\/x-tex">([^<]+)<\/annotation>/g), match => match[1]),
+				formulas: mathAnnotations(html),
 				hasTags: /<[bxt]>/.test(html),
 			}, {
 				formulas: ['a&lt;b&gt; c', 'a&lt;b&gt;-c', 'a &lt;b&gt; c', 'a&lt;b&gt;+c', '&lt;x&gt;^2', 'a^{&lt;t&gt;}'],
@@ -71,12 +75,37 @@ suite('markdown.engine', () => {
 			const markdown = '$<a_n>$, $<E_k>$, $<x_1>$ and $x<y_1>z$ then $a<b>c$ [link](</b>)';
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
 			assert.deepStrictEqual({
-				formulas: Array.from(html.matchAll(/<annotation encoding="application\/x-tex">([^<]+)<\/annotation>/g), match => match[1]),
+				formulas: mathAnnotations(html),
 				hasBold: html.includes('<b>'),
 			}, {
 				formulas: ['&lt;a_n&gt;', '&lt;E_k&gt;', '&lt;x_1&gt;', 'x&lt;y_1&gt;z', 'a&lt;b&gt;c'],
 				hasBold: false,
 			});
+		});
+
+		test('Renders multi-character angle operands in Markdown and HTML', async () => {
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<bc>d$ and $<xy>$\n\n<div>$a<x1>b$</div>');
+			assert.deepStrictEqual({
+				formulas: mathAnnotations(html),
+				hasTags: /<(?:bc|xy|x1)>/.test(html),
+			}, { formulas: ['a&lt;bc&gt;d', '&lt;xy&gt;', 'a&lt;x1&gt;b'], hasTags: false });
+		});
+
+		test('Renders comparisons inside formatted link labels', async () => {
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '[<b>$a<b>c$</b>](url)');
+			assert.deepStrictEqual({
+				formulas: mathAnnotations(html),
+				boldTags: html.match(/<\/?b>/g),
+			}, { formulas: ['a&lt;b&gt;c'], boldTags: ['<b>', '</b>'] });
+		});
+
+		test('Ignores shortcut image descriptions when pairing HTML around math', async () => {
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b>c$ ![</b>]\n\n[</b>]: image.png');
+			assert.deepStrictEqual({
+				formulas: mathAnnotations(html),
+				hasBold: html.includes('<b>'),
+				hasImage: html.includes('alt="&lt;/b&gt;"'),
+			}, { formulas: ['a&lt;b&gt;c'], hasBold: false, hasImage: true });
 		});
 
 		test('Resumes math outside a blockquote containing preformatted HTML', async () => {
