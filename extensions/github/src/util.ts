@@ -72,10 +72,7 @@ export function groupBy<T>(data: ReadonlyArray<T>, compare: (a: T, b: T) => numb
 }
 
 export function getRepositoryFromUrl(url: string): { owner: string; repo: string } | undefined {
-	// HTTPS remotes can include credentials, e.g. `https://user@github.com`
-	// SSH remotes use either `git@github.com` or, with an SSH certificate authority, `org-<id>@github.com`
-	// SSH over the HTTPS port uses `ssh.github.com:443`
-	const match = /^(?:https:\/\/(?:[^/?#@]+@)?(?:www\.)?|git:\/\/)github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(url)
+	const match = /^(?:https:\/\/(?:www\.)?|git:\/\/)github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(url)
 		|| /^ssh:\/\/(?:git|org-\d+)@(?:github\.com|ssh\.github\.com:443)\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(url)
 		|| /^(?:git|org-\d+)@github\.com:([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(url);
 	return match ? { owner: match[1], repo: match[2] } : undefined;
