@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-k0X0s1w2/Nw0lzRO0oC4BNv0srcGSN3XKQ8hvPj6RJo=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-xqQqiqrh4kCPUeK4PAnvr5lb4VtOHwqbWrD6/Q4R1bQ=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -1006,6 +1006,74 @@
 
 			/** @type {WeakMap<Document, HTMLElement>} */
 			const lastFocusedElements = new WeakMap();
+
+			/** @type {{ id: number; element: Element; dropEffect: DataTransfer['dropEffect'] } | null} */
+			let dragTarget = null;
+			hostMessaging.onMessage('drag', (_event, data) => {
+				const { id, type, items, effectAllowed, confirmDrop, ...init } = data;
+				const doc = getActiveFrame()?.contentDocument;
+				const view = doc?.defaultView;
+				if (dragTarget && (dragTarget.element.ownerDocument !== doc || (type !== 'dragover' && dragTarget.id !== id))) {
+					dragTarget = null;
+				}
+				if (!doc || !view || (type === 'drop' && !dragTarget)) {
+					if (type === 'dragover' || confirmDrop) {
+						hostMessaging.postMessage(type === 'drop' ? 'did-drop' : 'did-drag-over', { id, accepted: false });
+					}
+					return;
+				}
+
+				const dispatch = (
+					/** @type {Element | null} */ element,
+					/** @type {string} */ eventType,
+					/** @type {Element | null} */ relatedTarget = null,
+					/** @type {DataTransfer['dropEffect']} */ dropEffect = 'copy',
+				) => {
+					if (!element) {
+						return 'none';
+					}
+					const dataTransfer = new view.DataTransfer();
+					for (const [mime, value] of items) {
+						dataTransfer.setData(mime, eventType === 'drop' ? value : '');
+					}
+					// Chromium ignores effect assignments on a constructed DataTransfer.
+					Object.defineProperties(dataTransfer, {
+						effectAllowed: { value: effectAllowed, writable: true },
+						dropEffect: { value: dropEffect, writable: true },
+					});
+					element.dispatchEvent(new view.DragEvent(eventType, { ...init, dataTransfer, relatedTarget, bubbles: true, cancelable: true, composed: true, view }));
+					return dataTransfer.dropEffect;
+				};
+
+				let target = type === 'dragleave' ? null : doc.elementFromPoint(data.clientX, data.clientY);
+				while (target?.shadowRoot) {
+					const inner = target.shadowRoot.elementFromPoint(data.clientX, data.clientY);
+					if (!inner || inner === target) {
+						break;
+					}
+					target = inner;
+				}
+				const previous = dragTarget?.element ?? null;
+				if (target !== previous) {
+					dispatch(target, 'dragenter', previous);
+					dispatch(previous, 'dragleave', target, 'none');
+				}
+				if (type === 'dragover') {
+					const dropEffect = dispatch(target, 'dragover');
+					hostMessaging.postMessage('did-drag-over', { id, accepted: dropEffect !== 'none' });
+					dragTarget = target && { id, element: target, dropEffect };
+					return;
+				}
+				if (type === 'drop' && dragTarget) {
+					// A new target (e.g. a drop overlay) must get a chance to reject before it receives values.
+					const effect = target === previous ? dragTarget.dropEffect : dispatch(target, 'dragover');
+					dispatch(target, effect === 'none' ? 'dragleave' : 'drop', null, effect);
+					if (confirmDrop) {
+						hostMessaging.postMessage('did-drop', { id, accepted: effect !== 'none' });
+					}
+				}
+				dragTarget = null;
+			});
 
 			// propagate focus
 			hostMessaging.onMessage('focus', () => {

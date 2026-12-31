@@ -5,15 +5,18 @@
 
 import assert from 'assert';
 import { ElementsDragAndDropData } from '../../../base/browser/ui/list/listView.js';
+import { mainWindow } from '../../../base/browser/window.js';
 import { DeferredPromise } from '../../../base/common/async.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { createStringDataTransferItem, VSDataTransfer } from '../../../base/common/dataTransfer.js';
+import { isElectron } from '../../../base/common/platform.js';
 import { mock } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { TreeViewsDnDService } from '../../../editor/common/services/treeViewsDnd.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../platform/label/common/label.js';
 import { NullLogService } from '../../../platform/log/common/log.js';
+import { getWebviewDrag } from '../../browser/dnd.js';
 import { CustomTreeViewDragAndDrop } from '../../browser/parts/views/treeView.js';
 import { ITreeItem, TreeItemCollapsibleState } from '../../common/views.js';
 
@@ -50,9 +53,9 @@ suite('CustomTreeViewDragAndDrop', () => {
 			handleDragEnd: uuid => { released.push(uuid); }
 		};
 		const data = new ElementsDragAndDropData([item]);
-		const start = () => {
+		const start = (view?: Window) => {
 			const dataTransfer = new DataTransfer();
-			drag.onDragStart(data, new DragEvent('dragstart', { dataTransfer }));
+			drag.onDragStart(data, new DragEvent('dragstart', { dataTransfer, view }));
 			return dataTransfer;
 		};
 		return { drag, service, operations, transfer, tokens, drops, released, data, start };
@@ -107,6 +110,37 @@ suite('CustomTreeViewDragAndDrop', () => {
 		const retainsTransferItem = Array.from(state.drops[0]).some(([, item]) => item === state.transfer.get('application/test-transfer'));
 		assert.deepStrictEqual({ operations: state.operations.size, drops: state.drops.length, retainsTransferItem }, { operations: 0, drops: 1, retainsTransferItem: true });
 	});
+
+	(isElectron ? test : test.skip)('a tree without a controller forwards its type without awaiting drop confirmation', () => {
+		const state = createDrag();
+		state.drag.controller = undefined;
+		const dataTransfer = state.start(mainWindow);
+		const source = getWebviewDrag(mainWindow, new DragEvent('drop', { dataTransfer }));
+		mainWindow.dispatchEvent(new DragEvent('dragend'));
+		assert.deepStrictEqual(source?.getItems(dataTransfer), [['application/vnd.code.tree.test-tree', '']]);
+		assert.strictEqual(source?.onDrop, undefined);
+	});
+
+	for (const accepted of [true, false]) {
+		(isElectron ? test : test.skip)(`a ${accepted ? 'successful' : 'rejected'} webview drop settles the original tree drag after native dragend`, async () => {
+			const pending = new DeferredPromise<VSDataTransfer>();
+			const result = new DeferredPromise<boolean>();
+			const state = createDrag(() => pending.p);
+			const dataTransfer = state.start(mainWindow);
+			const [[uuid, creation]] = state.operations;
+			getWebviewDrag(mainWindow, new DragEvent('drop', { dataTransfer }))?.onDrop?.(result.p);
+			state.drag.onDragEnd(successfulDragEnd());
+			mainWindow.dispatchEvent(new DragEvent('dragend'));
+			const beforeResult = state.operations.size;
+			state.start();
+			await result.complete(accepted);
+			await pending.complete(state.transfer);
+			await creation;
+			assert.deepStrictEqual({ beforeResult, operations: state.operations.size, canceled: state.tokens.map(t => t.isCancellationRequested), released: state.released }, {
+				beforeResult: 1, operations: 1, canceled: [!accepted, false], released: [uuid],
+			});
+		});
+	}
 
 	test('releases an active drag when the view is disposed', async () => {
 		const state = createDrag();

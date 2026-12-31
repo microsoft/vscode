@@ -8,7 +8,7 @@ import { addDisposableListener, EventType, getWindow, getWindowById } from '../.
 import { parentOriginHash } from '../../../../base/browser/iframe.js';
 import { IMouseWheelEvent } from '../../../../base/browser/mouseEvent.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
-import { promiseWithResolvers, ThrottledDelayer } from '../../../../base/common/async.js';
+import { promiseWithResolvers, raceTimeout, ThrottledDelayer } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Lazy } from '../../../../base/common/lazy.js';
@@ -32,6 +32,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IRemoteAuthorityResolverService } from '../../../../platform/remote/common/remoteAuthorityResolver.js';
 import { ITunnelService } from '../../../../platform/tunnel/common/tunnel.js';
 import { WebviewPortMappingManager } from '../../../../platform/webview/common/webviewPortMapping.js';
+import { getWebviewDrag } from '../../../browser/dnd.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
 import { decodeAuthority, webviewGenericCspSource, webviewMouseActivityEvent, webviewRootResourceAuthority } from '../common/webview.js';
@@ -536,6 +537,10 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			element.appendChild(this._webviewFindWidget.getDomNode());
 		}
 
+		if (this.platform === 'electron') {
+			this.registerDragForwarding(element, targetWindow);
+		}
+
 		for (const eventName of [EventType.MOUSE_DOWN, EventType.MOUSE_MOVE, EventType.DROP]) {
 			this._mountDisposables.add(addDisposableListener(element, eventName, () => {
 				this._stopBlockingIframeDragEvents();
@@ -549,6 +554,80 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		}
 
 		element.id = this.id; // This is used by aria-flow for accessibility order
+	}
+
+	private registerDragForwarding(container: HTMLElement, targetWindow: CodeWindow): void {
+		let nextHoverId = 0;
+		let hover: { message: ToWebviewMessage['drag']; rejected: boolean } | undefined;
+		this._mountDisposables.add(this.on('did-drag-over', feedback => {
+			if (hover && feedback.id === hover.message.id) {
+				hover.rejected = feedback.accepted === false;
+			}
+		}));
+		const leave = () => {
+			if (hover) {
+				this._send('drag', { ...hover.message, type: 'dragleave' });
+				hover = undefined;
+			}
+		};
+		this._mountDisposables.add(addDisposableListener(container, EventType.DRAG_LEAVE, leave, true));
+		this._mountDisposables.add(addDisposableListener(targetWindow, EventType.DRAG_END, leave));
+		for (const type of [EventType.DRAG_OVER, EventType.DROP] as const) {
+			this._mountDisposables.add(addDisposableListener(container, type, event => {
+				const { dataTransfer, shiftKey, altKey, ctrlKey, metaKey } = event;
+				const source = shiftKey && getWebviewDrag(targetWindow, event);
+				const isDrop = type === EventType.DROP;
+				if (!shiftKey && hover && !isDrop && event.target === container) {
+					// Releasing Shift no longer changes the native target, so re-enter the workbench drop target.
+					container.dispatchEvent(new DragEvent(EventType.DRAG_ENTER, event));
+				}
+				const id = isDrop ? hover?.message.id : ++nextHoverId;
+				if (!source || !dataTransfer || event.target !== container || !this.element || !this._messagePort || id === undefined) {
+					leave();
+					return;
+				}
+
+				event.preventDefault();
+				event.stopPropagation();
+				const rect = this.element.getBoundingClientRect();
+				const clientX = event.clientX - rect.left;
+				const clientY = event.clientY - rect.top;
+				// The webview can refuse a copy, but cannot turn it into a native move.
+				const refused = hover?.rejected && hover.message.clientX === clientX && hover.message.clientY === clientY;
+				dataTransfer.dropEffect = refused ? 'none' : 'copy';
+				if (isDrop && refused) {
+					leave();
+					source.onDrop?.(Promise.resolve(false));
+					return;
+				}
+
+				const onDrop = isDrop ? source.onDrop : undefined;
+				const message = {
+					id, type, clientX, clientY, shiftKey, altKey, ctrlKey, metaKey,
+					effectAllowed: dataTransfer.effectAllowed, items: source.getItems(isDrop ? dataTransfer : undefined), confirmDrop: !!onDrop,
+				};
+				hover = isDrop ? undefined : { message, rejected: false };
+				this._send('drag', message);
+				onDrop?.(this.waitForDropResult(id));
+			}));
+		}
+	}
+
+	private async waitForDropResult(id: number): Promise<boolean> {
+		const { promise, resolve } = promiseWithResolvers<boolean>();
+		const pending = this._mountDisposables.add(new DisposableStore());
+		pending.add(toDisposable(() => resolve(false)));
+		pending.add(this.on('did-drop', result => {
+			if (result.id === id) {
+				resolve(result.accepted === true);
+			}
+		}));
+		try {
+			// A stalled or replaced frame must not keep the source's drag operation alive.
+			return await raceTimeout(promise, 5000, () => this._logService.warn(`Webview(${this.id}): timed out waiting for drop result`)) ?? false;
+		} finally {
+			this._mountDisposables.delete(pending);
+		}
 	}
 
 	private resetHostChannel(): void {

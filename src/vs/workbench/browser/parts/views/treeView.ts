@@ -53,7 +53,7 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { isDark } from '../../../../platform/theme/common/theme.js';
 import { FileThemeIcon, FolderThemeIcon, IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { fillEditorsDragData } from '../../dnd.js';
+import { allowWebviewDrop, fillEditorsDragData } from '../../dnd.js';
 import { IResourceLabel, ResourceLabels } from '../../labels.js';
 import { API_OPEN_DIFF_EDITOR_COMMAND_ID, API_OPEN_EDITOR_COMMAND_ID } from '../editor/editorCommands.js';
 import { getLocationBasedViewColors, IViewPaneOptions, ViewPane } from './viewPane.js';
@@ -2005,22 +2005,24 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 
 	private dndController: ITreeViewDragAndDropController | undefined;
 	set controller(controller: ITreeViewDragAndDropController | undefined) {
-		this.cancelDragOperation();
+		this.releaseDragOperation();
 		this.dndController = controller;
 	}
 
-	private cancelDragOperation(): void {
+	private async releaseDragOperation(webviewDrop?: Promise<boolean>): Promise<void> {
 		const operation = this.dragOperation;
 		this.dragOperation = undefined;
 		if (!operation) {
 			return;
 		}
-		operation.cancellationToken.dispose(true);
-		this.treeViewsDragAndDropService.removeDragOperationTransfer(operation.uuid);
-		operation.controller.handleDragEnd?.(operation.uuid);
 		if (this.treeItemsTransfer.getData(DraggedTreeItemsIdentifier.prototype)?.[0].identifier === operation.uuid) {
 			this.treeItemsTransfer.clearData(DraggedTreeItemsIdentifier.prototype);
 		}
+		// Native dragend can run before the webview has checked the final target.
+		const accepted = webviewDrop && await webviewDrop;
+		operation.cancellationToken.dispose(!accepted);
+		this.treeViewsDragAndDropService.removeDragOperationTransfer(operation.uuid);
+		operation.controller.handleDragEnd?.(operation.uuid);
 	}
 
 	private handleDragAndLog(dndController: ITreeViewDragAndDropController, itemHandles: string[], uuid: string, dragCancellationToken: CancellationToken): Promise<VSDataTransfer | undefined> {
@@ -2046,7 +2048,7 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 		}
 		const uuid = generateUuid();
 
-		this.cancelDragOperation();
+		this.releaseDragOperation();
 		const cancellationToken = new CancellationTokenSource();
 		this.dragOperation = { uuid, controller: this.dndController, cancellationToken };
 		this.treeViewsDragAndDropService.addDragOperationTransfer(uuid, this.handleDragAndLog(this.dndController, itemHandles, uuid, cancellationToken.token));
@@ -2093,6 +2095,11 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 			this.addExtensionProvidedTransferTypes(originalEvent, sourceInfo.itemHandles);
 			originalEvent.dataTransfer.setData(this.treeMimeType,
 				JSON.stringify(sourceInfo));
+			allowWebviewDrop(originalEvent, {
+				mimeType: this.treeMimeType,
+				dragMimeTypes: this.dndController?.dragMimeTypes,
+				onDrop: this.dragOperation ? accepted => this.releaseDragOperation(accepted) : undefined
+			});
 		}
 	}
 
@@ -2199,7 +2206,7 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 	onDragEnd(originalEvent: DragEvent): void {
 		// Check if the drag was cancelled.
 		if (originalEvent.dataTransfer?.dropEffect === 'none') {
-			this.cancelDragOperation();
+			this.releaseDragOperation();
 		} else {
 			// A successful drop may still be awaiting its additional transfer data.
 			this.dragOperation?.cancellationToken.dispose();
@@ -2208,7 +2215,7 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 	}
 
 	dispose(): void {
-		this.cancelDragOperation();
+		this.releaseDragOperation();
 	}
 }
 
