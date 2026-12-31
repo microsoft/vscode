@@ -104,3 +104,14 @@ Pop
 * Definitions can include multiple paragraphs too
 
 *[ABBR]: Markdown plus abbreviations (produces an <abbr> tag)
+
+- parent
+    - child
+	  **bold**
+- parent
+    - child
+      **bold**
+
+__outer __inner__ tail__
+
+*outer ***inner*** tail*

@@ -217,3 +217,5 @@ Name | Value
 --- | ---
 value | $\theta$
 code | `$\theta$`
+|$x|y$|
+|$x$ `$y$`|$\theta$|
