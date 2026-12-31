@@ -335,6 +335,8 @@ export class GitBlameController {
 				dispose(disposables);
 			}
 			this._repositoryDisposables.clear();
+			// Commits are not noticed while blame is turned off
+			this._HEAD = undefined;
 		}
 
 		this._updateTextEditorBlameInformation(window.activeTextEditor);
