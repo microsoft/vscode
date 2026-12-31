@@ -61,7 +61,7 @@ suite('CommentController', () => {
 	 * updated and disposed, and runs the test with a way to compute the comments again.
 	 * @param display Lets the test decide when displaying a thread's widget finishes.
 	 */
-	async function withCommentWidgets(getThreads: () => readonly CommentThread<IRange>[], display: () => Promise<void>, run: (recompute: () => Promise<void>, events: readonly string[], add: (thread: CommentThread<IRange>) => void, change: (thread: CommentThread<IRange>) => void, editor: ITestCodeEditor, controller: CommentController, mouse: { down: (e: IEditorMouseEvent) => void; up: (e: IEditorMouseEvent) => void }, remove: (thread: CommentThread<IRange>) => void) => Promise<void>, options?: { onDidChangeExpandedState?: Emitter<boolean>; onDidClose?: Emitter<ReviewZoneWidget | undefined>; isAgentsWindow?: boolean; telemetryService?: ITelemetryService; menuService?: IMenuService; contextMenuService?: IContextMenuService; assignedSettings?: Record<string, unknown>; userSettings?: Record<string, unknown> }): Promise<void> {
+	async function withCommentWidgets(getThreads: () => readonly CommentThread<IRange>[], display: () => Promise<void>, run: (recompute: () => Promise<void>, events: readonly string[], add: (thread: CommentThread<IRange>) => void, change: (thread: CommentThread<IRange>) => void, editor: ITestCodeEditor, controller: CommentController, mouse: { down: (e: IEditorMouseEvent) => void; up: (e: IEditorMouseEvent) => void }) => Promise<void>, options?: { widgetEmitters?: Map<CommentThread<IRange>, { hasListeners(): boolean }[]>; isAgentsWindow?: boolean; telemetryService?: ITelemetryService; menuService?: IMenuService; contextMenuService?: IContextMenuService; assignedSettings?: Record<string, unknown>; userSettings?: Record<string, unknown> }): Promise<void> {
 		const events: string[] = [];
 		const onDidUpdateCommentingRanges = store.add(new Emitter<{ uniqueOwner: string }>());
 		const onDidUpdateCommentThreads = store.add(new Emitter<ICommentThreadChangedEvent>());
@@ -113,6 +113,12 @@ suite('CommentController', () => {
 
 		await withAsyncTestCodeEditor(['line 1', 'line 2', 'line 3'], { serviceCollection: services }, async (editor, _viewModel, instantiationService) => {
 			const createWidget = (uniqueOwner: string, thread: CommentThread<IRange>) => new class extends mock<ReviewZoneWidget>() {
+				private readonly expandedStateEmitter = store.add(new Emitter<boolean>());
+				private readonly closeEmitter = store.add(new Emitter<undefined>());
+				constructor() {
+					super();
+					options?.widgetEmitters?.set(thread, [this.expandedStateEmitter, this.closeEmitter]);
+				}
 				override get uniqueOwner() {
 					return uniqueOwner;
 				}
@@ -120,10 +126,10 @@ suite('CommentController', () => {
 					return thread;
 				}
 				override get onDidChangeExpandedState() {
-					return options?.onDidChangeExpandedState?.event ?? Event.None;
+					return this.expandedStateEmitter.event;
 				}
 				override get onDidClose() {
-					return options?.onDidClose?.event ?? Event.None;
+					return this.closeEmitter.event;
 				}
 				override async display(): Promise<void> {
 					events.push(`display:${thread.threadId}`);
@@ -137,7 +143,7 @@ suite('CommentController', () => {
 				}
 				override dispose(): void {
 					events.push(`dispose:${thread.threadId}`);
-					options?.onDidClose?.fire(undefined);
+					this.closeEmitter.fire(undefined);
 				}
 			}();
 			const createInstance = sinon.stub(instantiationService, 'createInstance').callThrough();
@@ -163,9 +169,7 @@ suite('CommentController', () => {
 				}, thread => {
 					thread.resource = editor.getModel().uri.toString();
 					onDidUpdateCommentThreads.fire({ uniqueOwner: 'test', owner: 'test', ownerLabel: 'Test', added: [], removed: [], changed: [thread], pending: [] });
-				}, editor, controller, { down: e => mouseDown.fire(e), up: e => mouseUp.fire(e) }, thread => {
-					onDidUpdateCommentThreads.fire({ uniqueOwner: 'test', owner: 'test', ownerLabel: 'Test', added: [], removed: [thread], changed: [], pending: [] });
-				});
+				}, editor, controller, { down: e => mouseDown.fire(e), up: e => mouseUp.fire(e) });
 			} finally {
 				controller.dispose();
 			}
@@ -299,24 +303,17 @@ suite('CommentController', () => {
 		});
 	});
 
-	test('removes the listeners of a widget when its thread is removed', async () => {
-		const onDidChangeExpandedState = store.add(new Emitter<boolean>());
-		const onDidClose = store.add(new Emitter<ReviewZoneWidget | undefined>());
-		const thread = createThread(1);
-		await withCommentWidgets(() => [], () => Promise.resolve(), async (_recompute, events, add, _change, _editor, _controller, _mouse, remove) => {
-			const hasListeners = () => [onDidChangeExpandedState.hasListeners(), onDidClose.hasListeners()];
-			add(thread);
-			await timeout(0);
-			const whileShown = hasListeners();
-			remove(thread);
-			await timeout(0);
+	test('removes the listeners of a widget when its thread is removed, and keeps those of the other widgets', async () => {
+		const [first, second] = [1, 2].map(createThread);
+		let threads = [first, second];
+		const widgetEmitters = new Map<CommentThread<IRange>, { hasListeners(): boolean }[]>();
+		await withCommentWidgets(() => threads, () => Promise.resolve(), async recompute => {
+			threads = [first];
+			await recompute();
 
-			assert.deepStrictEqual({ events, whileShown, afterRemoval: hasListeners() }, {
-				events: ['display:thread-1', 'dispose:thread-1'],
-				whileShown: [true, true],
-				afterRemoval: [false, false],
-			});
-		}, { onDidChangeExpandedState, onDidClose });
+			const hasListeners = (thread: CommentThread<IRange>) => widgetEmitters.get(thread)?.map(emitter => emitter.hasListeners());
+			assert.deepStrictEqual({ kept: hasListeners(first), removed: hasListeners(second) }, { kept: [true, true], removed: [false, false] });
+		}, { widgetEmitters });
 	});
 
 	test('keeps a new comment on the selected code of a line that has a comment at the edge of the commenting range', async () => {
