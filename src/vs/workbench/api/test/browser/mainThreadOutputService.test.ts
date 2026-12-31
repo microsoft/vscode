@@ -5,7 +5,6 @@
 
 import assert from 'assert';
 import { Event } from '../../../../base/common/event.js';
-import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -23,13 +22,14 @@ suite('MainThreadOutputService', () => {
 
 	test('releases an output channel when it is disposed', async () => {
 		const registry = Registry.as<IOutputChannelRegistry>(Extensions.OutputChannels);
-		const disposed: string[] = [];
+		const lookups: string[] = [];
 		const service = store.add(new MainThreadOutputService(
 			SingleProxyRPCProtocol(upcastPartial<ExtHostOutputServiceShape>({ $setVisibleChannel() { } })),
 			new class extends mock<IOutputService>() {
 				override readonly onActiveOutputChannel = Event.None;
 				override getChannel(id: string) {
-					return upcastPartial<IOutputChannel>({ id, dispose: () => disposed.push(id) });
+					lookups.push(id);
+					return registry.getChannel(id) && upcastPartial<IOutputChannel>({ dispose: () => registry.removeChannel(id) });
 				}
 			},
 			new class extends mock<IViewsService>() {
@@ -39,18 +39,17 @@ suite('MainThreadOutputService', () => {
 			new TestConfigurationService(),
 			new class extends mock<IStatusbarService>() { },
 		));
-		const register = async (label: string) => {
-			const id = await service.$register(label, URI.file(`/${label}`), undefined, 'test.extension');
-			store.add(toDisposable(() => registry.removeChannel(id)));
-			return id;
-		};
-		const first = await register('first');
-		const second = await register('second');
+		const first = await service.$register('first', URI.file('/first'), undefined, 'test.extension');
+		const second = await service.$register('second', URI.file('/second'), undefined, 'test.extension');
+		const log = 'test.extension.log'; // log output channels do not come from $register
+		registry.registerChannel({ id: log, label: log, log: true });
 
 		await service.$dispose(first);
-		assert.deepStrictEqual(disposed, [first]);
+		await service.$dispose(log);
+		assert.deepStrictEqual([first, second, log].map(id => !!registry.getChannel(id)), [false, true, false]);
 
+		lookups.length = 0;
 		service.dispose();
-		assert.deepStrictEqual(disposed, [first, second]);
+		assert.deepStrictEqual({ lookups, second: registry.getChannel(second) }, { lookups: [second], second: undefined });
 	});
 });

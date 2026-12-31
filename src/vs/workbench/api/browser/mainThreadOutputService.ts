@@ -127,6 +127,8 @@ export class MainThreadOutputService extends Disposable implements MainThreadOut
 	}
 
 	public async $dispose(channelId: string): Promise<void> {
+		// Log channels do not come from $register and are not in the map
+		this._getChannel(channelId)?.dispose();
 		this._channels.deleteAndDispose(channelId);
 	}
 
