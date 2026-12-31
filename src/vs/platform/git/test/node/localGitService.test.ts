@@ -139,6 +139,20 @@ suite('LocalGitService', () => {
 		assert.strictEqual(expectations.length, 0);
 	});
 
+	test('clone enables long paths in the new Windows repository', async () => {
+		const command = 'C:\\Git\\cmd\\git.exe';
+		const target = 'C:\\cache\\repo';
+		const url = 'https://github.com/test/repo.git';
+		const expectations: IExecFileExpectation[] = [
+			{ command, args: ['--version'], stdout: 'git version 2.45.0.windows.1\n' },
+			{ command, args: ['clone', '--depth', '1', '--config', 'core.longpaths=true', '--', url, target] },
+		];
+		const service = store.add(createMockService(expectations, { platform: 'win32', env: { Path: 'C:\\Git\\cmd' } }));
+
+		await service.clone('clone-op', url, target);
+		assert.strictEqual(expectations.length, 0);
+	});
+
 	for (const ref of [undefined, 'main', 'v1.0.0']) {
 		test(`clone limits history for ${ref ?? 'the default branch'}`, async () => {
 			const expectations: IExecFileExpectation[] = [{
