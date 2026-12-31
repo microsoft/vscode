@@ -490,7 +490,9 @@ export class ExtHostTesting extends Disposable implements ExtHostTestingShape {
 					followups = followups.concat(r);
 				}
 			} catch (e) {
-				this.logService.error(`Error thrown while providing followup for test message`, e);
+				if (!token.isCancellationRequested) {
+					this.logService.error(`Error thrown while providing followup for test message`, e);
+				}
 			}
 		}));
 
