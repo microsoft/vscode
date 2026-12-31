@@ -148,3 +148,10 @@ More **text**
   **continued**
   <div>
   **literal**
+
+--- | ---
+TODO ordinary prose
+
+A | B | C
+--- | ---
+**not a table**

@@ -33,7 +33,7 @@
 				"git": {
 					"name": "microsoft/vscode-markdown-tm-grammar",
 					"repositoryUrl": "https://github.com/microsoft/vscode-markdown-tm-grammar",
-					"commitHash": "7fba3c08976e6e4a35145607618e7b84276c1a40"
+					"commitHash": "55ac55c830e4c82c4cafc5080f1077b882a0dd9c"
 				}
 			},
 			"license": "MIT",
