@@ -593,6 +593,27 @@ suite('Workbench - Titlebar Part', () => {
 		return { count: menubars.length, compact: menubars.length === 1 && menubars[0].classList.contains('compact') };
 	}
 
+	test('keeps the menu layer opaque when the title bar changes color or recreates the menu', function () {
+		const config = new TestConfigurationService({ window: { menuBarVisibility: 'classic' } });
+		if (hasNativeMenu(config)) {
+			this.skip();
+		}
+		const theme = new TestThemeService(new TestColorTheme({ [TITLE_BAR_ACTIVE_BACKGROUND]: '#112233' }));
+		const { part, container } = createTitlebar(config, BrowserTitlebarPart, service => service.stub(IThemeService, theme));
+		store.add(part);
+		const background = () => container.querySelector<HTMLElement>('.menubar')?.style.backgroundColor;
+		const initial = background();
+		theme.setTheme(new TestColorTheme({ [TITLE_BAR_ACTIVE_BACKGROUND]: '#22334480' }));
+		const updated = background();
+		setConfiguration(config, 'compact', ActivityBarPosition.DEFAULT);
+		setConfiguration(config, 'classic', ActivityBarPosition.DEFAULT);
+		assert.deepStrictEqual({ initial, updated, recreated: background() }, {
+			initial: 'rgb(17, 34, 51)',
+			updated: container.style.backgroundColor,
+			recreated: container.style.backgroundColor,
+		});
+	});
+
 	test('installs, recreates and removes the menu bar as compact ownership changes', () => {
 		const configurationService = new TestConfigurationService({
 			window: { menuBarVisibility: 'classic' },
