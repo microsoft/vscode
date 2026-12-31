@@ -508,6 +508,38 @@ suite('Workbench - MCP - Registry', () => {
 		connection3.dispose();
 	});
 
+	test('resolveConnection returns undefined when variable input is cancelled', async () => {
+		const definition: McpServerDefinition = {
+			...baseDefinition,
+			launch: {
+				type: McpServerTransportType.Stdio,
+				command: 'test-command',
+				args: ['${input:sample}'],
+				env: {},
+				envFile: undefined,
+				cwd: '/test',
+				sandbox: undefined
+			},
+			variableReplacement: {
+				section: 'mcp',
+				target: ConfigurationTarget.WORKSPACE,
+			}
+		};
+
+		const delegate = new TestMcpHostDelegate();
+		store.add(registry.registerDelegate(delegate));
+		sinon.stub(testConfigResolverService, 'resolveWithInteraction').resolves(undefined);
+		const resolveAsync = sinon.spy(testConfigResolverService, 'resolveAsync');
+		testCollection.serverDefinitions.set([definition], undefined);
+		store.add(registry.registerCollection(testCollection));
+
+		const connection = await registry.resolveConnection({ collectionRef: testCollection, definitionRef: definition, logger, trustNonceBearer, taskManager });
+
+		assert.strictEqual(connection, undefined);
+		assert.strictEqual(resolveAsync.callCount, 0);
+		assert.strictEqual(testMcpSandboxService.callCount, 0);
+	});
+
 	test('resolveConnection preserves URI in resolved HTTP launch', async () => {
 		const definition: McpServerDefinition = {
 			...baseDefinition,
