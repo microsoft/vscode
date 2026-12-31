@@ -46,6 +46,7 @@ const aliases: Readonly<Record<string, string>> = {
 	bash_shutdown: 'stop_bash', powershell_shutdown: 'stop_bash',
 	read_powershell: 'read_bash', write_powershell: 'write_bash',
 	stop_powershell: 'stop_bash', list_powershell: 'list_bash',
+	tool_search_tool: 'tool_search_tool_regex',
 };
 
 // Temporary app-compatible display fallback until hosts advertise tool presentation kinds.
@@ -74,7 +75,7 @@ const labels: Readonly<Record<string, IToolLabels>> = {
 	web_fetch: { subjectKeys: ['url'], running: localize('copilotd.webFetch.running', "Fetching webpage"), completed: localize('copilotd.webFetch.completed', "Fetched webpage"), failed: localize('copilotd.webFetch.failed', "Fetch webpage failed") },
 	sql: { subjectKeys: ['description'], running: localize('copilotd.sql.running', "Running SQL"), completed: localize('copilotd.sql.completed', "Ran SQL"), failed: localize('copilotd.sql.failed', "SQL failed") },
 	session_store_sql: { descriptionKey: 'description', running: localize('copilotd.sessionHistory.running', "Searching session history"), completed: localize('copilotd.sessionHistory.completed', "Searched session history"), failed: localize('copilotd.sessionHistory.failed', "Session history search failed") },
-	tool_search_tool_regex: { subjectKeys: ['regex', 'pattern'], running: localize('copilotd.toolSearch.running', "Searching tools"), completed: localize('copilotd.toolSearch.completed', "Searched tools"), failed: localize('copilotd.toolSearch.failed', "Tool search failed") },
+	tool_search_tool_regex: { subjectKeys: ['regex', 'pattern', 'query'], running: localize('copilotd.toolSearch.running', "Searching tools"), completed: localize('copilotd.toolSearch.completed', "Searched tools"), failed: localize('copilotd.toolSearch.failed', "Tool search failed") },
 	update_todo: { running: localize('copilotd.todo.running', "Updating todo list"), completed: localize('copilotd.todo.completed', "Updated todo list"), failed: localize('copilotd.todo.failed', "Update todo list failed") },
 	update_profile: { running: localize('copilotd.profile.running', "Updating profile"), completed: localize('copilotd.profile.completed', "Updated profile"), failed: localize('copilotd.profile.failed', "Update profile failed") },
 	store_memory: { descriptionKey: 'subject', running: localize('copilotd.memory.running', "Saving to Copilot Memory"), completed: localize('copilotd.memory.completed', "Saved to Copilot Memory"), failed: localize('copilotd.memory.failed', "Failed to save to Copilot Memory") },

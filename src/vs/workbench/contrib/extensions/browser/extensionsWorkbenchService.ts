@@ -81,6 +81,7 @@ import { fromNow } from '../../../../base/common/date.js';
 import { hash } from '../../../../base/common/hash.js';
 import { IUserDataProfilesService } from '../../../../platform/userDataProfile/common/userDataProfile.js';
 import { IMeteredConnectionService } from '../../../../platform/meteredConnection/common/meteredConnection.js';
+import { PromptExtensionInstallFailureAction } from './extensionsActions.js';
 
 interface IExtensionStateProvider<T> {
 	(extension: Extension): T;
@@ -2815,7 +2816,6 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
 	}
 
 	async promptInstallFailure(extension: IExtension, options: InstallExtensionOptions, error: Error): Promise<void> {
-		const { PromptExtensionInstallFailureAction } = await import('./extensionsActions.js');
 		const prompt = this.instantiationService.createInstance(PromptExtensionInstallFailureAction, extension, options, extension.latestVersion, InstallOperation.Install, error);
 		try {
 			prompt.opensExtensionEditor = false;

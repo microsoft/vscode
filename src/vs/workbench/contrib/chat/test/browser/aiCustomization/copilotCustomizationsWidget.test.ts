@@ -673,6 +673,37 @@ suite('CopilotCanvasesWidget', () => {
 		harness.hideMenu();
 	});
 
+	for (const { name, resource } of [
+		{ name: 'local', resource: URI.file('/workspace/.github/extensions/preview/extension.mjs') },
+		{ name: 'missing', resource: undefined },
+		{ name: 'remote', resource: URI.parse('vscode-agent-host://remote/workspace/.github/extensions/preview/extension.mjs') },
+	]) {
+		test(`Workspace Canvas extension actions with a ${name} resource`, async () => {
+			const workspaceCanvas = definition({ extensionId: 'project:preview', extensionSource: 'project' });
+			const harness = createHarness({
+				definitions: [workspaceCanvas],
+				extensionInventory: {
+					mode: 'load_and_augment',
+					extensions: [{ id: workspaceCanvas.extensionId, name: 'Preview Extension', source: 'project', status: 'running', resource }],
+				},
+			});
+			await timeout(0);
+			const more = harness.container.querySelector<HTMLElement>('[aria-label="More Actions for Canvas Extension \'Preview Extension\'"]');
+			assert.ok(more);
+			assert.strictEqual(more.style.display, name === 'local' ? '' : 'none');
+			if (name === 'local') {
+				more.click();
+				assert.deepStrictEqual(harness.menuActions.map(action => action.id), ['canvas.openExtensionFolder']);
+				await harness.menuActions[0].run();
+				harness.hideMenu();
+				assert.deepStrictEqual(harness.commands.map(({ id, args }) => ({
+					id,
+					args: args.map(arg => URI.isUri(arg) ? arg.toString() : arg),
+				})), [{ id: 'revealFileInOS', args: ['file:///workspace/.github/extensions/preview'] }]);
+			}
+		});
+	}
+
 	test('keeps Open Canvas discoverable when direct opening requires input', async () => {
 		const harness = createHarness({
 			definitions: [definition({

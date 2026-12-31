@@ -305,6 +305,36 @@ suite('SearchModel', () => {
 		assert.deepStrictEqual(disposals.map(dispose => dispose.callCount), [1, 1, 1]);
 	});
 
+	test('Search Model: removed AI file matches are disposed once when the results are cleared', () => {
+		const model = store.add(instantiationService.createInstance(SearchModelImpl));
+		const heading = model.searchResult.aiTextSearchResult;
+		heading.query = { contentPattern: 'sample', type: QueryType.aiText, folderQueries };
+		heading.add([aRawMatch('/removed', new TextSearchMatch('sample', lineOneRange)), aRawMatch('/other', new TextSearchMatch('sample', lineOneRange))], 'search', true);
+		const removed = heading.matches().find(fileMatch => fileMatch.resource.path.endsWith('/removed'))!;
+		const dispose = sinon.spy(removed, 'dispose');
+
+		removed.remove(removed.matches());
+		model.searchResult.clear();
+
+		assert.strictEqual(dispose.callCount, 1);
+	});
+
+	test('Search Model: AI file matches that get results again are disposed once', () => {
+		const model = store.add(instantiationService.createInstance(SearchModelImpl));
+		const heading = model.searchResult.aiTextSearchResult;
+		heading.query = { contentPattern: 'sample', type: QueryType.aiText, folderQueries };
+		heading.add([aRawMatch('/revived', new TextSearchMatch('sample', lineOneRange))], 'search', true);
+		const [revived] = heading.matches();
+		const [match] = revived.matches();
+		const dispose = sinon.spy(revived, 'dispose');
+
+		revived.remove(match);
+		revived.add(match, true);
+		model.searchResult.clear();
+
+		assert.strictEqual(dispose.callCount, 1);
+	});
+
 	for (const ai of [false, true]) {
 		for (const cleanup of ['add', 'clear', 'dispose']) {
 			test(`Search Model: ${ai ? 'AI' : 'text'} query replacements retain all roots until ${cleanup}`, () => {

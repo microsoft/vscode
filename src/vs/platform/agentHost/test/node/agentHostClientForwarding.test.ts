@@ -367,6 +367,8 @@ suite('AgentHostClientForwarding', () => {
 			child.stdout.on('data', data => output += data.toString());
 			child.once('error', reject);
 			child.once('close', () => resolve(output));
+			// Git commands that take no input can exit before it is written.
+			child.stdin.on('error', () => { });
 			child.stdin.end(input);
 		});
 		// SSH_AGENTC_REQUEST_IDENTITIES

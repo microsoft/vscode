@@ -60,7 +60,7 @@ function requiresModalEditorPart(editor: EditorInput | IUntypedEditorInput, moda
 }
 
 function handleGroupResult(group: IEditorGroup, editor: EditorInputWithOptions | IUntypedEditorInput, preferredGroup: PreferredGroup | undefined, editorGroupService: IEditorGroupsService, configurationService: IConfigurationService): FindGroupResult {
-	const modalEditorPart = editorGroupService.activeModalEditorPart;
+	const modalEditorPart = editorGroupService.getModalEditorPart(group.windowId);
 	const modalEditorMode = configurationService.getValue<UseModalEditorMode>(USE_MODAL_EDITOR_SETTING);
 	const editorInput = isEditorInputWithOptions(editor) ? editor.editor : editor;
 	const requiresModal = requiresModalEditorPart(editorInput, modalEditorMode);
@@ -77,10 +77,9 @@ function handleGroupResult(group: IEditorGroup, editor: EditorInputWithOptions |
 async function handleModalEditorPart(group: IEditorGroup, editor: EditorInputWithOptions | IUntypedEditorInput, modalEditorPart: IModalEditorPart, editorGroupService: IEditorGroupsService, preferredGroup: PreferredGroup | undefined): Promise<[IEditorGroup, EditorActivation | undefined]> {
 	const options = editor.options;
 
-	// If the resolved group is part of the modal, redirect
-	// to the main window active group instead
+	// Leave the modal without leaving its window.
 	if (modalEditorPart.groups.some(modalGroup => modalGroup.id === group.id)) {
-		group = editorGroupService.mainPart.activeGroup;
+		group = getWindowMainPart(editorGroupService, modalEditorPart.windowId).activeGroup;
 	}
 
 	// Try to close the modal editor part unless preserveFocus is set
@@ -124,6 +123,13 @@ function doFindGroup(input: EditorInputWithOptions | IUntypedEditorInput, prefer
 
 	// Group: Force modal if the editor requires it
 	if (requiresModalEditorPart(editor, configurationService.getValue<UseModalEditorMode>(USE_MODAL_EDITOR_SETTING))) {
+		// A shared singleton has one pane and save handler. Distinct inputs that merely match can still open in separate windows.
+		if (isEditorInput(editor) && editor.hasCapability(EditorInputCapabilities.Singleton)) {
+			const existing = editorGroupService.groups.find(group => group.contains(editor, { strictEquals: true }));
+			if (existing) {
+				return existing;
+			}
+		}
 		group = editorGroupService.createModalEditorPart(options?.modal)
 			.then(part => part.activeGroup);
 	}

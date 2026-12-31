@@ -16,7 +16,7 @@ import { GLOBSTAR, ParsedPattern, patternsEquals } from '../../../../../base/com
 import { BaseWatcher } from '../baseWatcher.js';
 import { TernarySearchTree } from '../../../../../base/common/ternarySearchTree.js';
 import { normalizeNFC } from '../../../../../base/common/normalization.js';
-import { normalize, join, resolve } from '../../../../../base/common/path.js';
+import { isAbsolute, normalize, join, resolve } from '../../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 import { Promises, realcase } from '../../../../../base/node/pfs.js';
 import { FileChangeType, IFileChange } from '../../../common/files.js';
@@ -740,14 +740,16 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 			//
 			// However, allow explicit requests to watch folders
 			// that are symbolic links because the Parcel watcher
-			// does not allow to recursively watch symbolic links.
+			// does not allow to recursively watch symbolic links,
+			// and folders below a relative literal directory exclude.
 
 			const requestTrie = TernarySearchTree.forPaths<IRecursiveWatchRequest>(!isLinux);
 
 			for (const request of requestsForCorrelation.values()) {
 
-				// Check for overlapping request paths (but preserve symbolic links)
-				if (requestTrie.findSubstr(request.path)) {
+				// Check for overlapping request paths (but preserve symbolic links and excluded folders)
+				const parentRequest = requestTrie.findSubstr(request.path);
+				if (parentRequest && !await this.isExcludedByParent(parentRequest, request.path)) {
 					if (requestTrie.has(request.path)) {
 						this.trace(`ignoring a request for watching who's path is already watched: ${this.requestToString(request)}`);
 					} else {
@@ -781,6 +783,21 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 		}
 
 		return normalizedRequests;
+	}
+
+	private async isExcludedByParent(parent: IRecursiveWatchRequest, path: string): Promise<boolean> {
+		// Parcel resolves the watch root through symlinks, but leaves absolute excludes unchanged.
+		const candidates = parent.excludes.filter(exclude =>
+			!isAbsolute(exclude) && !/[!*?{}()[\]]/.test(exclude) && isEqualOrParent(path, resolve(parent.path, exclude), !isLinux)
+		);
+		if (isLinux || candidates.length === 0) {
+			return candidates.length > 0;
+		}
+
+		// Parcel resolves relative excludes against the on-disk root and compares paths case-sensitively.
+		const realPath = await realcase(path) ?? path;
+		const realParent = realPath.substring(0, parent.path.length);
+		return candidates.some(exclude => isEqualOrParent(realPath, resolve(realParent, exclude)));
 	}
 
 	private async isPathValid(path: string): Promise<boolean> {

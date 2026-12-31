@@ -210,9 +210,10 @@ suite('WorkbenchSizeService', () => {
 				root.style.setProperty('--vscode-sash-hover-size', '4px');
 				root.style.cssText += '; position: relative; width: 400px; height: 400px;';
 				store.add(toDisposable(() => root.remove()));
-				const vertical = append(root, $('.monaco-sash.vertical'));
+				const grid = append(root, $('.monaco-grid-view'));
+				const vertical = append(grid, $('.monaco-sash.vertical'));
 				vertical.style.cssText = `left: ${100 - sashSize / 2}px; top: 0; height: 100px;`;
-				const horizontal = append(root, $('.monaco-sash.horizontal'));
+				const horizontal = append(grid, $('.monaco-sash.horizontal'));
 				horizontal.style.cssText = `top: ${100 - sashSize / 2}px; left: 0; width: 100px;`;
 				const targetWindow = getWindow(root);
 				const read = () => [vertical, horizontal].map((sash, index) => {

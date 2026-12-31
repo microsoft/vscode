@@ -4671,7 +4671,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._customizationInstallations.search(request);
 	}
 
-	listCustomizationInstallations(_session: URI): Promise<readonly IAgentCustomizationInstallation[]> {
+	async listCustomizationInstallations(_session: URI): Promise<readonly IAgentCustomizationInstallation[]> {
+		// A passive inventory read cannot verify a policy session without a credential. Microsoft accounts authenticate in the runtime.
+		if (!this._githubCredentials.token && !isMicrosoftCopilotAccountContext(this._accountService.state.get())) {
+			throw new Error(localize('copilot.customizationInstallation.authenticationRequired', "Listing installed skills and MCP servers requires authentication."));
+		}
 		return this._customizationInstallations.list();
 	}
 
@@ -5305,7 +5309,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 		const rows = files.map((file): IAgentModelInfo => {
 			const resolution = file.router ? resolveModelRouter(file.router, models) : undefined;
-			const routes = file.router && resolution ? summarizeModelRouterRoutes(file.router, resolution.routes) : [];
+			const routes = file.router && resolution ? summarizeModelRouterRoutes(file.router, resolution.routes, resolution.fallback) : [];
 			// A row warns about a file with errors, and about routes that are left out, such as one whose models this account lacks.
 			const rowWarning = resolution
 				? describeSkippedModelRoutes(resolution.skipped)

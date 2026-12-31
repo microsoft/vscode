@@ -118,7 +118,7 @@ function describeDecisionOutcome({ action, reason, route }: IModelRouterDecision
 		case 'noClearFit':
 		case 'noRouteWon':
 		case 'noAnswer': return action === 'usedFirst'
-			? localize('modelRouterDecision.tune.unclear.first', "In {0}, {1} matched no route clearly, so it ran on {2}, the first route.", fileName, message, route)
+			? localize('modelRouterDecision.tune.unclear.first', "In {0}, {1} matched no route clearly, so it ran on {2}, the fallback route.", fileName, message, route)
 			: localize('modelRouterDecision.tune.unclear.stayed', "In {0}, {1} matched no route clearly, so the chat stayed on the {2} route.", fileName, message, route);
 		case 'freshPick':
 		case 'newWork':

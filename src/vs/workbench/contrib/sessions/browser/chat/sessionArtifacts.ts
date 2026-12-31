@@ -804,10 +804,12 @@ export class SessionArtifacts extends Disposable {
 					if (!reference) {
 						return;
 					}
-					lifetime.add(reference);
 					if (lifetime.isDisposed) {
+						// The session changed or the artifact went away while acquiring; adding to a disposed store would leak the subscription.
+						reference.dispose();
 						return;
 					}
+					lifetime.add(reference);
 					const presentation = lifetime.add(this._instantiationService.createInstance(ArtifactIntegrationPresentation, reference.object, reader => {
 						const invokingChat = chat.read(reader);
 						return session.read(reader) === current ? invokingChat?.resource.toString() : undefined;
