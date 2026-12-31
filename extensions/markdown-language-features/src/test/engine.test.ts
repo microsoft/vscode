@@ -63,6 +63,13 @@ suite('markdown.engine', () => {
 			});
 		});
 
+		test('Distinguishes spaced angle operands from paired HTML tags', async () => {
+			const markdown = '$a<b >c$ and $<x >^2$\n\n<div>$a<bc >d$ and $a<x1\t>b$</div>\n\n$a<b >c$<i>note</i></b>';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual(mathAnnotations(html), ['a&lt;b &gt;c', '&lt;x &gt;^2', 'a&lt;bc &gt;d', 'a&lt;x1\t&gt;b']);
+			assert.ok(html.includes('$a<b >c$<i>note</i></b>'));
+		});
+
 		test('Renders math after a rejected formula opens a formatting tag', async () => {
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '<div>$a<b>c<br>d$ and $e<b>f$</b></div>');
 			assert.deepStrictEqual({

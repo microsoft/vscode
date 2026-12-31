@@ -70,6 +70,7 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				const angles = render('$a <b> c$ and $a<b>+c$ and $<x>^2$ and $a^{<t>}$', 'text/markdown');
 				const subscripts = render('$<a_n>$, $<E_k>$, $<x_1>$ and $x<y_1>z$ then $a<b>c$ [link](</b>)', 'text/markdown');
 				const operands = render('$a<bc>d$ and $<xy>$\n\n<div>$a<x1>b$</div>', 'text/markdown');
+				const spaced = render('$a<b >c$ and $<x >^2$\n\n<div>$a<bc >d$ and $a<x1\t>b$</div>\n\n$a<b >c$<i>note</i></b>', 'text/markdown');
 				const label = render('[<b>$a<b>c$</b>](url)', 'text/markdown');
 				const shortcut = render('$a<b>c$ ![</b>]\n\n[</b>]: image.png', 'text/markdown');
 				const afterQuote = render('> <pre>literal\n\n$x$', 'text/markdown');
@@ -110,6 +111,8 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					subscripts: Array.from(subscripts.querySelectorAll('.katex-html'), node => node.textContent?.replaceAll('\u200b', '')),
 					subscriptCount: subscripts.querySelectorAll('.katex-html .msupsub').length,
 					operands: Array.from(operands.querySelectorAll('.katex-html'), node => node.textContent),
+					spaced: Array.from(spaced.querySelectorAll('.katex-html'), node => node.textContent),
+					spacedBold: spaced.querySelector('b')?.textContent,
 					linkFormula: label.querySelector('a b .katex-html')?.textContent,
 					beforeImage: shortcut.querySelector('.katex-html')?.textContent,
 					imageAlt: shortcut.querySelector('img')?.alt,
@@ -141,6 +144,8 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 			subscripts: ['<an>', '<Ek>', '<x1>', 'x<y1>z', 'a<b>c'],
 			subscriptCount: 4,
 			operands: ['a<bc>d', '<xy>', 'a<x1>b'],
+			spaced: ['a<b>c', '<x>2', 'a<bc>d', 'a<x1>b'],
+			spacedBold: 'c$note',
 			linkFormula: 'a<b>c',
 			beforeImage: 'a<b>c',
 			imageAlt: '</b>',
