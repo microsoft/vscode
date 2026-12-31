@@ -32,7 +32,7 @@ export class ObjectTreeModel<T, TFilterData = void> implements IObjectTreeModel<
 	private nodes = new Map<T | null, ITreeNode<T, TFilterData>>();
 	private readonly nodesByIdentity = new Map<string, ITreeNode<T, TFilterData>>();
 	/** The id each node is stored under, since the id of an element can change, for example when a file is renamed. */
-	private readonly nodeIdentities = new WeakMap<ITreeNode<T, TFilterData>, string>();
+	private readonly nodeIdentities = new Map<ITreeNode<T, TFilterData>, string>();
 	private readonly identityProvider?: IIdentityProvider<T>;
 	private sorter?: ITreeSorter<{ element: T }>;
 
@@ -111,8 +111,12 @@ export class ObjectTreeModel<T, TFilterData = void> implements IObjectTreeModel<
 			}
 
 			const id = this.nodeIdentities.get(tnode);
-			if (id !== undefined && this.nodesByIdentity.get(id) === tnode) {
-				this.nodesByIdentity.delete(id);
+			if (id !== undefined) {
+				this.nodeIdentities.delete(tnode);
+				// the id can already belong to a new node, since new nodes are created before old nodes are deleted
+				if (this.nodesByIdentity.get(id) === tnode) {
+					this.nodesByIdentity.delete(id);
+				}
 			}
 
 			options.onDidDeleteNode?.(tnode);

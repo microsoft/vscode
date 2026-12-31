@@ -565,10 +565,10 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 			dnd: this.instantiationService.createInstance(FileDragAndDrop, (item) => this.isItemCollapsed(item)),
 			collapseByDefault: (e) => {
 				if (e instanceof ExplorerItem) {
-					if (e.hasNests && getFileNestingSettings(e).expand) {
-						return false;
-					}
 					if (this.findProvider.isShowingFilterResults()) {
+						return this.findProvider.isCollapsedByDefault(e);
+					}
+					if (e.hasNests && getFileNestingSettings(e).expand) {
 						return false;
 					}
 				}

@@ -306,6 +306,11 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		return !!this.filterSessionStartState;
 	}
 
+	/** Filter results are added to the tree expanded, all other items in the state they had before the filter session. */
+	isCollapsedByDefault(element: ExplorerItem): boolean {
+		return !element.isMarkedAsFiltered() && !this.filterSessionStartState?.viewState.expanded?.includes(element.getId());
+	}
+
 	isVisible(element: ExplorerItem): boolean {
 		if (!this.filterSessionStartState) {
 			return true;
