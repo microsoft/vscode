@@ -243,8 +243,19 @@ export class ExtensionManagementService extends CommontExtensionManagementServic
 		for (const workspaceExtension of workspaceExtensions) {
 			promises.push(this.uninstallExtensionFromWorkspace(workspaceExtension));
 		}
+		// The local server checks for dependents among the remote extensions, so uninstall from the remote server first.
+		const { localExtensionManagementServer, remoteExtensionManagementServer } = this.extensionManagementServerService;
+		const remoteExtensions = remoteExtensionManagementServer && groupedExtensions.get(remoteExtensionManagementServer);
+		const remoteUninstall = remoteExtensions ? this.uninstallInServer(remoteExtensionManagementServer, remoteExtensions) : Promise.resolve();
 		for (const [server, extensions] of groupedExtensions.entries()) {
-			promises.push(this.uninstallInServer(server, extensions));
+			if (server === remoteExtensionManagementServer) {
+				promises.push(remoteUninstall);
+			} else if (server === localExtensionManagementServer) {
+				// A remote failure is reported above. The check still runs, as the dependents may be installed.
+				promises.push(remoteUninstall.catch(() => { }).then(() => this.uninstallInServer(server, extensions)));
+			} else {
+				promises.push(this.uninstallInServer(server, extensions));
+			}
 		}
 
 		const result = await Promise.allSettled(promises);
