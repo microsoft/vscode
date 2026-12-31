@@ -601,8 +601,8 @@ suite('ExtensionsProfileScannerService', () => {
 		const extensionsManifest = joinPath(extensionsLocation, 'extensions.json');
 		const add = (id: string) => testObject.addExtensionsToProfile([[aExtension(id, joinPath(extensionsLocation, `${id}-1.0.0`)), undefined]], extensionsManifest);
 
-		await Promise.all([add('pub.a'), add('pub.b')]);
-		await add('pub.c');
+		// pub.c is added while pub.b is still running and has to wait in the same queue
+		await Promise.all([add('pub.a').then(() => add('pub.c')), add('pub.b')]);
 
 		assert.deepStrictEqual((await testObject.scanProfileExtensions(extensionsManifest)).map(e => e.identifier.id), ['pub.a', 'pub.b', 'pub.c']);
 		assert.strictEqual((testObject as unknown as { resourcesAccessQueueMap: { size: number } }).resourcesAccessQueueMap.size, 0);
