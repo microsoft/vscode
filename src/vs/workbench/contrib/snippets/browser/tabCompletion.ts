@@ -71,7 +71,6 @@ export class TabCompletionController implements IEditorContribution {
 			if (!this._enabled) {
 				this._selectionListener?.dispose();
 				this._completionProvider?.dispose();
-				this._activeSnippets = [];
 				this._hasSnippets.set(false);
 			} else {
 				this._selectionListener = this._editor.onDidChangeCursorSelection(e => this._updateSnippets());
