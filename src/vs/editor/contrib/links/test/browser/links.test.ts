@@ -6,8 +6,8 @@
 import assert from 'assert';
 import { timeout } from '../../../../../base/common/async.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
 import { Range } from '../../../../common/core/range.js';
 import { ILanguageFeaturesService } from '../../../../common/services/languageFeatures.js';
 import { withAsyncTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
@@ -32,15 +32,18 @@ suite('LinkDetector', () => {
 			disposables.add(instantiationService.createInstance(LinkDetector, editor));
 			await timeout(100);
 			viewModel.type('a');
-			await timeout(5000);
-			assert.deepStrictEqual({ created, disposed }, { created: 2, disposed: 0 });
+			await timeout(2000);
+			// starts a third computation, which must still be able to cancel the second one
+			viewModel.type('b');
+			await timeout(2000);
+			assert.deepStrictEqual({ created, disposed }, { created: 3, disposed: 0 });
 
 			await timeout(10000);
-			assert.deepStrictEqual({ created, disposed }, { created: 2, disposed: 1 });
-			assert.strictEqual(editor.getModel()!.getAllDecorations().filter(decoration => decoration.options.description === 'detected-link').length, 1);
+			assert.deepStrictEqual({ created, disposed }, { created: 3, disposed: 2 });
+			assert.strictEqual(editor.getModel().getAllDecorations().filter(decoration => decoration.options.description === 'detected-link').length, 1);
 
 			disposables.dispose();
-			assert.deepStrictEqual({ created, disposed }, { created: 2, disposed: 2 });
+			assert.deepStrictEqual({ created, disposed }, { created: 3, disposed: 3 });
 		}));
 	});
 });
