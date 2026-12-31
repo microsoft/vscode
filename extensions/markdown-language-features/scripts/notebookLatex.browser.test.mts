@@ -66,6 +66,8 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				].join('\n'), 'text/markdown');
 				const unmatched = render('<code>\n\n\\begin{equation}\n</code>\n\n# After', 'text/markdown');
 				const inequality = render('$a<b>c$', 'text/markdown');
+				const formatted = render('<div>$a<b>c$<i>note</i></b></div>', 'text/markdown');
+				const entities = render('<div>$a &lt; b$ and $$c &#x3e; d$$</div>', 'text/markdown');
 				const nested = [
 					String.raw`\left[\begin{matrix}\left(1+2\right) & 3 \\ 4 & 5\end{matrix}\right]`,
 					String.raw`\left\langle \begin{matrix} \left(\%\right) & 2 \\right & 3 % ignore \right]
@@ -92,6 +94,9 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					htmlPrices: html.textContent.includes('It costs $5 or $10'),
 					headingAfterCode: unmatched.querySelector('h1')?.textContent,
 					inequality: inequality.querySelector('.katex-html')?.textContent,
+					formatted: formatted.querySelector('b')?.textContent,
+					inlineEntity: entities.querySelector('.katex-html')?.textContent,
+					displayEntity: entities.querySelector('.katex-display .katex-html')?.textContent,
 					invalidMatchesMarkdown,
 					macroExpansion: [beforeInvalid, afterInvalid],
 					macroRemainsUndefined: !!render(String.raw`$\failedmarker$`).querySelector('.katex-error'),
@@ -106,6 +111,9 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 			htmlInline: 'x', htmlDisplay: 'x+y=z', htmlTitle: '$title$', htmlCode: '$z$', htmlPrices: true,
 			headingAfterCode: 'After',
 			inequality: 'a<b>c',
+			formatted: 'c$note',
+			inlineEntity: 'a<b',
+			displayEntity: 'c>d',
 		})));
 	} finally {
 		await browser.close();

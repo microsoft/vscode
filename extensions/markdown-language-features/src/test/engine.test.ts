@@ -38,9 +38,24 @@ suite('markdown.engine', () => {
 		});
 
 		test('Renders a compact inequality without opening a bold tag', async () => {
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b>c$');
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b>c$ `</b>`');
 			assert.match(html, /class="katex"/);
 			assert.doesNotMatch(html, /<b>/);
+		});
+
+		test('Recognizes matching HTML tags across nested markup next to math', async () => {
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b>c$<i>note</i></b> then $x$');
+			assert.ok(html.includes('$a<b>c$<i>note</i></b> then '));
+			assert.strictEqual(html.match(/class="katex"/g)?.length, 1);
+		});
+
+		test('Renders HTML entities in inline and display math', async () => {
+			const markdown = '<div>$a &lt; b$ and $$c &#62; d$$</div>';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.doesNotMatch(html, /katex-error/);
+			assert.ok(html.includes('<annotation encoding="application/x-tex">a &lt; b</annotation>'));
+			assert.ok(html.includes('<annotation encoding="application/x-tex">c &gt; d</annotation>'));
+			assert.match(html, /class="katex-display"/);
 		});
 
 		test('Keeps one source marker outside an HTML paragraph containing math', async () => {
