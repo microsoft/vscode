@@ -13,6 +13,12 @@ import { promisify } from 'node:util';
 import MarkdownIt from 'markdown-it';
 import { chromium } from 'playwright';
 
+const mathExtension = path.resolve(import.meta.dirname, '../../markdown-math');
+const mathRequire = createRequire(path.join(mathExtension, 'package.json'));
+const plugin = mathRequire.resolve('@vscode/markdown-it-katex');
+// The notebook and preview use the plugin's KaTeX assets, not the top-level KaTeX.
+const katexDist = path.dirname(createRequire(plugin).resolve('katex/dist/katex.min.css'));
+
 it('renders IPython Latex matrices without treating all LaTeX or Markdown as math', async () => {
 	const matrix = String.raw`\left[ \begin{matrix} 1 & 2 \\ 3 & 4 \end{matrix} \right]`;
 	const mixed = String.raw`Given : $\pi = 3.14$ , $\alpha = \frac{3\pi}{4}\, rad$`;
@@ -36,23 +42,27 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 		const page = await browser.newPage();
 		await page.route('https://notebook.test/**', route => {
 			const pathname = new URL(route.request().url()).pathname;
+			if (pathname === '/katex.min.css' || pathname.startsWith('/fonts/')) {
+				return route.fulfill({ path: path.join(katexDist, pathname) });
+			}
 			return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><style id="_defaultStyles"></style>' })
 				: pathname.endsWith('.js') ? route.fulfill({ contentType: 'text/javascript', body: pathname === '/katex.js' ? math : markdown })
 					: route.fulfill({ status: 404 });
 		});
-		await page.goto('https://notebook.test/');
 		const trustModes = [true, false];
 		const actual = [];
 		for (const trusted of trustModes) {
+			await page.goto('https://notebook.test/');
 			actual.push(await page.evaluate(async ({ trusted, matrix, mixed, invalid, restricted }) => {
 				const load = (name: string) => import(name);
 				const renderer = (await load('/markdown.js')).activate({ workspace: { isTrusted: trusted } });
 				await (await load('/katex.js')).activate({ getRenderer: async () => renderer });
-				const render = (text: string, mime = 'text/latex'): HTMLElement => {
-					const output = document.createElement('div');
+				const render = (text: string, mime = 'text/latex', output = document.createElement('div')): HTMLElement => {
 					renderer.renderOutputItem({ mime, text: () => text }, output);
 					return output.shadowRoot!.getElementById('preview')!;
 				};
+				const cell = document.body.appendChild(document.createElement('div'));
+				const accessible = render('<div>$x$</div>\n\n<div>$$\\frac{a}{b}+x^2$$</div>\n\n$z$', 'text/markdown', cell);
 				const bare = render(matrix);
 				const inline = render(`$${matrix}$`);
 				const html = render([
@@ -91,6 +101,10 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				const invalidMatchesMarkdown = render(invalid).innerHTML === render(invalid, 'text/markdown').innerHTML;
 				const afterInvalid = readMacros();
 				return {
+					fraction: accessible.querySelector('math mfrac')?.textContent,
+					power: accessible.querySelector('math msup')?.textContent,
+					matrixCells: bare.querySelectorAll('math mtable mtd').length,
+					annotationXml: !!render('<math><annotation-xml>note</annotation-xml></math>', 'text/markdown').querySelector('annotation-xml'),
 					matrixMatchesInline: !!inline.querySelector('.mtable') && bare.innerHTML === inline.innerHTML,
 					nestedMatricesMatchInline: nested.map(text => {
 						const expected = render(`$${text}$`);
@@ -132,8 +146,13 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					form: !!render('<form>Given $x$</form>').querySelector('form'),
 				};
 			}, { trusted, matrix, mixed, invalid, restricted }));
+			const formulas = await page.locator('.katex').all();
+			assert.deepStrictEqual(await Promise.all(formulas.map(formula => formula.ariaSnapshot())), [
+				'- math: x', '- math: a b + x 2', '- math: z',
+			], `Accessible notebook math (trusted: ${trusted})`);
 		}
 		assert.deepStrictEqual(actual, trustModes.map(trusted => ({
+			fraction: 'ab', power: 'x2', matrixCells: 4, annotationXml: trusted,
 			matrixMatchesInline: true, nestedMatricesMatchInline: [true, true], displayModes: [false, false, true], proseMatchesMarkdown: true,
 			markdownMath: false, invalidMatchesMarkdown: true, macroExpansion: ['xy', 'xy'], macroRemainsUndefined: true, restrictedClass: false, form: trusted,
 			htmlInline: 'x', htmlDisplay: 'x+y=z', htmlTitle: '$title$', htmlCode: '$z$', htmlPrices: true,
@@ -165,11 +184,6 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 });
 
 it('preserves wide typeset math and its accessible MathML in a narrow Markdown preview', async () => {
-	const mathExtension = path.resolve(import.meta.dirname, '../../markdown-math');
-	const mathRequire = createRequire(path.join(mathExtension, 'package.json'));
-	const plugin = mathRequire.resolve('@vscode/markdown-it-katex');
-	// The preview's notebook-out assets are copied verbatim from the plugin's KaTeX, not the top-level KaTeX.
-	const katexDist = path.dirname(createRequire(plugin).resolve('katex/dist/katex.min.css'));
 	const mathStyles: string[] = mathRequire('./package.json').contributes['markdown.previewStyles'];
 	const html = new MarkdownIt().use(mathRequire(plugin)).render(`$$\n${'x_i + '.repeat(24)}\\frac{a}{b}\n$$`);
 

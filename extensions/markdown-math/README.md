@@ -6,4 +6,6 @@ Adds math rendering using [KaTeX](https://katex.org) to VS Code's built-in markd
 
 Both render `$…$` inline math and `$$…$$` display math in the text of HTML blocks. For example, `<div>$a &lt; b$</div>` renders the inequality `a < b`. Math stays literal in HTML attributes, comments, and `code` and `pre` elements.
 
+In both trusted and untrusted workspaces, notebook cells expose equations to screen readers through MathML.
+
 Notebook `text/latex` outputs can mix prose with `$…$` inline math or `$$…$$` display math. A standalone `\left … \right` pair, such as a bracketed matrix from `IPython.display.Latex`, also renders without dollar signs.
