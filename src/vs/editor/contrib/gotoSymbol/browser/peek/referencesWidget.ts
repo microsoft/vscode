@@ -572,8 +572,6 @@ export class ReferenceWidget extends peekView.PeekViewWidget {
 			this.setTitle(nls.localize('peekView.alternateTitle', "References"));
 		}
 
-		const promise = this._textModelResolverService.createModelReference(reference.uri);
-
 		if (this._tree.getInput() === reference.parent) {
 			this._tree.reveal(reference);
 		} else {
@@ -584,7 +582,7 @@ export class ReferenceWidget extends peekView.PeekViewWidget {
 			this._tree.reveal(reference);
 		}
 
-		const ref = await promise;
+		const ref = await this._textModelResolverService.createModelReference(reference.uri);
 
 		if (!this._model) {
 			// disposed

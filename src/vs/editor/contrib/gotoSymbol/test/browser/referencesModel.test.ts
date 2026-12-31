@@ -4,8 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../../base/common/async.js';
-import { IReference } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -44,16 +42,15 @@ suite('references', function () {
 	});
 
 	test('releases a text model that loads after the references are disposed', async () => {
-		const deferred = new DeferredPromise<IReference<IResolvedTextEditorModel>>();
+		let disposeCount = 0;
 		const textModelService = new class extends mock<ITextModelService>() {
-			override createModelReference() { return deferred.p; }
+			override async createModelReference() {
+				return { object: new class extends mock<IResolvedTextEditorModel>() { }, dispose: () => disposeCount++ };
+			}
 		};
 		const model = new ReferencesModel([{ uri: URI.file('/src/can'), range: new Range(1, 1, 1, 1) }], 'FOO');
 		const resolved = model.groups[0].resolve(textModelService);
 		model.dispose();
-
-		let disposeCount = 0;
-		deferred.complete({ object: new class extends mock<IResolvedTextEditorModel>() { }, dispose: () => disposeCount++ });
 		await resolved;
 
 		assert.strictEqual(disposeCount, 1);
