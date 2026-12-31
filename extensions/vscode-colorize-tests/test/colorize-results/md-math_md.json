@@ -11265,7 +11265,7 @@
 	},
 	{
 		"c": " An equation ",
-		"t": "text.html.markdown meta.link.reference.def.markdown",
+		"t": "text.html.markdown meta.link.reference.def.markdown meta.paragraph.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -11281,7 +11281,7 @@
 	},
 	{
 		"c": "$",
-		"t": "text.html.markdown meta.link.reference.def.markdown markup.math.inline.markdown punctuation.definition.math.begin.markdown",
+		"t": "text.html.markdown meta.link.reference.def.markdown meta.paragraph.markdown markup.math.inline.markdown punctuation.definition.math.begin.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -11297,7 +11297,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown meta.link.reference.def.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
+		"t": "text.html.markdown meta.link.reference.def.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -11313,7 +11313,7 @@
 	},
 	{
 		"c": "theta",
-		"t": "text.html.markdown meta.link.reference.def.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.character.math.tex",
+		"t": "text.html.markdown meta.link.reference.def.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.character.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -11329,7 +11329,7 @@
 	},
 	{
 		"c": "$",
-		"t": "text.html.markdown meta.link.reference.def.markdown markup.math.inline.markdown punctuation.definition.math.end.markdown",
+		"t": "text.html.markdown meta.link.reference.def.markdown meta.paragraph.markdown markup.math.inline.markdown punctuation.definition.math.end.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -11345,7 +11345,7 @@
 	},
 	{
 		"c": ".",
-		"t": "text.html.markdown meta.link.reference.def.markdown",
+		"t": "text.html.markdown meta.link.reference.def.markdown meta.paragraph.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",

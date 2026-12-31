@@ -126,3 +126,15 @@ __outer __inner__ tail__
 | --- | --- |
 | **bold** \ | plain |
 | [link](url) `code` \ | **next** |
+
+Name | Value
+--- | ---
+one
+a | <em>text</em>
+
+<pre>code</pre> <em>suffix</em> **literal**
+**after**
+
+- ~~~md
+  [^n]: note
+outside

@@ -1,7 +1,7 @@
 {
 	"fileTypes": [],
 	"comment": "Let the table grammar split cells before matching math so an equation cannot consume a separator or hide a code span.",
-	"injectionSelector": "L:(meta.paragraph.markdown, meta.link.reference.def.markdown) - (comment, string, markup.math, markup.inline.raw.string.markdown, markup.fenced_code.block.markdown, markup.raw.block.markdown), R:markup.table.markdown - (comment, string, markup.math, markup.inline.raw.string.markdown, markup.fenced_code.block.markdown, markup.raw.block.markdown)",
+	"injectionSelector": "L:meta.paragraph.markdown - (comment, string, markup.math, markup.inline.raw.string.markdown, markup.fenced_code.block.markdown, markup.raw.block.markdown), R:markup.table.markdown - (comment, string, markup.math, markup.inline.raw.string.markdown, markup.fenced_code.block.markdown, markup.raw.block.markdown)",
 	"patterns": [
 		{
 			"match": "\\\\\\$",

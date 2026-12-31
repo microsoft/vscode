@@ -4,7 +4,7 @@
 		"If you want to provide a fix or improvement, please create a pull request against the original repository.",
 		"Once accepted there, we are happy to receive an update request."
 	],
-	"version": "https://github.com/microsoft/vscode-markdown-tm-grammar/commit/ab457609b2b2ecd69681c66875126dcdcbfdb8d5",
+	"version": "https://github.com/microsoft/vscode-markdown-tm-grammar/commit/e8c3fd33ac84732f6831c338b3d27372f91cb64a",
 	"name": "Markdown",
 	"scopeName": "text.html.markdown",
 	"injections": {
@@ -1863,7 +1863,8 @@
 							"name": "punctuation.definition.heading.markdown"
 						},
 						"2": {
-							"name": "entity.name.section.markdown"
+							"name": "entity.name.section.markdown",
+							"patterns": []
 						},
 						"3": {
 							"name": "entity.name.section.markdown",
@@ -1889,7 +1890,8 @@
 							"name": "punctuation.definition.heading.markdown"
 						},
 						"2": {
-							"name": "entity.name.section.markdown"
+							"name": "entity.name.section.markdown",
+							"patterns": []
 						},
 						"3": {
 							"name": "entity.name.section.markdown",
@@ -1915,7 +1917,8 @@
 							"name": "punctuation.definition.heading.markdown"
 						},
 						"2": {
-							"name": "entity.name.section.markdown"
+							"name": "entity.name.section.markdown",
+							"patterns": []
 						},
 						"3": {
 							"name": "entity.name.section.markdown",
@@ -1941,7 +1944,8 @@
 							"name": "punctuation.definition.heading.markdown"
 						},
 						"2": {
-							"name": "entity.name.section.markdown"
+							"name": "entity.name.section.markdown",
+							"patterns": []
 						},
 						"3": {
 							"name": "entity.name.section.markdown",
@@ -1967,7 +1971,8 @@
 							"name": "punctuation.definition.heading.markdown"
 						},
 						"2": {
-							"name": "entity.name.section.markdown"
+							"name": "entity.name.section.markdown",
+							"patterns": []
 						},
 						"3": {
 							"name": "entity.name.section.markdown",
@@ -1993,7 +1998,8 @@
 							"name": "punctuation.definition.heading.markdown"
 						},
 						"2": {
-							"name": "entity.name.section.markdown"
+							"name": "entity.name.section.markdown",
+							"patterns": []
 						},
 						"3": {
 							"name": "entity.name.section.markdown",
@@ -2095,7 +2101,7 @@
 			"patterns": [
 				{
 					"begin": "(?i)(^|\\G)\\s*(?=<(?:pre|script|style|textarea)(?:\\s|$|>))",
-					"end": "(?i)(.*)((</)(pre|script|style|textarea)(>))",
+					"end": "(?i)(.*?)((</)(pre|script|style|textarea)(>))(.*)",
 					"endCaptures": {
 						"1": {
 							"patterns": [
@@ -2115,6 +2121,13 @@
 						},
 						"5": {
 							"name": "punctuation.definition.tag.end.html"
+						},
+						"6": {
+							"patterns": [
+								{
+									"include": "text.html.derivative"
+								}
+							]
 						}
 					},
 					"patterns": [
@@ -2126,6 +2139,9 @@
 								}
 							],
 							"while": "(?i)^(?!.*</(?:pre|script|style|textarea)>)"
+						},
+						{
+							"match": ".+"
 						}
 					]
 				},
@@ -2307,14 +2323,21 @@
 					"include": "#fenced_code_block"
 				},
 				{
-					"include": "#inline"
-				},
-				{
-					"include": "text.html.derivative"
-				},
-				{
-					"begin": "\\n",
-					"while": "(?!)"
+					"begin": "(?=.)",
+					"while": "(?!)",
+					"name": "meta.paragraph.markdown",
+					"patterns": [
+						{
+							"include": "#inline"
+						},
+						{
+							"include": "text.html.derivative"
+						},
+						{
+							"begin": "\\n",
+							"while": "(?!)"
+						}
+					]
 				}
 			]
 		},
@@ -4316,14 +4339,35 @@
 			]
 		},
 		"table": {
-			"name": "markup.table.markdown",
-			"begin": "(^|\\G)[ ]{0,3}(?:(\\|)(?=[^|].+\\|\\s*$)|(?=(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)(?<!(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4}))",
-			"beginCaptures": {
-				"2": {
-					"name": "punctuation.definition.table.markdown"
+			"patterns": [
+				{
+					"begin": "(?:^|\\G)[ ]{0,3}(?=(?=\\||:?-++:?[ \\t]*+\\|)\\|?[ \\t]*:?-++:?[ \\t]*(?:\\|[ \\t]*:?-++:?[ \\t]*)*+\\|?[ \\t]*$)(?<!(?:[*+-]|[0-9]{1,9}[.)])[ \\t]{1,4})",
+					"name": "markup.table.markdown",
+					"while": "(?:^|\\G)[ ]{0,3}(?![ \\t]|$|>|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|(?:(?:\\*[ \\t]*+){3,}|(?:-[ \\t]*+){3,}|(?:_[ \\t]*+){3,})$|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$)))",
+					"patterns": [
+						{
+							"include": "#table-cells"
+						}
+					]
+				},
+				{
+					"begin": "(?:^|\\G)[ ]{0,3}(\\|)(?=[^|].+\\|[ \\t]*$)",
+					"beginCaptures": {
+						"1": {
+							"name": "punctuation.definition.table.markdown"
+						}
+					},
+					"name": "markup.table.markdown",
+					"while": "(?!)",
+					"patterns": [
+						{
+							"include": "#table-cells"
+						}
+					]
 				}
-			},
-			"while": "(^|\\G)[ ]{0,3}(?![ \\t]|>|#{1,6}\\s|(?:[*+-]|[0-9]{1,9}[.)])\\s|(?:(?>`{3,})[^`]*$|~{3})|<(?:!--|\\?|![A-Za-z]|!\\[CDATA\\[|(?i:pre|script|style|textarea)(?=\\s|>|$)|/?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\\s|/?>|$)))(?=[^|]*\\|)",
+			]
+		},
+		"table-cells": {
 			"patterns": [
 				{
 					"match": "\\|",
@@ -4344,6 +4388,9 @@
 							"patterns": [
 								{
 									"include": "#inline"
+								},
+								{
+									"include": "text.html.derivative"
 								}
 							]
 						}
@@ -4412,31 +4459,37 @@
 			"name": "meta.other.valid-ampersand.markdown"
 		},
 		"simple-italic": {
-			"match": "(?<!\\w)([_*])(?<!\\*\\*)[^\\W_]++(?:_++[^\\W_]++)*+(\\1)(?!\\w|(?<=\\*)\\*)",
+			"match": "(?<!\\w)([_*])(?<!\\*\\*)([^\\W_]++(?:_++[^\\W_]++)*+)(\\1)(?!\\w|(?<=\\*)\\*)",
 			"name": "markup.italic.markdown",
 			"captures": {
 				"1": {
 					"name": "punctuation.definition.italic.markdown"
 				},
 				"2": {
+					"patterns": []
+				},
+				"3": {
 					"name": "punctuation.definition.italic.markdown"
 				}
 			}
 		},
 		"simple-bold": {
-			"match": "(\\*\\*|__(?<!\\w__))[^\\W_]++(?:(?:_++|[ \\t]++)[^\\W_]++)*+(\\1)(?!(?<=__)\\w)",
+			"match": "(\\*\\*|__(?<!\\w__))([^\\W_]++(?:(?:_++|[ \\t]++)[^\\W_]++)*+)(\\1)(?!(?<=__)\\w)",
 			"name": "markup.bold.markdown",
 			"captures": {
 				"1": {
 					"name": "punctuation.definition.bold.markdown"
 				},
 				"2": {
+					"patterns": []
+				},
+				"3": {
 					"name": "punctuation.definition.bold.markdown"
 				}
 			}
 		},
 		"bold": {
-			"begin": "(?x) (?<open>(\\*\\*(?=\\*{0,2}[^\\s\\p{P}\\p{S}])(?!\\*[^*]++(?<=\\S)\\*\\*(?!\\*))|(?<!\\w)\\*\\*|(?<!\\w)\\b__))(?=\\S) (?=\n  (\n    (?<=\\*\\*)\\*\\*(?=[^*\\s])[^*]++(?<=\\S)\\*\\*(?=\\*\\*)  # Nested strong emphasis\n    | [^_*<`\\\\\\[]++\n    | <[^>]*+>              # HTML tags\n    | (?<raw>`+)([^`]|(?!(?<!`)\\k<raw>(?!`))`)*+\\k<raw>\n                      # Raw\n    | \\\\[\\\\`*_{}\\[\\]()#.!+\\->]?+      # Escapes\n    | \\[\n    (\n        (?<square>          # Named group\n          [^\\[\\]\\\\]        # Match most chars\n          | \\\\.            # Escaped chars\n          | \\[ \\g<square>*+ \\]    # Nested brackets\n        )*+\n      \\]\n      (\n        (              # Reference Link\n          [ ]?          # Optional space\n          \\[[^\\]]*+\\]        # Ref name\n        )\n        | (              # Inline Link\n          \\(            # Opening paren\n            [ \\t]*+        # Optional whitespace\n            <?(.*?)>?      # URL\n            [ \\t]*+        # Optional whitespace\n            (          # Optional Title\n              (?<title>['\"])\n              (.*?)\n              \\k<title>\n            )?\n          \\)\n        )\n      )\n    )\n    | (?<=\\s)(?:\\*\\*(?=[^*\\s])(?:[^*]++|\\*(?!\\*))*+(?<=\\S)(?!(?<=[\\p{P}\\p{S}])\\*\\*[^\\s\\p{P}\\p{S}])\\*\\*|__(?=[^_\\s])(?:[^_]++|_(?!_)|(?<=[^\\W_])_++(?=[^\\W_]))*+(?<=\\S)__)\n    | (?<=[^\\W_])_++(?=[^\\W_])\n    | (?<=\\s)(?:\\*++|_++)(?=\\s)\n    | (?!\\k<open>).\n  )++\n  (?<=\\S)(?=__\\b|___|\\*\\*)(?!(?<=[\\p{P}\\p{S}&&[^*]])\\*++[^\\s\\p{P}\\p{S}])\\k<open>\n)\n",
+			"begin": "(?x) (?<open>(\\*\\*(?=\\*{0,2}[^\\s\\p{P}\\p{S}])(?!\\*[^*]++(?<=\\S)\\*\\*(?!\\*))|(?<!\\w)\\*\\*|(?<!\\w)\\b__))(?=\\S) (?=\n  (\n    (?<=\\*\\*)\\*\\*(?=[^*\\s])[^*]++(?<=\\S)\\*\\*(?=\\*\\*)  # Nested strong emphasis\n    | [^_*<`\\\\\\[]++\n    | <[^>]*+>              # HTML tags\n    | (?<raw>`+)([^`]|(?!(?<!`)\\k<raw>(?!`))`)*+\\k<raw>\n                      # Raw\n    | \\\\[\\\\`*_{}\\[\\]()#.!+\\->]?+      # Escapes\n    | \\[\n    (\n        (?<square>          # Named group\n          [^\\[\\]\\\\]        # Match most chars\n          | \\\\.            # Escaped chars\n          | \\[ \\g<square>*+ \\]    # Nested brackets\n        )*+\n      \\]\n      (\n        (              # Reference Link\n          [ ]?          # Optional space\n          \\[[^\\]]*+\\]        # Ref name\n        )\n        | (              # Inline Link\n          \\(            # Opening paren\n            [ \\t]*+        # Optional whitespace\n            <?(.*?)>?      # URL\n            [ \\t]*+        # Optional whitespace\n            (          # Optional Title\n              (?<title>['\"])\n              (.*?)\n              \\k<title>\n            )?\n          \\)\n        )\n      )\n    )\n    | (?<=\\s)(?:\\*\\*(?=[^*\\s])(?:[^*\\\\]++|\\\\.|\\*(?!\\*))*+(?<=\\S)(?!(?<=[\\p{P}\\p{S}])\\*\\*[^\\s\\p{P}\\p{S}])\\*\\*|__(?=[^_\\s])(?:[^_\\\\]++|\\\\.|_(?!_)|(?<=[^\\W_])_++(?=[^\\W_]))*+(?<=\\S)__)\n    | (?<=[^\\W_])_++(?=[^\\W_])\n    | (?<=\\s)(?:\\*++|_++)(?=\\s)\n    | (?!\\k<open>).\n  )++\n  (?<=\\S)(?=__\\b|___|\\*\\*)(?!(?<=[\\p{P}\\p{S}&&[^*]])\\*++[^\\s\\p{P}\\p{S}])\\k<open>\n)\n",
 			"captures": {
 				"1": {
 					"name": "punctuation.definition.bold.markdown"
@@ -4605,7 +4658,7 @@
 			"name": "meta.image.reference.markdown"
 		},
 		"italic": {
-			"begin": "(?x) (?!__|\\*\\*(?!\\*[^*]))(?<!\\w\\*)(?<open>(?<!\\w)[_*]|(?<![^\\W_]__)(?<=__)_|(?<intraword>\\*(?=[^\\s\\p{P}\\p{S}])))(?=\\S)\n  (?=\n    (\n      [^_*<`\\\\\\[]++\n      | <[^>]*+>              # HTML tags\n      | (?<raw>`+)([^`]|(?!(?<!`)\\k<raw>(?!`))`)*+\\k<raw>\n                        # Raw\n      | \\\\[\\\\`*_{}\\[\\]()#.!+\\->]?+      # Escapes\n      | \\[\n      (\n          (?<square>          # Named group\n            [^\\[\\]\\\\]        # Match most chars\n            | \\\\.            # Escaped chars\n            | \\[ \\g<square>*+ \\]    # Nested brackets\n          )*+\n        \\]\n        (\n          (              # Reference Link\n            [ ]?          # Optional space\n            \\[[^\\]]*+\\]        # Ref name\n          )\n          | (              # Inline Link\n            \\(            # Opening paren\n              [ \\t]*+        # Optional whtiespace\n              <?(.*?)>?      # URL\n              [ \\t]*+        # Optional whtiespace\n              (          # Optional Title\n                (?<title>['\"])\n                (.*?)\n                \\k<title>\n              )?\n            \\)\n          )\n        )\n      )\n      | (?<=[^\\W_])_++(?=[^\\W_])       # Intraword underscores\n      | (?<=[^\\s\\p{P}\\p{S}])\\*\\*(?=[^\\s\\p{P}\\p{S}])(?=[^*]++(?<=\\S)\\*(?!\\*))  # Literal pair in *foo**bar*\n      | (?<=\\s)(?:\\*\\*\\*(?=[^*\\s])(?:[^*]++|\\*(?!\\*))*+(?<=\\S)(?!(?<=[\\p{P}\\p{S}])\\*\\*[^\\s\\p{P}\\p{S}])\\*\\*\\*|___(?=[^_\\s])(?:[^_]++|_(?!_)|(?<=[^\\W_])_++(?=[^\\W_]))*+(?<=\\S)___)\n      | (?:\\*\\*(?=[^*\\s])(?:[^*]++|\\*(?!\\*))*+(?<=\\S)(?!(?<=[\\p{P}\\p{S}])\\*\\*[^\\s\\p{P}\\p{S}])\\*\\*|__(?=[^_\\s])(?:[^_]++|_(?!_)|(?<=[^\\W_])_++(?=[^\\W_]))*+(?<=\\S)__)\n      | (?<=\\s)(?:\\*++|_++)(?=\\s)\n      | (?!\\k<open>)(?:_|\\*++)\n      | [<`\\\\\\[]\n    )++\n    (?!(?=\\*\\*)\\k<intraword>\\*(?!\\*))  # Only an intraword opener rejects a pair\n    (?<=\\S)(?=_\\b|__|\\*(?!\\*[^*\\s\\p{P}\\p{S}]))(?!(?<=[\\p{P}\\p{S}&&[^*]])\\*++[^\\s\\p{P}\\p{S}])\\k<open>\n  )\n",
+			"begin": "(?x) (?!__|\\*\\*(?!\\*[^*]))(?<!\\w\\*)(?<open>(?<!\\w)[_*]|(?<![^\\W_]__)(?<=__)_|(?<intraword>\\*(?=[^\\s\\p{P}\\p{S}])))(?=\\S)\n  (?=\n    (\n      [^_*<`\\\\\\[]++\n      | <[^>]*+>              # HTML tags\n      | (?<raw>`+)([^`]|(?!(?<!`)\\k<raw>(?!`))`)*+\\k<raw>\n                        # Raw\n      | \\\\[\\\\`*_{}\\[\\]()#.!+\\->]?+      # Escapes\n      | \\[\n      (\n          (?<square>          # Named group\n            [^\\[\\]\\\\]        # Match most chars\n            | \\\\.            # Escaped chars\n            | \\[ \\g<square>*+ \\]    # Nested brackets\n          )*+\n        \\]\n        (\n          (              # Reference Link\n            [ ]?          # Optional space\n            \\[[^\\]]*+\\]        # Ref name\n          )\n          | (              # Inline Link\n            \\(            # Opening paren\n              [ \\t]*+        # Optional whtiespace\n              <?(.*?)>?      # URL\n              [ \\t]*+        # Optional whtiespace\n              (          # Optional Title\n                (?<title>['\"])\n                (.*?)\n                \\k<title>\n              )?\n            \\)\n          )\n        )\n      )\n      | (?<=[^\\W_])_++(?=[^\\W_])       # Intraword underscores\n      | (?<=[^\\s\\p{P}\\p{S}])\\*\\*(?=[^\\s\\p{P}\\p{S}])(?=[^*]++(?<=\\S)\\*(?!\\*))  # Literal pair in *foo**bar*\n      | (?<=\\s)(?:\\*\\*\\*(?=[^*\\s])(?:[^*\\\\]++|\\\\.|\\*(?!\\*))*+(?<=\\S)(?!(?<=[\\p{P}\\p{S}])\\*\\*[^\\s\\p{P}\\p{S}])\\*\\*\\*|___(?=[^_\\s])(?:[^_\\\\]++|\\\\.|_(?!_)|(?<=[^\\W_])_++(?=[^\\W_]))*+(?<=\\S)___)\n      | (?:\\*\\*(?=[^*\\s])(?:[^*\\\\]++|\\\\.|\\*(?!\\*))*+(?<=\\S)(?!(?<=[\\p{P}\\p{S}])\\*\\*[^\\s\\p{P}\\p{S}])\\*\\*|__(?=[^_\\s])(?:[^_\\\\]++|\\\\.|_(?!_)|(?<=[^\\W_])_++(?=[^\\W_]))*+(?<=\\S)__)\n      | (?<=\\s)(?:\\*++|_++)(?=\\s)\n      | (?!\\k<open>)(?:_|\\*++)\n      | [<`\\\\\\[]\n    )++\n    (?!(?=\\*\\*)\\k<intraword>\\*(?!\\*))  # Only an intraword opener rejects a pair\n    (?<=\\S)(?=_\\b|__|\\*(?!\\*[^*\\s\\p{P}\\p{S}]))(?!(?<=[\\p{P}\\p{S}&&[^*]])\\*++[^\\s\\p{P}\\p{S}])\\k<open>\n  )\n",
 			"captures": {
 				"1": {
 					"name": "punctuation.definition.italic.markdown"
