@@ -312,27 +312,34 @@ suite('AccessibleView', () => {
 		const accessibleView = disposables.add(instantiationService.createInstance(AccessibleView));
 		const modelService = instantiationService.get(IModelService);
 		disposables.add(toDisposable(() => modelService.getModels().forEach(model => model.dispose())));
-		const getCurrentProvider = () => (accessibleView as unknown as { _currentProvider: AccesibleViewContentProvider })._currentProvider;
+		const getCurrentProvider = () => (accessibleView as unknown as { _currentProvider: AccessibleContentProvider })._currentProvider;
 
-		accessibleView.show(disposables.add(new AccessibleContentProvider(
+		let disposeCount = 0;
+		const provider = new AccessibleContentProvider(
 			AccessibleViewProviderId.Editor,
 			{ type: AccessibleViewType.View },
 			function provideContent() { return 'content'; },
 			() => { },
 			'test.verbosity',
-		)));
-		const names: string[] = [];
+		);
+		provider.onDispose = function onDispose() { disposeCount++; };
+		accessibleView.show(provider);
+		const names: (string | undefined)[][] = [];
 		for (let i = 0; i < 3; i++) {
 			accessibleView.showAccessibleViewHelp();
 			await timeout(0);
-			disposables.add(getCurrentProvider()).onClose();
+			getCurrentProvider().onClose();
 			await timeout(0);
-			names.push(disposables.add(getCurrentProvider()).provideContent.name);
+			const { provideContent, onDispose } = getCurrentProvider();
+			names.push([provideContent.name, onDispose?.name]);
 		}
 		contextViewService.hideContextView();
 
 		// Binding a bound function again adds another 'bound' to its name
-		assert.deepStrictEqual(names, ['bound provideContent', 'bound provideContent', 'bound provideContent']);
+		assert.deepStrictEqual({ names, disposeCount }, {
+			names: Array(3).fill(['bound provideContent', 'onDispose']),
+			disposeCount: 1,
+		});
 	});
 
 	test('releases the listeners of every render when the view hides', async () => {

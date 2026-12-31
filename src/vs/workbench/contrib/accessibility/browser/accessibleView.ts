@@ -105,8 +105,6 @@ export class AccessibleView extends Disposable {
 	private _currentContent: string | undefined;
 
 	private _lastProvider: AccesibleViewContentProvider | undefined;
-	/** The original providers of the providers that were created by {@link _updateLastProvider}. */
-	private readonly _originalProviders = new WeakMap<AccesibleViewContentProvider, AccesibleViewContentProvider>();
 	private _lastProviderPosition: Map<string, Position> = new Map();
 
 	private _viewContainer: HTMLElement | undefined;
@@ -853,8 +851,8 @@ export class AccessibleView extends Disposable {
 		if (!currentProvider) {
 			return;
 		}
-		// Bind to the original provider, so that the providers created before it are not kept in memory
-		const provider = this._originalProviders.get(currentProvider) ?? currentProvider;
+		// Bind to the original provider, so that earlier copies are not kept in memory
+		const provider = currentProvider.original ?? currentProvider;
 		const lastProvider = isIAccessibleViewContentProvider(provider) ? new AccessibleContentProvider(
 			provider.id,
 			provider.options,
@@ -862,7 +860,7 @@ export class AccessibleView extends Disposable {
 			provider.onClose.bind(provider),
 			provider.verbositySettingKey,
 			provider.onOpen?.bind(provider),
-			provider.actions,
+			currentProvider.actions,
 			provider.provideNextContent?.bind(provider),
 			provider.providePreviousContent?.bind(provider),
 			provider.onDidChangeContent?.bind(provider),
@@ -877,12 +875,12 @@ export class AccessibleView extends Disposable {
 			provider.onOpen?.bind(provider),
 			provider.provideNextContent?.bind(provider),
 			provider.providePreviousContent?.bind(provider),
-			provider.actions,
+			currentProvider.actions,
 			provider.onDidChangeContent?.bind(provider),
 		);
-		this._originalProviders.set(lastProvider, provider);
+		lastProvider.original = provider;
 		if (transferDisposal && currentProvider instanceof AccessibleContentProvider && lastProvider instanceof AccessibleContentProvider) {
-			lastProvider.onDispose = currentProvider === provider ? currentProvider.onDispose?.bind(provider) : currentProvider.onDispose;
+			lastProvider.onDispose = currentProvider.onDispose;
 			currentProvider.onDispose = undefined;
 		}
 		return lastProvider;
