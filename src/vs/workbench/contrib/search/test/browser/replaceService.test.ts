@@ -93,6 +93,39 @@ suite('ReplaceService', () => {
 		assert.deepStrictEqual(saved, files.map(f => f.resource.toString()));
 	});
 
+	test('overlaps writes while bounding both save participants and pending saves', () => runWithFakedTimers({}, async () => {
+		const writes = timeout(10);
+		let active = 0;
+		let peak = 0;
+		let formatting = 0;
+		let peakFormatting = 0;
+		let completed = 0;
+		const { replaceService, autoSaveDisabled } = service(uri => upcastPartial<ITextFileEditorModel>({
+			textEditorModel: upcastPartial<ITextModel>({ isDisposed: () => false, getVersionId: () => 1 }),
+			save: async options => {
+				peak = Math.max(peak, ++active);
+				peakFormatting = Math.max(peakFormatting, ++formatting);
+				await Promise.resolve();
+				formatting--;
+				options?.onWillWrite?.();
+				await writes;
+				assert.ok(autoSaveDisabled.has(uri));
+				active--;
+				completed++;
+				if (uri.path === '/0') {
+					throw new Error('Write failed');
+				}
+				return true;
+			}
+		}));
+		const files = Array.from({ length: 150 }, (_, i) => file(URI.file('/' + i)));
+		await assert.rejects(replaceService.replace(files), /Write failed/);
+		assert.strictEqual(peakFormatting, 16);
+		assert.strictEqual(peak, 128);
+		assert.strictEqual(completed, files.length);
+		assert.strictEqual(autoSaveDisabled.size, 0);
+	}));
+
 	test('keeps a queued file dirty for format on save when earlier saves exceed the auto-save delay', () => runWithFakedTimers({}, async () => {
 		const queued = URI.file('/queued');
 		let dirty = true;

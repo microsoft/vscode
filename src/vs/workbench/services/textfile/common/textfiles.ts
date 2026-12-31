@@ -433,6 +433,12 @@ export interface ITextFileEditorModelManager {
 export interface ITextFileSaveOptions extends ISaveOptions {
 
 	/**
+	 * Called after save participants finish, just before writing to disk.
+	 * A skipped or joined save may settle without calling this.
+	 */
+	readonly onWillWrite?: () => void;
+
+	/**
 	 * Save the file with an attempt to unlock it.
 	 */
 	readonly writeUnlock?: boolean;

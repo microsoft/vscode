@@ -28,7 +28,7 @@ import { EditOperation, ISingleEditOperation } from '../../../../editor/common/c
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { ResourceSet } from '../../../../base/common/map.js';
-import { Limiter, Promises } from '../../../../base/common/async.js';
+import { Limiter } from '../../../../base/common/async.js';
 import { SaveSourceRegistry } from '../../../common/editor.js';
 import { INotebookService } from '../../notebook/common/notebookService.js';
 import { CellUri } from '../../notebook/common/notebookCommon.js';
@@ -98,12 +98,15 @@ class ReplacePreviewModel extends Disposable {
 	}
 }
 
+type ReplaceSave = (onWillWrite: () => void) => Promise<boolean | undefined>;
+
 export class ReplaceService implements IReplaceService {
 
 	declare readonly _serviceBrand: undefined;
 
-	// Each save may also run formatters and other extension-provided save participants.
-	private static readonly MAX_PARALLEL_SAVES = 16;
+	// Keep disk writes moving without flooding formatters or other save participants.
+	private static readonly MAX_PARALLEL_SAVE_PARTICIPANTS = 16;
+	private static readonly MAX_PARALLEL_SAVES = 128;
 	private static readonly REPLACE_SAVE_SOURCE = SaveSourceRegistry.registerSource('searchReplace.source', nls.localize('searchReplace.source', "Search and Replace"));
 
 	constructor(
@@ -145,8 +148,7 @@ export class ReplaceService implements IReplaceService {
 			}
 			await this.bulkEditorService.apply(edits, { progress });
 
-			const limiter = disposables.add(new Limiter<boolean | undefined>(ReplaceService.MAX_PARALLEL_SAVES));
-			const saves: Promise<boolean | undefined>[] = [];
+			const saves: ReplaceSave[] = [];
 
 			// A queued save must not write edits made after Replace All, or a reopened model.
 			for (const file of files) {
@@ -154,19 +156,19 @@ export class ReplaceService implements IReplaceService {
 				const textModel = model?.textEditorModel;
 				if (model && textModel) {
 					const version = textModel.getVersionId();
-					saves.push(limiter.queue(async () => {
+					saves.push(async onWillWrite => {
 						if (model.textEditorModel === textModel && !textModel.isDisposed() && textModel.getVersionId() === version) {
-							return model.save({ source: ReplaceService.REPLACE_SAVE_SOURCE });
+							return model.save({ source: ReplaceService.REPLACE_SAVE_SOURCE, onWillWrite });
 						}
 						return undefined;
-					}));
+					});
 				}
 			}
 
 			for (const notebook of notebooks) {
 				const model = this.notebookService.getNotebookTextModel(notebook);
 				const version = model?.versionId;
-				saves.push(limiter.queue(async () => {
+				saves.push(async () => {
 					const ref = await this.notebookEditorModelResolverService.resolve(notebook);
 					try {
 						if (!model || (ref.object.notebook === model && model.versionId === version)) {
@@ -176,12 +178,47 @@ export class ReplaceService implements IReplaceService {
 					} finally {
 						ref.dispose();
 					}
-				}));
+				});
 			}
 
-			return await Promises.settled(saves);
+			return await this.saveAll(saves);
 		} finally {
 			disposables.dispose();
+		}
+	}
+
+	private async saveAll(saves: ReplaceSave[]): Promise<(boolean | undefined)[]> {
+		const participants = new Limiter<void>(ReplaceService.MAX_PARALLEL_SAVE_PARTICIPANTS);
+		const pending = saves.entries();
+		const results: (boolean | undefined)[] = [];
+		let firstError: unknown;
+
+		const saveNext = async () => {
+			for (const [index, save] of pending) {
+				try {
+					let result: Promise<boolean | undefined> | undefined;
+					await participants.queue(async () => {
+						const writing = Promise.withResolvers<void>();
+						result = save(writing.resolve);
+						// A skipped, joined or failed save may never start a write.
+						await Promise.race([writing.promise, result]);
+					});
+					results[index] = await result;
+				} catch (error) {
+					firstError ??= error;
+				}
+			}
+		};
+
+		try {
+			const count = Math.min(saves.length, ReplaceService.MAX_PARALLEL_SAVES);
+			await Promise.all(Array.from({ length: count }, saveNext));
+			if (firstError !== undefined) {
+				throw firstError;
+			}
+			return results;
+		} finally {
+			participants.dispose();
 		}
 	}
 

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Limiter, Promises } from '../../../../base/common/async.js';
+import { Promises } from '../../../../base/common/async.js';
 import { dispose, IDisposable, IReference } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
@@ -330,13 +330,12 @@ export class BulkTextEdits {
 	}
 
 	private async _createEditsTasks(tasks: ModelEditTask[]): Promise<void> {
-		const limiter = new Limiter<void>(BulkTextEdits.MAX_PARALLEL_MODEL_RESOLVES);
-		const promises: Promise<void>[] = [];
-		let failed = false;
-
-		for (const [key, edits] of this._edits) {
-			const promise = limiter.queue(async () => {
-				if (failed || this._token.isCancellationRequested) {
+		// Share one iterator so only in-flight resolutions need promises. Exiting
+		// the loop on cancellation or failure closes the iterator for all workers.
+		const pending = this._edits.entries();
+		const resolveNext = async () => {
+			for (const [key, edits] of pending) {
+				if (this._token.isCancellationRequested) {
 					return;
 				}
 				const ref = await this._textModelResolverService.createModelReference(key);
@@ -350,10 +349,9 @@ export class BulkTextEdits {
 				}
 				tasks.push(task);
 
-
 				if (!makeMinimal) {
 					edits.forEach(task.addEdit, task);
-					return;
+					continue;
 				}
 
 				// group edits by type (snippet, metadata, or simple) and make simple groups more minimal
@@ -381,19 +379,12 @@ export class BulkTextEdits {
 					}
 				}
 				await makeGroupMoreMinimal(start, i);
-			}).catch(error => {
-				failed = true;
-				throw error;
-			});
-			promises.push(promise);
-		}
+			}
+		};
 
-		try {
-			// All in-flight references must reach tasks before apply disposes them.
-			await Promises.settled(promises);
-		} finally {
-			limiter.dispose();
-		}
+		// All in-flight references must reach tasks before apply disposes them.
+		const count = Math.min(this._edits.size, BulkTextEdits.MAX_PARALLEL_MODEL_RESOLVES);
+		await Promises.settled(Array.from({ length: count }, resolveNext));
 	}
 
 	private _validateTasks(tasks: ModelEditTask[]): ValidationResult {
