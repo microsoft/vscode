@@ -47,6 +47,14 @@ suite('markdown.engine', () => {
 			}, { hasMath: true, hasBold: false });
 		});
 
+		test('Renders comparisons with whitespace or unary minus before the right operand', async () => {
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b> c$ and $a<b>-c$');
+			assert.deepStrictEqual({
+				formulas: Array.from(html.matchAll(/<annotation encoding="application\/x-tex">([^<]+)<\/annotation>/g), match => match[1]),
+				hasBold: html.includes('<b>'),
+			}, { formulas: ['a&lt;b&gt; c', 'a&lt;b&gt;-c'], hasBold: false });
+		});
+
 		test('Recognizes matching HTML tags across nested markup next to math', async () => {
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b>c$<i>note</i></b> then $x$');
 			assert.deepStrictEqual({

@@ -66,6 +66,7 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				].join('\n'), 'text/markdown');
 				const unmatched = render('<code>\n\n\\begin{equation}\n</code>\n\n# After', 'text/markdown');
 				const inequality = render('$a<b>c$', 'text/markdown');
+				const comparisons = render('$a<b> c$ and $a<b>-c$', 'text/markdown');
 				const splitInequality = render('Before <b>\n\n$a<b>c$<i>note</i></b> after', 'text/markdown');
 				const formatted = render('<div>$a<b>c$<i>note</i></b></div>', 'text/markdown');
 				const entities = render('<div>$a &lt; b$ and $$c &#x3e; d$$</div>', 'text/markdown');
@@ -96,6 +97,7 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					htmlPrices: html.textContent.includes('It costs $5 or $10'),
 					headingAfterCode: unmatched.querySelector('h1')?.textContent,
 					inequality: inequality.querySelector('.katex-html')?.textContent,
+					comparisons: Array.from(comparisons.querySelectorAll('.katex-html'), node => node.textContent),
 					splitInequality: splitInequality.querySelector('.katex-html')?.textContent,
 					formatted: formatted.querySelector('b')?.textContent,
 					inlineEntity: entities.querySelector('.katex-html')?.textContent,
@@ -115,6 +117,7 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 			htmlInline: 'x', htmlDisplay: 'x+y=z', htmlTitle: '$title$', htmlCode: '$z$', htmlPrices: true,
 			headingAfterCode: 'After',
 			inequality: 'a<b>c',
+			comparisons: ['a<b>c', 'a<b>\u2212c'],
 			splitInequality: 'a<b>c',
 			formatted: 'c$note',
 			inlineEntity: 'a<b',
