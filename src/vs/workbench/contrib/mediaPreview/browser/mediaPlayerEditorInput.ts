@@ -9,7 +9,7 @@ import { CodeWindow, isAuxiliaryWindow } from '../../../../base/browser/window.j
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { escapeDoubleQuotes } from '../../../../base/common/htmlContent.js';
 import { getMediaMime } from '../../../../base/common/mime.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -69,6 +69,14 @@ function getMediaPlayerEditorId(kind: MediaPlayerKind): string {
 	return kind === 'audio' ? AUDIO_PREVIEW_EDITOR_ID : VIDEO_PREVIEW_EDITOR_ID;
 }
 
+function canOpenFullscreen(kind: MediaPlayerKind, group: GroupIdentifier | undefined, editorGroupsService: IEditorGroupsService, configurationService: IConfigurationService): boolean {
+	if (!isNative || kind !== 'video') {
+		return false;
+	}
+	const part = group === undefined ? editorGroupsService.mainPart : editorGroupsService.getPart(group);
+	return !!part.areaMaximization || configurationService.getValue<UseModalEditorMode>(USE_MODAL_EDITOR_SETTING) !== 'off';
+}
+
 /**
  * Editor input for previewing an audio or video file. Media plays in a webview since the
  * workbench doesn't allow loading media from arbitrary resources. Opens in the
@@ -81,8 +89,7 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 
 	static create(instantiationService: IInstantiationService, kind: MediaPlayerKind, resource: URI, group: GroupIdentifier | undefined): MediaPlayerEditorInput {
 		return instantiationService.invokeFunction(accessor => {
-			const delegateFullscreen = isNative && kind === 'video'
-				&& accessor.get(IConfigurationService).getValue<UseModalEditorMode>(USE_MODAL_EDITOR_SETTING) !== 'off';
+			const delegateFullscreen = canOpenFullscreen(kind, group, accessor.get(IEditorGroupsService), accessor.get(IConfigurationService));
 			const webview = accessor.get(IWebviewService).createWebviewOverlay({
 				providedViewType: getMediaPlayerEditorId(kind),
 				title: basename(resource),
@@ -133,11 +140,7 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 	) {
 		super({ viewType: getMediaPlayerEditorId(kind), providedId: undefined, name: basename(_resource), iconPath: undefined }, webview, themeService);
 
-		const area = this._editorGroupsService.mainPart.areaMaximization;
-		if (kind === 'video' && area) {
-			this._register(area.onDidChange(() => this._postFullscreenState()));
-		}
-
+		let areaListener: IDisposable | undefined;
 		this._register(webview.onMessage(e => {
 			if (e.message?.type === 'reopen-as-text') {
 				void reopenInTextEditor(this, this._editorService);
@@ -151,8 +154,8 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 				webview.container.classList.remove('media-player-fullscreen-error');
 				webview.container.classList.add('media-player-transition');
 				void webview.postMessage({ type: 'exit-native-fullscreen' });
-			} else if (e.message?.type === 'toggle-fullscreen') {
-				void this._toggleFullscreen().catch(onUnexpectedError);
+			} else if (e.message?.type === 'toggle-fullscreen' || e.message?.type === 'restore-fullscreen') {
+				void this._toggleFullscreen(e.message.type === 'restore-fullscreen').catch(onUnexpectedError);
 			} else if (e.message?.type === 'cancel-fullscreen') {
 				if (typeof e.message.error === 'string') {
 					++this._videoLayoutRequest;
@@ -163,6 +166,10 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 					this._layoutVideo();
 				}
 			} else if (e.message?.type === 'get-fullscreen') {
+				const area = this._editorGroupsService.mainPart.areaMaximization;
+				if (kind === 'video' && area) {
+					areaListener ??= this._register(area.onDidChange(() => this._postFullscreenState()));
+				}
 				this._postFullscreenState();
 				if (webview.container.classList.contains('media-player-transition')) {
 					this._layoutVideo();
@@ -186,11 +193,10 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 	}
 
 	private _canOpenFullscreen(): boolean {
-		return isNative && this.kind === 'video'
-			&& this._configurationService.getValue<UseModalEditorMode>(USE_MODAL_EDITOR_SETTING) !== 'off';
+		return canOpenFullscreen(this.kind, this.group, this._editorGroupsService, this._configurationService);
 	}
 
-	private async _toggleFullscreen(): Promise<void> {
+	private async _toggleFullscreen(restoreOnly: boolean): Promise<void> {
 		if (this._openingFullscreen) {
 			return;
 		}
@@ -210,6 +216,9 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 		const source = owner?.source;
 		const anchor = source && findOverlayAnchorOf(this.webview.container);
 		if (!owner || !source || !anchor) {
+			if (restoreOnly) {
+				return;
+			}
 			this.webview.container.classList.remove('media-player-transition');
 			throw new Error('Cannot expand a video without a visible player');
 		}
@@ -224,11 +233,15 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 			return;
 		}
 		const area = this._editorGroupsService.getPart(source.group).areaMaximization;
+		if (restoreOnly && !area?.isMaximized()) {
+			return;
+		}
 		if (area) {
 			this._openingFullscreen = true;
 			try {
 				await area.toggle();
-				if (!this.isDisposed() && area.isMaximized()) {
+				if (!this.isDisposed() && source.input === this && source.isVisible() && anchor.isConnected) {
+					source.focus();
 					void this.webview.postMessage({ type: 'focus-video' });
 				}
 			} finally {
@@ -696,7 +709,7 @@ export class MediaPlayerEditorInput extends WebviewInput implements ICustomEdito
 					if (event.key === 'Escape' && expanded) {
 						event.preventDefault();
 						event.stopImmediatePropagation();
-						vscode.postMessage({ type: 'toggle-fullscreen' });
+						vscode.postMessage({ type: 'restore-fullscreen' });
 					}
 				}, true);
 			}
