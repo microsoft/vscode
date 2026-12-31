@@ -21,12 +21,13 @@ import { AdapterManager } from '../../../contrib/debug/browser/debugAdapterManag
 import { ConfigurationManager } from '../../../contrib/debug/browser/debugConfigurationManager.js';
 import { DebugService } from '../../../contrib/debug/browser/debugService.js';
 import { DebugTaskRunner, TaskRunResult } from '../../../contrib/debug/browser/debugTaskRunner.js';
-import { DebugConfigurationProviderTriggerKind, IAdapterManager, IConfigurationManager, IDebugAdapter, IDebugAdapterDescriptorFactory, IDebugAdapterFactory, IDebugConfigurationProvider, IDebugModel, IDebugService, IDebugSession, IViewModel, State } from '../../../contrib/debug/common/debug.js';
+import { DebugConfigurationProviderTriggerKind, IAdapterManager, IConfigurationManager, IDebugAdapter, IDebugAdapterDescriptorFactory, IDebugConfigurationProvider, IDebugModel, IDebugService, IDebugSession, IViewModel, State } from '../../../contrib/debug/common/debug.js';
 import { DebugModel } from '../../../contrib/debug/common/debugModel.js';
 import { DebugStorage } from '../../../contrib/debug/common/debugStorage.js';
 import { DebugTelemetry } from '../../../contrib/debug/common/debugTelemetry.js';
 import { IDebugVisualizerService } from '../../../contrib/debug/common/debugVisualizers.js';
 import { Debugger } from '../../../contrib/debug/common/debugger.js';
+import { NullDebugService, NullDebugVisualizerService } from '../../../contrib/debug/common/nullDebugService.js';
 import { MockDebugAdapter } from '../../../contrib/debug/test/common/mockDebug.js';
 import { ITestResultService } from '../../../contrib/testing/common/testResultService.js';
 import { ITestService } from '../../../contrib/testing/common/testService.js';
@@ -134,43 +135,18 @@ suite('MainThreadDebugService', () => {
 		assert.strictEqual(registrationDisposed, true);
 	});
 
-	test('disposes the previous debug types when the debug types change', async () => {
+	test('disposes the previous debug types when the debug types change', () => {
 		const calls: string[] = [];
-		const adapterManager = new class extends mock<IAdapterManager>() {
-			override registerDebugAdapterFactory(debugTypes: string[], _factory: IDebugAdapterFactory) {
+		const adapterManager = upcastPartial<IAdapterManager>({
+			registerDebugAdapterFactory: debugTypes => {
 				calls.push(`register ${debugTypes}`);
 				return toDisposable(() => calls.push(`dispose ${debugTypes}`));
 			}
-		};
-		const model = new class extends mock<IDebugModel>() {
-			override readonly onDidChangeBreakpoints = Event.None;
-			override getBreakpoints() { return []; }
-			override getFunctionBreakpoints() { return []; }
-			override getDataBreakpoints() { return []; }
-		};
-		const viewModel = new class extends mock<IViewModel>() {
-			override readonly onDidFocusSession = Event.None;
-			override readonly onDidFocusThread = Event.None;
-			override readonly onDidFocusStackFrame = Event.None;
-		};
-		const debugService = new class extends mock<IDebugService>() {
-			override readonly onDidNewSession = Event.None;
-			override readonly onWillNewSession = Event.None;
-			override readonly onDidEndSession = Event.None;
+		});
+		const debugService = new class extends NullDebugService {
 			override getAdapterManager() { return adapterManager; }
-			override getModel() { return model; }
-			override getViewModel() { return viewModel; }
 		};
-		const extHostContext = new class extends mock<IExtHostContext>() {
-			override readonly remoteAuthority = '';
-			override readonly extensionHostKind = ExtensionHostKind.LocalProcess;
-			override getProxy(): any { return {}; }
-		};
-		const service = store.add(new MainThreadDebugService(
-			extHostContext,
-			debugService,
-			new class extends mock<IDebugVisualizerService>() { }
-		));
+		const service = store.add(new MainThreadDebugService(SingleProxyRPCProtocol({}), debugService, new NullDebugVisualizerService()));
 
 		service.$registerDebugTypes(['a']);
 		service.$registerDebugTypes(['a', 'b']);

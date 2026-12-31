@@ -13,7 +13,7 @@ import { workbenchInstantiationService } from '../../../../test/browser/workbenc
 import { ExtensionMessageCollector, ExtensionPoint, IExtensionPointUser } from '../../../../services/extensions/common/extensionsRegistry.js';
 import { ITaskService } from '../../../../contrib/tasks/common/taskService.js';
 import { AdapterManager } from '../../browser/debugAdapterManager.js';
-import { IDebuggerContribution } from '../../common/debug.js';
+import { IDebugAdapter, IDebugAdapterFactory, IDebuggerContribution, IDebugSession } from '../../common/debug.js';
 import { debuggersExtPoint } from '../../common/debugSchemas.js';
 
 suite('Debug - AdapterManager', () => {
@@ -65,6 +65,17 @@ suite('Debug - AdapterManager', () => {
 			mainExtension: 'test.main',
 			properties: ['mainOption', 'unchangedOption', 'updatedOption'],
 		});
+	});
+
+	test('keeps a debug type that another extension host registered in the meantime', () => {
+		const adapter = upcastPartial<IDebugAdapter>({});
+		const registration = adapterManager.registerDebugAdapterFactory(['a', 'b'], upcastPartial<IDebugAdapterFactory>({}));
+		disposables.add(adapterManager.registerDebugAdapterFactory(['b'], upcastPartial<IDebugAdapterFactory>({ createDebugAdapter: () => adapter })));
+
+		registration.dispose();
+
+		const adapters = ['a', 'b'].map(type => adapterManager.createDebugAdapter(upcastPartial<IDebugSession>({ configuration: { type, request: 'launch', name: type } })));
+		assert.deepStrictEqual(adapters, [undefined, adapter]);
 	});
 
 	function extension(id: string, version: string, debuggers: IDebuggerContribution[]): IExtensionPointUser<IDebuggerContribution[]> {
