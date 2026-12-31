@@ -105,9 +105,13 @@ async function shouldSmartPasteForSelection(
 		//
 		// In this case pasting will cause the html block to be created even though the cursor is not currently inside a block
 		if (token.type === 'html_block' && token.map[1] === selectedRange.start.line) {
-			const nextToken = tokens.at(i + 1);
-			// The next token does not need to be a html_block, but it must be on the next line
-			if (nextToken?.map?.[0] === selectedRange.end.line + 1) {
+			// Plugins may split a block into unmapped fragments, for example around math in HTML.
+			let next = i + 1;
+			while (next < tokens.length && !tokens[next].map) {
+				next++;
+			}
+			// The next mapped block may be any type, but it must start on the next line.
+			if (tokens[next]?.map?.[0] === selectedRange.end.line + 1) {
 				return false;
 			}
 		}

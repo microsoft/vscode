@@ -241,6 +241,20 @@ suite('createEditAddingLinksForUriList', () => {
 				'Extra new line after paste should not be treated as html block');
 		});
 
+		test('Smart should skip unmapped math fragments when checking a blank line after HTML', async () => {
+			const { default: katex } = await import('@vscode/markdown-it-katex');
+			const ranges = [new vscode.Range(1, 0, 1, 0)];
+			for (const [text, expected] of [
+				['<p>$x$\n\n</p>', false],
+				['<div>$x$ and $$y$$\n\ntext', false],
+				['<p>$x$\n\n\n</p>', true],
+			] as const) {
+				const engine = createNewMarkdownEngine();
+				(await engine.getEngine(undefined)).use(katex, { enableMathInlineInHtml: true, enableMathBlockInHtml: true });
+				assert.strictEqual(await shouldInsertMarkdownLinkByDefault(engine, makeTestDoc(text), InsertMarkdownLink.Smart, ranges, noopToken), expected, text);
+			}
+		});
+
 		test('Smart should be disabled in Markdown links', async () => {
 			assert.strictEqual(
 				await shouldInsertMarkdownLinkByDefault(createNewMarkdownEngine(), makeTestDoc('[a](bcdef)'), InsertMarkdownLink.Smart, [new vscode.Range(0, 4, 0, 6)], noopToken),
