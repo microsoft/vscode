@@ -250,12 +250,8 @@ export async function getShellIntegrationInjection(
 				}
 			}
 			envMixin['ZDOTDIR'] = zdotdir;
-			let userZdotdir = env?.ZDOTDIR;
-			// Older remote terminals persisted the injected directory, sometimes in both variables.
-			if (env?.VSCODE_INJECTION === '1' && userZdotdir === zdotdir) {
-				userZdotdir = env.USER_ZDOTDIR === zdotdir ? undefined : env.USER_ZDOTDIR;
-			}
-			envMixin['USER_ZDOTDIR'] = userZdotdir ?? os.homedir() ?? `~`;
+			const userZdotdir = env?.ZDOTDIR ?? os.homedir() ?? `~`;
+			envMixin['USER_ZDOTDIR'] = userZdotdir;
 			const filesToCopy: IShellIntegrationConfigInjection['filesToCopy'] = [];
 			filesToCopy.push({
 				source: path.join(shellIntegrationScriptRoot, 'shellIntegration-rc.zsh'),
