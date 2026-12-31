@@ -6,7 +6,7 @@
 import * as nls from '../../../../nls.js';
 import { URI } from '../../../../base/common/uri.js';
 import * as network from '../../../../base/common/network.js';
-import { Disposable, IReference } from '../../../../base/common/lifecycle.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
 import { IReplaceService } from './replace.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
@@ -25,9 +25,11 @@ import { Range } from '../../../../editor/common/core/range.js';
 import { EditOperation, ISingleEditOperation } from '../../../../editor/common/core/editOperation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { dirname } from '../../../../base/common/resources.js';
-import { Promises } from '../../../../base/common/async.js';
+import { ResourceSet } from '../../../../base/common/map.js';
+import { Limiter, Promises } from '../../../../base/common/async.js';
 import { SaveSourceRegistry } from '../../../common/editor.js';
-import { CellUri, IResolvedNotebookEditorModel } from '../../notebook/common/notebookCommon.js';
+import { INotebookService } from '../../notebook/common/notebookService.js';
+import { CellUri } from '../../notebook/common/notebookCommon.js';
 import { INotebookEditorModelResolverService } from '../../notebook/common/notebookEditorModelResolverService.js';
 import { ISearchTreeFileMatch, isSearchTreeFileMatch, ISearchTreeMatch, FileMatchOrMatch, isSearchTreeMatch } from './searchTreeModel/searchTreeCommon.js';
 import { isIMatchInNotebook } from './notebookSearch/notebookSearchModelBase.js';
@@ -98,6 +100,8 @@ export class ReplaceService implements IReplaceService {
 
 	declare readonly _serviceBrand: undefined;
 
+	// Each save may also run formatters and other extension-provided save participants.
+	private static readonly MAX_PARALLEL_SAVES = 16;
 	private static readonly REPLACE_SAVE_SOURCE = SaveSourceRegistry.registerSource('searchReplace.source', nls.localize('searchReplace.source', "Search and Replace"));
 
 	constructor(
@@ -106,7 +110,8 @@ export class ReplaceService implements IReplaceService {
 		@ITextModelService private readonly textModelResolverService: ITextModelService,
 		@IBulkEditService private readonly bulkEditorService: IBulkEditService,
 		@ILabelService private readonly labelService: ILabelService,
-		@INotebookEditorModelResolverService private readonly notebookEditorModelResolverService: INotebookEditorModelResolverService
+		@INotebookEditorModelResolverService private readonly notebookEditorModelResolverService: INotebookEditorModelResolverService,
+		@INotebookService private readonly notebookService: INotebookService
 	) { }
 
 	replace(match: ISearchTreeMatch): Promise<any>;
@@ -116,25 +121,58 @@ export class ReplaceService implements IReplaceService {
 		const edits = this.createEdits(arg, resource);
 		await this.bulkEditorService.apply(edits, { progress });
 
-		const rawTextPromises = edits.map(async e => {
-			if (e.resource.scheme === network.Schemas.vscodeNotebookCell) {
-				const notebookResource = CellUri.parse(e.resource)?.notebook;
-				if (notebookResource) {
-					let ref: IReference<IResolvedNotebookEditorModel> | undefined;
-					try {
-						ref = await this.notebookEditorModelResolverService.resolve(notebookResource);
-						await ref.object.save({ source: ReplaceService.REPLACE_SAVE_SOURCE });
-					} finally {
-						ref?.dispose();
-					}
+		// Save each file once, including notebooks with matches in multiple cells.
+		const files = new ResourceSet();
+		const notebooks = new ResourceSet();
+		for (const { resource } of edits) {
+			if (resource.scheme === network.Schemas.vscodeNotebookCell) {
+				const notebook = CellUri.parse(resource)?.notebook;
+				if (notebook) {
+					notebooks.add(notebook);
 				}
-				return;
 			} else {
-				return this.textFileService.files.get(e.resource)?.save({ source: ReplaceService.REPLACE_SAVE_SOURCE });
+				files.add(resource);
 			}
-		});
+		}
 
-		return Promises.settled(rawTextPromises);
+		const limiter = new Limiter<boolean | undefined>(ReplaceService.MAX_PARALLEL_SAVES);
+		const saves: Promise<boolean | undefined>[] = [];
+		try {
+			// A queued save must not write edits made after Replace All, or a reopened model.
+			for (const file of files) {
+				const model = this.textFileService.files.get(file);
+				const textModel = model?.textEditorModel;
+				if (model && textModel) {
+					const version = textModel.getVersionId();
+					saves.push(limiter.queue(async () => {
+						if (model.textEditorModel === textModel && !textModel.isDisposed() && textModel.getVersionId() === version) {
+							return model.save({ source: ReplaceService.REPLACE_SAVE_SOURCE });
+						}
+						return undefined;
+					}));
+				}
+			}
+
+			for (const notebook of notebooks) {
+				const model = this.notebookService.getNotebookTextModel(notebook);
+				const version = model?.versionId;
+				saves.push(limiter.queue(async () => {
+					const ref = await this.notebookEditorModelResolverService.resolve(notebook);
+					try {
+						if (!model || (ref.object.notebook === model && model.versionId === version)) {
+							return await ref.object.save({ source: ReplaceService.REPLACE_SAVE_SOURCE });
+						}
+						return undefined;
+					} finally {
+						ref.dispose();
+					}
+				}));
+			}
+
+			return await Promises.settled(saves);
+		} finally {
+			limiter.dispose();
+		}
 	}
 
 	async openReplacePreview(element: FileMatchOrMatch, preserveFocus?: boolean, sideBySide?: boolean, pinned?: boolean): Promise<any> {

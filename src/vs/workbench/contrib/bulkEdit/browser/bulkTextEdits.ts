@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Limiter, Promises } from '../../../../base/common/async.js';
 import { dispose, IDisposable, IReference } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
@@ -281,6 +282,9 @@ export class BulkTextEditSequence {
 
 export class BulkTextEdits {
 
+	// Limit concurrent reads without splitting the workspace edit or its undo element.
+	private static readonly MAX_PARALLEL_MODEL_RESOLVES = 32;
+
 	private readonly _edits = new ResourceMap<ResourceTextEdit[]>();
 
 	constructor(
@@ -325,13 +329,17 @@ export class BulkTextEdits {
 		}
 	}
 
-	private async _createEditsTasks(): Promise<ModelEditTask[]> {
-
-		const tasks: ModelEditTask[] = [];
-		const promises: Promise<any>[] = [];
+	private async _createEditsTasks(tasks: ModelEditTask[]): Promise<void> {
+		const limiter = new Limiter<void>(BulkTextEdits.MAX_PARALLEL_MODEL_RESOLVES);
+		const promises: Promise<void>[] = [];
+		let failed = false;
 
 		for (const [key, edits] of this._edits) {
-			const promise = this._textModelResolverService.createModelReference(key).then(async ref => {
+			const promise = limiter.queue(async () => {
+				if (failed || this._token.isCancellationRequested) {
+					return;
+				}
+				const ref = await this._textModelResolverService.createModelReference(key);
 				let task: ModelEditTask;
 				let makeMinimal = false;
 				if (this._editor?.getModel()?.uri.toString() === ref.object.textEditorModel.uri.toString()) {
@@ -373,13 +381,19 @@ export class BulkTextEdits {
 					}
 				}
 				await makeGroupMoreMinimal(start, i);
-
+			}).catch(error => {
+				failed = true;
+				throw error;
 			});
 			promises.push(promise);
 		}
 
-		await Promise.all(promises);
-		return tasks;
+		try {
+			// All in-flight references must reach tasks before apply disposes them.
+			await Promises.settled(promises);
+		} finally {
+			limiter.dispose();
+		}
 	}
 
 	private _validateTasks(tasks: ModelEditTask[]): ValidationResult {
@@ -395,9 +409,10 @@ export class BulkTextEdits {
 	async apply(reason?: TextModelEditSource): Promise<readonly URI[]> {
 
 		this._validateBeforePrepare();
-		const tasks = await this._createEditsTasks();
+		const tasks: ModelEditTask[] = [];
 
 		try {
+			await this._createEditsTasks(tasks);
 			if (this._token.isCancellationRequested) {
 				return [];
 			}

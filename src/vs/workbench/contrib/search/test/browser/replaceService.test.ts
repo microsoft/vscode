@@ -1,0 +1,158 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { URI } from '../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IBulkEditService } from '../../../../../editor/browser/services/bulkEditService.js';
+import { Range } from '../../../../../editor/common/core/range.js';
+import { ITextModel } from '../../../../../editor/common/model.js';
+import { ITextFileEditorModel, ITextFileEditorModelManager, ITextFileService } from '../../../../services/textfile/common/textfiles.js';
+import { NotebookTextModel } from '../../../notebook/common/model/notebookTextModel.js';
+import { CellUri, IResolvedNotebookEditorModel } from '../../../notebook/common/notebookCommon.js';
+import { INotebookEditorModelResolverService } from '../../../notebook/common/notebookEditorModelResolverService.js';
+import { INotebookService } from '../../../notebook/common/notebookService.js';
+import { ReplaceService } from '../../browser/replaceService.js';
+import { ISearchTreeFileMatch, ISearchTreeMatch, MATCH_PREFIX } from '../../browser/searchTreeModel/searchTreeCommon.js';
+
+suite('ReplaceService', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	function file(resource: URI, count = 1): ISearchTreeFileMatch {
+		const result: ISearchTreeFileMatch = upcastPartial<ISearchTreeFileMatch>({
+			resource,
+			count: () => count,
+			matches: () => Array.from({ length: count }, (_, i) => upcastPartial<ISearchTreeMatch>({
+				id: () => MATCH_PREFIX + i,
+				parent: () => result,
+				replaceString: 'new',
+				range: () => new Range(i + 1, 1, i + 1, 4)
+			}))
+		});
+		return result;
+	}
+
+	function service(
+		get: (uri: URI) => ITextFileEditorModel | undefined,
+		notebooks = upcastPartial<INotebookEditorModelResolverService>({}),
+		getNotebookTextModel: INotebookService['getNotebookTextModel'] = () => undefined
+	) {
+		const applied: number[] = [];
+		const replaceService = new ReplaceService(
+			upcastPartial<ITextFileService>({ files: upcastPartial<ITextFileEditorModelManager>({ get }) }),
+			upcastPartial({}), upcastPartial({}),
+			upcastPartial<IBulkEditService>({
+				apply: async edits => {
+					assert.ok(Array.isArray(edits));
+					applied.push(edits.length);
+					return { isApplied: true, ariaSummary: '' };
+				}
+			}),
+			upcastPartial({}), notebooks, upcastPartial<INotebookService>({ getNotebookTextModel })
+		);
+		return { replaceService, applied };
+	}
+
+	test('applies one bulk edit and limits concurrent saves across distinct files', async () => {
+		let active = 0;
+		let peak = 0;
+		const saved: string[] = [];
+		const { replaceService, applied } = service(uri => upcastPartial<ITextFileEditorModel>({
+			textEditorModel: upcastPartial<ITextModel>({ isDisposed: () => false, getVersionId: () => 1 }),
+			save: async options => {
+				assert.strictEqual(options?.source, 'searchReplace.source');
+				saved.push(uri.toString());
+				peak = Math.max(peak, ++active);
+				await Promise.resolve();
+				active--;
+				return true;
+			}
+		}));
+		const files = Array.from({ length: 50 }, (_, i) => file(URI.file('/' + i), 3));
+		await replaceService.replace(files);
+		assert.deepStrictEqual(applied, [150]);
+		assert.strictEqual(peak, 16);
+		assert.deepStrictEqual(saved, files.map(f => f.resource.toString()));
+	});
+
+	test('does not save subsequent user edits while a file waits for its turn', async () => {
+		let version = 1;
+		const saved: string[] = [];
+		const { replaceService } = service(uri => upcastPartial<ITextFileEditorModel>({
+			textEditorModel: upcastPartial<ITextModel>({ isDisposed: () => false, getVersionId: () => uri.path === '/16' ? version : 1 }),
+			save: async () => {
+				saved.push(uri.path);
+				await Promise.resolve();
+				if (uri.path === '/0') {
+					version++;
+				}
+				return true;
+			}
+		}));
+		await replaceService.replace(Array.from({ length: 18 }, (_, i) => file(URI.file('/' + i))));
+		assert.strictEqual(saved.length, 17);
+		assert.ok(saved.includes('/17'));
+		assert.ok(!saved.includes('/16'));
+	});
+
+	test('skips a notebook reopened while resolving it and releases the reference', async () => {
+		const notebook = upcastPartial<NotebookTextModel>({ versionId: 1 });
+		let disposed = false;
+		const { replaceService } = service(() => undefined, upcastPartial<INotebookEditorModelResolverService>({
+			resolve: async () => ({
+				object: upcastPartial<IResolvedNotebookEditorModel>({
+					notebook: upcastPartial<NotebookTextModel>({ versionId: 1 }),
+					save: async () => assert.fail('A reopened notebook must not be saved')
+				}),
+				dispose: () => { disposed = true; }
+			})
+		}), () => notebook);
+		await replaceService.replace([file(CellUri.generate(URI.file('/book.ipynb'), 1))]);
+		assert.ok(disposed);
+	});
+
+	test('drains queued saves before reporting an error', async () => {
+		let completed = 0;
+		const { replaceService } = service(() => upcastPartial<ITextFileEditorModel>({
+			textEditorModel: upcastPartial<ITextModel>({ isDisposed: () => false, getVersionId: () => 1 }),
+			save: async () => {
+				await Promise.resolve();
+				if (++completed === 1) {
+					throw new Error('Text save failed');
+				}
+				return true;
+			}
+		}));
+		await assert.rejects(replaceService.replace(Array.from({ length: 50 }, (_, i) => file(URI.file('/' + i)))), /Text save failed/);
+		assert.strictEqual(completed, 50);
+	});
+
+	test('saves a notebook once across cells and releases it on failure', async () => {
+		const notebook = URI.file('/book.ipynb');
+		let disposed = 0;
+		let saves = 0;
+		const { replaceService, applied } = service(() => undefined, upcastPartial<INotebookEditorModelResolverService>({
+			resolve: async resource => {
+				assert.strictEqual(resource.toString(), notebook.toString());
+				return {
+					object: upcastPartial<IResolvedNotebookEditorModel>({
+						save: async () => {
+							saves++;
+							throw new Error('Notebook save failed');
+						}
+					}),
+					dispose: () => disposed++
+				};
+			}
+		}));
+		await assert.rejects(replaceService.replace([
+			file(CellUri.generate(notebook, 1), 2), file(CellUri.generate(notebook, 2))
+		]), /Notebook save failed/);
+		assert.deepStrictEqual(applied, [3]);
+		assert.strictEqual(saves, 1);
+		assert.strictEqual(disposed, 1);
+	});
+});
