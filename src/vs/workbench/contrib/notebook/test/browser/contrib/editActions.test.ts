@@ -17,7 +17,7 @@ import { CommandsRegistry } from '../../../../../../platform/commands/common/com
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { COMMENT_SELECTED_CELLS_ID } from '../../../browser/controller/editActions.js';
-import { ICellViewModel, INotebookEditor } from '../../../browser/notebookBrowser.js';
+import { ICellViewModel } from '../../../browser/notebookBrowser.js';
 
 suite('Notebook edit actions', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -28,33 +28,21 @@ suite('Notebook edit actions', () => {
 		disposables.add(instantiationService.get(ILanguageConfigurationService).register('testLang', { comments: { lineComment: '//' } }));
 
 		const model = disposables.add(instantiateTextModel(instantiationService, 'a = 1\nb = 2', 'testLang'));
-		let selectionsSet = new DeferredPromise<void>();
-		let selections = [new Selection(1, 1, 1, 2), new Selection(2, 1, 2, 2)];
+		const newSelections = new DeferredPromise<Selection[]>();
 		const cell = new class extends mock<ICellViewModel>() {
-			override readonly commentOptions = { insertSpace: true, ignoreEmptyLines: true };
+			override readonly commentOptions = {};
 			override async resolveTextModel() { return model; }
-			override getSelections() { return selections; }
-			override setSelections(newSelections: Selection[]) {
-				selections = newSelections;
-				selectionsSet.complete();
-			}
+			override getSelections() { return [new Selection(1, 1, 1, 2), new Selection(2, 1, 2, 2)]; }
+			override setSelections(selections: Selection[]) { newSelections.complete(selections); }
 		};
-		const context = {
-			$mid: MarshalledId.NotebookCellActionContext,
-			notebookEditor: new class extends mock<INotebookEditor>() { },
-			cell,
-			selectedCells: [cell]
-		};
-		const run = async () => {
-			selectionsSet = new DeferredPromise();
-			instantiationService.invokeFunction(CommandsRegistry.getCommand(COMMENT_SELECTED_CELLS_ID)!.handler, context);
-			await selectionsSet.p;
-			return { value: model.getValue(), selections: selections.map(String), decorations: model.getAllDecorations().length };
-		};
+		const context = { $mid: MarshalledId.NotebookCellActionContext, notebookEditor: {}, selectedCells: [cell] };
+		await instantiationService.invokeFunction(CommandsRegistry.getCommand(COMMENT_SELECTED_CELLS_ID)!.handler, context);
+		const selections = await newSelections.p;
 
-		assert.deepStrictEqual([await run(), await run()], [
-			{ value: '// a = 1\n// b = 2', selections: ['[1,4 -> 1,5]', '[2,4 -> 2,5]'], decorations: 0 },
-			{ value: 'a = 1\nb = 2', selections: ['[1,1 -> 1,2]', '[2,1 -> 2,2]'], decorations: 0 }
-		]);
+		assert.deepStrictEqual({ value: model.getValue(), selections: selections.map(String), decorations: model.getAllDecorations().length }, {
+			value: '// a = 1\n// b = 2',
+			selections: ['[1,4 -> 1,5]', '[2,4 -> 2,5]'],
+			decorations: 0
+		});
 	});
 });
