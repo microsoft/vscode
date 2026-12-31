@@ -318,21 +318,17 @@ describe('CopilotCLITerminalIntegration', () => {
 			expect(terminalService.mockTerminal.show).toHaveBeenCalled();
 		});
 
-		it('should dispose an open terminal together with the integration', async () => {
-			await integration.openTerminal('Test Terminal');
+		it('should only dispose terminals that are still open', async () => {
+			const closedTerminal = terminalService.mockTerminal;
+			const openTerminal = { ...closedTerminal, dispose: vi.fn() };
+			terminalService.createTerminalSpy.mockReturnValueOnce(closedTerminal).mockReturnValueOnce(openTerminal);
+			await integration.openTerminal('Closed Terminal');
+			await integration.openTerminal('Open Terminal');
+			terminalService.closeTerminal(closedTerminal);
 
 			integration.dispose();
 
-			expect(terminalService.mockTerminal.dispose).toHaveBeenCalledTimes(1);
-		});
-
-		it('should not hold on to a closed terminal', async () => {
-			await integration.openTerminal('Test Terminal');
-			terminalService.closeTerminal(terminalService.mockTerminal);
-
-			integration.dispose();
-
-			expect(terminalService.mockTerminal.dispose).not.toHaveBeenCalled();
+			expect([closedTerminal, openTerminal].map(terminal => terminal.dispose.mock.calls.length)).toEqual([0, 1]);
 		});
 
 		it('should fall back to terminalService when getShellInfo returns undefined', async () => {
