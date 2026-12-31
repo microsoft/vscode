@@ -16,31 +16,56 @@ import { TextDirection } from '../model.js';
 export class CursorMoveCommands {
 
 	public static addCursorDown(viewModel: IViewModel, cursors: CursorState[], useLogicalLine: boolean): PartialCursorState[] {
-		const result: PartialCursorState[] = [];
-		let resultLen = 0;
-		for (let i = 0, len = cursors.length; i < len; i++) {
-			const cursor = cursors[i];
-			result[resultLen++] = new CursorState(cursor.modelState, cursor.viewState);
-			if (useLogicalLine) {
-				result[resultLen++] = CursorState.fromModelState(MoveOperations.translateDown(viewModel.cursorConfig, viewModel.model, cursor.modelState));
-			} else {
-				result[resultLen++] = CursorState.fromViewState(MoveOperations.translateDown(viewModel.cursorConfig, viewModel, cursor.viewState));
-			}
-		}
-		return result;
+		return this._addCursor(viewModel, cursors, useLogicalLine, MoveOperations.translateDown);
 	}
 
 	public static addCursorUp(viewModel: IViewModel, cursors: CursorState[], useLogicalLine: boolean): PartialCursorState[] {
+		return this._addCursor(viewModel, cursors, useLogicalLine, MoveOperations.translateUp);
+	}
+
+	private static _addCursor(viewModel: IViewModel, cursors: CursorState[], useLogicalLine: boolean, translate: typeof MoveOperations.translateDown): PartialCursorState[] {
+		const config = viewModel.cursorConfig;
+		const model = useLogicalLine ? viewModel.model : viewModel;
+		const stateOf = (cursor: CursorState) => useLogicalLine ? cursor.modelState : cursor.viewState;
+		const merge = config.multiCursorMergeOverlapping;
+		const key = (state: SingleCursorState) => merge ? state.selection.toString() : state.getSelectionKey();
+		const originalKeys = cursors.map(cursor => key(stateOf(cursor)));
+		const existing = new Set(originalKeys);
+		const emitted = new Set<string>();
 		const result: PartialCursorState[] = [];
-		let resultLen = 0;
-		for (let i = 0, len = cursors.length; i < len; i++) {
-			const cursor = cursors[i];
-			result[resultLen++] = new CursorState(cursor.modelState, cursor.viewState);
-			if (useLogicalLine) {
-				result[resultLen++] = CursorState.fromModelState(MoveOperations.translateUp(viewModel.cursorConfig, viewModel.model, cursor.modelState));
-			} else {
-				result[resultLen++] = CursorState.fromViewState(MoveOperations.translateUp(viewModel.cursorConfig, viewModel, cursor.viewState));
+		let remaining = config.multiCursorLimit - cursors.length;
+		let overflow: PartialCursorState | undefined;
+
+		for (let i = 0; i < cursors.length; i++) {
+			// When merging, the first occurrence wins, including its preferred columns.
+			// Otherwise keep all original cursors, even coincident ones.
+			if (!merge || !emitted.has(originalKeys[i])) {
+				result.push(cursors[i]);
+				emitted.add(originalKeys[i]);
 			}
+
+			const source = stateOf(cursors[i]);
+			const target = translate(config, model, source);
+			const targetKey = key(target);
+			if (target.selection.equalsSelection(source.selection) || emitted.has(targetKey) || (!merge && existing.has(targetKey))) {
+				continue;
+			}
+
+			const added = useLogicalLine ? CursorState.fromModelState(target) : CursorState.fromViewState(target);
+			if (!existing.has(targetKey)) {
+				if (remaining <= 0) {
+					overflow ??= added;
+					continue;
+				}
+				remaining--;
+			}
+			emitted.add(targetKey);
+			result.push(added);
+		}
+
+		// Let setStates report the limit without truncating any of the original cursors.
+		if (overflow) {
+			result.push(overflow);
 		}
 		return result;
 	}
