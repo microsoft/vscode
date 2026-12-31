@@ -485,7 +485,7 @@ export class QuickInputController extends Disposable {
 		const resizeController = this.resizeController = this._register(new QuickInputResizeController(container));
 		this._register(resizeController.onDidResize(edges => this.resizeToEdges(edges)));
 		this._register(resizeController.onDidResizeHeight(height => this.resizeToHeight(height)));
-		this._register(resizeController.onDidEndResize(() => this.saveViewState(this.viewState)));
+		this._register(resizeController.onDidEndResize(() => this.saveSize()));
 		this._register(resizeController.onDidReset(() => this.resetWidth()));
 		this._register(resizeController.onDidResetHeight(() => this.resetHeight()));
 
@@ -779,7 +779,7 @@ export class QuickInputController extends Disposable {
 		if (newWidth !== width || newHeight !== height) {
 			this.viewState = toViewState(top, left, newWidth, newHeight);
 			this.updateLayout();
-			this.saveViewState(this.viewState);
+			this.saveSize();
 		}
 	}
 
@@ -1195,7 +1195,7 @@ export class QuickInputController extends Disposable {
 
 			if (this.isResizable()) {
 				// The quick input may have become too tall for where it is. Move it up as far as it has to.
-				style.top = `${Math.max(0, Math.min(parseFloat(style.top), this.dimension!.height - this.ui.container.clientHeight))}px`;
+				style.top = `${Math.max(0, Math.min(parseFloat(style.top), this.dimension!.height - this.ui.container.offsetHeight))}px`;
 				this.resizeController?.layoutHeight({
 					height: listHeight,
 					requestedHeight: this.viewState?.height ?? (this.dimension!.height * QUICK_INPUT_DEFAULT_HEIGHT_RATIO),
@@ -1211,7 +1211,7 @@ export class QuickInputController extends Disposable {
 		const style = this.ui!.container.style;
 		const { top, center } = this.getFreePosition();
 		const { left, width } = this.viewState?.width === undefined
-			? { left: center - (defaultWidth / 2), width: defaultWidth }
+			? { left: this.viewState?.left === undefined ? center - (defaultWidth / 2) : this.fitLeft(center, defaultWidth), width: defaultWidth }
 			: this.fitWidth(this.viewState.width);
 		style.top = `${top}px`;
 		style.left = `${Math.round(left)}px`;
@@ -1248,7 +1248,13 @@ export class QuickInputController extends Disposable {
 		const bounds = this.getFreeBounds();
 		const room = bounds.right - bounds.left;
 		const fitted = clamp(width, Math.min(QuickInputController.MIN_CUSTOM_WIDTH, room), room);
-		return { left: clamp(this.getFreePosition().center - (fitted / 2), bounds.left, bounds.right - fitted), width: fitted };
+		return { left: this.fitLeft(this.getFreePosition().center, fitted), width: fitted };
+	}
+
+	/** The left edge that centers a quick input of the given width where it is, as far as the window has the room for that. */
+	private fitLeft(center: number, width: number): number {
+		const bounds = this.getFreeBounds();
+		return clamp(center - (width / 2), bounds.left, Math.max(bounds.left, bounds.right - width));
 	}
 
 	/**
@@ -1305,6 +1311,12 @@ export class QuickInputController extends Disposable {
 		// The default width is laid out around the center as it is. Where that no longer fits a quick input that
 		// was moved, bring it back into the window, as when it is shown.
 		this.dndController!.layoutContainer();
+		this.saveSize();
+	}
+
+	/** Saves the size that the user chose, along with where the quick input is. */
+	private saveSize(): void {
+		this.dndController!.keepPosition();
 		this.saveViewState(this.viewState);
 	}
 
@@ -1445,6 +1457,12 @@ class QuickInputDragAndDropController extends Disposable {
 
 	private _enabled = true;
 
+	/**
+	 * Where the user or a command put the quick input. The view state can differ from it, as a window may not have the room
+	 * for this position. It is kept apart so that the quick input returns to it when there is room again.
+	 */
+	private _chosenPosition: { readonly top?: number; readonly left?: number };
+
 	private readonly _snapThreshold = 20;
 	private readonly _snapLineHorizontalRatio = 0.25;
 
@@ -1474,7 +1492,8 @@ class QuickInputDragAndDropController extends Disposable {
 		this._controlsOnRight = customWindowControls && (platform === Platform.Windows || platform === Platform.Linux);
 		this._registerLayoutListener();
 		this.registerMouseListeners();
-		this.dndViewState.set({ top: initialViewState?.top, left: initialViewState?.left, done: true }, undefined);
+		this._chosenPosition = { top: initialViewState?.top, left: initialViewState?.left };
+		this.dndViewState.set({ ...this._chosenPosition, done: true }, undefined);
 		// Initialize alignment from restored state. The exact snap alignment will
 		// be refined in layoutContainer() once pixel dimensions are available.
 		if (initialViewState?.top !== undefined && initialViewState?.left !== undefined) {
@@ -1491,15 +1510,16 @@ class QuickInputDragAndDropController extends Disposable {
 			return;
 		}
 
-		const state = this.dndViewState.get();
-		const dragAreaRect = this._quickInputContainer.getBoundingClientRect();
-		if (state?.top !== undefined && state?.left !== undefined) {
-			const a = Math.round(state.left * 1e2) / 1e2;
-			const b = dimension.width;
-			const c = dragAreaRect.width;
-			const d = a * b - c / 2;
-			this._layout(state.top * dimension.height, d);
+		const { top, left } = this._chosenPosition;
+		if (top !== undefined && left !== undefined) {
+			this._layout(top * dimension.height, left * dimension.width - this._quickInputContainer.clientWidth / 2);
 		}
+	}
+
+	/** Makes the position that the quick input has now the one to return to. */
+	keepPosition(): void {
+		const state = this.dndViewState.get();
+		this._chosenPosition = { top: state?.top, left: state?.left };
 	}
 
 	setEnabled(enabled: boolean): void {
@@ -1531,6 +1551,7 @@ class QuickInputDragAndDropController extends Disposable {
 			this.dndViewState.set({ top: alignment.top, left: alignment.left, done }, undefined);
 			this._setAlignmentState(undefined);
 		}
+		this.keepPosition();
 	}
 
 	private _registerLayoutListener() {
@@ -1558,6 +1579,7 @@ class QuickInputDragAndDropController extends Disposable {
 			}
 
 			this.dndViewState.set({ top: undefined, left: undefined, done: true }, undefined);
+			this.keepPosition();
 			this._setAlignmentState('top');
 		}));
 
@@ -1597,6 +1619,7 @@ class QuickInputDragAndDropController extends Disposable {
 					// Save position
 					const state = this.dndViewState.get();
 					this.dndViewState.set({ top: state?.top, left: state?.left, done: true }, undefined);
+					this.keepPosition();
 				}
 
 				// Dispose listeners
@@ -1620,10 +1643,10 @@ class QuickInputDragAndDropController extends Disposable {
 		const snapCoordinateY = this._getCenterYSnapValue();
 		const snapCoordinateX = this._getCenterXSnapValue();
 		// Make sure the quick input is not moved outside the container
-		topCoordinate = Math.max(0, Math.min(topCoordinate, this._container.clientHeight - this._quickInputContainer.clientHeight));
+		topCoordinate = Math.max(0, Math.min(topCoordinate, this._container.clientHeight - this._quickInputContainer.offsetHeight));
 
 		const insets = this.getWindowControlsInsets(topCoordinate);
-		leftCoordinate = clamp(leftCoordinate, insets.left, this._container.clientWidth - this._quickInputContainer.clientWidth - insets.right);
+		leftCoordinate = clamp(leftCoordinate, insets.left, Math.max(insets.left, this._container.clientWidth - this._quickInputContainer.offsetWidth - insets.right));
 
 		const snappingToTop = Math.abs(topCoordinate - snapCoordinateYTop) < this._snapThreshold;
 		topCoordinate = snappingToTop ? snapCoordinateYTop : topCoordinate;
@@ -1632,7 +1655,7 @@ class QuickInputDragAndDropController extends Disposable {
 		const top = topCoordinate / this._container.clientHeight;
 
 		// Make sure the quick input is not moved outside the container
-		leftCoordinate = Math.max(0, Math.min(leftCoordinate, this._container.clientWidth - this._quickInputContainer.clientWidth));
+		leftCoordinate = Math.max(0, Math.min(leftCoordinate, this._container.clientWidth - this._quickInputContainer.offsetWidth));
 		const snappingToCenterX = Math.abs(leftCoordinate - snapCoordinateX) < this._snapThreshold;
 		leftCoordinate = snappingToCenterX ? snapCoordinateX : leftCoordinate;
 

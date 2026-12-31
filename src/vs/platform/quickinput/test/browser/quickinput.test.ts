@@ -11,7 +11,7 @@ import { unthemedInboxStyles } from '../../../../base/browser/ui/inputbox/inputB
 import { unthemedButtonStyles } from '../../../../base/browser/ui/button/button.js';
 import { unthemedListStyles } from '../../../../base/browser/ui/list/listWidget.js';
 import { unthemedToggleStyles } from '../../../../base/browser/ui/toggle/toggle.js';
-import { Event } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { isMacintosh, isWeb } from '../../../../base/common/platform.js';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
@@ -2169,9 +2169,11 @@ suite('QuickInput resizing', () => {
 	let storageService: InMemoryStorageService;
 	let fixture: HTMLElement;
 	let controller: QuickInputController;
+	let onDidLayoutContainer: Emitter<{ readonly container: HTMLElement; readonly dimension: { readonly width: number; readonly height: number } }>;
 
 	setup(() => {
 		storageService = store.add(new InMemoryStorageService());
+		onDidLayoutContainer = store.add(new Emitter());
 	});
 
 	/**
@@ -2197,7 +2199,7 @@ suite('QuickInput resizing', () => {
 			mainContainer: fixture,
 			activeContainerDimension: { width: windowWidth, height: 600 },
 			activeContainerOffset: { top: customWindowControls ? 35 : 0, quickPickTop: 0 },
-			onDidLayoutContainer: Event.None,
+			onDidLayoutContainer: onDidLayoutContainer.event,
 			getContainer: () => fixture,
 		});
 		instantiationService.stub(IContextViewService, store.add(instantiationService.createInstance(ContextViewService)));
@@ -2234,7 +2236,9 @@ suite('QuickInput resizing', () => {
 	function resizeWindow(windowWidth: number, windowHeight = 600): void {
 		fixture.style.width = `${windowWidth}px`;
 		fixture.style.height = `${windowHeight}px`;
-		controller.layout({ height: windowHeight, width: windowWidth }, 0);
+		const dimension = { height: windowHeight, width: windowWidth };
+		controller.layout(dimension, 0);
+		onDidLayoutContainer.fire({ container: fixture, dimension });
 	}
 
 	/** Shows a picker with the given items in the widget of the picker that was shown last. */
@@ -2342,7 +2346,7 @@ suite('QuickInput resizing', () => {
 		const positionReset = state(widget);
 		sash('right').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
 		assert.deepStrictEqual({ initially, positionReset, widthReset: state(widget) }, {
-			initially: { left: '49px', width: '700px', stored: '{"top":0.2,"left":0.4,"width":700}' }, // a moved quick input is shown a border to the left of its position
+			initially: { left: '50px', width: '700px', stored: '{"top":0.2,"left":0.4,"width":700}' },
 			positionReset: { left: '150px', width: '700px', stored: '{"width":700}' },
 			widthReset: { left: '200px', width: '600px', stored: null },
 		});
@@ -2371,7 +2375,7 @@ suite('QuickInput resizing', () => {
 		const movedToTheRight = bounds(widget);
 		drag('right', 400);
 		assert.deepStrictEqual({ movedToTheRight, widened: bounds(widget) }, {
-			movedToTheRight: { left: `${400 - controlsWidth}px`, width: '600px' },
+			movedToTheRight: { left: `${398 - controlsWidth}px`, width: '600px' },
 			widened: { left: '0px', width: `${998 - controlsWidth}px` },
 		});
 	});
@@ -2504,6 +2508,54 @@ suite('QuickInput resizing', () => {
 		resizeWindow(1000, 600);
 		assert.deepStrictEqual({ initially, smaller, size: { width: widget.clientWidth, listHeight: list.clientHeight } }, { initially: true, smaller: true, size });
 	});
+
+	test('a moved quick input is shown again exactly where it was put', () => {
+		const widget = showPicker(1000);
+		const { picker } = showItems();
+		const header = widget.querySelector('.quick-input-header');
+		assert.ok(header);
+		header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 400, clientY: 5 }));
+		mainWindow.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 477, clientY: 88 }));
+		mainWindow.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 477, clientY: 88 }));
+		const position = () => ({ left: widget.offsetLeft, top: widget.offsetTop });
+		const moved = position();
+		picker.hide();
+		picker.show();
+		const shownAgain = position();
+		const restarted = showPicker(1000);
+		assert.deepStrictEqual({ moved, shownAgain, restarted: { left: restarted.offsetLeft, top: restarted.offsetTop } }, {
+			moved: { left: 277, top: 83 },
+			shownAgain: { left: 277, top: 83 },
+			restarted: { left: 277, top: 83 },
+		});
+	});
+
+	for (const stored of [{ top: 0.8, left: 0.95 }, { top: 0.8, left: 0.05, width: 700, height: 300 }, { top: 4, left: -3 }]) {
+		test(`a quick input is moved into a window without room for its position, and returns when there is room (${JSON.stringify(stored)})`, () => {
+			storageService.store(viewStateKey, JSON.stringify(stored), StorageScope.APPLICATION, StorageTarget.MACHINE);
+			const widget = showPicker(1000);
+			const { picker } = showItems();
+			const bounds = () => ({ left: widget.offsetLeft, top: widget.offsetTop, right: widget.offsetLeft + widget.offsetWidth, bottom: widget.offsetTop + widget.offsetHeight });
+			const initially = bounds();
+			const outside: object[] = [];
+			for (const [width, height] of [[1000, 600], [400, 600], [1000, 200], [300, 150], [1600, 300]]) {
+				resizeWindow(width, height);
+				for (const reopen of [false, true]) {
+					if (reopen) {
+						picker.hide();
+						picker.items = createItems(50);
+						picker.show();
+					}
+					const { left, top, right, bottom } = bounds();
+					if (left < 0 || top < 0 || right > width || bottom > height) {
+						outside.push({ width, height, reopen, left, top, right, bottom });
+					}
+				}
+			}
+			resizeWindow(1000, 600);
+			assert.deepStrictEqual({ outside, finally: bounds(), stored: storageService.get(viewStateKey, StorageScope.APPLICATION) }, { outside: [], finally: initially, stored: JSON.stringify(stored) });
+		});
+	}
 
 	test('the commands resize within the limits and reset the size, and keep the position', () => {
 		storageService.store(viewStateKey, JSON.stringify({ top: 0.1, left: 0.5 }), StorageScope.APPLICATION, StorageTarget.MACHINE);
