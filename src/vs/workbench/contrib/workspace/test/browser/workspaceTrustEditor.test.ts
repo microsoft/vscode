@@ -809,32 +809,24 @@ suite('WorkspaceTrustEditor', () => {
 
 	test('memory leak: showing the editor again does not add more listeners', async () => {
 		let listeners = 0;
-		const onChange = () => {
+		const subscribe = () => {
 			listeners++;
 			return toDisposable(() => listeners--);
 		};
-		const configuration = Object.assign(new TestConfigurationService(), {
-			restrictedSettings: { default: [] },
-			onDidChangeRestrictedSettings: Event.None,
-		});
-		store.add(configuration.onDidChangeConfigurationEmitter);
 		const instantiationService = workbenchInstantiationService(undefined, store);
-		instantiationService.stub(IWorkbenchConfigurationService, configuration);
-		instantiationService.stub(IWorkspaceTrustManagementService, store.add(new class extends TestWorkspaceTrustManagementService {
-			override getTrustedUris() { return []; }
-		}));
-		instantiationService.stub(IExtensionsWorkbenchService, { onChange, local: [] });
-		instantiationService.stub(IExtensionManifestPropertiesService, {});
-		instantiationService.stub(IWorkbenchExtensionEnablementService, {});
+		instantiationService.stub(IWorkbenchConfigurationService, 'onDidChangeRestrictedSettings', subscribe);
+		instantiationService.stub(IWorkspaceTrustManagementService, 'onDidChangeTrust', subscribe);
+		instantiationService.stub(IWorkspaceTrustManagementService, 'onDidChangeTrustedFolders', subscribe);
+		instantiationService.stub(IExtensionsWorkbenchService, { onChange: subscribe });
 		const editor = store.add(instantiationService.createInstance(WorkspaceTrustEditor, new TestEditorGroupView(0)));
 		editor.create(container);
 		const input = store.add(new WorkspaceTrustEditorInput());
-		for (let i = 0; i < 4; i++) {
-			await editor.setInput(input, {}, {}, CancellationToken.None);
-			editor.clearInput();
-		}
+		await editor.setInput(input, {}, {}, CancellationToken.None);
+		const before = listeners;
+		editor.clearInput();
+		await editor.setInput(input, {}, {}, CancellationToken.None);
 
-		assert.strictEqual(listeners, 1);
+		assert.strictEqual(listeners, before);
 	});
 
 	test('header shadow tracks native scrolling of the body (#131746)', () => {
