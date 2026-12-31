@@ -4,12 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../../base/common/async.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { ResourceSet } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
 import { IBulkEditService } from '../../../../../editor/browser/services/bulkEditService.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
+import { IFilesConfigurationService } from '../../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { ITextFileEditorModel, ITextFileEditorModelManager, ITextFileService } from '../../../../services/textfile/common/textfiles.js';
 import { NotebookTextModel } from '../../../notebook/common/model/notebookTextModel.js';
 import { CellUri, IResolvedNotebookEditorModel } from '../../../notebook/common/notebookCommon.js';
@@ -41,6 +46,7 @@ suite('ReplaceService', () => {
 		getNotebookTextModel: INotebookService['getNotebookTextModel'] = () => undefined
 	) {
 		const applied: number[] = [];
+		const autoSaveDisabled = new ResourceSet();
 		const replaceService = new ReplaceService(
 			upcastPartial<ITextFileService>({ files: upcastPartial<ITextFileEditorModelManager>({ get }) }),
 			upcastPartial({}), upcastPartial({}),
@@ -51,9 +57,17 @@ suite('ReplaceService', () => {
 					return { isApplied: true, ariaSummary: '' };
 				}
 			}),
-			upcastPartial({}), notebooks, upcastPartial<INotebookService>({ getNotebookTextModel })
+			upcastPartial({}), notebooks, upcastPartial<INotebookService>({ getNotebookTextModel }),
+			upcastPartial<IFilesConfigurationService>({
+				disableAutoSave: resource => {
+					assert.ok(URI.isUri(resource));
+					assert.ok(!autoSaveDisabled.has(resource));
+					autoSaveDisabled.add(resource);
+					return toDisposable(() => autoSaveDisabled.delete(resource));
+				}
+			})
 		);
-		return { replaceService, applied };
+		return { replaceService, applied, autoSaveDisabled };
 	}
 
 	test('applies one bulk edit and limits concurrent saves across distinct files', async () => {
@@ -77,6 +91,34 @@ suite('ReplaceService', () => {
 		assert.strictEqual(peak, 16);
 		assert.deepStrictEqual(saved, files.map(f => f.resource.toString()));
 	});
+
+	test('keeps a queued file dirty for format on save when earlier saves exceed the auto-save delay', () => runWithFakedTimers({}, async () => {
+		const queued = URI.file('/queued');
+		let dirty = true;
+		let formatted = false;
+		const { replaceService, autoSaveDisabled } = service(uri => upcastPartial<ITextFileEditorModel>({
+			textEditorModel: upcastPartial<ITextModel>({ isDisposed: () => false, getVersionId: () => 1 }),
+			save: async () => {
+				if (uri === queued) {
+					formatted = dirty;
+					dirty = false;
+				} else {
+					await timeout(20);
+				}
+				return true;
+			}
+		}));
+
+		const files = Array.from({ length: 16 }, (_, i) => file(URI.file('/' + i)));
+		const replacing = replaceService.replace([...files, file(queued)]);
+		await timeout(10);
+		if (!autoSaveDisabled.has(queued)) {
+			dirty = false; // Auto-save skips formatting and a subsequent explicit save skips clean files.
+		}
+		await replacing;
+		assert.ok(formatted);
+		assert.strictEqual(autoSaveDisabled.size, 0);
+	}));
 
 	test('does not save subsequent user edits while a file waits for its turn', async () => {
 		let version = 1;
@@ -134,8 +176,9 @@ suite('ReplaceService', () => {
 		const notebook = URI.file('/book.ipynb');
 		let disposed = 0;
 		let saves = 0;
-		const { replaceService, applied } = service(() => undefined, upcastPartial<INotebookEditorModelResolverService>({
+		const { replaceService, applied, autoSaveDisabled } = service(() => undefined, upcastPartial<INotebookEditorModelResolverService>({
 			resolve: async resource => {
+				assert.ok(autoSaveDisabled.has(notebook));
 				assert.strictEqual(resource.toString(), notebook.toString());
 				return {
 					object: upcastPartial<IResolvedNotebookEditorModel>({
@@ -154,5 +197,6 @@ suite('ReplaceService', () => {
 		assert.deepStrictEqual(applied, [3]);
 		assert.strictEqual(saves, 1);
 		assert.strictEqual(disposed, 1);
+		assert.strictEqual(autoSaveDisabled.size, 0);
 	});
 });

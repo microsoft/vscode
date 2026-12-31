@@ -6,7 +6,8 @@
 import * as nls from '../../../../nls.js';
 import { URI } from '../../../../base/common/uri.js';
 import * as network from '../../../../base/common/network.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Iterable } from '../../../../base/common/iterator.js';
 import { IReplaceService } from './replace.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
@@ -20,6 +21,7 @@ import { ITextModel } from '../../../../editor/common/model.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { createTextBufferFactoryFromSnapshot } from '../../../../editor/common/model/textModel.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
+import { IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { IBulkEditService, ResourceTextEdit } from '../../../../editor/browser/services/bulkEditService.js';
 import { Range } from '../../../../editor/common/core/range.js';
 import { EditOperation, ISingleEditOperation } from '../../../../editor/common/core/editOperation.js';
@@ -111,7 +113,8 @@ export class ReplaceService implements IReplaceService {
 		@IBulkEditService private readonly bulkEditorService: IBulkEditService,
 		@ILabelService private readonly labelService: ILabelService,
 		@INotebookEditorModelResolverService private readonly notebookEditorModelResolverService: INotebookEditorModelResolverService,
-		@INotebookService private readonly notebookService: INotebookService
+		@INotebookService private readonly notebookService: INotebookService,
+		@IFilesConfigurationService private readonly filesConfigurationService: IFilesConfigurationService
 	) { }
 
 	replace(match: ISearchTreeMatch): Promise<any>;
@@ -119,7 +122,6 @@ export class ReplaceService implements IReplaceService {
 	replace(match: FileMatchOrMatch, progress?: IProgress<IProgressStep>, resource?: URI): Promise<any>;
 	async replace(arg: any, progress: IProgress<IProgressStep> | undefined = undefined, resource: URI | null = null): Promise<any> {
 		const edits = this.createEdits(arg, resource);
-		await this.bulkEditorService.apply(edits, { progress });
 
 		// Save each file once, including notebooks with matches in multiple cells.
 		const files = new ResourceSet();
@@ -135,9 +137,17 @@ export class ReplaceService implements IReplaceService {
 			}
 		}
 
-		const limiter = new Limiter<boolean | undefined>(ReplaceService.MAX_PARALLEL_SAVES);
-		const saves: Promise<boolean | undefined>[] = [];
+		const disposables = new DisposableStore();
 		try {
+			// Auto-save can clean a queued model before its explicit save runs format-on-save.
+			for (const target of Iterable.concat(files, notebooks)) {
+				disposables.add(this.filesConfigurationService.disableAutoSave(target));
+			}
+			await this.bulkEditorService.apply(edits, { progress });
+
+			const limiter = disposables.add(new Limiter<boolean | undefined>(ReplaceService.MAX_PARALLEL_SAVES));
+			const saves: Promise<boolean | undefined>[] = [];
+
 			// A queued save must not write edits made after Replace All, or a reopened model.
 			for (const file of files) {
 				const model = this.textFileService.files.get(file);
@@ -171,7 +181,7 @@ export class ReplaceService implements IReplaceService {
 
 			return await Promises.settled(saves);
 		} finally {
-			limiter.dispose();
+			disposables.dispose();
 		}
 	}
 
