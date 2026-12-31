@@ -94,6 +94,11 @@ export function escapeRegExpCharacters(value: string): string {
  * Counts how often `substr` occurs inside `value`.
  */
 export function count(value: string, substr: string): number {
+	if (substr.length === 0) {
+		// an empty substring would match at every index and never advance the search
+		return 0;
+	}
+
 	let result = 0;
 	let index = value.indexOf(substr);
 	while (index !== -1) {
@@ -227,7 +232,7 @@ export function rtrim(haystack: string, needle: string): string {
 }
 
 export function convertSimple2RegExpPattern(pattern: string): string {
-	return pattern.replace(/[\-\\\{\}\+\?\|\^\$\.\,\[\]\(\)\#\s]/g, '\\$&').replace(/[\*]/g, '.*');
+	return pattern.replace(/[\-\\\{\}\+\?\|\^\$\.\,\[\]\(\)\#\s]/g, '\\$&').replace(/\*+/g, '.*');
 }
 
 export interface RegExpOptions {

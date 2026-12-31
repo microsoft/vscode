@@ -19,8 +19,8 @@
  * tarball for its target (see `foundryLocalRuntime.ts`).
  *
  * There is exactly ONE runtime (unlike the multi-SDK agent-sdk pipeline), so
- * `product.dictationRuntime` is a single `{version, urlTemplate}` object rather
- * than a map keyed by id. The version is the pinned `foundry-local-sdk`
+ * `product.dictationRuntime` is one object with a version, URL template and
+ * per-target archive hashes. The version is the pinned `foundry-local-sdk`
  * dependency in the repo-root `package.json` — the same package the runtime
  * loads — so the shipped types and the CDN payload stay in lockstep.
  */
@@ -100,6 +100,24 @@ export const SUPPORTED_TARGETS: ReadonlySet<string> = new Set([
 	'win32-arm64',
 ]);
 
+export function getPinnedRuntimeIntegrityByTarget(): Readonly<Record<string, string>> {
+	const checksumFile = path.join(THIS_DIR, '..', 'checksums', 'dictation-runtime.txt');
+	const entries: Record<string, string> = {};
+	for (const line of fs.readFileSync(checksumFile, 'utf8').trim().split(/\r?\n/)) {
+		const [artifact, archiveSha256, extra] = line.trim().split(/\s+/);
+		const match = /^([^/]+)\/([a-z0-9-]+)\.tgz$/.exec(artifact);
+		if (!match || match[1] !== getRuntimeVersion() || !SUPPORTED_TARGETS.has(match[2]) || entries[match[2]] || extra
+			|| !/^[a-f0-9]{64}$/.test(archiveSha256)) {
+			throw new Error(`Invalid or outdated dictation runtime checksum: ${line}`);
+		}
+		entries[match[2]] = archiveSha256;
+	}
+	if (Object.keys(entries).length !== SUPPORTED_TARGETS.size) {
+		throw new Error(`Missing dictation runtime checksums in ${checksumFile}.`);
+	}
+	return entries;
+}
+
 /**
  * Resolves the runtime target for a particular VS Code build, or `undefined`
  * when that `(platform, arch)` has no Foundry Local runtime (e.g. `darwin-x64`,
@@ -122,7 +140,7 @@ export function getRuntimeTargetForBuild(vscodePlatform: string, arch: string): 
  * Whether a given VS Code build should stamp `product.dictationRuntime`, EVEN IF
  * this build's own `(platform, arch)` has no CDN payload of its own.
  *
- * The stamp — `{version, urlTemplate}` — is target-agnostic (the `{target}`
+ * The stamp — `{version, urlTemplate, integrityByTarget}` — is target-agnostic (the `{target}`
  * placeholder is resolved by the runtime per launch), so it must be present on
  * every product whose app can host on-device dictation, whether or not this
  * particular job produced/uploaded the payload:
@@ -202,6 +220,7 @@ export function parseFlags(argv: readonly string[]): Map<string, string> {
 export interface IDictationRuntimeResult {
 	readonly version: string;
 	readonly urlTemplate: string;
+	readonly integrityByTarget: Readonly<Record<string, string>>;
 }
 
 /**
@@ -223,8 +242,9 @@ export function readDictationRuntimeResults(): IDictationRuntimeResult | undefin
 		throw new Error(`DICTATION_RUNTIME_RESULTS_FILE at ${filePath} is not a JSON object`);
 	}
 	const result = parsed as Partial<IDictationRuntimeResult>;
-	if (typeof result.version !== 'string' || typeof result.urlTemplate !== 'string') {
-		return undefined;
+	if (typeof result.version !== 'string' || typeof result.urlTemplate !== 'string'
+		|| typeof result.integrityByTarget !== 'object' || result.integrityByTarget === null) {
+		throw new Error(`DICTATION_RUNTIME_RESULTS_FILE at ${filePath} has no runtime integrity data.`);
 	}
-	return { version: result.version, urlTemplate: result.urlTemplate };
+	return result as IDictationRuntimeResult;
 }

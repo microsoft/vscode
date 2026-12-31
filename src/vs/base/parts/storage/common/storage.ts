@@ -29,6 +29,14 @@ export interface IStorageOptions {
 export interface IUpdateRequest {
 	readonly insert?: Map<string, string>;
 	readonly delete?: Set<string>;
+
+	/**
+	 * A database can have other users. They learn about an update from
+	 * their `onDidChangeItemsExternal` event, and a database may delay
+	 * that event. If this is `true`, the database must not delay the
+	 * event, for this update and for updates before it.
+	 */
+	readonly notifyImmediately?: boolean;
 }
 
 export interface IStorageItemsChangeEvent {
@@ -100,6 +108,19 @@ export interface IStorage extends IDisposable {
 
 	flush(delay?: number): Promise<void>;
 	whenFlushed(): Promise<void>;
+
+	/**
+	 * Writes all pending changes to the database immediately, and not
+	 * after a delay like `flush`. Other users of the database are
+	 * notified immediately.
+	 *
+	 * @returns a `Promise` that resolves when the database has written
+	 * the changes. It rejects if the database could not write them. In
+	 * that case, this storage keeps the values, but they are not written
+	 * later. It also rejects if this storage is closed, because a closed
+	 * storage ignores `set`.
+	 */
+	flushImmediately(): Promise<void>;
 
 	optimize(): Promise<void>;
 
@@ -360,13 +381,13 @@ export class Storage extends Disposable implements IStorage {
 		return this.pendingInserts.size > 0 || this.pendingDeletes.size > 0;
 	}
 
-	private async flushPending(): Promise<void> {
-		if (!this.hasPending) {
+	private async flushPending(notifyImmediately?: boolean): Promise<void> {
+		if (!this.hasPending && !notifyImmediately) {
 			return; // return early if nothing to do
 		}
 
 		// Get pending data
-		const updateRequest: IUpdateRequest = { insert: this.pendingInserts, delete: this.pendingDeletes };
+		const updateRequest: IUpdateRequest = { insert: this.pendingInserts, delete: this.pendingDeletes, notifyImmediately };
 
 		// Reset pending data for next run
 		this.pendingDeletes = new Set<string>();
@@ -392,6 +413,16 @@ export class Storage extends Disposable implements IStorage {
 		}
 
 		return this.doFlush(delay);
+	}
+
+	async flushImmediately(): Promise<void> {
+		if (this.state === StorageState.Closed) {
+			throw new Error('Cannot flush a storage that is closed');
+		}
+
+		// Without pending changes, the database is still asked to notify
+		// immediately about changes that were written before.
+		return this.flushPending(true);
 	}
 
 	private async doFlush(delay?: number): Promise<void> {

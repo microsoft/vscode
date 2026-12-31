@@ -17,6 +17,7 @@ import { CommentMenus } from './commentMenus.js';
 import { ICellRange } from '../../notebook/common/notebookRange.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { ICommentService } from './commentService.js';
 
 export class CommentThreadAdditionalActions<T extends IRange | ICellRange> extends Disposable {
 	private _container: HTMLElement | null;
@@ -28,6 +29,7 @@ export class CommentThreadAdditionalActions<T extends IRange | ICellRange> exten
 	}
 
 	constructor(
+		private readonly _owner: string,
 		container: HTMLElement,
 		private _commentThread: languages.CommentThread<T>,
 		private _contextKeyService: IContextKeyService,
@@ -35,6 +37,7 @@ export class CommentThreadAdditionalActions<T extends IRange | ICellRange> exten
 		private _actionRunDelegate: (() => void) | null,
 		@IKeybindingService private _keybindingService: IKeybindingService,
 		@IContextMenuService private _contextMenuService: IContextMenuService,
+		@ICommentService private readonly _commentService: ICommentService,
 	) {
 		super();
 
@@ -104,6 +107,7 @@ export class CommentThreadAdditionalActions<T extends IRange | ICellRange> exten
 		this._commentFormActions = new CommentFormActions(this._keybindingService, this._contextKeyService, this._contextMenuService, container, async (action: IAction) => {
 			this._actionRunDelegate?.();
 
+			this._commentService.logCommentAction(this._owner, 'threadAction', this._commentThread.comments?.length ?? 0);
 			action.run({
 				thread: this._commentThread,
 				$mid: MarshalledId.CommentThreadInstance

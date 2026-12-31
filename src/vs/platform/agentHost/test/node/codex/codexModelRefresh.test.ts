@@ -44,8 +44,7 @@ import { IAgentHostOTelService } from '../../../common/otel/agentHostOTelService
 import { createNoopCustomizationEnablementService } from '../testCustomizationEnablementService.js';
 import { createTestAgentHostProxyResolver } from '../agentServiceTestUtils.js';
 import { readCodexAccountInfo } from '../../../common/codexAccount.js';
-import type { GetAccountResponse } from '../../../node/codex/protocol/generated/v2/GetAccountResponse.js';
-import type { GetAccountRateLimitsResponse } from '../../../node/codex/protocol/generated/v2/GetAccountRateLimitsResponse.js';
+import type { GetAccountRateLimitsResponse, GetAccountResponse } from '../../../node/codex/protocol/generated/codexProtocol.js';
 import { createNullSessionDataService } from '../../common/sessionTestHelpers.js';
 
 interface ITestAgentContext {

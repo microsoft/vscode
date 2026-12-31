@@ -186,7 +186,9 @@ export class ChatContextUsageDetails extends Disposable {
 		const usageBarWidth = Math.max(0, Math.min(100, percentage));
 		this.progressFill.style.width = `${usageBarWidth}%`;
 
-		if (outputBufferPercentage !== undefined && outputBufferPercentage > 0) {
+		const hasOutputBuffer = outputBufferPercentage !== undefined && outputBufferPercentage > 0;
+		this.progressFill.classList.toggle('has-output-buffer', hasOutputBuffer);
+		if (hasOutputBuffer) {
 			// Clamp so the reserve never overflows the bar
 			this.outputBufferFill.style.width = `${Math.max(0, Math.min(100 - usageBarWidth, outputBufferPercentage))}%`;
 			this.outputBufferFill.style.display = '';

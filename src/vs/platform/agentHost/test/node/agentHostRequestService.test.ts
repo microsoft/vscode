@@ -780,6 +780,36 @@ suite('AgentHostProxyResolver', () => {
 		assert.deepStrictEqual({ before, after, changes }, { before: 'http://first.example:8080', after: undefined, changes: 1 });
 	});
 
+	test('drops the loopback proxies of a client sharing the network that this machine cannot reach', async () => {
+		const server = createServer();
+		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+		const { port } = server.address() as AddressInfo;
+		await new Promise<void>(resolve => server.close(() => resolve()));
+		const resolveLoopbackProxy = async () => `PROXY 127.0.0.1:${port}`;
+		const shared = disposables.add(new ProxyEnvironmentIsolatedAgentHostProxyResolver(createAgentConfigurationService(disposables), new NullLogService()));
+		disposables.add(shared.registerSharedNetworkClient('wsl', {
+			resolveProxy: resolveLoopbackProxy,
+			lookupKerberosAuthorization: async () => undefined,
+			lookupBasicAuthorization: async () => undefined,
+		}));
+		// The renderers of a local agent host resolve proxies on this machine.
+		const local = disposables.add(new ProxyEnvironmentIsolatedAgentHostProxyResolver(createAgentConfigurationService(disposables), new NullLogService()));
+		disposables.add(local.register('renderer', {
+			resolveProxy: resolveLoopbackProxy,
+			lookupAuthorization: async () => undefined,
+		}));
+
+		assert.deepStrictEqual({
+			shared: await shared.resolveProxy('https://shared.example/path'),
+			sharedInfo: await shared.resolveProxyByURL('https://shared-info.example/path'),
+			local: await local.resolveProxy('https://local.example/path'),
+		}, {
+			shared: undefined,
+			sharedInfo: { url: undefined, type: 'EMPTY', source: 'system', result: undefined },
+			local: `http://127.0.0.1:${port}`,
+		});
+	});
+
 	test('uses this machine\'s Kerberos ticket for the requested principal before those of clients sharing the network', async () => {
 		const configurationService = createAgentConfigurationService(disposables);
 		configurationService.updateRootConfig({ [AgentHostProxyConfigKey.ProxyKerberosServicePrincipal]: 'HTTP/configured.proxy' });

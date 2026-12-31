@@ -5,10 +5,9 @@
 
 import { ILogService } from '../../../log/common/log.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { createDecorator } from '../../../instantiation/common/instantiation.js';
 import { AGENT_BRANCH_PREFIX } from '../../common/worktreePaths.js';
-import { ICopilotApiService, type ICopilotUtilityChatMessage } from './copilotApiService.js';
+import { ICopilotUtilityModelService, type ICopilotUtilityChatMessage } from './copilotUtilityModelService.js';
 
 const AGENT_BRANCH_SESSION_ID_SUFFIX_LENGTH = 8;
 const MAX_BRANCH_NAME_HINT_LENGTH = 48;
@@ -47,7 +46,7 @@ export class AgentBranchNameGenerator implements IAgentBranchNameGenerator {
 	declare readonly _serviceBrand: undefined;
 
 	constructor(
-		@ICopilotApiService private readonly _copilotApiService: ICopilotApiService,
+		@ICopilotUtilityModelService private readonly _copilotUtilityModelService: ICopilotUtilityModelService,
 		@ILogService private readonly _logService: ILogService,
 	) { }
 
@@ -62,14 +61,11 @@ export class AgentBranchNameGenerator implements IAgentBranchNameGenerator {
 			return undefined;
 		}
 
-		const lifetime = new DisposableStore();
 		try {
-			const rawBranchName = await this._copilotApiService.utilityChatCompletion(request.githubToken, {
+			const rawBranchName = await this._copilotUtilityModelService.chatCompletion(request.githubToken, {
 				messages: this._buildBranchNamePrompt(message),
 				telemetry: { source: 'git-branch', agentSessionId: request.agentSessionId },
-			}, {
-				signal: request.cancellationToken && CancellationToken.toAbortSignal(request.cancellationToken, lifetime),
-			});
+			}, request.cancellationToken);
 
 			if (request.cancellationToken?.isCancellationRequested) {
 				return undefined;
@@ -93,8 +89,6 @@ export class AgentBranchNameGenerator implements IAgentBranchNameGenerator {
 		} catch (err) {
 			this._logService.warn('[AgentBranchNameGenerator] Failed to generate branch name', err);
 			return undefined;
-		} finally {
-			lifetime.dispose();
 		}
 	}
 

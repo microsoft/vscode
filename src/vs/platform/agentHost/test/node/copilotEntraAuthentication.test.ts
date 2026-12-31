@@ -23,6 +23,7 @@ import { acceptEntraDiscoveryCredential, CopilotEntraAuthentication, copilotEntr
 suite('Copilot Entra authentication', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const identity: EntraTokenProviderArgs = { kind: 'identity', clientId: copilotEntraClientId, reason: 'signIn' };
+	const idToken = (claims: unknown) => `${encodeBase64(VSBuffer.fromString('{}'))}.${encodeBase64(VSBuffer.fromString(JSON.stringify(claims)))}.signature`;
 
 	function tokenRequest(audience = copilotEntraEmuAudience): Extract<EntraTokenProviderArgs, { kind: 'token' }> {
 		return { kind: 'token', clientId: copilotEntraClientId, reason: 'renewal', accountId: 'selected', audience, scopes: [`${audience}/.default`], skipCachedAccessToken: false };
@@ -43,6 +44,7 @@ suite('Copilot Entra authentication', () => {
 		const acquire = (request: EntraTokenProviderArgs, token = CancellationToken.None) => tokenProvider(request, token as Parameters<EntraTokenProvider>[1]);
 		const credential = (resource = copilotEntraDiscoveryResource, scopes = ['User.Read'], accountId = 'selected'): AuthenticateParams => ({
 			resource, scopes, token: 'synthetic-resource-credential', expiresIn: 3600, accountId,
+			...(resource === copilotEntraDiscoveryResource ? { idToken: idToken({ tid: 'tenant' }) } : {}),
 		});
 		const authenticate = (params: AuthenticateParams) => authentication.authenticate(params, [provider]);
 		const signIn = async () => {
@@ -75,7 +77,7 @@ suite('Copilot Entra authentication', () => {
 		assert.deepStrictEqual({
 			accountId: f.bridge.authorizeDiscovery(credential),
 			identity: await f.acquire(identity),
-		}, { accountId: 'selected', identity: { kind: 'identity', accountId: 'selected' } });
+		}, { accountId: 'selected', identity: { kind: 'identity', accountId: 'selected', tenantId: 'tenant' } });
 	});
 
 	test('discovery authority returns the identity on sign-in and cached renewal', async () => {
@@ -89,9 +91,22 @@ suite('Copilot Entra authentication', () => {
 			pending: f.bridge.authenticationRequired.get(),
 		}, {
 			accountId: 'selected',
-			initial: { kind: 'identity', accountId: 'selected' },
-			renewed: { kind: 'identity', accountId: 'selected' },
+			initial: { kind: 'identity', accountId: 'selected', tenantId: 'tenant' },
+			renewed: { kind: 'identity', accountId: 'selected', tenantId: 'tenant' },
 			pending: undefined,
+		});
+	});
+
+	test('an account whose tenant is unknown gets no identity until an ID token names the tenant', async () => {
+		const f = fixture();
+		await f.acquire(identity);
+		const { idToken: tenantToken, ...withoutTenant } = f.credential();
+		await f.authenticate(withoutTenant);
+		const pending = { identity: await f.acquire(identity), reason: f.bridge.authenticationRequired.get()?.reason };
+		await f.authenticate({ ...withoutTenant, idToken: tenantToken });
+		assert.deepStrictEqual({ pending, identity: await f.acquire(identity) }, {
+			pending: { identity: { kind: 'unavailable' }, reason: AuthRequiredReason.Required },
+			identity: { kind: 'identity', accountId: 'selected', tenantId: 'tenant' },
 		});
 	});
 
@@ -102,7 +117,7 @@ suite('Copilot Entra authentication', () => {
 		assert.throws(() => f.bridge.authorizeDiscovery(f.credential(undefined, undefined, 'other')), /original account/);
 		assert.throws(() => f.bridge.validateSelection(f.credential(undefined, undefined, 'other'), copilotEntraDiscoveryMetadata), /original account/);
 		f.bridge.validateSelection(f.credential(), copilotEntraDiscoveryMetadata);
-		assert.deepStrictEqual(await f.acquire({ ...identity, reason: 'renewal', accountId: 'selected' }), { kind: 'identity', accountId: 'selected' });
+		assert.deepStrictEqual(await f.acquire({ ...identity, reason: 'renewal', accountId: 'selected' }), { kind: 'identity', accountId: 'selected', tenantId: 'tenant' });
 	});
 
 	test('another client supplies a credential for the bound account by sending the same identifier', async () => {
@@ -128,7 +143,7 @@ suite('Copilot Entra authentication', () => {
 		f.bridge.authorizeDiscovery(f.credential(undefined, undefined, 'replacement'));
 		assert.deepStrictEqual({ before, after, replacement: await f.acquire(identity) }, {
 			before: { kind: 'unavailable' }, after: { kind: 'unavailable' },
-			replacement: { kind: 'identity', accountId: 'replacement' },
+			replacement: { kind: 'identity', accountId: 'replacement', tenantId: 'tenant' },
 		});
 	});
 
@@ -137,7 +152,7 @@ suite('Copilot Entra authentication', () => {
 		await f.acquire(identity);
 		const params = f.credential(undefined, undefined, 'opaque:account/selection');
 		await f.authenticate(params);
-		assert.deepStrictEqual(await f.acquire(identity), { kind: 'identity', accountId: params.accountId });
+		assert.deepStrictEqual(await f.acquire(identity), { kind: 'identity', accountId: params.accountId, tenantId: 'tenant' });
 	});
 
 	test('a credential without the standard account identifier is rejected', async () => {
@@ -181,7 +196,6 @@ suite('Copilot Entra authentication', () => {
 	});
 
 	test('the first discovery credential fixes the account, and its tenant is learned once from an ID token', () => {
-		const idToken = (claims: unknown) => `${encodeBase64(VSBuffer.fromString('{}'))}.${encodeBase64(VSBuffer.fromString(JSON.stringify(claims)))}.signature`;
 		const tenant = { accountId: 'selected', idToken: idToken({ tid: 'tenant' }) };
 		const withoutTenant = { accountId: 'selected', tenantId: undefined };
 		const withTenant = { accountId: 'selected', tenantId: 'tenant' };
@@ -224,7 +238,7 @@ suite('Copilot Entra authentication', () => {
 			}, {
 				missing: { kind: 'unavailable' }, resource: copilotEntraResources.get(audience),
 				result: { kind: 'token', accountId: 'selected', accessToken: 'synthetic-resource-credential' },
-				revoked: 0, identity: { kind: 'identity', accountId: 'selected' }, current: undefined,
+				revoked: 0, identity: { kind: 'identity', accountId: 'selected', tenantId: 'tenant' }, current: undefined,
 			});
 		});
 	}
@@ -264,7 +278,7 @@ suite('Copilot Entra authentication', () => {
 			await assert.rejects(f.authenticate(params), /Microsoft credential|original account/i);
 		}
 		await f.authenticate(valid);
-		assert.deepStrictEqual(await f.acquire({ ...identity, reason: 'renewal', accountId: 'selected' }), { kind: 'identity', accountId: 'selected' });
+		assert.deepStrictEqual(await f.acquire({ ...identity, reason: 'renewal', accountId: 'selected' }), { kind: 'identity', accountId: 'selected', tenantId: 'tenant' });
 	});
 
 	test('never uses unscoped, expired or foreign-account credentials from the shared store', async () => {
@@ -301,7 +315,7 @@ suite('Copilot Entra authentication', () => {
 		await f.authenticate({ ...f.credential(requirement.resource.resource, request.scopes), token: 'renewed-credential' });
 		assert.deepStrictEqual({ refresh, missing, reason: requirement.reason, renewed: await f.acquire(request), identity: await f.acquire(identity) }, {
 			refresh: { kind: 'unavailable' }, missing: { kind: 'unavailable' }, reason: AuthRequiredReason.Expired,
-			renewed: { kind: 'token', accountId: 'selected', accessToken: 'renewed-credential' }, identity: { kind: 'identity', accountId: 'selected' },
+			renewed: { kind: 'token', accountId: 'selected', accessToken: 'renewed-credential' }, identity: { kind: 'identity', accountId: 'selected', tenantId: 'tenant' },
 		});
 	});
 
@@ -329,7 +343,7 @@ suite('Copilot Entra authentication', () => {
 			identity: await f.acquire(identity),
 		}, {
 			retry: { kind: 'unavailable' },
-			reason: AuthRequiredReason.Expired, identity: { kind: 'identity', accountId: 'selected' },
+			reason: AuthRequiredReason.Expired, identity: { kind: 'identity', accountId: 'selected', tenantId: 'tenant' },
 		});
 	});
 
@@ -390,7 +404,7 @@ suite('Copilot Entra authentication', () => {
 			reason,
 			identity: await f.acquire(identity),
 			storedAccount: f.authentication.getAuthCredential({ resource: copilotEntraDiscoveryResource, scopes: ['User.Read'] })?.accountId,
-		}, { reason: AuthRequiredReason.Expired, identity: { kind: 'identity', accountId: 'replacement' }, storedAccount: 'replacement' });
+		}, { reason: AuthRequiredReason.Expired, identity: { kind: 'identity', accountId: 'replacement', tenantId: 'tenant' }, storedAccount: 'replacement' });
 	});
 
 	test('an expired credential stays quarantined until the same account supplies a replacement', async () => {
@@ -417,7 +431,7 @@ suite('Copilot Entra authentication', () => {
 				expired: { kind: 'unavailable' }, reason: AuthRequiredReason.Expired,
 				revoked: 0,
 				renewed: { kind: 'token', accountId: 'selected', accessToken: 'renewed-credential' },
-				identity: { kind: 'identity', accountId: 'selected' },
+				identity: { kind: 'identity', accountId: 'selected', tenantId: 'tenant' },
 			});
 		});
 	});
@@ -438,7 +452,7 @@ suite('Copilot Entra authentication', () => {
 			result: await f.acquire(tokenRequest(), cancellation.token),
 			requirement: f.bridge.authenticationRequired.get(),
 			identity: await f.acquire(identity),
-		}, { result: { kind: 'cancelled' }, requirement: undefined, identity: { kind: 'identity', accountId: 'selected' } });
+		}, { result: { kind: 'cancelled' }, requirement: undefined, identity: { kind: 'identity', accountId: 'selected', tenantId: 'tenant' } });
 	});
 
 	test('replay re-validates stored credentials without mutating anything: the bound identity passes, another account or an unadvertised scope is rejected', async () => {
@@ -488,7 +502,7 @@ suite('Copilot Entra authentication', () => {
 				'unrequested-scope': 'Microsoft credential does not satisfy the advertised requirement.',
 			},
 			changes: [],
-			identity: { kind: 'identity', accountId: 'selected' },
+			identity: { kind: 'identity', accountId: 'selected', tenantId: 'tenant' },
 			token: { kind: 'token', accountId: 'selected', accessToken: 'satisfied-resource' },
 			foreign: { kind: 'unavailable' },
 		});
@@ -533,7 +547,7 @@ suite('Copilot Entra authentication', () => {
 			identity: await f.acquire(identity),
 			stale: f.authentication.getAuthCredential({ resource: params.resource, scopes: params.scopes }),
 			account: f.authentication.getAuthCredential({ resource: copilotEntraDiscoveryResource, scopes: ['User.Read'] })?.accountId,
-		}, { identity: { kind: 'identity', accountId: 'replacement' }, stale: undefined, account: 'replacement' });
+		}, { identity: { kind: 'identity', accountId: 'replacement', tenantId: 'tenant' }, stale: undefined, account: 'replacement' });
 	});
 
 	test('invalidating a resource preserves unrelated credentials and targeted MCP tokens', async () => {

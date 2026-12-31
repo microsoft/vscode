@@ -73,7 +73,10 @@ export function setup(logger: Logger): void {
 				requestCounts.set(requestUrl.pathname, count);
 				if (requestUrl.pathname === '/comment.js') {
 					response.writeHead(200, { 'Content-Type': 'text/javascript' });
-					response.end(`window.addEventListener('keydown', () => {
+					response.end(`const root = document.querySelector('example-app').attachShadow({ mode: 'open' });
+					root.innerHTML = '<inner-app></inner-app>';
+					root.querySelector('inner-app').attachShadow({ mode: 'open' }).innerHTML = '<button id="comment-target">Comment target</button>';
+					window.addEventListener('keydown', () => {
 						const output = document.querySelector('#comment-keydown-count');
 						output.textContent = String(Number(output.textContent) + 1);
 					});
@@ -286,7 +289,7 @@ export function setup(logger: Logger): void {
 			await browserPage.locator('[data-vscode-pick-host]').waitFor({ state: 'detached' });
 		});
 
-		it('adds browser context to chat on a strict-CSP page', async function () {
+		it('adds shadow DOM browser context to chat on a strict-CSP page', async function () {
 			const app = this.app as Application;
 			const browserPage = await openBrowserPage(app, `${baseUrl}/comment`, openPages);
 			const workbenchPage = app.code.driver.currentPage;
@@ -329,7 +332,7 @@ export function setup(logger: Logger): void {
 			await runAddToChatMenuAction(browserPage, workbenchPage, 'Add Area Screenshot to Chat');
 			await browserPage.locator('[data-vscode-area-pick-host]').waitFor({ state: 'attached' });
 			assert.strictEqual(await cspViolationCount.textContent(), '0');
-			assert.strictEqual(await target.evaluate(element => getComputedStyle(element).cursor), 'crosshair');
+			assert.strictEqual(await browserPage.locator('example-app').evaluate(element => getComputedStyle(element).cursor), 'crosshair');
 			const targetBounds = (await target.boundingBox())!;
 			await browserPage.mouse.move(targetBounds.x, targetBounds.y);
 			await browserPage.mouse.down();
@@ -511,8 +514,6 @@ function preseedSettings(userDataDir: string | undefined, mockServerUrl: string)
 		'chat.disableAIFeatures': false,
 		'chat.tools.riskAssessment.enabled': false,
 		'github.copilot.chat.backgroundAgent.enabled': true,
-		// The extension-host Copilot CLI provider is being retired; run as after its removal.
-		'github.copilot.chat.cli.legacyProvider.enabled': false,
 		'window.menuStyle': 'custom',
 		'workbench.browser.experimentalUserTools.enabled': true,
 		'workbench.editorAssociations': {
@@ -677,7 +678,7 @@ function pageForRoute(route: string, requestCount: number): string {
 				<div id="first" class="scroll-area"><div class="scroll-content">First scroll area</div></div>
 				<div id="second" class="scroll-area"><div class="scroll-content">Second scroll area</div></div>`);
 		case '/comment':
-			return html('Browser Smoke Comment', `<button id="comment-target">Comment target</button>
+			return html('Browser Smoke Comment', `<example-app></example-app>
 				<output id="comment-keydown-count">0</output>
 				<output id="csp-violation-count">0</output>
 				<script src="/comment.js"></script>`);

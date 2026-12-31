@@ -16,13 +16,11 @@ steps:
       mkdir -p $(Build.ArtifactStagingDirectory)/out/client
       mv $(CLIENT_PATH) $(Build.ArtifactStagingDirectory)/out/client/$(CLIENT_ARCHIVE_NAME)
 
-      if [ "$(VSCODE_ARCH)" != "armhf" ]; then
-        mkdir -p $(Build.ArtifactStagingDirectory)/out/server
-        mv $(SERVER_PATH) $(Build.ArtifactStagingDirectory)/out/server/$(basename $(SERVER_PATH))
+      mkdir -p $(Build.ArtifactStagingDirectory)/out/server
+      mv $(SERVER_PATH) $(Build.ArtifactStagingDirectory)/out/server/$(basename $(SERVER_PATH))
 
-        mkdir -p $(Build.ArtifactStagingDirectory)/out/web
-        mv $(WEB_PATH) $(Build.ArtifactStagingDirectory)/out/web/$(basename $(WEB_PATH))
-      fi
+      mkdir -p $(Build.ArtifactStagingDirectory)/out/web
+      mv $(WEB_PATH) $(Build.ArtifactStagingDirectory)/out/web/$(basename $(WEB_PATH))
 
       mkdir -p $(Build.ArtifactStagingDirectory)/out/deb
       mv $(DEB_PATH) $(Build.ArtifactStagingDirectory)/out/deb/$(DEB_PACKAGE_NAME)

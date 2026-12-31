@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { pixelSpinnerIcon } from '../../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -505,7 +506,7 @@ suite('SideChatPaneContribution', () => {
 		sideRead.set(false, undefined);
 		icons.push(icon());
 
-		assert.deepStrictEqual(icons, ['comment-discussion', 'loading~spin', 'circle', 'circle', 'comment-discussion', 'circle']);
+		assert.deepStrictEqual(icons, ['comment-discussion', pixelSpinnerIcon.id, 'circle', 'circle', 'comment-discussion', 'circle']);
 	});
 
 	test('the Session Activity Bar lists the side chats of the grid\'s active chat, also those of its side chats, while side chats show in the side pane', () => {

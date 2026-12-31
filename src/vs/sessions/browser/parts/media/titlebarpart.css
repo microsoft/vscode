@@ -150,12 +150,9 @@
 	display: none;
 }
 
+/* Adjacent icon buttons in every titlebar toolbar (left, center and right) sit 2px apart. */
 .monaco-workbench .part.titlebar > .titlebar-container.sessions-titlebar-container .monaco-toolbar .actions-container {
-	gap: 1px;
-}
-
-.agent-sessions-workbench.monaco-workbench .part.titlebar > .sessions-titlebar-container > .titlebar-right .monaco-toolbar .actions-container {
-	gap: var(--vscode-spacing-size40);
+	gap: var(--vscode-spacing-size20);
 }
 
 .agent-sessions-workbench .sessions-titlebar-container > .titlebar-right .monaco-action-bar .action-item :is(.action-label, .monaco-button, .monaco-button-dropdown) {
@@ -193,7 +190,7 @@
  */
 .monaco-workbench .part.titlebar > .sessions-titlebar-container > .titlebar-right > .titlebar-session-actions-container:not(.has-no-actions) + :is(.titlebar-extension-actions-container, .titlebar-right-layout-container, .titlebar-window-layout-container):not(.has-no-actions),
 .monaco-workbench .part.titlebar > .sessions-titlebar-container > .titlebar-right > .titlebar-session-actions-container:not(.has-no-actions) + .titlebar-extension-actions-container:is(.has-no-actions, .overflowing) + .titlebar-right-layout-container:not(.has-no-actions) {
-	margin-left: var(--vscode-spacing-size40);
+	margin-left: var(--vscode-spacing-size20);
 }
 
 /* Toggled action buttons in session actions toolbar */
@@ -251,11 +248,6 @@
 
 .monaco-workbench .part.titlebar > .sessions-titlebar-container > .titlebar-left > .left-toolbar-container .monaco-action-bar .action-item {
 	display: flex;
-}
-
-/* Spacing between the left toolbar's actions. */
-.monaco-workbench .part.titlebar > .sessions-titlebar-container > .titlebar-left > .left-toolbar-container .monaco-action-bar .actions-container {
-	gap: 4px;
 }
 
 /* Application menu: the first entry of the left toolbar, shaped like its actions. */

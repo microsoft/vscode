@@ -187,3 +187,78 @@
 .monaco-custom-radio.segmented > .monaco-button:focus:not(:focus-visible) {
 	outline: none;
 }
+
+/*
+ * Multi-line: options carry an icon, a label and a short description. The group is a filled track with dividers, and the
+ * selection is a raised segment with a neutral border, so it is visible without color. Blue is reserved for keyboard focus,
+ * which is a 1px ring just outside any segment, so the focused selection stays distinct and every segment keeps the same size.
+ */
+.monaco-custom-radio.segmented.multi-line {
+	align-items: stretch;
+	border-color: var(--vscode-contrastBorder, transparent);
+	background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent);
+}
+
+.monaco-custom-radio.segmented.multi-line > .monaco-button {
+	flex-wrap: wrap;
+	align-items: center;
+	align-content: flex-start;
+	justify-content: flex-start;
+	gap: var(--vscode-spacing-size20) var(--vscode-spacing-size60);
+	min-width: 0;
+	height: auto;
+	padding: var(--vscode-spacing-size60) var(--vscode-spacing-size100);
+	font-size: var(--vscode-fontSize-body1);
+	line-height: 18px;
+	text-align: start;
+	white-space: normal;
+}
+
+.monaco-custom-radio.segmented.multi-line > .monaco-button > [data-label] {
+	justify-items: start;
+}
+
+/* The icon starts at the segment's content edge, in line with the description below it. */
+.monaco-custom-radio.segmented.multi-line > .monaco-button > .codicon {
+	margin: 0;
+}
+
+.monaco-custom-radio.segmented.multi-line > .monaco-button + .monaco-button::before {
+	content: '';
+	position: absolute;
+	top: var(--vscode-spacing-size80);
+	bottom: var(--vscode-spacing-size80);
+	left: calc(-1 * (var(--vscode-strokeThickness) + (var(--vscode-spacing-size20) + var(--vscode-strokeThickness)) / 2));
+	width: var(--vscode-strokeThickness);
+	background: var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-foreground) 15%, transparent));
+	pointer-events: none;
+}
+
+.monaco-custom-radio.segmented.multi-line > .monaco-button.active::before,
+.monaco-custom-radio.segmented.multi-line > .monaco-button.active + .monaco-button::before,
+.monaco-custom-radio.segmented.multi-line > .monaco-button:hover::before,
+.monaco-custom-radio.segmented.multi-line > .monaco-button:hover + .monaco-button::before {
+	visibility: hidden;
+}
+
+.monaco-custom-radio.segmented.multi-line > .monaco-radio-selection,
+.monaco-custom-radio.segmented.multi-line:not(.selection-indicator-ready) > .monaco-button.active,
+.monaco-custom-radio.segmented.multi-line:not(.selection-indicator-ready) > .monaco-button.active:hover {
+	background: var(--vscode-editor-background);
+	border-color: var(--vscode-contrastActiveBorder, color-mix(in srgb, var(--vscode-foreground) 30%, transparent));
+}
+
+/*
+ * Keyboard focus is the same 1px ring as other controls, separated from the segment by a 1px gap, so it reads as its own
+ * indicator rather than a recolored selection border. The track's padding and the segment gap leave room for it, and the
+ * focused segment is raised so a hovered neighbor cannot cover the ring.
+ */
+.monaco-custom-radio.segmented.multi-line > .monaco-button:focus-visible {
+	z-index: 2;
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+}
+
+/* The base text button pushes its focus ring 2px out, which the track would clip. */
+.monaco-custom-radio.segmented.multi-line > .monaco-button:focus {
+	outline-offset: var(--vscode-strokeThickness) !important;
+}

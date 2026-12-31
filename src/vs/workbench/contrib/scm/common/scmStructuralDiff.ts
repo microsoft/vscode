@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { findFirstIdxMonotonousOrArrLen } from '../../../../base/common/arraysFind.js';
 import { DeferredPromise, Limiter, Promises, RunOnceScheduler, raceCancellation, raceTimeout } from '../../../../base/common/async.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
@@ -12,9 +13,9 @@ import { IObservable, observableFromEvent } from '../../../../base/common/observ
 import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IPosition } from '../../../../editor/common/core/position.js';
-import { Range } from '../../../../editor/common/core/range.js';
+import { IRange, Range } from '../../../../editor/common/core/range.js';
 import { PositionOrRange, RangeMapping, SingleRangeMapping } from '../../../../editor/common/core/ranges/rangeMapping.js';
-import { StructuralDiffClassification, StructuralDiffNode, StructuralDiffResult, SymbolKind, symbolKindNames } from '../../../../editor/common/languages.js';
+import { DiffTextChange, StructuralDiffClassification, StructuralDiffItem, StructuralDiffNode, StructuralDiffResult, SymbolKind, symbolKindNames } from '../../../../editor/common/languages.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
 import { ITextModel } from '../../../../editor/common/model.js';
 import { IEditorWorkerService } from '../../../../editor/common/services/editorWorker.js';
@@ -59,6 +60,8 @@ export interface SCMStructuralDiffNode<T extends object = ISCMResource> extends 
 	 * deleted. An inline diff only shows the modified document, so it shows a deleted item there.
 	 */
 	readonly deletedAt?: IPosition;
+	/** The first text change within the item or its descendants, which opening the item reveals. */
+	readonly firstChange?: DiffTextChange;
 }
 
 export interface SCMStructuralDiffStatus<T extends object = ISCMResource> extends SCMStructuralDiffElementBase<T> {
@@ -70,7 +73,7 @@ export interface SCMStructuralDiffStatus<T extends object = ISCMResource> extend
 export type SCMStructuralDiffElement<T extends object = ISCMResource> = SCMStructuralDiffNode<T> | SCMStructuralDiffStatus<T>;
 
 /** Where structural changes are shown, which is reported with the outcome of their requests. */
-export type StructuralDiffLocation = 'scm' | 'multiDiffEditor';
+export type StructuralDiffLocation = 'scm' | 'scmGraph' | 'multiDiffEditor';
 
 /**
  * Describes the files of a view that shows their structural changes, such as the resources of the Source Control view.
@@ -181,16 +184,48 @@ export function getSCMStructuralDiffAriaLabel(element: SCMStructuralDiffElement<
 }
 
 /**
- * Returns where a diff editor shows a structural item: its name in the modified document, or in the original document
- * for a deleted item, unless the diff is inline, which shows deleted text in the modified document where it was deleted.
+ * Returns the first text change within a structural item, by the same rule that requires a provider to report only
+ * changed items: text changed within the range of one of its sides. The changes are sorted and do not overlap in both
+ * documents, so on each side, if the first change that ends after the start of the item does not intersect it, none does.
+ */
+function findFirstChange(node: StructuralDiffNode, changes: readonly DiffTextChange[]): DiffTextChange | undefined {
+	let first = changes.length;
+	for (const side of ['original', 'modified'] as const) {
+		const item = side === 'original' ? node.originalItem : node.modifiedItem;
+		if (!item) {
+			continue;
+		}
+		const getRange = (change: DiffTextChange) => side === 'original' ? change.originalRange : change.modifiedRange;
+		const start = Range.getStartPosition(item.range);
+		const index = findFirstIdxMonotonousOrArrLen(changes, change => start.isBefore(Range.getEndPosition(getRange(change))));
+		if (index < first && Range.areIntersecting(item.range, getRange(changes[index]))) {
+			first = index;
+		}
+	}
+	return changes[first];
+}
+
+/**
+ * Returns where a diff editor shows a structural item: the start of its first text change in the modified document, or
+ * in the original document for a deleted item, unless the diff is inline, which shows deleted text in the modified
+ * document where it was deleted. A change that starts before the item, such as the line break before an added item, is
+ * shown at the start of the item. Without a known change, the diff editor shows the name of the item.
  */
 export function getSCMStructuralDiffTarget(element: SCMStructuralDiffNode<object>, renderSideBySide: boolean): { readonly side: 'original' | 'modified'; readonly range: Range } {
 	const { originalItem, modifiedItem } = element.node;
+	const getTarget = (item: StructuralDiffItem, changedRange: IRange | undefined) => {
+		if (!changedRange) {
+			return Range.lift(item.selectionRange ?? item.range);
+		}
+		const itemStart = Range.getStartPosition(item.range);
+		const changeStart = Range.getStartPosition(changedRange);
+		return Range.fromPositions(changeStart.isBefore(itemStart) ? itemStart : changeStart);
+	};
 	if (modifiedItem) {
-		return { side: 'modified', range: Range.lift(modifiedItem.selectionRange ?? modifiedItem.range) };
+		return { side: 'modified', range: getTarget(modifiedItem, element.firstChange?.modifiedRange) };
 	}
 	if (renderSideBySide || !element.deletedAt) {
-		return { side: 'original', range: Range.lift(originalItem!.selectionRange ?? originalItem!.range) };
+		return { side: 'original', range: getTarget(originalItem!, element.firstChange?.originalRange) };
 	}
 	return { side: 'modified', range: Range.fromPositions(element.deletedAt) };
 }
@@ -247,12 +282,12 @@ type StructuralDiffRequestedEvent = {
 
 type StructuralDiffRequestedClassification = {
 	owner: 'dbaeumer';
-	comment: 'Reports the outcome of requesting the structural changes of a file that was expanded in the Source Control view or in the file list of the multi-file diff editor, to understand how often they are used and how often they can be shown.';
+	comment: 'Reports the outcome of requesting the structural changes of a file that was expanded in the Source Control view, in the Source Control Graph view or in the file list of the multi-file diff editor, to understand how often they are used and how often they can be shown.';
 	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'success if structural changes were computed, noResult if no provider supplied any, providerFailed if a provider failed, timedOut if computing them took too long, and error if, for example, a document could not be loaded.' };
 	languageId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The language of the file.' };
 	durationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'The time in milliseconds from the request until its outcome.' };
 	incomplete: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: '1 if the provider marked its result as incomplete, otherwise 0.' };
-	location: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where the file was expanded: scm for the Source Control view, and multiDiffEditor for the file list of the multi-file diff editor.' };
+	location: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where the file was expanded: scm for the Source Control view, scmGraph for the Source Control Graph view, and multiDiffEditor for the file list of the multi-file diff editor.' };
 };
 
 /**
@@ -275,9 +310,10 @@ export class StructuralDiffModel<T extends object> extends Disposable {
 	/**
 	 * Files whose expansion was reported. Each expansion is reported once, by the first request that completes after
 	 * it. Reloads of an expanded file are not new expansions, so they are not reported, whether an edit, hiding and
-	 * showing the view, or a provider or language change causes them. Collapsing a file or turning structural diffs off
-	 * ends its expansion. Resources that their view removes or replaces, for example because their status changed, are
-	 * not used again, so they need no cleanup, and the first request of a new resource object is reported.
+	 * showing the view, or a provider or language change causes them. Releasing a file, which its view does when it
+	 * collapses the file or no longer shows it expanded, and turning structural diffs off end its expansion. Resources
+	 * that their view replaces, for example because their status changed, are new objects, so the first request of a
+	 * new resource object is reported.
 	 */
 	private reportedResources = new WeakSet<T>();
 	private readonly pendingChanges = new Set<T>();
@@ -393,11 +429,22 @@ export class StructuralDiffModel<T extends object> extends Disposable {
 		this._onDidChange.fire(resource);
 	}
 
-	/** Releases the cached results of the resources that the predicate selects, for example because the view removed them. */
-	releaseWhere(predicate: (resource: T) => boolean): void {
+	/**
+	 * Releases the cached results of the resources that the predicate selects, for example because the view removed
+	 * them or no longer shows them expanded. Like {@link release}, this ends their expansion. The model only knows the
+	 * resources that have cached results, so a view that shows its resources again passes them too, which ends their
+	 * expansion when they have no results, for example because hiding the view cleared them.
+	 */
+	releaseWhere(predicate: (resource: T) => boolean, reusedResources: Iterable<T> = []): void {
 		for (const [resource] of this.entries) {
 			if (predicate(resource)) {
+				this.reportedResources.delete(resource);
 				this.entries.deleteAndDispose(resource);
+			}
+		}
+		for (const resource of reusedResources) {
+			if (predicate(resource)) {
+				this.reportedResources.delete(resource);
 			}
 		}
 	}
@@ -480,7 +527,8 @@ export class StructuralDiffModel<T extends object> extends Disposable {
 			]);
 			const result = await this.computeStructuralDiff(entry, original, modified);
 			this.checkCancellation(entry);
-			const toModified = new RangeMapping((result?.context.changes ?? []).map(change => new SingleRangeMapping(Range.lift(change.originalRange), Range.lift(change.modifiedRange))));
+			const changes = result?.context.changes ?? [];
+			const toModified = new RangeMapping(changes.map(change => new SingleRangeMapping(Range.lift(change.originalRange), Range.lift(change.modifiedRange))));
 			const toOriginal = toModified.reverse();
 			// A position in changed text maps to the start of the change in the other document.
 			const startOf = (mapped: PositionOrRange) => mapped.range?.getStartPosition() ?? mapped.position!;
@@ -501,6 +549,7 @@ export class StructuralDiffModel<T extends object> extends Disposable {
 					const element: SCMStructuralDiffNode<T> = {
 						type: 'structuralDiff', id: createElementId(identity, nodePath),
 						generation: entry.generation, resource, node, parent, order, children,
+						firstChange: findFirstChange(node, changes),
 						...(node.modifiedItem ? {} : { deletedAt: startOf(toModified.mapPosition(start)) }),
 					};
 					children.push(...wrap(node.children, element, nodePath));

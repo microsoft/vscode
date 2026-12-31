@@ -22,7 +22,8 @@ import { AgentHostSessionListController } from './agentHostSessionListController
 import { MovedChatEditorRetargeter } from './agentHostChatMoveEditors.js';
 import { AgentHostSessionListStore } from './agentHostSessionListStore.js';
 import { ChatConfiguration } from '../../../common/constants.js';
-import { observableConfigValue } from '../../../../../../platform/observable/common/platformObservableUtils.js';
+import { observeOnInAgentsMode } from '../../../common/agentsModeSettings.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { IChatViewSessionsListService } from '../../../common/chatViewSessionsListService.js';
 
 export class AgentHostSessionListContribution extends Disposable implements IWorkbenchContribution {
@@ -52,6 +53,7 @@ export class AgentHostSessionListContribution extends Disposable implements IWor
 		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 		@IEditorService editorService: IEditorService,
 		@IChatViewSessionsListService chatViewSessionsListService: IChatViewSessionsListService,
+		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 	) {
 		super();
 		this._movedChatEditors = new MovedChatEditorRetargeter(editorGroupsService, editorService);
@@ -84,7 +86,7 @@ export class AgentHostSessionListContribution extends Disposable implements IWor
 		}
 		this._initialized = true;
 		// With worktree support, also the sessions whose project is a folder of the window, such as those in its worktrees
-		const matchProjectRoot = observableConfigValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree, false, this._configurationService);
+		const matchProjectRoot = observeOnInAgentsMode(ChatConfiguration.EditorWindowEnableWorktree, this._configurationService, this._agentsModeService);
 		const sessionListStore = this._register(this._instantiationService.createInstance(AgentHostSessionListStore, this._agentHostService, { retainUnlistedProvider: provider => isLocalAgentHostProviderDisabledByPolicy(provider, this._configurationService), matchProjectRoot, listAllSessions: this._listAllSessions }));
 		this._sessionListStore = sessionListStore;
 

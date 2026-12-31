@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isPendingSessionItem } from './pendingSessions.js';
-import { ISessionSection, ISessionGroupItem, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem } from './sessionsListCommon.js';
+import { CANVASES_SECTION_ID, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem } from './sessionsListCommon.js';
 import { DATE_SECTION_IDS, getChatTitle, isShortcutSection, isSessionGroupingSection } from './sessionsListHelpers.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { ListDragOverEffectPosition, ListDragOverEffectType } from '../../../../../base/browser/ui/list/list.js';
@@ -19,6 +19,9 @@ import { DraggedSessionIdentifier, fillSessionChatDragData, onDidEndSessionChatD
 import { getSessionsListChatDrop, getSessionsListSessionDrop, ISessionsListChatDropTarget, SessionsListChatDrop, SessionsListSessionDrop } from './sessionsListChatMove.js';
 import { IDragAndDropData } from '../../../../../base/browser/dnd.js';
 import { ElementsDragAndDropData, ListViewTargetSector } from '../../../../../base/browser/ui/list/listView.js';
+import { DraggedEditorIdentifier } from '../../../../browser/dnd.js';
+import { CanvasInput } from '../../../canvases/common/canvas.js';
+import { IPinnedCanvasService, pinCanvases } from '../pinnedCanvases.js';
 
 //#region Drag and Drop
 
@@ -129,6 +132,7 @@ export type SessionDropEffect = 'move' | 'reorder' | 'triage';
  * may go there and applies the change.
  */
 interface ISessionsListDndDelegate {
+	getCanvasDrop(target: SessionListItem | undefined): ISessionsListDropOperation | undefined;
 	/** The placement of the section or group a rendered session row belongs to. */
 	getRowPlacement(session: ISession): SessionListPlacement | undefined;
 	/** The visible nested chat rows of a rendered session, in display order. */
@@ -163,6 +167,8 @@ interface ISessionsListDndDelegate {
 	canMoveSessionUnder(session: ISession): boolean;
 	/** Move the chat of `session` as the drop says. */
 	moveChat(session: ISession, chat: IChat, drop: SessionsListChatDrop): void;
+	/** Whether a chat moved into a new session may join the custom group; comparison groups own their membership. */
+	canPromoteChatToGroup(groupId: string): boolean;
 	/** Move `session` under `target`, after its chat `after` (`undefined`: first). */
 	moveSessionUnder(session: ISession, target: ISession, after: IChat | undefined): void;
 	/** Whether the session is in a section the user orders by hand: Pinned, a custom group, or a workspace, repository or environment section. */
@@ -216,6 +222,37 @@ interface ISessionsListDropOperation {
 	/** How many groups deep a header lands next to its siblings, which its insertion line steps in by. */
 	readonly insertionDepth?: number;
 	run(): void;
+}
+
+/** The navigation list and the sessions tree host the same Canvases drop targets. */
+export function resolveCanvasDrop(target: SessionListItem | undefined, service: IPinnedCanvasService | undefined, isLocalGroup: (groupId: number) => boolean, onPinned: () => void): ISessionsListDropOperation | undefined {
+	if (!target || !service || !service.enabled.get()) {
+		return undefined;
+	}
+	const isCanvasRow = isSessionSection(target) && (target.id === CANVASES_SECTION_ID || target.pinnedCanvas);
+	if (!isCanvasRow && !(isSessionPlaceholder(target) && target.sectionId === CANVASES_SECTION_ID)) {
+		return undefined;
+	}
+	const transfer = LocalSelectionTransfer.getInstance<DraggedEditorIdentifier>();
+	const editors = transfer.getData(DraggedEditorIdentifier.prototype);
+	if (!editors?.length || !isLocalGroup(editors[0].identifier.groupId)) {
+		return undefined;
+	}
+	const references = editors.map(item => item.identifier.editor)
+		.filter(editor => editor instanceof CanvasInput)
+		.map(editor => editor.reference);
+	if (!references.some(reference => !service.isPinned(reference))) {
+		return undefined;
+	}
+	return {
+		reaction: { accept: true, effect: { type: ListDragOverEffectType.Copy, position: ListDragOverEffectPosition.Over } },
+		run: () => {
+			transfer.clearData(DraggedEditorIdentifier.prototype);
+			if (pinCanvases(service, references)) {
+				onPinned();
+			}
+		},
+	};
 }
 
 export class SessionsListDragAndDrop extends Disposable implements ITreeDragAndDrop<SessionListItem> {
@@ -347,6 +384,9 @@ export class SessionsListDragAndDrop extends Disposable implements ITreeDragAndD
 	 * has its own resolver; moves through the sessions provider take precedence over the list's own placement.
 	 */
 	private resolveDrop(data: IDragAndDropData, target: SessionListItem | undefined, targetIndex: number | undefined, sector: ListViewTargetSector | undefined): ISessionsListDropOperation | undefined {
+		if (!(data instanceof ElementsDragAndDropData)) {
+			return this.delegate.getCanvasDrop(target);
+		}
 		if (target && (isPendingSessionItem(target) || isSessionSection(target) && target.pendingItems)) {
 			return undefined;
 		}
@@ -429,6 +469,20 @@ export class SessionsListDragAndDrop extends Disposable implements ITreeDragAndD
 	}
 
 	/**
+	 * The custom group a chat dropped on `target` moves into as a new session: the group whose header, empty-group
+	 * placeholder or "Show more" row `target` is.
+	 */
+	private getChatDropGroupId(target: SessionListItem): string | undefined {
+		let groupId: string | undefined;
+		if (isSessionGroupItem(target)) {
+			groupId = target.group.id;
+		} else if (isSessionPlaceholder(target) || (isSessionShowMore(target) && target.kind === 'sessions')) {
+			groupId = getSessionGroupIdOfSection(target.sectionId);
+		}
+		return groupId !== undefined && this.delegate.canPromoteChatToGroup(groupId) ? groupId : undefined;
+	}
+
+	/**
 	 * Where a chat that its provider can move goes when dropped here (see {@link getSessionsListChatDrop}): within or
 	 * into a session, or into a new session. The provider then owns the chat order.
 	 */
@@ -438,13 +492,21 @@ export class SessionsListDragAndDrop extends Disposable implements ITreeDragAndD
 			target = { session: targetElement.session, chat: targetElement.chat, position: sectorToPosition(sector) };
 		} else if (targetElement && isSessionItem(targetElement)) {
 			target = { session: targetElement, chat: undefined, position: 'before' };
+		} else {
+			const groupId = targetElement && this.getChatDropGroupId(targetElement);
+			target = groupId !== undefined ? { session: undefined, chat: undefined, position: 'before', groupId } : undefined;
 		}
 		const drop = getSessionsListChatDrop(dragged.session, dragged.chat, target, this.delegate.areChatPositionsShown(), this.delegate.isCrossAgentChatMoveEnabled());
 		if (!drop) {
 			return undefined;
 		}
 		let reaction: ITreeDragOverReaction;
-		if (drop.kind === 'newSession') {
+		let header: ISessionDropTargetHeader | undefined;
+		if (drop.kind === 'newSession' && drop.groupId !== undefined) {
+			// The group receives the new session: highlight it as a session dropped on it is.
+			header = { kind: 'group', id: drop.groupId };
+			reaction = toDropReaction(targetElement && isSessionGroupItem(targetElement) ? { position: ListDragOverEffectPosition.Over } : undefined);
+		} else if (drop.kind === 'newSession') {
 			// The whole list shows it receives the chat as a new session.
 			reaction = { accept: true, feedback: [-1], effect: { type: ListDragOverEffectType.Move, position: ListDragOverEffectPosition.Over } };
 		} else if (drop.position === 'over') {
@@ -454,6 +516,7 @@ export class SessionsListDragAndDrop extends Disposable implements ITreeDragAndD
 		}
 		return {
 			reaction,
+			header,
 			moveFeedback: drop.kind === 'session' && drop.position !== 'over' ? 'nested' : 'move',
 			run: () => this.delegate.moveChat(dragged.session, dragged.chat, drop),
 		};
@@ -628,17 +691,6 @@ export class SessionsListDragAndDrop extends Disposable implements ITreeDragAndD
 
 export function isDateSectionPlacement(placement: SessionListPlacement): boolean {
 	return placement.kind === 'section' && DATE_SECTION_IDS.includes(placement.sectionId);
-}
-
-/**
- * Puts the date sections of a top-level order back in their fixed relative
- * order, within the positions they hold. A reorder in another grouping mode
- * carries them along with the headers they follow, which can swap them.
- */
-export function keepDateSectionOrder(order: readonly string[]): string[] {
-	const dateSectionIds = DATE_SECTION_IDS.filter(id => order.includes(id));
-	let next = 0;
-	return order.map(id => DATE_SECTION_IDS.includes(id) ? dateSectionIds[next++] : id);
 }
 
 export function sectorToPosition(sector: ListViewTargetSector | undefined): 'before' | 'after' {

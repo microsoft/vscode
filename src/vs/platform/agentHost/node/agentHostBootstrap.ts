@@ -33,6 +33,7 @@ import { registerAgentHostCoreServices, registerAgentHostHostServices } from './
 import { StrictServiceCollection } from '../../instantiation/common/strictServiceCollection.js';
 import { IAgentSdkDownloader, type IAgentSdkDownloadProgress } from './agentSdkDownloader.js';
 import { IByokLmBridgeRegistry, NullByokLmBridgeRegistry } from './byokLmBridgeRegistry.js';
+import { AgentHostClientCommandsRegistry, IAgentHostClientCommandsRegistry } from './agentHostClientCommandsRegistry.js';
 import { registerPendingEditContentProvider } from './copilot/pendingEditContentStore.js';
 import { SessionDataService } from './sessionDataService.js';
 import { CompatibleAgentHostDatabase } from './compatibleAgentHostDatabase.js';
@@ -62,6 +63,8 @@ export interface ICreateAgentHostRuntimeOptions {
 	 * unavailable variant but still register the same complete service graph.
 	 */
 	readonly byok: { readonly kind: 'renderer'; readonly bridgeRegistry: IByokLmBridgeRegistry } | { readonly kind: 'unavailable' };
+	/** Windows whose commands extension processes may run; only the utility-process host has one. Omitted means unavailable. */
+	readonly clientCommandsRegistry?: IAgentHostClientCommandsRegistry;
 	/** Only the local utility-process host supports on-device models; omitted means unavailable. */
 	readonly localModel?: { readonly kind: 'localUtilityProcess' } | { readonly kind: 'unavailable' };
 	/** Called as startup reaches each phase, so a crash can be attributed to the phase it interrupted. */
@@ -174,6 +177,7 @@ export async function createAgentHostRuntime(options: ICreateAgentHostRuntimeOpt
 		services.set(ITelemetryService, telemetryService);
 		const byokBridgeRegistry = options.byok.kind === 'renderer' ? options.byok.bridgeRegistry : new NullByokLmBridgeRegistry();
 		services.set(IByokLmBridgeRegistry, byokBridgeRegistry);
+		services.set(IAgentHostClientCommandsRegistry, options.clientCommandsRegistry ?? new AgentHostClientCommandsRegistry(false));
 		registerAgentHostCoreServices(services, {
 			storageResource: agentServiceOptions.storageResource,
 			rootConfigResource: agentServiceOptions.rootConfigResource,

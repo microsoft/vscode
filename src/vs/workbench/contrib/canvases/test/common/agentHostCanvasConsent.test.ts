@@ -75,6 +75,22 @@ suite('Agent host canvas extension consent', () => {
 		});
 	});
 
+	test('a launch request asks to start the extension and reports that it was not allowed to start', async () => {
+		const launch: IAgentExtensionConsentRequest = { id: 'consent-1', kind: 'launch', extensionName: 'user:demo', displayName: 'demo', items: [], persistable: true };
+		const { dialogService, prompts } = createDialog([]);
+		const host = createHost([{ kind: 'consentRequired', consent: launch }, { kind: 'consentDenied', consent: launch, retryable: true }]);
+		const error = await openCanvasWithExtensionConsent(dialogService, host.open).then(() => undefined, error => error);
+		assert.deepStrictEqual({ prompts, message: error instanceof CanvasExtensionConsentDeniedError && error.message }, {
+			prompts: [{
+				message: `Allow extension 'demo' to start?`,
+				detail: `The code of 'user:demo' runs with access to this session.\n\nIf you don't allow it, the extension won't load.`,
+				buttons: ['&&Allow', 'Al&&ways Allow', '&&Never'],
+				cancel: 'Not Now',
+			}],
+			message: `The canvas did not open because extension 'demo' was not allowed to start.`,
+		});
+	});
+
 	test('a retry asks the host to retry first, and a persistable request offers Always Allow and Never', async () => {
 		const { dialogService, prompts } = createDialog(['Al&&ways Allow']);
 		const host = createHost([{ kind: 'consentRequired', consent: consent(true) }, { kind: 'opened' }]);

@@ -518,6 +518,14 @@ suite('SessionsTerminalContribution', () => {
 		instantiationService.stub(IViewsService, new class extends mock<IViewsService>() {
 			override isViewVisible(id: string): boolean { return id === TERMINAL_VIEW_ID && terminalViewVisible; }
 			override onDidChangeViewVisibility = viewVisibilityEmitter.event;
+			override async openView(id: string): Promise<null> {
+				if (id === TERMINAL_VIEW_ID && !terminalViewVisible) {
+					terminalViewVisible = true;
+					// The view reports its visibility after it opened.
+					setTimeout(() => viewVisibilityEmitter.fire({ id, visible: true }));
+				}
+				return null;
+			}
 		});
 		partVisibilityEmitter = store.add(new Emitter<IPartVisibilityChangeEvent>());
 		panelVisible = true;
@@ -576,6 +584,11 @@ suite('SessionsTerminalContribution', () => {
 		terminalViewVisible = true;
 		terminalGroupCount = empty ? 0 : 1;
 		viewVisibilityEmitter.fire({ id: TERMINAL_VIEW_ID, visible: true });
+	}
+
+	function hideTerminalView(): void {
+		terminalViewVisible = false;
+		viewVisibilityEmitter.fire({ id: TERMINAL_VIEW_ID, visible: false });
 	}
 
 	/** Shows the panel over a terminal view that stayed visible while a custom view hid the panel. */
@@ -2889,6 +2902,60 @@ suite('SessionsTerminalContribution', () => {
 		assert.ok(backgroundedInstances.has(1), 'terminal for cwd1 should remain backgrounded');
 	});
 
+	test('Show All Terminals shows the terminals of every session in the terminal view, also when the panel is hidden, until the session changes', async () => {
+		activeSessionObs.set(makeAgentSession({ sessionId: 'test:session-1', worktree: URI.file('/cwd1'), providerType: AgentSessionProviders.Background }), undefined);
+		await tick();
+		activeSessionObs.set(makeAgentSession({ sessionId: 'test:session-2', worktree: URI.file('/cwd2'), providerType: AgentSessionProviders.Background }), undefined);
+		await tick();
+		terminalViewVisible = false;
+
+		await contribution.showAllTerminals();
+		await tick();
+		await tick();
+		const afterShowAll = { terminalViewVisible, foreground: [...terminalInstances.keys()].filter(id => !backgroundedInstances.has(id)) };
+
+		activeSessionObs.set(makeAgentSession({ sessionId: 'test:session-1', worktree: URI.file('/cwd1'), providerType: AgentSessionProviders.Background }), undefined);
+		await tick();
+
+		assert.deepStrictEqual({ afterShowAll, afterSessionSwitch: [...terminalInstances.keys()].filter(id => !backgroundedInstances.has(id)) }, {
+			afterShowAll: { terminalViewVisible: true, foreground: [1, 2] },
+			afterSessionSwitch: [1],
+		});
+	});
+
+	for (const shownBefore of [false, true]) {
+		test(`Show All Terminals in a custom view ${shownBefore ? 'that showed its terminal view before' : 'opens its terminal view and'} keeps every terminal in the panel until the terminal view hides or the custom view closes`, async () => {
+			activeSessionObs.set(makeAgentSession({ sessionId: 'test:session-1', worktree: URI.file('/cwd1'), providerType: AgentSessionProviders.Background }), undefined);
+			await tick();
+			activeSessionObs.set(makeAgentSession({ sessionId: 'test:session-2', worktree: URI.file('/cwd2'), providerType: AgentSessionProviders.Background }), undefined);
+			await tick();
+			activeCustomViewObs.set(upcastPartial<ICustomViewDescriptor>({ id: 'automations' }), undefined);
+			await tick();
+			if (shownBefore) {
+				showTerminalView(false);
+				await tick();
+			}
+			hideTerminalView();
+			const foreground = () => [...terminalInstances.keys()].filter(id => !backgroundedInstances.has(id));
+
+			await contribution.showAllTerminals();
+			await tick();
+			await tick();
+			const afterShowAll = foreground();
+			hideTerminalView();
+			showTerminalView(false);
+			await tick();
+			const afterReopening = foreground();
+			await contribution.showAllTerminals();
+			await tick();
+			activeCustomViewObs.set(undefined, undefined);
+			await tick();
+
+			// Terminal 3 is the custom view's own terminal; the session shows only its own terminal once the custom view closes.
+			assert.deepStrictEqual({ afterShowAll, afterReopening, afterLeaving: foreground() }, { afterShowAll: [1, 2, 3], afterReopening: [3], afterLeaving: [2] });
+		});
+	}
+
 	test('shows previously hidden terminals when switching back to their session', async () => {
 		const cwd1 = URI.file('/cwd1');
 		const cwd2 = URI.file('/cwd2');
@@ -3288,6 +3355,30 @@ suite('SessionsTerminalContribution', () => {
 
 		assert.deepStrictEqual({ agentHostAddresses: agentHostTerminalAddresses, hiddenWhileAway, visibleAfterReturn: !backgroundedInstances.has(taskTerminal.instanceId) }, {
 			agentHostAddresses: ['__local__'],
+			hiddenWhileAway: true,
+			visibleAfterReturn: true,
+		});
+	});
+
+	test('shows an Agent Host terminal that reports its session folder as a URI after switching back to the session', async () => {
+		const cwd = URI.file('/worktree');
+		sessionProviders.set('agenthost-one', { id: 'agenthost-one', remoteAddress: 'ssh-remote+one' } as unknown as ISessionsProvider);
+		const session = makeAgentSession({ sessionId: 'test:host-one', providerId: 'agenthost-one', worktree: cwd, providerType: AgentSessionProviders.Background });
+		const otherSession = makeAgentSession({ sessionId: 'test:other', worktree: URI.file('/other-worktree'), providerType: AgentSessionProviders.Background });
+		activeSessionObs.set(session, undefined);
+		await tick();
+		// Such as the terminal that repairs the sandbox: created on the session's host, untracked by this contribution.
+		const hostTerminal = makeTerminalInstance(nextInstanceId++, cwd.toString());
+		terminalInstances.set(hostTerminal.instanceId, hostTerminal);
+		agentHostTerminalAddressById.set(hostTerminal.instanceId, 'ssh-remote+one');
+
+		activeSessionObs.set(otherSession, undefined);
+		await tick();
+		const hiddenWhileAway = backgroundedInstances.has(hostTerminal.instanceId);
+		activeSessionObs.set(session, undefined);
+		await tick();
+
+		assert.deepStrictEqual({ hiddenWhileAway, visibleAfterReturn: !backgroundedInstances.has(hostTerminal.instanceId) }, {
 			hiddenWhileAway: true,
 			visibleAfterReturn: true,
 		});

@@ -67,8 +67,8 @@ export class CompatibleSessionDatabase implements ISessionDatabase {
 		return result;
 	}
 
-	async getTurnMetadata(...[key]: Parameters<ISessionDatabase['getTurnMetadata']>): ReturnType<ISessionDatabase['getTurnMetadata']> {
-		const result = await this.raw.getTurnMetadata(this.identity.metadataKey(key, 'storage'));
+	async getTurnMetadata(...[key, turnOrEventId]: Parameters<ISessionDatabase['getTurnMetadata']>): ReturnType<ISessionDatabase['getTurnMetadata']> {
+		const result = await this.raw.getTurnMetadata(this.identity.metadataKey(key, 'storage'), turnOrEventId);
 		return new Map([...result].map(([turnId, value]) => [turnId, this.identity.metadata(key, value, 'runtime')!]));
 	}
 

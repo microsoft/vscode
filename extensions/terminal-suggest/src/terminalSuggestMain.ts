@@ -253,7 +253,8 @@ export async function activate(context: vscode.ExtensionContext) {
 
 	context.subscriptions.push(vscode.window.registerTerminalCompletionProvider({
 		async provideTerminalCompletions(terminal: vscode.Terminal, terminalContext: vscode.TerminalCompletionContext, token: vscode.CancellationToken): Promise<vscode.TerminalCompletionItem[] | vscode.TerminalCompletionList | undefined> {
-			currentTerminalEnv = terminal.shellIntegration?.env?.value ?? process.env;
+			const trustedShellEnv = getTrustedShellIntegrationEnv(terminal.shellIntegration?.env);
+			currentTerminalEnv = trustedShellEnv ?? process.env;
 			if (token.isCancellationRequested) {
 				console.debug('#terminalCompletions token cancellation requested');
 				return;
@@ -266,7 +267,7 @@ export async function activate(context: vscode.ExtensionContext) {
 				return;
 			}
 
-			const commandsInPath = await pathExecutableCache.getExecutablesInPath(terminal.shellIntegration?.env?.value, terminalShellType);
+			const commandsInPath = await pathExecutableCache.getExecutablesInPath(trustedShellEnv, terminalShellType);
 			const shellGlobals = await getShellGlobals(terminalShellType, commandsInPath?.labels, machineId, remoteAuthority) ?? [];
 
 			if (!commandsInPath?.completionResources) {
@@ -564,6 +565,15 @@ export async function getCompletionItemsFromSpecs(
 	}
 
 	return { items, showFiles, showDirectories, fileExtensions, fileNames, cwd };
+}
+
+/**
+ * Gets the environment reported by shell integration only if it came from a trusted source. Any
+ * program writing to the terminal can report an untrusted environment, so it must not be used to
+ * run the commands that produce completions.
+ */
+export function getTrustedShellIntegrationEnv(env: vscode.TerminalShellIntegrationEnvironment | undefined): ITerminalEnvironment | undefined {
+	return env?.isTrusted ? env.value : undefined;
 }
 
 function getEnvAsRecord(shellIntegrationEnv: ITerminalEnvironment): Record<string, string> {

@@ -176,6 +176,7 @@ suite('PromptsService', () => {
 			userHome: (): URI | Promise<URI> => {
 				return Promise.resolve(URI.file('/home/user'));
 			},
+			getOperatingSystem: (_resource: URI): ReturnType<IPathService['getOperatingSystem']> => Promise.resolve(undefined),
 		} as IPathService;
 		instaService.stub(IPathService, pathService);
 

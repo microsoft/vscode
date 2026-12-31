@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { getActiveElement, isAncestor } from '../../../../../../base/browser/dom.js';
 import { raceCancellationError, raceTimeout, Sequencer } from '../../../../../../base/common/async.js';
 import { cancelOnDispose, CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../../../base/common/errorMessage.js';
@@ -37,6 +38,7 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { EditorGroupView } from '../../../../../browser/parts/editor/editorGroupView.js';
 import { EditorsOrder, IEditorIdentifier, isDiffEditorInput, SaveReason } from '../../../../../common/editor.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { UTF8, UTF8_with_bom } from '../../../../../services/textfile/common/encoding.js';
@@ -933,7 +935,11 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 		}
 		if (closeEditors) {
 			const logService = this._logService;
-			void editorService.closeEditors(diffEditors).then(releaseIfClosed, error => {
+			// The Working Set may already have moved keyboard focus to the next file.
+			const group = editorService.activeEditorPane?.group;
+			const focused = getActiveElement();
+			const preserveFocus = group instanceof EditorGroupView && focused && focused !== focused.ownerDocument.body && !isAncestor(focused, group.element);
+			void editorService.closeEditors(diffEditors, preserveFocus ? { preserveFocus: true } : undefined).then(releaseIfClosed, error => {
 				logService.error('[AgentHostEditReview] Could not close review diff editors', error);
 				releaseIfClosed();
 			});

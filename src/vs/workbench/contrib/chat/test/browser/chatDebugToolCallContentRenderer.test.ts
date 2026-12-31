@@ -19,7 +19,7 @@ suite('Chat debug section copy button', () => {
 	teardown(() => sinon.restore());
 
 	test('copies the section without collapsing it and shows feedback only after success', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const pending = new DeferredPromise<void>();
 		const copied: string[] = [];
 		const clipboard = new class extends mock<IClipboardService>() {

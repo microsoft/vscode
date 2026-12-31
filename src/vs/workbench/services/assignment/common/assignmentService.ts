@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../../nls.js';
-import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { IInstantiationService, refineServiceDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import type { IKeyValueStorage, IExperimentationTelemetry, IExperimentationFilterProvider, ExperimentationService as TASClient } from 'tas-client';
 import { Memento } from '../../../common/memento.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -46,7 +46,7 @@ export interface IAssignmentFilter {
 	onDidChange: Event<void>;
 }
 
-export const IWorkbenchAssignmentService = createDecorator<IWorkbenchAssignmentService>('assignmentService');
+export const IWorkbenchAssignmentService = refineServiceDecorator<IAssignmentService, IWorkbenchAssignmentService>(IAssignmentService);
 
 /**
  * Scope prefix that the new TAS assignments endpoint (`/api/v1/assignments`) prepends to the
@@ -91,10 +91,15 @@ export function toExperimentTelemetryData(props: Map<string, string>): ITelemetr
 }
 
 export interface IWorkbenchAssignmentService extends IAssignmentService {
-	getCurrentExperiments(): Promise<string[] | undefined>;
 	addTelemetryAssignmentFilter(filter: IAssignmentFilter): void;
+	getTreatment<T extends string | number | boolean>(name: string, options?: ITreatmentReadOptions): Promise<T | undefined>;
 	/** Resolves the effective value without delaying developer overrides; assignment metadata always comes from TAS. */
 	getTreatmentWithAssignment<T extends string | number | boolean>(name: string): Promise<ITreatmentWithAssignment<T>>;
+}
+
+export interface ITreatmentReadOptions {
+	/** For treatments that select third-party content, accept only local user overrides and don't log their values. */
+	readonly userLocalOverrideOnly?: boolean;
 }
 
 export interface ITreatmentWithAssignment<T extends string | number | boolean> {
@@ -342,8 +347,14 @@ export class WorkbenchAssignmentService extends Disposable implements IAssignmen
 		this.overrideInitDelay = timeout(overrideDelay);
 	}
 
-	async getTreatment<T extends string | number | boolean>(name: string): Promise<T | undefined> {
-		const result = await this.doGetTreatment<T>(name);
+	async getTreatment<T extends string | number | boolean>(name: string, options?: ITreatmentReadOptions): Promise<T | undefined> {
+		await this.overrideInitDelay;
+		const key = `experiments.override.${name}`;
+		const override = options?.userLocalOverrideOnly ? this.configurationService.inspect<T>(key).userLocalValue : this.configurationService.getValue<T>(key);
+		if (options?.userLocalOverrideOnly && override !== undefined) {
+			return override;
+		}
+		const result = override !== undefined ? override : await this.getAssignedTreatment<T>(name, false);
 		this.telemetry.logTreatment(name, result);
 		return result;
 	}
@@ -354,17 +365,6 @@ export class WorkbenchAssignmentService extends Disposable implements IAssignmen
 		const result = await resolveTreatmentWithAssignment(override, () => this.getAssignedTreatment<T>(name, true));
 		this.telemetry.logTreatment(name, result.value);
 		return result;
-	}
-
-	private async doGetTreatment<T extends string | number | boolean>(name: string): Promise<T | undefined> {
-		await this.overrideInitDelay; // For development purposes, allow overriding tas assignments to test variants locally.
-
-		const override = this.configurationService.getValue<T>(`experiments.override.${name}`);
-		if (override !== undefined) {
-			return override;
-		}
-
-		return this.getAssignedTreatment<T>(name, false);
 	}
 
 	private async getAssignedTreatment<T extends string | number | boolean>(name: string, requireCurrentClient: boolean): Promise<T | undefined> {

@@ -23,11 +23,11 @@ const additionalNonDeferredToolNames = new Set<string>([
 	ToolName.CoreAskQuestions,
 	// Model-specific tool registered via ToolRegistry.registerModelSpecificTool
 	ToolName.ToolSearch,
-	// Dynamically injected tools (no ToolName enum entry)
-	'task_complete',
+	// Dynamically injected tools
+	ToolName.CoreTaskComplete,
 	// VS Code built-in language tools that should always be available
-	'vscode_renameSymbol',
-	'vscode_listCodeUsages',
+	ToolName.CoreRenameSymbol,
+	ToolName.CoreListCodeUsages,
 ]);
 
 /**

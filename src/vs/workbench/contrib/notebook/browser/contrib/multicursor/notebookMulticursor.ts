@@ -15,7 +15,7 @@ import { ICodeEditor, PastePayload } from '../../../../../../editor/browser/edit
 import { RedoCommand, UndoCommand } from '../../../../../../editor/browser/editorExtensions.js';
 import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 import { IEditorConfiguration } from '../../../../../../editor/common/config/editorConfiguration.js';
-import { cursorBlinkingStyleFromString, cursorStyleFromString, TextEditorCursorBlinkingStyle, TextEditorCursorStyle } from '../../../../../../editor/common/config/editorOptions.js';
+import { cursorBlinkingStyleFromString, EditorOption, TextEditorCursorBlinkingStyle, TextEditorCursorStyle } from '../../../../../../editor/common/config/editorOptions.js';
 import { Position } from '../../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { Selection, SelectionDirection } from '../../../../../../editor/common/core/selection.js';
@@ -104,6 +104,7 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 
 	private readonly anchorDisposables;
 	private readonly cursorsDisposables;
+	private readonly trackedCellOptions = this._register(new DisposableStore());
 	private cursorsControllers: ResourceMap<CursorsController>;
 
 	private state: NotebookMultiCursorState;
@@ -481,6 +482,7 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 		this.anchorCell = undefined;
 		this.cursorsDisposables.clear();
 		this.cursorsControllers.clear();
+		this.trackedCellOptions.clear();
 		this.trackedCells = [];
 		this.totalMatchesCount = 0;
 		this.startPosition = undefined;
@@ -639,6 +641,7 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 		await this.notebookEditor.focusNotebookCell(matches[0].cell, 'editor');
 		this.anchorCell = this.notebookEditor.activeCellAndCodeEditor;
 
+		this.trackedCellOptions.clear();
 		this.trackedCells = [];
 		for (const match of matches) {
 			this.updateTrackedCell(match.cell, match.contentMatches.map(match => Selection.fromRange(match.range, SelectionDirection.LTR)));
@@ -689,6 +692,7 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 			const findResults = notebookTextModel.findMatches(this.word, false, true, USUAL_WORD_SEPARATORS);
 
 			// create the tracked matches for every result, needed for cursor controllers
+			this.trackedCellOptions.clear();
 			this.trackedCells = [];
 			for (const res of findResults) {
 				await this.updateTrackedCell(res.cell, res.matches.map(match => Selection.fromRange(match.range, SelectionDirection.LTR)));
@@ -732,10 +736,12 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 			const textModel = await cellViewModel.resolveTextModel();
 			textModel.pushStackElement();
 
-			const editorConfig = this.constructCellEditorOptions(cellViewModel);
+			const cellEditorOptions = this.trackedCellOptions.add(new CellEditorOptions(this.notebookEditor.getBaseCellEditorOptions(cellViewModel.language), this.notebookEditor.notebookOptions, this.configurationService));
+			const getOptions = () => cellEditorOptions.getUpdatedValue(cellViewModel.internalMetadata, cellViewModel.uri);
+			const editorConfig = this.trackedCellOptions.add(new EditorConfiguration(false, MenuId.EditorContent, getOptions(), null, undefined, this.accessibilityService));
 			const rawEditorOptions = editorConfig.getRawOptions();
 			const cursorConfig: NotebookCursorConfig = {
-				cursorStyle: cursorStyleFromString(rawEditorOptions.cursorStyle!),
+				cursorStyle: editorConfig.options.get(EditorOption.effectiveCursorStyle),
 				cursorBlinking: cursorBlinkingStyleFromString(rawEditorOptions.cursorBlinking!),
 				cursorSmoothCaretAnimation: rawEditorOptions.cursorSmoothCaretAnimation!
 			};
@@ -750,6 +756,19 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 				undoRedoHistory: this.undoRedoService.getElements(cellViewModel.uri)
 			};
 			this.trackedCells.push(trackedMatch);
+			const trackedCell = trackedMatch;
+			this.trackedCellOptions.add(cellEditorOptions.onDidChange(() => {
+				const { cursorStyle, overtypeCursorStyle } = getOptions();
+				editorConfig.updateOptions({ cursorStyle, overtypeCursorStyle });
+			}));
+			this.trackedCellOptions.add(editorConfig.onDidChange(e => {
+				if (e.hasChanged(EditorOption.effectiveCursorStyle)) {
+					cursorConfig.cursorStyle = editorConfig.options.get(EditorOption.effectiveCursorStyle);
+					if (trackedCell.decorationIds.length) {
+						this.updateLazyDecorations([trackedCell]);
+					}
+				}
+			}));
 		}
 		return trackedMatch;
 	}
@@ -837,13 +856,6 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 		this.updateLazyDecorations();
 	}
 
-	private constructCellEditorOptions(cell: ICellViewModel): EditorConfiguration {
-		const cellEditorOptions = new CellEditorOptions(this.notebookEditor.getBaseCellEditorOptions(cell.language), this.notebookEditor.notebookOptions, this.configurationService);
-		const options = cellEditorOptions.getUpdatedValue(cell.internalMetadata, cell.uri);
-		cellEditorOptions.dispose();
-		return new EditorConfiguration(false, MenuId.EditorContent, options, null, this.accessibilityService);
-	}
-
 	/**
 	 * Updates the multicursor selection decorations for a specific matched cell
 	 *
@@ -872,8 +884,8 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 		);
 	}
 
-	private updateLazyDecorations() {
-		this.trackedCells.forEach(cell => {
+	private updateLazyDecorations(cells = this.trackedCells) {
+		cells.forEach(cell => {
 			if (cell.cellViewModel.handle === this.anchorCell?.[0].handle) {
 				return;
 			}
@@ -946,7 +958,8 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 			// handle base style
 			switch (cursorConfig.cursorStyle) {
 				case TextEditorCursorStyle.Line:
-					break; // default style, no additional class needed (handled by base css style)
+					result += '.nb-cursor-line-style';
+					break;
 				case TextEditorCursorStyle.Block:
 					result += '.nb-cursor-block-style';
 					break;

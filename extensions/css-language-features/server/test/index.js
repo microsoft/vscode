@@ -8,10 +8,9 @@ import { spec, junit } from 'node:test/reporters';
 import path from 'node:path';
 import fs from 'node:fs';
 import { PassThrough } from 'node:stream';
-import * as glob from 'glob';
 
-const testRoot = import.meta.dirname;
-const files = glob.sync(path.posix.join(testRoot, '../out/test/**/*.test.js'));
+const testRoot = path.join(import.meta.dirname, '../out/test');
+const files = fs.globSync('**/*.test.js', { cwd: testRoot }).map(file => path.join(testRoot, file));
 
 const stream = run({
 	files,

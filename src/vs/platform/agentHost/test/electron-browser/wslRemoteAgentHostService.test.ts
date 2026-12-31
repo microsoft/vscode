@@ -24,6 +24,7 @@ import { ILabelService } from '../../../label/common/label.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../workspace/common/workspaceTrust.js';
+import { IAssignmentService } from '../../../assignment/common/assignment.js';
 import { AgentHostProtocolClient } from '../../browser/agentHostProtocolClient.js';
 import { EditorWindowRemoteAgentHostService } from '../../browser/remoteAgentHostServiceImpl.js';
 import { IAgentHostResourceService } from '../../common/agentHostResourceService.js';
@@ -268,6 +269,10 @@ suite('WSLRemoteAgentHostService (renderer)', () => {
 			override getTrustedUris() { return []; }
 		});
 		instantiationService.stub(IWorkspaceTrustRequestService, new class extends mock<IWorkspaceTrustRequestService>() { });
+		instantiationService.stub(IAssignmentService, new class extends mock<IAssignmentService>() {
+			override readonly onDidRefetchAssignments = Event.None;
+			override async getCurrentExperiments() { return undefined; }
+		});
 		instantiationService.stub(ISharedProcessService, {
 			getChannel: () => asChannel(mainService),
 		} as Partial<ISharedProcessService>);

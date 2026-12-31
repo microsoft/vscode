@@ -164,14 +164,10 @@ class CommandCenterCenterViewItem extends BaseActionViewItem {
 							container.role = 'button';
 							container.setAttribute('aria-description', this.getTooltip());
 
-							// When agent control mode is 'compact', hide search icon and left-align the label
-							// Backward compat: the old boolean setting (true) and the new default (undefined) both map to compact
+							// Keep the centered search layout when AI features are disabled, even if agent status defaults to compact.
 							const aiFeaturesDisabled = that._configurationService.getValue<boolean>(ChatAIDisabledSettingId) === true;
-							const aiCustomizationsDisabled = that._configurationService.getValue<boolean>('disableAICustomizations') === true
-								|| that._configurationService.getValue<boolean>('workbench.disableAICustomizations') === true;
-							const forcedHidden = aiFeaturesDisabled && aiCustomizationsDisabled;
 							const agentControlValue = that._configurationService.getValue(AGENT_STATUS_ENABLED_SETTING);
-							const isCompactMode = !forcedHidden && (agentControlValue === true || agentControlValue === undefined || agentControlValue === 'compact');
+							const isCompactMode = !aiFeaturesDisabled && (agentControlValue === true || agentControlValue === undefined || agentControlValue === 'compact');
 							container.classList.toggle('compact-mode', isCompactMode);
 
 							const action = this.action;
@@ -212,8 +208,8 @@ class CommandCenterCenterViewItem extends BaseActionViewItem {
 						private _label: CommandCenterLabel | undefined;
 
 						private _renderLabel(labelElement: HTMLElement): void {
-							this._label ??= this._store.add(that._instaService.createInstance(CommandCenterLabel, labelElement, that._hoverDelegate));
-							this._label.update(this._getLabel(), that._windowTitle.folderLocationInfo);
+							this._label ??= this._store.add(that._instaService.createInstance(CommandCenterLabel, labelElement, that._hoverDelegate, () => this.getTooltip()));
+							this._label.update(this._getLabel(), that._windowTitle.folderLocationInfo, that._windowTitle.sessionWorkspaceTitle);
 						}
 
 						protected override getTooltip() {

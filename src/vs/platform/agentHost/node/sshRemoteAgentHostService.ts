@@ -70,6 +70,7 @@ import {
 	extractAgentHostWebSocketURL,
 	filterLiveAgentHostEndpoints,
 	getNewAgentHostRegistrationTimeoutMs,
+	getRemoteAgentHostLogFile,
 	getRemoteCLIDataDir,
 	redactToken,
 	resolveRemotePlatform,
@@ -81,9 +82,10 @@ import {
 import { ensureRemoteAgentHostCliInstalled, type IRemoteAgentHostCliInstallResult } from './remoteAgentHostCliInstaller.js';
 import { parseSSHConfigHostEntries, parseSSHConfigIncludePaths, parseSSHGOutput } from '../common/sshConfigParsing.js';
 import { removeAnsiEscapeCodes } from '../../../base/common/strings.js';
-import { expandSSHProxyCommand, SSHProxyCommand } from './sshProxyCommand.js';
+import { expandSSHProxyCommand, quoteSSHProxyCommandProgram, SSHProxyCommand } from './sshProxyCommand.js';
 import { resolveSSHKnownHostsFiles, SSHKnownHostsResolutionError } from './sshConfigPaths.js';
 import { createSSHProxyJump, rememberSSHProxyJump, SSHProxyJump } from './sshProxyJump.js';
+import { findHostSshAgent, NodeClientForwardingHost, type IClientForwardingHost } from './clientForwardingHost.js';
 
 /** Minimal subset of ssh2.ClientChannel used by this module (duplex stream). */
 interface SSHChannel extends NodeJS.ReadWriteStream {
@@ -225,31 +227,33 @@ async function encodingSSHConnectFailureCode<T>(operation: Promise<T>): Promise<
  * documented at https://www.npmjs.com/package/ssh2#client-methods.
  *
  * `keyPath` is internal-only metadata for logging — it is stripped before the
- * attempt is returned to ssh2.
+ * attempt is returned to ssh2. A `password` attempt without a `password`
+ * prompts the user for one.
  */
 export type SSHAuthAttempt =
 	| { readonly type: 'none'; readonly username: string }
 	| { readonly type: 'publickey'; readonly username: string; readonly key: Buffer; readonly keyPath: string; readonly encrypted?: boolean }
 	| { readonly type: 'agent'; readonly username: string; readonly agent: string }
-	| { readonly type: 'password'; readonly username: string; readonly password: string }
+	| { readonly type: 'password'; readonly username: string; readonly password?: string }
 	| { readonly type: 'keyboard-interactive'; readonly username: string };
 
 function describeAuthAttempt(attempt: SSHAuthAttempt): string {
 	switch (attempt.type) {
 		case 'none': return 'none';
 		case 'publickey': return `publickey ${attempt.keyPath}`;
-		case 'agent': return 'agent';
+		case 'agent': return `agent ${attempt.agent}`;
 		case 'password': return 'password';
 		case 'keyboard-interactive': return 'keyboard-interactive';
 	}
 }
 
 /**
- * Whether SSH config allows public key authentication: `PubkeyAuthentication` is not disabled and, when set,
- * `PreferredAuthentications` lists `publickey`.
+ * Whether SSH config allows `publickey` or `password` authentication: `PubkeyAuthentication` or
+ * `PasswordAuthentication` is not disabled and, when set, `PreferredAuthentications` lists the method.
  */
-function allowsSSHPublicKeyAuthentication(resolved: ISSHResolvedConfig | undefined): boolean {
-	return resolved?.pubkeyAuthentication !== false && (!resolved?.preferredAuthentications || resolved.preferredAuthentications.includes('publickey'));
+function allowsSSHAuthentication(resolved: ISSHResolvedConfig | undefined, method: 'publickey' | 'password'): boolean {
+	const enabled = method === 'publickey' ? resolved?.pubkeyAuthentication : resolved?.passwordAuthentication;
+	return enabled !== false && (!resolved?.preferredAuthentications || resolved.preferredAuthentications.includes(method));
 }
 
 /**
@@ -270,9 +274,23 @@ export type SSHKeyPassphrasePromptHandler = (
 ) => void;
 
 /**
+ * Callback invoked when the SSH server accepts `password` authentication and
+ * no password was configured. `finish` receives `undefined` when the prompt
+ * was cancelled.
+ */
+export type SSHPasswordPromptHandler = (
+	finish: (password: string | undefined) => void,
+) => void;
+
+/** Returned by {@link toAuthMethod} when a prompt will supply the method to ssh2's callback later. */
+const PROMPTING = Symbol('prompting');
+
+/**
  * Translate a {@link SSHAuthAttempt} into the payload shape ssh2 expects in
  * its `authHandler` callback. Returns `undefined` when the attempt cannot be
- * realized (currently only `keyboard-interactive` without a prompt handler).
+ * realized because it needs a prompt handler that is not available, and
+ * {@link PROMPTING} when a prompt is collecting the credential and will
+ * invoke `callback` itself.
  *
  * The kbi case is the one place where we still need a callback-bridge: ssh2
  * calls our `prompt` with a `finish(string[])` and we hand the responses to
@@ -282,8 +300,9 @@ function toAuthMethod(
 	attempt: SSHAuthAttempt,
 	kbiHandler: SSHKeyboardInteractivePromptHandler | undefined,
 	keyPassphraseHandler: SSHKeyPassphrasePromptHandler | undefined,
+	passwordHandler: SSHPasswordPromptHandler | undefined,
 	callback: (next: AnyAuthMethod | false) => void,
-): AnyAuthMethod | undefined {
+): AnyAuthMethod | typeof PROMPTING | undefined {
 	switch (attempt.type) {
 		case 'publickey': {
 			// Strip our internal `keyPath` metadata before handing to ssh2.
@@ -299,12 +318,22 @@ function toAuthMethod(
 					}
 					callback({ ...payload, passphrase });
 				});
-				return undefined;
+				return PROMPTING;
 			}
 			return payload;
 		}
+		case 'password': {
+			const { username, password } = attempt;
+			if (password !== undefined) {
+				return { type: 'password', username, password };
+			}
+			if (!passwordHandler) {
+				return undefined;
+			}
+			passwordHandler(response => callback(response === undefined ? false : { type: 'password', username, password: response }));
+			return PROMPTING;
+		}
 		case 'agent':
-		case 'password':
 		case 'none':
 			return attempt;
 		case 'keyboard-interactive': {
@@ -344,13 +373,16 @@ function isMethodAllowedByServer(attempt: SSHAuthAttempt, methodsLeft: Authentic
  *
  * `kbiHandler` (when provided) is invoked by ssh2 if the server picks the
  * `keyboard-interactive` attempt, and is responsible for collecting
- * responses (e.g. by prompting the user).
+ * responses (e.g. by prompting the user). `keyPassphraseHandler` and
+ * `passwordHandler` collect the passphrase of an encrypted key and a
+ * password that was not configured, respectively.
  */
 export function makeAuthHandler(
 	attempts: readonly SSHAuthAttempt[],
 	logService: ILogService,
 	kbiHandler?: SSHKeyboardInteractivePromptHandler,
 	keyPassphraseHandler?: SSHKeyPassphrasePromptHandler,
+	passwordHandler?: SSHPasswordPromptHandler,
 ): (methodsLeft: AuthenticationType[] | null, partialSuccess: boolean, callback: (next: AnyAuthMethod | false) => void) => void {
 	let index = 0;
 	return (methodsLeft, _partialSuccess, callback) => {
@@ -360,17 +392,15 @@ export function makeAuthHandler(
 				logService.info(`${LOG_PREFIX} Skipping ${describeAuthAttempt(attempt)} — server only allows ${methodsLeft!.join(', ')}`);
 				continue;
 			}
-			const method = toAuthMethod(attempt, kbiHandler, keyPassphraseHandler, callback);
+			const method = toAuthMethod(attempt, kbiHandler, keyPassphraseHandler, passwordHandler, callback);
 			if (!method) {
-				if (attempt.type === 'publickey' && attempt.encrypted && keyPassphraseHandler) {
-					logService.info(`${LOG_PREFIX} Trying auth: ${describeAuthAttempt(attempt)}`);
-					return;
-				}
 				logService.warn(`${LOG_PREFIX} ${describeAuthAttempt(attempt)} skipped: no prompt handler available`);
 				continue;
 			}
 			logService.info(`${LOG_PREFIX} Trying auth: ${describeAuthAttempt(attempt)}`);
-			callback(method);
+			if (method !== PROMPTING) {
+				callback(method);
+			}
 			return;
 		}
 		logService.info(`${LOG_PREFIX} No more auth methods to try; giving up`);
@@ -1023,6 +1053,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 					return waitForNewStandaloneEndpoint(exec, cliBin, cliDataDir, userDataPath, live, {
 						timeoutMs: getNewAgentHostRegistrationTimeoutMs(cliInstallation.installed),
 						progress: elapsedMs => reportProgress(localize('sshProgressStillAwaitingAgent', "Waiting for the new agent host to register... ({0} seconds elapsed)", Math.floor(elapsedMs / 1000))),
+						logFile: getRemoteAgentHostLogFile(this._serverDataFolderName, this._quality),
 					});
 				};
 
@@ -1632,10 +1663,26 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 				liveKbiRequests.add(requestId);
 			}
 			: undefined;
+		const passwordHandler: SSHPasswordPromptHandler | undefined = attempts.some(a => a.type === 'password' && a.password === undefined)
+			? finish => {
+				armDeadline?.(INTERACTIVE_TIMEOUT_MS);
+				const requestId = this._handleKeyboardInteractive(
+					connectionKey ?? displayHost,
+					displayHost,
+					config.username,
+					localize('sshPasswordName', "SSH Password"),
+					'',
+					[{ prompt: localize('sshPasswordAuthPrompt', "Enter the password for {0}@{1}.", config.username, config.host), echo: false }],
+					wrapPromptFinish((responses: readonly string[]) => finish(responses[0])),
+					() => cancelConnectFromKbi?.(),
+				);
+				liveKbiRequests.add(requestId);
+			}
+			: undefined;
 		// Cast: the ssh2 @types don't model `false` (give-up) for the
 		// callback nor `null` for the first invocation's `methodsLeft`,
 		// even though the runtime supports both per the ssh2 docs.
-		connectConfig.authHandler = makeAuthHandler(attempts, this._logService, kbiHandler, keyPassphraseHandler) as unknown as ConnectConfig['authHandler'];
+		connectConfig.authHandler = makeAuthHandler(attempts, this._logService, kbiHandler, keyPassphraseHandler, passwordHandler) as unknown as ConnectConfig['authHandler'];
 
 		const cancelLiveKbiRequests = () => {
 			for (const requestId of liveKbiRequests) {
@@ -1653,7 +1700,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 		};
 
 		if (config.agentForward) {
-			const agentSock = this._getAgentSocket(config);
+			const agentSock = await this._getAgentSocket(config);
 			if (agentSock) {
 				// ssh2 needs `connectConfig.agent` set so it knows which local
 				// agent socket to forward to. Without it, agent forwarding is a
@@ -1717,6 +1764,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 			);
 		};
 
+		const proxyCommand = resolved?.proxyCommand && await quoteSSHProxyCommandProgram(resolved.proxyCommand);
 		const client = await this._createSSHClient();
 		let jumpProxy: SSHProxyJump | undefined;
 		try {
@@ -1735,7 +1783,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 			this._jumpProxies.set(client, jumpProxy);
 			connectConfig.sock = jumpProxy.stream;
 		}
-		const viaProxy = !!jumpProxy || !!resolved?.proxyCommand;
+		const viaProxy = !!jumpProxy || !!proxyCommand;
 		return new Promise<SSHClient>((resolve, reject) => {
 			let settled = false;
 			let connected = false;
@@ -1812,6 +1860,11 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 			});
 
 			client.on('error', (err: Error & ClientErrorExtensions) => {
+				if (err.level === 'agent') {
+					// Like ssh, ssh2 continues with the next agent key or authentication method.
+					this._logService.warn(`${LOG_PREFIX} SSH agent error: ${err.message}`);
+					return;
+				}
 				const failureCode = getSSHClientFailureCode(err, viaProxy);
 				setSSHConnectFailureCode(err, failureCode);
 				if (err instanceof AggregateError && !err.message) {
@@ -1863,8 +1916,8 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 
 			armDeadline(HANDSHAKE_TIMEOUT_MS);
 			try {
-				if (resolved?.proxyCommand) {
-					const proxy = new SSHProxyCommand(expandSSHProxyCommand(resolved.proxyCommand, config.host, originalHost, port, config.username), this._logService);
+				if (proxyCommand) {
+					const proxy = new SSHProxyCommand(expandSSHProxyCommand(proxyCommand, config.host, originalHost, port, config.username), this._logService);
 					this._proxies.set(client, proxy);
 					proxy.stream.on('error', error => {
 						this._logService.error(`${LOG_PREFIX} SSH ProxyCommand failed`, error);
@@ -1920,13 +1973,13 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 		switch (config.authMethod) {
 			case SSHAuthMethod.Agent: {
 				// Like OpenSSH, offer no agent or key when SSH config disables public key authentication.
-				if (allowsSSHPublicKeyAuthentication(resolved)) {
+				if (allowsSSHAuthentication(resolved, 'publickey')) {
 					// Try the agent first: if it has any of the configured identities
 					// loaded, auth succeeds without ever touching on-disk keys. This
 					// matches OpenSSH's IdentityAgent semantics and avoids an
 					// unnecessary passphrase prompt when an encrypted key file is
 					// configured but the agent already holds its unlocked copy.
-					const agentSock = this._getAgentSocket(config);
+					const agentSock = await this._getAgentSocket(config);
 					if (agentSock) {
 						attempts.push({ type: 'agent', username, agent: agentSock });
 					}
@@ -1945,11 +1998,17 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 						}
 					}
 				}
-				// Final fallback: keyboard-interactive (typically a password prompt).
-				// Only meaningful if the server advertises it; the auth handler
-				// will skip it otherwise. The prompt is forwarded to the renderer
-				// via {@link onDidRequestKeyboardInteractive}.
+				// Final fallbacks, in OpenSSH's default order: keyboard-interactive
+				// (typically a password prompt), then password for servers that
+				// disable keyboard-interactive (e.g. Debian's default sshd_config).
+				// Keyboard-interactive is always offered because it is also how a
+				// `PreferredAuthentications password` host gets its prompt. The auth
+				// handler skips whichever the server doesn't advertise. Prompts are
+				// forwarded to the renderer via {@link onDidRequestKeyboardInteractive}.
 				attempts.push({ type: 'keyboard-interactive', username });
+				if (allowsSSHAuthentication(resolved, 'password')) {
+					attempts.push({ type: 'password', username });
+				}
 				break;
 			}
 			case SSHAuthMethod.KeyFile: {
@@ -1999,29 +2058,39 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 		return SSHRemoteAgentHostMainService._defaultKeyPaths.some(p => SSHRemoteAgentHostMainService._normalizeKeyPath(p) === normalized);
 	}
 
-	/** Test seam: returns the SSH agent socket path, or undefined when no agent is available. */
-	protected _isAgentAvailable(): string | undefined {
-		return process.env['SSH_AUTH_SOCK'];
+	/** Test seam: the machine whose SSH agent is used. */
+	protected _getAgentHost(): Pick<IClientForwardingHost, 'platform' | 'environment' | 'exists'> {
+		return new NodeClientForwardingHost(process.env);
 	}
 
-	protected _getAgentSocket(config: ISSHAgentHostConfig): string | undefined {
+	/**
+	 * Returns the SSH agent socket or pipe to use, or undefined when no agent is available.
+	 * Like Windows' `ssh.exe`, falls back to the Windows OpenSSH agent's pipe when
+	 * `SSH_AUTH_SOCK` is not set.
+	 */
+	protected async _getAgentSocket(config: ISSHAgentHostConfig): Promise<string | undefined> {
+		const host = this._getAgentHost();
 		if (config.identityAgent !== undefined) {
-			return this._resolveIdentityAgent(config.identityAgent);
+			return this._resolveIdentityAgent(host, config.identityAgent);
 		}
-		return this._isAgentAvailable();
+		return findHostSshAgent(host);
 	}
 
-	private _resolveIdentityAgent(identityAgent: string): string | undefined {
+	private async _resolveIdentityAgent(host: Pick<IClientForwardingHost, 'platform' | 'environment' | 'exists'>, identityAgent: string): Promise<string | undefined> {
 		const trimmed = identityAgent.trim();
 		if (!trimmed || trimmed.toLowerCase() === 'none') {
 			return undefined;
 		}
 		if (trimmed === 'SSH_AUTH_SOCK') {
-			return this._isAgentAvailable();
+			return findHostSshAgent(host);
 		}
 		if (trimmed.startsWith('$')) {
 			const envMatch = /^\$\{(?<braced>[A-Za-z_][A-Za-z0-9_]*)\}$|^\$(?<plain>[A-Za-z_][A-Za-z0-9_]*)$/.exec(trimmed);
-			return envMatch?.groups ? process.env[envMatch.groups.braced ?? envMatch.groups.plain] || undefined : undefined;
+			const name = envMatch?.groups?.braced ?? envMatch?.groups?.plain;
+			if (name === 'SSH_AUTH_SOCK') {
+				return findHostSshAgent(host);
+			}
+			return name ? host.environment[name] || undefined : undefined;
 		}
 		return trimmed.replace(/^~/, os.homedir());
 	}

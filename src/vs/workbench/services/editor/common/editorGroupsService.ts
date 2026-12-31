@@ -384,6 +384,12 @@ export interface IEditorGroupsContainer {
 	setSize(group: IEditorGroup | GroupIdentifier, size: { width: number; height: number }): void;
 
 	/**
+	 * Grow a group towards a direction by an amount in CSS pixels, or shrink that edge
+	 * when the amount is negative. Does nothing at an outer edge of the editor area.
+	 */
+	resizeGroup(group: IEditorGroup | GroupIdentifier, direction: GroupDirection, amount: number): void;
+
+	/**
 	 * Arrange all groups in the container according to the provided arrangement.
 	 */
 	arrangeGroups(arrangement: GroupsArrangement, target?: IEditorGroup | GroupIdentifier): void;
@@ -400,8 +406,12 @@ export interface IEditorGroupsContainer {
 
 	/**
 	 * Applies the provided layout by either moving existing groups or creating new groups.
+	 * When the layout has fewer groups, the editors of the other groups move into the last group
+	 * that remains: if one of them cannot move, the groups stay as they are and the user is told why.
+	 *
+	 * @returns whether the layout applied.
 	 */
-	applyLayout(layout: EditorGroupLayout): void;
+	applyLayout(layout: EditorGroupLayout): boolean;
 
 	/**
 	 * Returns an editor layout of the container.
@@ -518,6 +528,13 @@ export interface IEditorPart extends IEditorGroupsContainer {
 	 * An event for when the editor part is scrolled.
 	 */
 	readonly onDidScroll: Event<void>;
+
+	/**
+	 * An event that fires before a group gets maximized (`true`) or before
+	 * the maximized group gets restored (`false`), while the groups still
+	 * have their previous layout.
+	 */
+	readonly onWillChangeGroupMaximized: Event<boolean>;
 
 	/**
 	 * An event for when the editor part is disposed.
@@ -795,7 +812,18 @@ export interface IResolvedEditorWorkingSet extends IDisposable {
 	dispose(): void;
 }
 
-export interface IEditorWorkingSetOptions {
+export type EditorWorkingSetScope = 'all' | 'mainWindow';
+
+export interface IEditorWorkingSetScopeOptions {
+
+	/**
+	 * Defaults to all windows. With `'mainWindow'`, floating windows are excluded and left untouched;
+	 * main-window modal parts retain their existing working-set lifecycle.
+	 */
+	readonly scope?: EditorWorkingSetScope;
+}
+
+export interface IEditorWorkingSetOptions extends IEditorWorkingSetScopeOptions {
 
 	/**
 	 * Keeps the focus where it is: focus outside of the editor parts is not touched,
@@ -829,17 +857,21 @@ export interface IEditorGroupContextKeyProvider<T extends ContextKeyValue> {
 	readonly onDidChange?: Event<void>;
 }
 
-/**
- * The main service to interact with editor groups across all opened editor parts.
- */
+export function isModalEditorPart(part: IEditorPart): part is IModalEditorPart {
+	return 'modalElement' in part;
+}
+
 /**
  * The main part of a window: the first part created in it, or the main
  * part when the window has none.
  */
 export function getWindowMainPart(editorGroupsService: Pick<IEditorGroupsService, 'parts' | 'mainPart'>, windowId: number): IEditorPart {
-	return editorGroupsService.parts.find(part => part.windowId === windowId) ?? editorGroupsService.mainPart;
+	return editorGroupsService.parts.find(part => part.windowId === windowId && !isModalEditorPart(part)) ?? editorGroupsService.mainPart;
 }
 
+/**
+ * The main service to interact with editor groups across all opened editor parts.
+ */
 export interface IEditorGroupsService extends IEditorGroupsContainer {
 
 	readonly _serviceBrand: undefined;
@@ -884,18 +916,17 @@ export interface IEditorGroupsService extends IEditorGroupsContainer {
 	createEditorPart(options: ICreateEditorPartOptions): IContentPart;
 
 	/**
-	 * Creates a modal editor part that shows in a modal overlay
-	 * on top of the main workbench window.
-	 *
-	 * If a modal part already exists, it will be returned
-	 * instead of creating a new one.
+	 * Creates or reuses the modal editor part of the requested window (the active window by default).
 	 */
 	createModalEditorPart(options?: IModalEditorPartOptions): Promise<IModalEditorPart>;
 
 	/**
-	 * The currently active modal editor part, if any.
+	 * The modal editor part of the active window, if any.
 	 */
 	readonly activeModalEditorPart: IModalEditorPart | undefined;
+
+	/** The modal editor part of the specified window, if any. */
+	getModalEditorPart(windowId: number): IModalEditorPart | undefined;
 
 	/**
 	 * Returns the instantiation service that is scoped to the
@@ -909,7 +940,7 @@ export interface IEditorGroupsService extends IEditorGroupsContainer {
 	 * Save a new editor working set from the currently opened
 	 * editors and group layout.
 	 */
-	saveWorkingSet(name: string): IEditorWorkingSet;
+	saveWorkingSet(name: string, options?: IEditorWorkingSetScopeOptions): IEditorWorkingSet;
 
 	/**
 	 * Returns all known editor working sets.
@@ -1196,6 +1227,8 @@ export interface IEditorGroup {
 
 	/**
 	 * Move editors from this group either within this group or to another group.
+	 * Editors moved to another group without an explicit `index` keep the order
+	 * in which they are given, each placed right after the previous one.
 	 *
 	 * @returns whether all editors were moved or not.
 	 */
@@ -1209,7 +1242,9 @@ export interface IEditorGroup {
 	copyEditor(editor: EditorInput, target: IEditorGroup, options?: IEditorOptions): void;
 
 	/**
-	 * Copy editors from this group to another group.
+	 * Copy editors from this group to another group. Editors without an explicit
+	 * `index` keep the order in which they are given, each placed right after the
+	 * previous one.
 	 *
 	 * Note: It is currently not supported to show the same editor more than once in the same group.
 	 */

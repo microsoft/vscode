@@ -11,7 +11,7 @@ import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { FileSystemProviderCapabilities, IFileService } from '../../files/common/files.js';
 import { findDeepestContainingWorkingDirectory } from '../common/agentHostWorkingDirectories.js';
-import { EMPTY_TREE_OBJECT, IAgentHostGitService } from '../common/agentHostGitService.js';
+import { IAgentHostGitService } from '../common/agentHostGitService.js';
 import { ChangesetKind, parseChangesetUri } from '../common/changesetUri.js';
 import { AGENT_HOST_DISCARD_CHANGES_OPERATION_ID, type IChangesetOperationHandler } from '../common/agentHostChangesetOperationService.js';
 import { IAgentHostChangesetService, type ITrackedEditSource } from '../common/agentHostChangesetService.js';
@@ -24,7 +24,7 @@ import { resolveChangesetOwnerScope } from './agentHostBranchChangesetScope.js';
 import { AgentHostFileEditRevert, FileEditRevertConflictError, FileEditRevertConflictReason, type IFileEditRevert, type IFileEditRevertStep } from './agentHostFileEditRevert.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
 import { ILogService } from '../../log/common/log.js';
-import { resolveSessionRepositories } from './agentHostSessionRepositories.js';
+import { readNestedRepositoryRoots, resolveSessionRepositories } from './agentHostSessionRepositories.js';
 import { parseGitBlobUri } from './gitDiffContent.js';
 import { createFileEditDiscardRecord, createSessionFileEditDiscardRecords, getUndiscardedFileEditRevertSteps, readFileEditRevertSteps, spanFileEditRevertSteps } from './fileEditDiscard.js';
 import { createFileEditAcceptRecord, createFileEditAcceptRecordAfter, getUnacceptedFileEditRecords, isFileEditAcceptRecord, readFileEditEndContent, storeFileEditAcceptRecord } from './fileEditAccept.js';
@@ -171,11 +171,11 @@ export class AgentHostDiscardChangesOperationHandler implements IChangesetOperat
 		}
 
 		try {
-			const repositoryRoot = await this._resolveRepositoryRoot(scope.workingDirectories, resource);
+			const repositoryRoot = await this._resolveRepositoryRoot(sessionUri, scope.workingDirectories, resource);
 			if (!repositoryRoot) {
 				throw new Error(`No changeset repository contains '${resource.fsPath}'.`);
 			}
-			const submoduleRoot = await this._agentHostGitService.getSubmoduleRoot?.(repositoryRoot, resource);
+			const submoduleRoot = await this._agentHostGitService.getSubmoduleRoot(repositoryRoot, resource);
 			this._throwIfCancelled(token);
 
 			// Both changesets diff a file inside a submodule against the commit
@@ -201,15 +201,20 @@ export class AgentHostDiscardChangesOperationHandler implements IChangesetOperat
 			[file.edit.after?.uri, file.edit.before?.uri].some(uri => uri !== undefined && extUriBiasedIgnorePathCase.isEqual(URI.parse(uri), resource)));
 	}
 
-	private async _resolveRepositoryRoot(workingDirectories: readonly string[], resource: URI): Promise<URI | undefined> {
+	/**
+	 * The repository of `resource` among the folders' repositories and those found in their immediate subfolders, which a
+	 * changeset lists too: the deepest one that contains it, or the folders' only repository when none was found inside.
+	 */
+	private async _resolveRepositoryRoot(sessionUri: string, workingDirectories: readonly string[], resource: URI): Promise<URI | undefined> {
 		const { gitRepositories } = await resolveSessionRepositories(
 			workingDirectories.map(workingDirectory => URI.parse(workingDirectory)),
 			this._agentHostGitService,
 		);
-		if (gitRepositories.length === 1) {
-			return gitRepositories[0];
+		const repositories = [...gitRepositories, ...readNestedRepositoryRoots(this._stateManager.getSessionState(sessionUri)?._meta, workingDirectories)];
+		if (repositories.length === 1) {
+			return repositories[0];
 		}
-		return findDeepestContainingWorkingDirectory(resource, gitRepositories);
+		return findDeepestContainingWorkingDirectory(resource, repositories);
 	}
 
 	private async _discardUncommittedChange(repositoryRoot: URI, resource: URI, sessionUri: string, token: CancellationToken): Promise<void> {
@@ -256,7 +261,12 @@ export class AgentHostDiscardChangesOperationHandler implements IChangesetOperat
 		const isUntracked = await this._isUntracked(repositoryRoot, resource);
 		this._throwIfCancelled(token);
 		if (!isUntracked) {
-			await this._agentHostGitService.restore(repositoryRoot, [this._getRepositoryRelativePath(repositoryRoot, resource)], { staged: true, ref: EMPTY_TREE_OBJECT });
+			const emptyTree = await this._agentHostGitService.getEmptyTree(repositoryRoot);
+			if (!emptyTree) {
+				throw new Error(localize('agentHost.changeset.discardChanges.noEmptyTree', "Unable to resolve the empty tree of repository '{0}'.", repositoryRoot.fsPath));
+			}
+			this._throwIfCancelled(token);
+			await this._agentHostGitService.restore(repositoryRoot, [this._getRepositoryRelativePath(repositoryRoot, resource)], { staged: true, ref: emptyTree });
 			this._throwIfCancelled(token);
 		}
 		await this._deleteResource(resource, sessionUri);

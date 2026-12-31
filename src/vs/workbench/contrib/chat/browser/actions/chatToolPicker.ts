@@ -296,6 +296,7 @@ export async function showToolsPicker(
 					return BucketOrdinal.BuiltIn.toString();
 				case 'user':
 					return BucketOrdinal.User.toString();
+				case 'agent-host-mcp':
 				case 'external':
 					throw new Error('should not be reachable');
 				default:
@@ -698,6 +699,8 @@ function categorizeTool(item: IToolData | IToolSet, mcpRegistry: IMcpRegistry): 
 		case 'user':
 			// User-defined tool sets: don't include names for privacy
 			return { category: 'user-toolset' };
+		case 'agent-host-mcp':
+			return { category: 'user-mcp' };
 		case 'external':
 			// External tools shouldn't appear in the picker, treat as user-defined for safety
 			return { category: 'user-toolset' };

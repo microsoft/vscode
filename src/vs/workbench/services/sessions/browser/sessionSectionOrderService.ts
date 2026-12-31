@@ -7,7 +7,8 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
-import { IMigratedSessionsListState, readMachineSessionsListState, storeMachineSessionsListState } from '../common/sessionsListStorage.js';
+import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
+import { IMigratedSessionsListState, onDidChangeMachineSessionsListStateExternally, readMachineSessionsListState, storeMachineSessionsListState } from '../common/sessionsListStorage.js';
 
 /**
  * Service that owns the manual ordering of the sessions list's top-level
@@ -121,6 +122,34 @@ function migrateSyncedOrderState(syncedRaw: string, raw: string | undefined): IM
 	return { value: raw, userMade: false };
 }
 
+function parseOrderState(raw: string | undefined): Partial<ISerializedState> | undefined {
+	if (raw === undefined) {
+		return undefined;
+	}
+	try {
+		const state: unknown = JSON.parse(raw);
+		return state && typeof state === 'object' ? state as Partial<ISerializedState> : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function getStrings(values: unknown): string[] {
+	return Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : [];
+}
+
+/** Adds the sections that a profile's order has to the device's order, after the device's own. */
+function mergeOrderState(profileRaw: string, raw: string | undefined): IMigratedSessionsListState {
+	const profile = parseOrderState(profileRaw);
+	const device = parseOrderState(raw);
+	const state: ISerializedState = {
+		order: [...new Set([...getStrings(device?.order), ...getStrings(profile?.order)])],
+		promoted: [...new Set([...getStrings(device?.promoted), ...getStrings(profile?.promoted)])],
+	};
+	const userMade = isUserMadeOrderState(state);
+	return { value: userMade ? JSON.stringify(state) : raw, userMade };
+}
+
 export class SessionSectionOrderService extends Disposable implements ISessionSectionOrderService {
 
 	declare readonly _serviceBrand: undefined;
@@ -136,9 +165,11 @@ export class SessionSectionOrderService extends Disposable implements ISessionSe
 
 	constructor(
 		@IStorageService private readonly storageService: IStorageService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 		this.load();
+		this._register(onDidChangeMachineSessionsListStateExternally(this.storageService, SessionSectionOrderService.STORAGE_KEY, this._store)(() => this.reload()));
 	}
 
 	resolveOrder(defaultOrderedIds: readonly string[]): string[] {
@@ -218,8 +249,20 @@ export class SessionSectionOrderService extends Disposable implements ISessionSe
 
 	// -- Storage --
 
+	/** Takes the order another window stored. */
+	private reload(): void {
+		const previousOrder = this._order;
+		const previousPromoted = this._promoted;
+		this._order = [];
+		this._promoted = new Set();
+		this.load();
+		if (!arraysEqual(previousOrder, this._order) || !arraysEqual([...previousPromoted].sort(), [...this._promoted].sort())) {
+			this._onDidChange.fire();
+		}
+	}
+
 	private load(): void {
-		const raw = readMachineSessionsListState(this.storageService, SessionSectionOrderService.STORAGE_KEY, SessionSectionOrderService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedOrderState);
+		const raw = readMachineSessionsListState(this.storageService, SessionSectionOrderService.STORAGE_KEY, SessionSectionOrderService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedOrderState, mergeOrderState, this.environmentService.isSessionsWindow);
 		if (!raw) {
 			return;
 		}

@@ -5,11 +5,11 @@
 
 import assert from 'assert';
 import { generateUuid } from '../../../../../base/common/uuid.js';
-import { IExtensionsWorkbenchService, ExtensionContainers, ExtensionState } from '../../common/extensions.js';
+import { IExtensionsWorkbenchService, ExtensionContainers, ExtensionState, InstallExtensionOptions } from '../../common/extensions.js';
 import * as ExtensionsActions from '../../browser/extensionsActions.js';
 import { Extension, ExtensionsWorkbenchService } from '../../browser/extensionsWorkbenchService.js';
 import {
-	IExtensionManagementService, IExtensionGalleryService, ILocalExtension, IGalleryExtension,
+	IExtensionManagementService, IExtensionGalleryService, ILocalExtension, IGalleryExtension, ExtensionManagementError, ExtensionManagementErrorCode,
 	DidUninstallExtensionEvent, InstallExtensionEvent, IExtensionIdentifier, InstallOperation, IExtensionTipsService, InstallExtensionResult, getTargetPlatform, IExtensionsControlManifest, UninstallExtensionEvent, Metadata, ExtensionBlockingOrigin, ExtensionBlockingScope, IAllowedExtensionsService, MarketplaceDeprecationConfigKey, IDeprecationInfo
 } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
 import { IWorkbenchExtensionEnablementService, EnablementState, IExtensionManagementServerService, IExtensionManagementServer, ExtensionInstallLocation, IProfileAwareExtensionManagementService, IWorkbenchExtensionManagementService } from '../../../../services/extensionManagement/common/extensionManagement.js';
@@ -30,6 +30,7 @@ import { TestContextService, TestWorkspaceTrustManagementService } from '../../.
 import { TestExtensionTipsService, TestSharedProcessService } from '../../../../test/electron-browser/workbenchTestServices.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { NativeURLService } from '../../../../../platform/url/common/urlService.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -270,6 +271,43 @@ suite('ExtensionsActions', () => {
 		const testObject: ExtensionsActions.InstallAction = disposables.add(instantiationService.createInstance(ExtensionsActions.InstallAction, { installPreReleaseVersion: false }));
 
 		assert.ok(!testObject.enabled);
+	});
+
+	test('confirmed in-place recovery keeps the original editor and does not wait for a disabled viewer in Restricted Mode', async () => {
+		const service = instantiationService.get(IExtensionsWorkbenchService);
+		const extension = instantiationService.createInstance(Extension, () => ExtensionState.Uninstalled, () => undefined, undefined, undefined, aGalleryExtension('viewer'), undefined);
+		const installed = instantiationService.createInstance(Extension, () => ExtensionState.Installed, () => undefined, undefined, aLocalExtension('viewer'), undefined, undefined);
+		installed.enablementState = EnablementState.DisabledByTrustRequirement;
+		instantiationService.stub(IWorkbenchExtensionEnablementService, instantiationService.get(IWorkbenchExtensionEnablementService), 'isEnabled', () => false);
+		const getRunning = instantiationService.spy(IExtensionService, 'getExtension');
+		const error = new ExtensionManagementError('Invalid signature', ExtensionManagementErrorCode.SignatureVerificationFailed);
+		let confirm = false;
+		let opened = false;
+		const attempts: InstallExtensionOptions[] = [];
+		instantiationService.stub(IDialogService, {
+			prompt: async <T>(prompt: IPrompt<T>) => ({ result: confirm ? await prompt.buttons!.at(-1)!.run({}) : undefined })
+		});
+		instantiationService.stub(IExtensionsWorkbenchService, service, 'open', async () => { opened = true; });
+		instantiationService.stub(IExtensionsWorkbenchService, service, 'install', async (_extension: typeof extension, { enable, donotVerifySignature }: InstallExtensionOptions) => {
+			attempts.push({ enable, donotVerifySignature });
+			return installed;
+		});
+		await service.promptInstallFailure(extension, { enable: true }, error);
+		const beforeConfirmation = attempts.length;
+		confirm = true;
+		await service.promptInstallFailure(extension, { enable: true }, error);
+		assert.deepStrictEqual({ beforeConfirmation, opened, attempts, registrationChecks: getRunning.callCount }, {
+			beforeConfirmation: 0, opened: false, attempts: [{ enable: true, donotVerifySignature: true }], registrationChecks: 0
+		});
+	});
+
+	test('in-place recovery reports the original error if the manual download lookup also fails', async () => {
+		const extension = instantiationService.createInstance(Extension, () => ExtensionState.Uninstalled, () => undefined, undefined, undefined, aGalleryExtension('viewer'), undefined);
+		const error = new Error('Install failed');
+		const notify = instantiationService.stub(INotificationService, instantiationService.get(INotificationService), 'error', () => { });
+		const lookup = instantiationService.stub(IExtensionGalleryService, instantiationService.get(IExtensionGalleryService), 'getExtensions', async () => { throw new Error('Offline'); });
+		await instantiationService.get(IExtensionsWorkbenchService).promptInstallFailure(extension, { enable: true }, error);
+		assert.deepStrictEqual([lookup.callCount, notify.args], [1, [[error]]]);
 	});
 
 	test('Marketplace deprecation status keeps publisher markdown separate from replacement commands', async () => {
@@ -535,7 +573,7 @@ suite('ExtensionsActions', () => {
 						testObject.extension = paged.firstPage[0];
 						assert.ok(!testObject.enabled);
 						assert.strictEqual('Install', testObject.label);
-						assert.strictEqual('extension-action label prominent install hide', testObject.class);
+						assert.strictEqual('extension-action label filled-label prominent install hide', testObject.class);
 					});
 			});
 	});
@@ -553,7 +591,7 @@ suite('ExtensionsActions', () => {
 
 				assert.ok(!testObject.enabled);
 				assert.strictEqual('Installing', testObject.label);
-				assert.strictEqual('extension-action label install installing', testObject.class);
+				assert.strictEqual('extension-action label filled-label install installing', testObject.class);
 			});
 	});
 
@@ -657,7 +695,7 @@ suite('ExtensionsActions', () => {
 				uninstallEvent.fire({ identifier: local.identifier, profileLocation: null! });
 				assert.ok(!testObject.enabled);
 				assert.strictEqual('Uninstalling', testObject.label);
-				assert.strictEqual('extension-action label uninstall uninstalling', testObject.class);
+				assert.strictEqual('extension-action label filled-label uninstall uninstalling', testObject.class);
 			});
 	});
 
@@ -672,7 +710,7 @@ suite('ExtensionsActions', () => {
 				testObject.extension = extensions[0];
 				assert.ok(testObject.enabled);
 				assert.strictEqual('Uninstall', testObject.label);
-				assert.strictEqual('extension-action label uninstall', testObject.class);
+				assert.strictEqual('extension-action label filled-label uninstall', testObject.class);
 			});
 	});
 
@@ -687,7 +725,7 @@ suite('ExtensionsActions', () => {
 				testObject.extension = extensions[0];
 				assert.ok(!testObject.enabled);
 				assert.strictEqual('Uninstall', testObject.label);
-				assert.strictEqual('extension-action label uninstall', testObject.class);
+				assert.strictEqual('extension-action label filled-label uninstall', testObject.class);
 			});
 	});
 
@@ -725,7 +763,7 @@ suite('ExtensionsActions', () => {
 		await promise;
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Uninstall', testObject.label);
-		assert.strictEqual('extension-action label uninstall', testObject.class);
+		assert.strictEqual('extension-action label filled-label uninstall', testObject.class);
 	});
 
 	test('Test UpdateAction when there is no extension', () => {
@@ -2177,7 +2215,7 @@ suite('RemoteInstallAction', () => {
 		testObject.extension = extensions[0];
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Install in remote', testObject.label);
-		assert.strictEqual('extension-action label prominent install-other-server', testObject.class);
+		assert.strictEqual('extension-action label filled-label prominent install-other-server', testObject.class);
 	});
 
 	test('Test remote install action when installing local workspace extension', async () => {
@@ -2203,12 +2241,12 @@ suite('RemoteInstallAction', () => {
 		testObject.extension = extensions[0];
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Install in remote', testObject.label);
-		assert.strictEqual('extension-action label prominent install-other-server', testObject.class);
+		assert.strictEqual('extension-action label filled-label prominent install-other-server', testObject.class);
 
 		onInstallExtension.fire({ identifier: localWorkspaceExtension.identifier, source: gallery, profileLocation: null! });
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Installing', testObject.label);
-		assert.strictEqual('extension-action label install-other-server installing', testObject.class);
+		assert.strictEqual('extension-action label filled-label install-other-server installing', testObject.class);
 	});
 
 	test('Test remote install action when installing local workspace extension is finished', async () => {
@@ -2236,12 +2274,12 @@ suite('RemoteInstallAction', () => {
 		testObject.extension = extensions[0];
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Install in remote', testObject.label);
-		assert.strictEqual('extension-action label prominent install-other-server', testObject.class);
+		assert.strictEqual('extension-action label filled-label prominent install-other-server', testObject.class);
 
 		onInstallExtension.fire({ identifier: localWorkspaceExtension.identifier, source: gallery, profileLocation: null! });
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Installing', testObject.label);
-		assert.strictEqual('extension-action label install-other-server installing', testObject.class);
+		assert.strictEqual('extension-action label filled-label install-other-server installing', testObject.class);
 
 		const installedExtension = aLocalExtension('a', { extensionKind: ['workspace'] }, { location: URI.file(`pub.a`).with({ scheme: Schemas.vscodeRemote }) });
 		const promise = Event.toPromise(testObject.onDidChange);
@@ -2270,7 +2308,7 @@ suite('RemoteInstallAction', () => {
 		testObject.extension = extensions[0];
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Install in remote', testObject.label);
-		assert.strictEqual('extension-action label prominent install-other-server', testObject.class);
+		assert.strictEqual('extension-action label filled-label prominent install-other-server', testObject.class);
 	});
 
 	test('Test remote install action is enabled local workspace+ui extension', async () => {
@@ -2292,7 +2330,7 @@ suite('RemoteInstallAction', () => {
 		testObject.extension = extensions[0];
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Install in remote', testObject.label);
-		assert.strictEqual('extension-action label prominent install-other-server', testObject.class);
+		assert.strictEqual('extension-action label filled-label prominent install-other-server', testObject.class);
 	});
 
 	test('Test remote install action is enabled for local ui+workapace extension if can install is true', async () => {
@@ -2314,7 +2352,7 @@ suite('RemoteInstallAction', () => {
 		testObject.extension = extensions[0];
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Install in remote', testObject.label);
-		assert.strictEqual('extension-action label prominent install-other-server', testObject.class);
+		assert.strictEqual('extension-action label filled-label prominent install-other-server', testObject.class);
 	});
 
 	test('Test remote install action is disabled for local ui+workapace extension if can install is false', async () => {
@@ -2555,7 +2593,7 @@ suite('RemoteInstallAction', () => {
 		testObject.extension = extensions[0];
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Install in remote', testObject.label);
-		assert.strictEqual('extension-action label prominent install-other-server', testObject.class);
+		assert.strictEqual('extension-action label filled-label prominent install-other-server', testObject.class);
 	});
 
 	test('Test remote install action is disabled if local language pack extension is uninstalled', async () => {
@@ -2608,7 +2646,7 @@ suite('LocalInstallAction', () => {
 		testObject.extension = extensions[0];
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Install Locally', testObject.label);
-		assert.strictEqual('extension-action label prominent install-other-server', testObject.class);
+		assert.strictEqual('extension-action label filled-label prominent install-other-server', testObject.class);
 	});
 
 	test('Test local install action is enabled for remote ui+workspace extension', async () => {
@@ -2629,7 +2667,7 @@ suite('LocalInstallAction', () => {
 		testObject.extension = extensions[0];
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Install Locally', testObject.label);
-		assert.strictEqual('extension-action label prominent install-other-server', testObject.class);
+		assert.strictEqual('extension-action label filled-label prominent install-other-server', testObject.class);
 	});
 
 	test('Test local install action when installing remote ui extension', async () => {
@@ -2655,12 +2693,12 @@ suite('LocalInstallAction', () => {
 		testObject.extension = extensions[0];
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Install Locally', testObject.label);
-		assert.strictEqual('extension-action label prominent install-other-server', testObject.class);
+		assert.strictEqual('extension-action label filled-label prominent install-other-server', testObject.class);
 
 		onInstallExtension.fire({ identifier: remoteUIExtension.identifier, source: gallery, profileLocation: null! });
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Installing', testObject.label);
-		assert.strictEqual('extension-action label install-other-server installing', testObject.class);
+		assert.strictEqual('extension-action label filled-label install-other-server installing', testObject.class);
 	});
 
 	test('Test local install action when installing remote ui extension is finished', async () => {
@@ -2688,12 +2726,12 @@ suite('LocalInstallAction', () => {
 		testObject.extension = extensions[0];
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Install Locally', testObject.label);
-		assert.strictEqual('extension-action label prominent install-other-server', testObject.class);
+		assert.strictEqual('extension-action label filled-label prominent install-other-server', testObject.class);
 
 		onInstallExtension.fire({ identifier: remoteUIExtension.identifier, source: gallery, profileLocation: null! });
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Installing', testObject.label);
-		assert.strictEqual('extension-action label install-other-server installing', testObject.class);
+		assert.strictEqual('extension-action label filled-label install-other-server installing', testObject.class);
 
 		const installedExtension = aLocalExtension('a', { extensionKind: ['ui'] }, { location: URI.file(`pub.a`) });
 		const promise = Event.toPromise(testObject.onDidChange);
@@ -2722,7 +2760,7 @@ suite('LocalInstallAction', () => {
 		testObject.extension = extensions[0];
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Install Locally', testObject.label);
-		assert.strictEqual('extension-action label prominent install-other-server', testObject.class);
+		assert.strictEqual('extension-action label filled-label prominent install-other-server', testObject.class);
 	});
 
 	test('Test local install action is disabled when extension is not set', async () => {
@@ -2946,7 +2984,7 @@ suite('LocalInstallAction', () => {
 		testObject.extension = extensions[0];
 		assert.ok(testObject.enabled);
 		assert.strictEqual('Install Locally', testObject.label);
-		assert.strictEqual('extension-action label prominent install-other-server', testObject.class);
+		assert.strictEqual('extension-action label filled-label prominent install-other-server', testObject.class);
 	});
 
 	test('Test local install action is disabled if remote language pack extension is uninstalled', async () => {

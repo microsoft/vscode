@@ -8,7 +8,32 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IEditorSerializer } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
-import { describeEditors, hasNonEditorWindow, isRestorableEditor } from '../../browser/unattendedRestartParticipants.js';
+import { IEditorGroupsService, IEditorPart, IModalEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
+import { IUnattendedRestartService } from '../../../../services/lifecycle/common/unattendedRestart.js';
+import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { describeEditors, hasNonEditorWindow, isRestorableEditor, WorkbenchUnattendedRestartParticipants } from '../../browser/unattendedRestartParticipants.js';
+
+suite('WorkbenchUnattendedRestartParticipants', () => {
+
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a modal in an unfocused window blocks restart until closed', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const parts = [
+			upcastPartial<IEditorPart>({ windowId: 1 }),
+			upcastPartial<IEditorPart>({ windowId: 2 }),
+			upcastPartial<IModalEditorPart>({ windowId: 1, modalElement: {} }),
+		];
+		instantiationService.stub(IEditorGroupsService, { parts, activeModalEditorPart: undefined });
+		disposables.add(instantiationService.createInstance(WorkbenchUnattendedRestartParticipants));
+		const restartService = instantiationService.get(IUnattendedRestartService);
+
+		const open = await restartService.canRestartUnattended();
+		parts.pop();
+		const closed = await restartService.canRestartUnattended();
+		assert.ok(open.blockers.includes('workbench.modalEditorOpen') && !closed.blockers.includes('workbench.modalEditorOpen'));
+	});
+});
 
 suite('isRestorableEditor', () => {
 

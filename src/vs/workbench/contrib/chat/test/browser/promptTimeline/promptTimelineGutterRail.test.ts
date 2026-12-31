@@ -5,12 +5,14 @@
 
 import assert from 'assert';
 import { $, addDisposableListener, append, getWindow } from '../../../../../../base/browser/dom.js';
-import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { getIconsStyleSheet } from '../../../../../../platform/theme/browser/iconsStyleSheet.js';
 import { PromptTimelineGutterRail, restDotCount } from '../../../browser/promptTimeline/promptTimelineGutterRail.js';
 import { PromptTick } from '../../../browser/promptTimeline/promptTimelineModel.js';
+import '../../../browser/widget/media/chat.css';
 
 suite('PromptTimelineGutterRail', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -231,6 +233,37 @@ suite('PromptTimelineGutterRail', () => {
 		assert.deepStrictEqual({ notified, afterMomentum, error: !!panel.querySelector('[role=status]'), attempts, rows: rowParts(rail).map(r => r.jump.textContent) },
 			{ notified: true, afterMomentum: 1, error: false, attempts: 2, rows: ['89', '90', '91'] });
 	});
+
+	test('opens for a pointer resting on the handle, not for one passing over it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const rail = createRail(Array.from({ length: 3 }, (_, index) => tick(index)));
+		const handle = rail.domNode.querySelector<HTMLButtonElement>('.prompt-timeline-gutter-rest')!;
+		const dots = Array.from(rail.domNode.querySelectorAll<HTMLElement>('.prompt-timeline-gutter-dot'));
+		const revealed = () => rail.domNode.classList.contains('revealed');
+		const over = (target: HTMLElement) => target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+		const leave = () => handle.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+
+		over(dots[0]);
+		const entered = revealed();
+		await timeout(50);
+		const waiting = revealed();
+		leave();
+		await timeout(5000);
+		const passedOver = revealed();
+
+		// Scrubbing along the dots enters a new element each time, which must not restart the wait.
+		for (let i = 0; i < 20; i++) {
+			over(dots[i % dots.length]);
+			await timeout(100);
+		}
+		const rested = revealed();
+		leave();
+		const left = revealed();
+
+		over(dots[0]);
+		handle.click();
+		assert.deepStrictEqual({ entered, waiting, passedOver, rested, left, clicked: revealed() },
+			{ entered: false, waiting: false, passedOver: false, rested: true, left: false, clicked: true });
+	}));
 
 	test('highlights a row previewed from a dot and pairs a hovered title with its dot', () => {
 		const rail = createRail(Array.from({ length: 3 }, (_, index) => tick(index)));
@@ -457,6 +490,46 @@ suite('PromptTimelineGutterRail', () => {
 			response: '24px',
 			request: '24px',
 			editing: '0px',
+		});
+	});
+
+	test('keeps the drag handle of queued messages clear of the dots', () => {
+		const session = append(document.body, $('.interactive-session.prompt-timeline-host.prompt-timeline-with-gutter.prompt-timeline-with-gutter-handle'));
+		store.add(toDisposable(() => session.remove()));
+		session.style.cssText = 'position: fixed; top: 0; left: 0; width: 400px; height: 300px; z-index: 10000;';
+		session.style.setProperty('--vscode-spacing-size160', '16px');
+		session.style.setProperty('--vscode-spacing-size240', '24px');
+
+		const row = append(session, $('.interactive-item-container.interactive-request.pending-request'));
+		row.style.cssText = 'position: absolute; top: 130px; width: 100%; height: 40px; box-sizing: border-box;';
+		const dragHandle = append(row, $('.chat-pending-drag-handle'));
+		dragHandle.style.height = '16px';
+		const message = append(row, $('.value'));
+
+		const rail = store.add(new PromptTimelineGutterRail());
+		session.appendChild(rail.domNode);
+		rail.setTicks(Array.from({ length: 12 }, (_, index) => tick(index)));
+
+		const dots = rail.domNode.querySelector<HTMLElement>('.prompt-timeline-gutter-rest')!.getBoundingClientRect();
+		const handle = dragHandle.getBoundingClientRect();
+		const y = handle.top + handle.height / 2;
+		const resting = {
+			dotsReachTheRow: dots.top < handle.top && dots.bottom > handle.bottom,
+			handleReceivesPointer: [handle.left + 1, handle.right - 1].map(x => document.elementFromPoint(x, y) === dragHandle),
+			handleClearOfDots: handle.left >= dots.right,
+			messageClearOfHandle: message.getBoundingClientRect().left >= handle.right,
+		};
+		row.classList.add('editing');
+		const shownWhileEditing = dragHandle.getClientRects().length > 0;
+		row.classList.replace('editing', 'system-initiated-request');
+
+		assert.deepStrictEqual({ ...resting, shownWhileEditing, systemNoticePadding: getWindow(row).getComputedStyle(row).paddingLeft }, {
+			dotsReachTheRow: true,
+			handleReceivesPointer: [true, true],
+			handleClearOfDots: true,
+			messageClearOfHandle: true,
+			shownWhileEditing: false,
+			systemNoticePadding: '24px',
 		});
 	});
 });

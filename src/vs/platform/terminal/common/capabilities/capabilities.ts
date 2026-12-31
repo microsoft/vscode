@@ -141,10 +141,16 @@ export interface ICwdDetectionCapability {
 	readonly cwds: string[];
 	/**
 	 * Whether the current cwd came from a trusted source. This is `true` only when the cwd was
-	 * reported by the VS Code shell integration with a valid nonce. OSC 7, OSC 9;9 and OSC 1337
-	 * cwd updates are always considered untrusted because their protocols have no nonce.
+	 * reported by the VS Code shell integration with a valid nonce, or when an untrusted report
+	 * repeated that cwd. OSC 7, OSC 9;9 and OSC 1337 cwd updates are otherwise considered
+	 * untrusted because their protocols have no nonce.
 	 */
 	readonly isTrusted: boolean;
+	/**
+	 * Whether a trusted cwd was reported in this session, meaning the shell can sign its cwd
+	 * reports. Shells without VS Code's shell integration script never do.
+	 */
+	readonly hasVerifiedCwd?: boolean;
 	getCwd(): string;
 	updateCwd(cwd: string, isTrusted?: boolean): void;
 }

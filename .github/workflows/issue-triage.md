@@ -5,6 +5,14 @@ description: >-
     assign an owner based on similar and recent issues.
 # Compile with the gh-aw version in the header of issue-triage.lock.yml:
 #   gh aw compile issue-triage
+# After compiling with gh-aw v0.89.21, adjust issue-triage.lock.yml:
+# - Remove jobs.activation.permissions.actions. This non-reusable workflow skips
+#   the run lookup and does not request the run creation time.
+# - Remove jobs.detection.permissions.contents and the "Checkout repository for
+#   patch context" step. Triage produces issue outputs, not repository patches.
+# - Set jobs.conclusion.permissions to {} because issue reporting is disabled.
+# Verify these post-generation edits with:
+#   node --test build/lib/test/issueTriage.test.ts
 on:
     workflow_dispatch:
         inputs:
@@ -142,6 +150,8 @@ tools:
         allowed-repos: ["microsoft/vscode"]
 safe-outputs:
     needs: [check_issue]
+    # Use each job's scoped token rather than a separately configured token.
+    github-token: ${{ secrets.GITHUB_TOKEN }}
     # Reports would be public issues and comments in this repository. Failures show in the Actions runs instead.
     report-failure-as-issue: false
     report-failed-jobs: false

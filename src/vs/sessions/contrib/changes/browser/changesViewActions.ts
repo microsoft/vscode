@@ -15,8 +15,9 @@ import { ContextKeyExpr, IContextKeyService } from '../../../../platform/context
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { bindContextKey } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
-import { ActiveEditorContext, AuxiliaryBarVisibleContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext } from '../../../../workbench/common/contextkeys.js';
+import { ActiveEditorContext, AuxiliaryBarVisibleContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, LayoutModeContext, MainEditorAreaVisibleContext } from '../../../../workbench/common/contextkeys.js';
 import { isEditorCommandsContext } from '../../../../workbench/common/editor.js';
 import { DiffEditorInput } from '../../../../workbench/common/editor/diffEditorInput.js';
 import { TEXT_FILE_EDITOR_ID } from '../../../../workbench/contrib/files/common/files.js';
@@ -32,7 +33,7 @@ import { logChangesViewViewModeChange } from '../../../../workbench/contrib/sess
 import { resolveSessionCommandTarget } from '../../../../workbench/contrib/sessions/browser/sessionCommandTarget.js';
 import { getMainWindowHost, ISessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
 import { OPEN_PULL_REQUEST_ACTION_ID } from '../../../../workbench/contrib/sessions/common/github/types.js';
-import { ActiveSessionContextKeys, CHANGES_VIEW_ID, ChangesContextKeys, ChangesViewMode, SESSIONS_CHANGES_OPEN_SINGLE_FILE_DIFF_SETTING } from '../../../../workbench/contrib/sessions/common/changes.js';
+import { ActiveSessionContextKeys, CHANGES_VIEW_ID, ChangesContextKeys, ChangesViewMode, observableSessionChangesTestFilesSeparated, SessionChangesTestFilesSeparatedContext, SESSIONS_CHANGES_OPEN_SINGLE_FILE_DIFF_SETTING, toggleSessionChangesTestFilesSeparated } from '../../../../workbench/contrib/sessions/common/changes.js';
 import { getChangesOfSession, IChangesViewService } from '../../../../workbench/contrib/sessions/common/changesViewService.js';
 import { SESSIONS_EDITOR_WORD_WRAP_SETTING } from '../../../../workbench/services/editor/common/diffEditorOptionsService.js';
 import { CHANGES_HEADER_ACTIONS_ID } from '../../../../workbench/contrib/sessionChanges/browser/changesView.js';
@@ -73,6 +74,7 @@ class ChangesViewActionsContribution extends Disposable implements IWorkbenchCon
 		@ISessionHostService sessionHostService: ISessionHostService,
 		@IChangesViewService changesViewService: IChangesViewService,
 		@IEditorService editorService: IEditorService,
+		@IStorageService storageService: IStorageService,
 	) {
 		super();
 
@@ -86,6 +88,8 @@ class ChangesViewActionsContribution extends Disposable implements IWorkbenchCon
 		this._register(bindContextKey(ChangesContextKeys.ViewMode, contextKeyService, reader => {
 			return changesViewService.viewModeObs.read(reader);
 		}));
+		const testFilesSeparated = observableSessionChangesTestFilesSeparated(this, storageService, this._store);
+		this._register(bindContextKey(SessionChangesTestFilesSeparatedContext, contextKeyService, reader => testFilesSeparated.read(reader)));
 
 		const activeEditor = observableFromEvent(this, editorService.onDidActiveEditorChange, () => editorService.activeEditor);
 		this._register(bindContextKey(DesktopDiffEditorInputActiveContext, contextKeyService, reader => activeEditor.read(reader) instanceof DiffEditorInput));
@@ -195,9 +199,12 @@ class ChangesHeaderActionsAction extends Action2 {
 				id: AgentsWindowMenus.TitleBarSessionMenu,
 				group: 'navigation',
 				order: 5,
-				// Read in each window's own context: for the session it shows, which an editor window's title bar has none of.
+				// Read in each window's own context, for the session it shows: the main window, or a window with layout modes,
+				// such as a chat window. Not an editor window, such as the Process Explorer, which shows no session but
+				// inherits the main window's session keys.
 				when: ContextKeyExpr.and(
 					IsSessionsWindowContext,
+					ContextKeyExpr.or(IsAuxiliaryWindowContext.toNegated(), LayoutModeContext),
 					CustomViewVisibleContext.negate(),
 					DesktopLayoutContext,
 					SessionIsCreatedContext
@@ -283,6 +290,40 @@ class SetChangesTreeViewModeAction extends Action2 {
 
 registerAction2(SetChangesTreeViewModeAction);
 
+class SeparateSessionChangesTestFilesAction extends Action2 {
+	static readonly ID = 'workbench.action.agentSessions.separateTestFiles';
+
+	constructor() {
+		super({
+			id: SeparateSessionChangesTestFilesAction.ID,
+			title: localize2('agentSessions.separateTestFiles', "Separate Test Files"),
+			toggled: SessionChangesTestFilesSeparatedContext,
+			f1: false,
+			menu: [{
+				id: Menus.ChangesFilesView,
+				group: '2_organize',
+				order: 1,
+			}, {
+				id: Menus.DetailsToggle,
+				group: '1_viewOptions',
+				order: 1,
+				when: changesEditorActive,
+			}, {
+				id: MenuId.ChatEditingSessionTitleToolbar,
+				group: '2_organize',
+				order: 1,
+				when: IsSessionsWindowContext,
+			}],
+		});
+	}
+
+	run(accessor: ServicesAccessor): void {
+		toggleSessionChangesTestFilesSeparated(accessor.get(IStorageService));
+	}
+}
+
+registerAction2(SeparateSessionChangesTestFilesAction);
+
 // The main window offers how a multi diff editor shows its files list and where in the dropdown of Toggle Details. A chat
 // window offers neither Toggle Details nor Toggle Files, so its editor title overflow offers them instead.
 MenuRegistry.appendMenuItem(Menus.SessionsEditorTitle, {
@@ -314,7 +355,7 @@ class OpenChangesAction extends Action2 {
 		if (!session) {
 			return;
 		}
-		const sessionChanges = getChangesOfSession(changesViewService, mainWindowChangesOwner(accessor), session, target.chat).changesObs.get();
+		const sessionChanges = getChangesOfSession(changesViewService, mainWindowChangesOwner(accessor.get(ISessionHostService)), session, target.chat).changesObs.get();
 
 		const changes = sessionChanges?.filter(change =>
 			resources.some(resource => isChangesFileResource(change, resource))

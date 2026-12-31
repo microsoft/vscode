@@ -100,7 +100,7 @@ suite('Move Chats Drag and Drop', () => {
 				return 'none';
 			}
 			if (drop.kind === 'newSession') {
-				return 'new session';
+				return drop.groupId === undefined ? 'new session' : `new session in ${drop.groupId}`;
 			}
 			return `${drop.position} -> ${drop.session.title.get()} after ${drop.after?.title.get() ?? '(first)'}`;
 		}
@@ -201,11 +201,13 @@ suite('Move Chats Drag and Drop', () => {
 			assert.deepStrictEqual({
 				emptySpace: drop(undefined),
 				headerRow: drop({ session: undefined, chat: undefined, position: 'before' }),
+				groupHeaderRow: drop({ session: undefined, chat: undefined, position: 'before', groupId: 'group' }),
 				sessionRowTopEdge: drop({ session: target.session, chat: undefined, position: 'before' }),
 				ownSessionRowTopEdge: drop({ session: source.session, chat: undefined, position: 'before' }),
 			}, {
 				emptySpace: 'new session',
 				headerRow: 'new session',
+				groupHeaderRow: 'new session in group',
 				sessionRowTopEdge: 'over -> Target after Target/x',
 				// Already at the end of its own session: no move.
 				ownSessionRowTopEdge: 'none',
@@ -1428,6 +1430,30 @@ suite('Move Chats Drag and Drop - sessions list feedback', () => {
 		assert.deepStrictEqual({ before, after: list.rows(), moves: list.moves }, {
 			before: ['Move Demo', 'Own', '  promoted', '  kept', 'Recent', 'Other'],
 			after: ['Move Demo', 'Own', '  kept', 'promoted', 'Recent', 'Other'],
+			moves: ['promoted -> new session'],
+		});
+	});
+
+	test('a nested session dropped on a custom group\'s header moves into a new session in that group, highlighting the group', async () => {
+		const own = listSession('Own', ['promoted', 'kept']);
+		const other = listSession('Other', []);
+		const list = render([own, other], { grouped: [own.sessionId], simulateMoves: true, realGroups: true });
+		list.instantiationService.get(ISessionGroupsService).createGroup('Target', [other.sessionId]);
+		await settle();
+		list.setExpanded('Own', true);
+		const before = list.rows();
+
+		const drag = list.dragOver('promoted', 'Target');
+		const feedback = drag.feedback;
+		await drag.drop();
+		await settle();
+
+		assert.deepStrictEqual({ feedback, before, after: list.rows(), moves: list.moves }, {
+			// The group receives it, not the whole list.
+			feedback: { moveDrag: true, list: false, rows: ['Target: drop-target'] },
+			before: ['Target', 'Other', 'Move Demo', 'Own', '  promoted', '  kept'],
+			// In the group it was dropped on, not in the group of the session it came from.
+			after: ['Target', 'Other', 'promoted', 'Move Demo', 'Own', '  kept'],
 			moves: ['promoted -> new session'],
 		});
 	});

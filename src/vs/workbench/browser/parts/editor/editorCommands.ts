@@ -14,28 +14,28 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
-import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandHandler, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
-import { canMoveModalEditorToEditorArea, IEditorOptions, IResourceEditorInput, ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
+import { canMoveModalEditorToEditorArea, EditorInitialMode, IEditorOptions, IResourceEditorInput, ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight, KeybindingsRegistry } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { IListService, IOpenEvent, RawWorkbenchListFocusContextKey, WorkbenchTreeFindOpen, WorkbenchTreeStickyScrollFocused } from '../../../../platform/list/browser/listService.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
+import { inQuickInputContext } from '../../../../platform/quickinput/browser/quickInput.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { ActiveGroupEditorsByMostRecentlyUsedQuickAccess } from './editorQuickAccess.js';
 import { SideBySideEditor } from './sideBySideEditor.js';
 import { TextDiffEditor } from './textDiffEditor.js';
-import { ActiveEditorCanSplitInGroupContext, ActiveEditorGroupEmptyContext, ActiveEditorGroupLockedContext, ActiveEditorStickyContext, EditorPartModalCanMaximizeContext, EditorPartModalCanMoveToEditorAreaContext, EditorPartModalContext, EditorPartModalMaximizedContext, EditorPartModalNavigationContext, EditorPartModalSidebarContext, IsSessionsWindowContext, MultipleEditorGroupsContext, SideBySideEditorActiveContext, TextCompareEditorActiveContext } from '../../../common/contextkeys.js';
-import { CloseDirection, EditorInputCapabilities, EditorsOrder, IResourceDiffEditorInput, IUntitledTextResourceEditorInput, isDiffEditorInput, isEditorInputWithOptionsAndGroup } from '../../../common/editor.js';
+import { ActiveEditorCanSplitInGroupContext, ActiveEditorDirtyContext, ActiveEditorGroupEmptyContext, ActiveEditorGroupLockedContext, ActiveEditorStickyContext, EditorPartModalCanMaximizeContext, EditorPartModalCanMoveToEditorAreaContext, EditorPartModalContext, EditorPartModalMaximizedContext, EditorPartModalNavigationContext, EditorPartModalSidebarContext, IsSessionsWindowContext, MultipleEditorGroupsContext, SideBySideEditorActiveContext, TextCompareEditorActiveContext } from '../../../common/contextkeys.js';
+import { CloseDirection, EditorInputCapabilities, EditorsOrder, IEditorCommandsContext, IResourceDiffEditorInput, IUntitledTextResourceEditorInput, isDiffEditorInput, isEditorCommandsContext, isEditorInputWithOptionsAndGroup } from '../../../common/editor.js';
 import { IMultiDiffEditorOptions } from '../../../../editor/common/multiDiffEditor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { SideBySideEditorInput } from '../../../common/editor/sideBySideEditorInput.js';
 import { EditorGroupColumn, columnToEditorGroup } from '../../../services/editor/common/editorGroupColumn.js';
-import { EditorGroupLayout, GroupDirection, GroupLocation, GroupsOrder, IEditorGroup, IEditorGroupsService, IEditorReplacement, IModalEditorPart, preferredSideBySideGroupDirection } from '../../../services/editor/common/editorGroupsService.js';
-import { mainWindow } from '../../../../base/browser/window.js';
+import { EditorGroupLayout, GroupDirection, GroupLocation, GroupsOrder, IEditorGroup, IEditorGroupsService, IEditorReplacement, preferredSideBySideGroupDirection } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorResolverService } from '../../../services/editor/common/editorResolverService.js';
 import { OpenWithEditorPicker } from '../../../services/editor/browser/openWithEditorPicker.js';
 import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
@@ -72,6 +72,18 @@ export const UNLOCK_GROUP_COMMAND_ID = 'workbench.action.unlockEditorGroup';
 export const SHOW_EDITORS_IN_GROUP = 'workbench.action.showEditorsInGroup';
 export const REOPEN_WITH_COMMAND_ID = 'workbench.action.reopenWithEditor';
 export const REOPEN_ACTIVE_EDITOR_WITH_COMMAND_ID = 'reopenActiveEditorWith';
+
+export interface IReopenEditorWithOptions {
+	readonly initialMode?: EditorInitialMode;
+}
+
+function isReopenEditorWithOptions(value: unknown): value is IReopenEditorWithOptions {
+	if (!isObject(value) || URI.isUri(value) || isEditorCommandsContext(value)) {
+		return false;
+	}
+	const { initialMode } = value as { readonly initialMode?: unknown };
+	return initialMode === 'read' || initialMode === 'edit';
+}
 
 export const PIN_EDITOR_COMMAND_ID = 'workbench.action.pinEditor';
 export const UNPIN_EDITOR_COMMAND_ID = 'workbench.action.unpinEditor';
@@ -342,7 +354,7 @@ function registerEditorMoveCopyCommand(): void {
 				}
 				break;
 			case 'center':
-				targetGroup = editorGroupsService.getGroups(GroupsOrder.GRID_APPEARANCE)[(editorGroupsService.count / 2) - 1];
+				targetGroup = editorGroupsService.getGroups(GroupsOrder.GRID_APPEARANCE)[Math.round(editorGroupsService.count / 2) - 1];
 				break;
 			case 'position':
 				targetGroup = editorGroupsService.getGroups(GroupsOrder.GRID_APPEARANCE)[(args.value ?? 1) - 1];
@@ -940,7 +952,7 @@ function registerCloseEditorCommands() {
 		when: undefined,
 		primary: undefined,
 		handler: (accessor, ...args: unknown[]) => {
-			return reopenEditorWith(accessor, undefined, ...args);
+			return reopenEditorWith(accessor, undefined, args);
 		}
 	});
 
@@ -949,15 +961,24 @@ function registerCloseEditorCommands() {
 		weight: KeybindingWeight.WorkbenchContrib,
 		when: undefined,
 		primary: undefined,
-		handler: (accessor, override?: string, ...args: unknown[]) => {
-			return reopenEditorWith(accessor, override, ...args);
+		handler: (accessor, override?: string, context?: IEditorCommandsContext | URI, options?: IReopenEditorWithOptions, ...rest: unknown[]) => {
+			const reopenOptions = isReopenEditorWithOptions(options) ? options : undefined;
+			const commandArgs: unknown[] = [];
+			if (context !== undefined) {
+				commandArgs.push(context);
+			}
+			if (options !== undefined && !reopenOptions) {
+				commandArgs.push(options);
+			}
+			commandArgs.push(...rest);
+			return reopenEditorWith(accessor, override, commandArgs, reopenOptions);
 		}
 	});
 
 	/**
 	 * @param editorOverride The id of the editor to reopen with, or `undefined` to let the user pick it.
 	 */
-	async function reopenEditorWith(accessor: ServicesAccessor, editorOverride: string | undefined, ...args: unknown[]) {
+	async function reopenEditorWith(accessor: ServicesAccessor, editorOverride: string | undefined, args: unknown[], reopenOptions?: IReopenEditorWithOptions) {
 		const editorService = accessor.get(IEditorService);
 		const editorResolverService = accessor.get(IEditorResolverService);
 		const telemetryService = accessor.get(ITelemetryService);
@@ -982,6 +1003,7 @@ function registerCloseEditorCommands() {
 				const options = fillActiveEditorSelection(group, editor, {
 					...untypedEditor.options,
 					...(group.activeEditor === editor ? group.activeEditorPane?.options : undefined),
+					...(reopenOptions?.initialMode ? { initialMode: reopenOptions.initialMode } : undefined),
 					override: editorOverride
 				});
 				const resolvedOptions = editorOverride === undefined ? await editorPicker.pick({ ...untypedEditor, options }) : options;
@@ -1496,24 +1518,19 @@ export class MoveModalEditorToMainWindowAction extends Action2 {
 		const editorGroupsService = accessor.get(IEditorGroupsService);
 		const dialogService = accessor.get(IDialogService);
 
-		for (const part of editorGroupsService.parts) {
-			if (isModalEditorPart(part)) {
-				if (!canMoveModalEditorToEditorArea(part.activeGroup.activeEditor)) {
-					return false;
-				}
-
-				// Before anything moves: closing the part merges back what can go, one editor after another
-				const veto = getModalToMainTransferVeto(part, editorGroupsService.mainPart);
-				if (veto) {
-					showEditorTransferVeto(dialogService, veto);
-					return false;
-				}
-
-				return part.close({ mergeAllEditorsToMainPart: true });
-			}
+		const part = editorGroupsService.activeModalEditorPart;
+		if (!part || !canMoveModalEditorToEditorArea(part.activeGroup.activeEditor)) {
+			return false;
 		}
 
-		return false;
+		// Before anything moves: closing the part merges back what can go, one editor after another
+		const veto = getModalToMainTransferVeto(part, editorGroupsService.mainPart);
+		if (veto) {
+			showEditorTransferVeto(dialogService, veto);
+			return false;
+		}
+
+		return part.close({ mergeAllEditorsToMainPart: true });
 	}
 }
 
@@ -1542,39 +1559,35 @@ function registerModalEditorCommands(): void {
 			const editorGroupsService = accessor.get(IEditorGroupsService);
 			const dialogService = accessor.get(IDialogService);
 
-			for (const part of editorGroupsService.parts) {
-				if (isModalEditorPart(part)) {
-					if (!canMoveModalEditorToEditorArea(part.activeGroup.activeEditor)) {
-						return;
+			const part = editorGroupsService.activeModalEditorPart;
+			if (!part || !canMoveModalEditorToEditorArea(part.activeGroup.activeEditor)) {
+				return;
+			}
+			const groups = part.getGroups(GroupsOrder.MOST_RECENTLY_ACTIVE);
+			const moved = await transferToNewWindow({
+				// All editors of all its groups go, or none
+				getVeto: target => {
+					for (const group of groups) {
+						const veto = getGroupTransferVeto(group, target);
+						if (veto) {
+							return veto;
+						}
 					}
-					const groups = part.getGroups(GroupsOrder.MOST_RECENTLY_ACTIVE);
-					const moved = await transferToNewWindow({
-						// All editors of all its groups go, or none
-						getVeto: target => {
-							for (const group of groups) {
-								const veto = getGroupTransferVeto(group, target);
-								if (veto) {
-									return veto;
-								}
-							}
-							return undefined;
-						},
-						showVeto: veto => showEditorTransferVeto(dialogService, veto),
-						createPart: () => editorGroupsService.createAuxiliaryEditorPart(),
-						isSourceAlive: () => editorGroupsService.parts.includes(part),
-						transfer: auxiliaryEditorPart => {
-							for (const group of groups) {
-								group.moveEditors(group.editors.map(editor => ({ editor, options: { preserveFocus: true } })), auxiliaryEditorPart.activeGroup);
-							}
+					return undefined;
+				},
+				showVeto: veto => showEditorTransferVeto(dialogService, veto),
+				createPart: () => editorGroupsService.createAuxiliaryEditorPart(),
+				isSourceAlive: () => editorGroupsService.parts.includes(part),
+				transfer: auxiliaryEditorPart => {
+					for (const group of groups) {
+						group.moveEditors(group.editors.map(editor => ({ editor, options: { preserveFocus: true } })), auxiliaryEditorPart.activeGroup);
+					}
 
-							auxiliaryEditorPart.activeGroup.focus();
-						},
-					});
-					if (moved) {
-						await part.close();
-					}
-					break;
-				}
+					auxiliaryEditorPart.activeGroup.focus();
+				},
+			});
+			if (moved) {
+				await part.close();
 			}
 		}
 	});
@@ -1590,14 +1603,7 @@ function registerModalEditorCommands(): void {
 			});
 		}
 		run(accessor: ServicesAccessor): void {
-			const editorGroupsService = accessor.get(IEditorGroupsService);
-
-			for (const part of editorGroupsService.parts) {
-				if (isModalEditorPart(part)) {
-					part.toggleSidebar();
-					break;
-				}
-			}
+			accessor.get(IEditorGroupsService).activeModalEditorPart?.toggleSidebar();
 		}
 	});
 
@@ -1623,22 +1629,16 @@ function registerModalEditorCommands(): void {
 			});
 		}
 		run(accessor: ServicesAccessor): void {
-			const editorGroupsService = accessor.get(IEditorGroupsService);
-
-			for (const part of editorGroupsService.parts) {
-				if (isModalEditorPart(part)) {
-					part.toggleMaximized();
-					break;
-				}
-			}
+			accessor.get(IEditorGroupsService).activeModalEditorPart?.toggleMaximized();
 		}
 	});
 
+	const closeModalEditorTitle = localize2('closeModalEditor', 'Close Modal Editor');
 	registerAction2(class extends Action2 {
 		constructor() {
 			super({
 				id: CLOSE_MODAL_EDITOR_COMMAND_ID,
-				title: localize2('closeModalEditor', 'Close Modal Editor'),
+				title: closeModalEditorTitle,
 				category: Categories.View,
 				f1: true,
 				icon: Codicon.close,
@@ -1646,7 +1646,8 @@ function registerModalEditorCommands(): void {
 				keybinding: [{
 					primary: KeyCode.Escape,
 					weight: KeybindingWeight.WorkbenchContrib + 10, // higher when no text editor or list/tree is focused...
-					when: ContextKeyExpr.and(EditorContextKeys.focus.toNegated(), RawWorkbenchListFocusContextKey.negate())
+					// ...nor a quick input, such as a picker the modal opened, which `Escape` dismisses first
+					when: ContextKeyExpr.and(EditorContextKeys.focus.toNegated(), RawWorkbenchListFocusContextKey.negate(), inQuickInputContext.negate())
 				}, {
 					primary: KeyCode.Escape,
 					weight: KeybindingWeight.EditorContrib - 1, // ...lower to prevent accidental close when text editor is focused
@@ -1663,20 +1664,28 @@ function registerModalEditorCommands(): void {
 				menu: {
 					id: MenuId.ModalEditorTitle,
 					group: 'navigation',
-					order: 100
+					order: 100,
+					when: ActiveEditorDirtyContext.toNegated()
 				}
 			});
 		}
 		async run(accessor: ServicesAccessor): Promise<void> {
-			const editorGroupsService = accessor.get(IEditorGroupsService);
-
-			for (const part of editorGroupsService.parts) {
-				if (isModalEditorPart(part)) {
-					await part.close();
-					break;
-				}
-			}
+			await accessor.get(IEditorGroupsService).activeModalEditorPart?.close();
 		}
+	});
+
+	// Like the close action of an editor group without tabs, the close action
+	// of the modal header signals unsaved changes of its editor
+	MenuRegistry.appendMenuItem(MenuId.ModalEditorTitle, {
+		command: {
+			id: CLOSE_MODAL_EDITOR_COMMAND_ID,
+			title: closeModalEditorTitle,
+			icon: Codicon.closeDirty,
+			precondition: EditorPartModalContext
+		},
+		group: 'navigation',
+		order: 100,
+		when: ActiveEditorDirtyContext
 	});
 
 	registerAction2(class extends Action2 {
@@ -1694,16 +1703,9 @@ function registerModalEditorCommands(): void {
 			});
 		}
 		run(accessor: ServicesAccessor): void {
-			const editorGroupsService = accessor.get(IEditorGroupsService);
-
-			for (const part of editorGroupsService.parts) {
-				if (isModalEditorPart(part)) {
-					const nav = part.navigation;
-					if (nav && nav.current > 0) {
-						nav.navigate(nav.current - 1);
-					}
-					break;
-				}
+			const nav = accessor.get(IEditorGroupsService).activeModalEditorPart?.navigation;
+			if (nav && nav.current > 0) {
+				nav.navigate(nav.current - 1);
 			}
 		}
 	});
@@ -1723,32 +1725,12 @@ function registerModalEditorCommands(): void {
 			});
 		}
 		run(accessor: ServicesAccessor): void {
-			const editorGroupsService = accessor.get(IEditorGroupsService);
-
-			for (const part of editorGroupsService.parts) {
-				if (isModalEditorPart(part)) {
-					const nav = part.navigation;
-					if (nav && nav.current < nav.total - 1) {
-						nav.navigate(nav.current + 1);
-					}
-					break;
-				}
+			const nav = accessor.get(IEditorGroupsService).activeModalEditorPart?.navigation;
+			if (nav && nav.current < nav.total - 1) {
+				nav.navigate(nav.current + 1);
 			}
 		}
 	});
-}
-
-function isModalEditorPart(obj: unknown): obj is IModalEditorPart {
-	const part = obj as IModalEditorPart | undefined;
-
-	return !!part
-		&& typeof part.close === 'function'
-		&& typeof part.onWillClose === 'function'
-		&& typeof part.toggleMaximized === 'function'
-		&& typeof part.maximized === 'boolean'
-		&& typeof part.updateOptions === 'function'
-		&& !!part.modalElement
-		&& part.windowId === mainWindow.vscodeWindowId;
 }
 
 export function setup(): void {

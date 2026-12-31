@@ -196,11 +196,15 @@ export class NewBrowserTabAction extends Action2 {
 		const chatWindow = resolveInvokingChatWindow(accessor, args);
 		const browserViewWorkbenchService = accessor.get(IBrowserViewWorkbenchService);
 		const editorService = accessor.get(IEditorService);
+		const commandService = accessor.get(ICommandService);
 		const browserInput = browserViewWorkbenchService.getOrCreateLazy({ id: generateUuid() });
 
 		// Always a new tab, also in a chat window, where it opens in its main part, as the window's other tabs do
 		chatWindow?.showEditor();
-		await editorService.openEditor(browserInput, { pinned: true }, chatWindow?.mainPart.activeGroup);
+		const editorPane = await editorService.openEditor(browserInput, { pinned: true }, chatWindow?.mainPart.activeGroup);
+		if (editorPane) {
+			await commandService.executeCommand(BrowserViewCommandId.FocusUrlInput, editorPane);
+		}
 	}
 }
 

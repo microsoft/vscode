@@ -9,6 +9,8 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { Memento } from '../../../../common/memento.js';
 import { IEditorResolverService, RegisteredEditorPriority } from '../../../../services/editor/common/editorResolverService.js';
@@ -52,6 +54,33 @@ suite('CustomEditorResolverContribution', () => {
 			registered: true,
 			customEditorServiceUsed: false,
 		});
+	});
+
+	test('Passes the when clause and maxFileSize of contributed custom editors to the editor resolver', () => {
+		const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+		const condition = contextKeyService.createKey<boolean>('testCondition', true);
+		const instantiationService = workbenchInstantiationService({ contextKeyService: () => contextKeyService }, disposables);
+		instantiationService.get(IStorageService).store('memento/customEditors', JSON.stringify({
+			editors: [{
+				id: 'test.markdownEditor',
+				displayName: 'Test Markdown Editor',
+				providerDisplayName: 'Test',
+				selector: [{ filenamePattern: '*.md' }],
+				priority: RegisteredEditorPriority.default,
+				when: 'testCondition',
+				maxFileSize: 1024,
+			}]
+		}), StorageScope.PROFILE, StorageTarget.MACHINE);
+		instantiationService.stub(ICustomEditorService, new class extends mock<ICustomEditorService>() { });
+
+		disposables.add(instantiationService.createInstance(CustomEditorResolverContribution));
+
+		const resolver = instantiationService.get(IEditorResolverService);
+		const resource = URI.file('/test/readme.md');
+		const editor = resolver.getEditors(resource).find(editor => editor.id === 'test.markdownEditor');
+		assert.deepStrictEqual({ when: editor?.when?.serialize(), maxFileSize: editor?.maxFileSize }, { when: 'testCondition', maxFileSize: 1024 });
+		condition.set(false);
+		assert.ok(!resolver.getEditors(resource).some(editor => editor.id === 'test.markdownEditor'));
 	});
 
 	test('Registers the accessibility help of custom editors for when they have focus', () => {

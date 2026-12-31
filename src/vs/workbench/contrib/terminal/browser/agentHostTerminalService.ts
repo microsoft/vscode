@@ -4,7 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../base/common/codicons.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { IObservable, observableValue, transaction } from '../../../../base/common/observable.js';
 import { isWeb } from '../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -70,6 +72,14 @@ export interface IAgentHostTerminalProfileInfo {
 interface IAgentHostPtyRegistration extends IDisposable {
 	setPty(pty: AgentHostPty): void;
 }
+
+/**
+ * A command lifecycle event of the pty keyed by {@link key}. `isNew` is false for a command the terminal already
+ * reported, or one replayed from its history when the pty attached.
+ */
+type AgentHostPtyCommandLifecycleEvent =
+	| { readonly kind: 'executed'; readonly key: string; readonly commandId: string; readonly isNew: boolean }
+	| { readonly kind: 'finished'; readonly key: string; readonly commandId: string; readonly exitCode: number | undefined };
 
 /** What is known of an agent host terminal from its creation. */
 interface IAgentHostTerminalRegistration {
@@ -158,6 +168,14 @@ export interface IAgentHostTerminalService {
 	isCommandExecuting(instance: ITerminalInstance): boolean | undefined;
 
 	/**
+	 * Fires once, with the exit code of the first shell command that starts in the given agent host terminal after
+	 * the caller subscribes, when its host reports that this command finished: these terminals have no command
+	 * detection of their own. Commands replayed from the terminal's history are not taken for it. Returns
+	 * `undefined` when the terminal is not an agent host terminal.
+	 */
+	onDidFinishCommand(instance: ITerminalInstance): Event<number | undefined> | undefined;
+
+	/**
 	 * Records that a command line is about to be submitted to the shell
 	 * prompt of the given agent host terminal, so that
 	 * {@link isCommandExecuting} reports it as busy until the shell reports
@@ -209,6 +227,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 	 */
 	private readonly _creatingInstanceKeys = new Map<IShellLaunchConfig, IAgentHostTerminalRegistration>();
 	private readonly _pendingRevives = new Map<string, Promise<ITerminalInstance>>();
+	private readonly _onDidPtyCommandEvent = this._register(new Emitter<AgentHostPtyCommandLifecycleEvent>());
 
 	constructor(
 		@ITerminalService private readonly _terminalService: ITerminalService,
@@ -395,7 +414,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 	}
 
 	async createTerminal(connection: IAgentConnection, options?: IAgentHostTerminalCreateOptions): Promise<ITerminalInstance> {
-		const terminalUri = URI.from({ scheme: 'agenthost-terminal', path: `/${generateUuid()}` });
+		const terminalUri = URI.from({ scheme: Schemas.agentHostTerminal, path: `/${generateUuid()}` });
 		const name = options?.name;
 		const key = terminalUri.toString();
 		const ptyRegistration = this._createPtyRegistration(key, connection.clientId);
@@ -511,6 +530,9 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 	/** Creates the registration that owns the pty produced for {@link key}. */
 	private _createPtyRegistration(key: string, clientId: string): IAgentHostPtyRegistration {
 		let pty: AgentHostPty | undefined;
+		const commandListeners = new DisposableStore();
+		// Every command id this terminal reported, so a replayed command is not mistaken for one that just started.
+		const knownCommandIds = new Set<string>();
 		let isDisposed = false;
 		return {
 			setPty: value => {
@@ -519,6 +541,13 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 					return;
 				}
 				pty = value;
+				commandListeners.clear();
+				commandListeners.add(value.onCommandExecuted(e => {
+					const isNew = e.replay !== 'attach' && !knownCommandIds.has(e.commandId);
+					knownCommandIds.add(e.commandId);
+					this._onDidPtyCommandEvent.fire({ kind: 'executed', key, commandId: e.commandId, isNew });
+				}));
+				commandListeners.add(value.onCommandFinished(e => this._onDidPtyCommandEvent.fire({ kind: 'finished', key, commandId: e.commandId, exitCode: e.exitCode })));
 				this._activePtys.set(key, { pty, clientId });
 			},
 			dispose: () => {
@@ -526,6 +555,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 					return;
 				}
 				isDisposed = true;
+				commandListeners.dispose();
 				if (this._activePtys.get(key)?.pty === pty) {
 					this._activePtys.delete(key);
 				}
@@ -594,6 +624,33 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 
 	isCommandExecuting(instance: ITerminalInstance): boolean | undefined {
 		return this._getActivePty(instance)?.isCommandExecuting;
+	}
+
+	onDidFinishCommand(instance: ITerminalInstance): Event<number | undefined> | undefined {
+		const key = this._getRegistration(instance)?.key;
+		if (key === undefined) {
+			return undefined;
+		}
+		// Like the chat terminal tool, take the first command that starts after subscribing as the caller's and match
+		// its completion by command id. The pty may start after the caller subscribes, and reconnection may replace
+		// it, so follow the terminal's key rather than one pty.
+		return (listener, thisArgs, disposables) => {
+			let commandId: string | undefined;
+			let finished = false;
+			return this._onDidPtyCommandEvent.event(e => {
+				if (finished || e.key !== key) {
+					return;
+				}
+				if (e.kind === 'executed') {
+					if (commandId === undefined && e.isNew) {
+						commandId = e.commandId;
+					}
+				} else if (e.commandId === commandId) {
+					finished = true;
+					listener.call(thisArgs, e.exitCode);
+				}
+			}, undefined, disposables);
+		};
 	}
 
 	markCommandPending(instance: ITerminalInstance): void {

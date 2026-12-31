@@ -190,7 +190,9 @@ export function defineClientHostedFilesystemTests(context: IAgentHostE2ETestCont
 		const after = await context.client.call<ResourceResolveResult>('resourceResolve', { channel: ROOT_STATE_URI, uri });
 
 		assert.notStrictEqual(after.etag, before.etag);
-		assert.deepStrictEqual(context.client.servedReverseRequests.map(request => request.method), ['resourceResolve', 'resourceResolve']);
+		assert.deepStrictEqual(context.client.servedReverseRequests.map(request => request.method), [
+			'resourceResolve', 'resourceResolve', 'resourceResolve', 'resourceResolve',
+		]);
 	});
 
 	conformanceTest(context, 'client-hosted resourceWrite truncates an existing file', async function () {

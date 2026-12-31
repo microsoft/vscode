@@ -25,7 +25,7 @@ import { Menus } from '../../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
 import { SessionsCategories } from '../../../../workbench/contrib/sessions/common/categories.js';
 import { ICustomViewService } from '../../../../workbench/contrib/sessions/browser/customView.js';
-import { CanvasesPinnedToSidebarContext, getPinnedCanvasListingSession, IPinnedCanvas, IPinnedCanvasService, PINNED_CANVAS_PAGE_ID, PinnedCanvasConnectedContext, PinnedCanvasSessionCanToggleListingContext, PinnedCanvasSessionInSessionsListContext } from '../../../../workbench/contrib/sessions/browser/pinnedCanvases.js';
+import { CanvasesPinnedToSidebarContext, getPinnedCanvasListingSession, IPinnedCanvas, IPinnedCanvasService, pinCanvases, PINNED_CANVAS_PAGE_ID, PinnedCanvasConnectedContext, PinnedCanvasSessionCanToggleListingContext, PinnedCanvasSessionInSessionsListContext } from '../../../../workbench/contrib/sessions/browser/pinnedCanvases.js';
 import { ISessionsListModelService } from '../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -149,13 +149,7 @@ class AddCanvasToSidebarAction extends Action2 {
 	}
 
 	run(accessor: ServicesAccessor, ...args: unknown[]): void {
-		const pinnedCanvasService = accessor.get(IPinnedCanvasService);
-		for (const reference of getSelectedCanvasTabs(accessor, args)) {
-			// The first canvas that cannot be pinned, for example once the sidebar is full, has told the user why.
-			if (!pinnedCanvasService.isPinned(reference) && !pinnedCanvasService.pin(reference)) {
-				break;
-			}
-		}
+		pinCanvases(accessor.get(IPinnedCanvasService), getSelectedCanvasTabs(accessor, args));
 	}
 }
 

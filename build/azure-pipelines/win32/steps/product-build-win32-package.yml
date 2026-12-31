@@ -79,12 +79,13 @@ steps:
       # zx is a dependency of build/; package.ts runs from the repository root.
       exec { build/node_modules/.bin/zx.cmd build/azure-pipelines/win32/package.ts }
     env:
-      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
       BUILT_CLIENT: "true"
       BUILT_SERVER: "true"
       BUILT_WEB: "true"
       CodeSigningFolderPath: $(Agent.BuildDirectory)/VSCode-win32-$(VSCODE_ARCH),$(Agent.BuildDirectory)/vscode-server-win32-$(VSCODE_ARCH),$(Agent.BuildDirectory)/vscode-server-win32-$(VSCODE_ARCH)-web
+      # Only ESRP signing (common/sign.ts) uses the job access token
       ${{ if eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
+        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
         VSCODE_SIGN: "true"
     ${{ if eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
       displayName: ✍️ Codesign

@@ -38,6 +38,7 @@ import { LanguageModelDataPart, LanguageModelDataPart2, LanguageModelPartAudienc
 import { isImageDataPart } from '../../../conversation/common/languageModelChatMessageHelpers';
 import { IResultMetadata } from '../../../prompt/common/conversation';
 import { getSubAgentInvocationId, IBuildPromptContext, IToolCall, IToolCallRound } from '../../../prompt/common/intents';
+import { getStandardTelemetryToolName } from '../../../prompt/node/telemetry';
 import { toJsonSchema } from '../../../tools/common/toJsonSchema';
 import { ToolName } from '../../../tools/common/toolNames';
 import { CopilotToolMode } from '../../../tools/common/toolsRegistry';
@@ -419,7 +420,7 @@ async function sendToolCallTelemetry(props: ToolResultOpts, promptContext: IBuil
 			"comment": "Details about invocation of tools",
 			"validateOutcome": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The outcome of the tool input validation. valid, invalid and unknown" },
 			"invokeOutcome": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The outcome of the tool Invokcation. invalidInput, disabledByUser, success, error, cancelled" },
-			"toolName": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The name of the tool being invoked." },
+			"toolName": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The built-in tool name or a SHA-256 hash of any other tool name being invoked." },
 			"model": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The model that invoked the tool" }
 		}
 	*/
@@ -427,7 +428,7 @@ async function sendToolCallTelemetry(props: ToolResultOpts, promptContext: IBuil
 		{
 			validateOutcome,
 			invokeOutcome,
-			toolName,
+			toolName: getStandardTelemetryToolName(toolName),
 			model
 		}
 	);
@@ -546,11 +547,11 @@ export function sendInvokedToolTelemetry(instantiationService: IInstantiationSer
 				"conversationId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Id for the current chat conversation." },
 				"requestId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Id for the current chat request." },
 				"model": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The model that invoked the tool." },
-				"toolName": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The name of the tool being invoked." },
+				"toolName": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The built-in tool name or a SHA-256 hash of any other tool name being invoked." },
 				"tokenCount": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Number of tokens used.", "isMeasurement": true }
 			}
 		*/
-		telemetry.sendMSFTTelemetryEvent('agent.tool.responseLength', { ...properties, model: endpoint.model, toolName }, { tokenCount });
+		telemetry.sendMSFTTelemetryEvent('agent.tool.responseLength', { ...properties, model: endpoint.model, toolName: getStandardTelemetryToolName(toolName) }, { tokenCount });
 	});
 }
 

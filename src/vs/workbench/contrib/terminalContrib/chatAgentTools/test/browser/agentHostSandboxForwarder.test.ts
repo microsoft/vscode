@@ -4,8 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -24,8 +26,14 @@ import type { ActionEnvelope, IRootConfigChangedAction, INotification, SessionAc
 import type { RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { AgentNetworkDomainSettingId } from '../../../../../../platform/networkFilter/common/settings.js';
 import { IPathService } from '../../../../../../platform/path/common/pathService.js';
+import { writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { IUserDataProfileService } from '../../../../../services/userDataProfile/common/userDataProfile.js';
+import { UserDataProfileService } from '../../../../../services/userDataProfile/common/userDataProfileService.js';
+import { toUserDataProfile } from '../../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { TestPathService } from '../../../../../test/browser/workbenchTestServices.js';
+import { TestUserDataProfileService } from '../../../../../test/common/workbenchTestServices.js';
 import { AgentHostSandboxForwarder } from '../../browser/agentHostSandboxForwarder.js';
 
 // ---- Mocks ------------------------------------------------------------------
@@ -141,7 +149,7 @@ class MockRemoteAgentHostService extends mock<IRemoteAgentHostService>() {
 
 // ---- Helpers ----------------------------------------------------------------
 
-function rootStateWithSandboxSchema(sandbox: Record<string, unknown> = {}): RootState {
+function rootStateWithSandboxSchema(sandbox: Record<string, unknown> = {}, sandboxProfile?: Record<string, unknown>): RootState {
 	return {
 		agents: [],
 		config: {
@@ -149,9 +157,13 @@ function rootStateWithSandboxSchema(sandbox: Record<string, unknown> = {}): Root
 				type: 'object',
 				properties: {
 					[AgentHostSandboxConfigKey.Sandbox]: { type: 'object', title: 'Agent Sandbox' },
+					...(sandboxProfile !== undefined ? { [AgentHostSandboxConfigKey.SandboxProfile]: { type: 'object', title: 'Sandbox Profile' } } : undefined),
 				},
 			},
-			values: { [AgentHostSandboxConfigKey.Sandbox]: sandbox },
+			values: {
+				[AgentHostSandboxConfigKey.Sandbox]: sandbox,
+				...(sandboxProfile !== undefined ? { [AgentHostSandboxConfigKey.SandboxProfile]: sandboxProfile } : undefined),
+			},
 		},
 	};
 }
@@ -175,6 +187,8 @@ interface ITestSetup {
 	local: MockAgentHostService;
 	remote: MockRemoteAgentHostService;
 	configurationService: TestConfigurationService;
+	storageService: InMemoryStorageService;
+	profileService: TestUserDataProfileService;
 }
 
 function setup(disposables: DisposableStore, configValues: Record<string, unknown> = {}, configurationService = new TestConfigurationService({
@@ -186,16 +200,20 @@ function setup(disposables: DisposableStore, configValues: Record<string, unknow
 	disposables.add({ dispose: () => local.dispose() });
 	const remote = new MockRemoteAgentHostService();
 	disposables.add({ dispose: () => remote.dispose() });
+	const storageService = disposables.add(new InMemoryStorageService());
+	const profileService = new TestUserDataProfileService();
 	instantiationService.stub(IAgentHostService, local);
 	instantiationService.stub(IRemoteAgentHostService, remote);
 	instantiationService.stub(IConfigurationService, configurationService);
 	instantiationService.stub(ILogService, new NullLogService());
 	instantiationService.stub(IPathService, new TestPathService());
+	instantiationService.stub(IStorageService, storageService);
+	instantiationService.stub(IUserDataProfileService, profileService);
 	const connectionsService = disposables.add(instantiationService.createInstance(AgentHostConnectionsService));
 	instantiationService.stub(IAgentHostConnectionsService, connectionsService);
 
 	const forwarder = disposables.add(instantiationService.createInstance(AgentHostSandboxForwarder));
-	return { forwarder, local, remote, configurationService };
+	return { forwarder, local, remote, configurationService, storageService, profileService };
 }
 
 // =============================================================================
@@ -747,6 +765,243 @@ suite('AgentHostSandboxForwarder', () => {
 			});
 
 			assert.deepStrictEqual(local.dispatched, []);
+		});
+	});
+
+	suite('sandbox profile sync on reconnect', () => {
+		const profilesEnabled = { [AgentSandboxSettingId.AgentSandboxProfilesEnabled]: true };
+
+		test('pushes a newer local sandbox profile when a host reconnects', () => {
+			const { remote, storageService } = setup(disposables, profilesEnabled);
+			writeSandboxProfiles(storageService, [{
+				id: 'strict',
+				name: 'Strict',
+				settings: {
+					[AgentNetworkDomainSettingId.AllowedNetworkDomains]: ['google.com'],
+					[AgentNetworkDomainSettingId.DeniedNetworkDomains]: ['foo.com'],
+				},
+				updatedAt: 200,
+			}]);
+
+			const conn = remote.addConnection('ssh:build');
+			conn.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'strict',
+				name: 'Strict',
+				sandbox: { [AgentHostSandboxKey.AllowedNetworkDomains]: [] },
+				updatedAt: 100,
+			}));
+
+			assert.deepStrictEqual(conn.dispatched, [{
+				type: ActionType.RootConfigChanged,
+				config: {
+					[AgentHostSandboxConfigKey.SandboxProfile]: {
+						id: 'strict',
+						name: 'Strict',
+						sandbox: {
+							[AgentHostSandboxKey.AllowedNetworkDomains]: ['google.com'],
+							[AgentHostSandboxKey.DeniedNetworkDomains]: ['foo.com'],
+						},
+						updatedAt: 200,
+					},
+				},
+			}]);
+		});
+
+		test('does not overwrite a host whose profile is newer or when local profile has no timestamp', () => {
+			const { remote, storageService } = setup(disposables, profilesEnabled);
+			writeSandboxProfiles(storageService, [
+				{
+					id: 'strict',
+					name: 'Strict',
+					settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false },
+					updatedAt: 100,
+				},
+				{
+					id: 'legacy',
+					name: 'Legacy',
+					settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false },
+				},
+			]);
+
+			const newerHost = remote.addConnection('ssh:newer');
+			newerHost.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'strict',
+				name: 'Strict',
+				sandbox: { [AgentHostSandboxKey.AllowNetwork]: true },
+				updatedAt: 300,
+			}));
+
+			const legacyHost = remote.addConnection('ssh:legacy');
+			legacyHost.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'legacy',
+				name: 'Legacy',
+				sandbox: { [AgentHostSandboxKey.AllowNetwork]: true },
+			}));
+
+			assert.deepStrictEqual([newerHost.dispatched, legacyHost.dispatched], [[], []]);
+		});
+
+		test('pushes a newer local timestamp even when the content matches, so an older edit from another device cannot win later', () => {
+			const { remote, storageService } = setup(disposables, profilesEnabled);
+			writeSandboxProfiles(storageService, [{
+				id: 'strict',
+				name: 'Strict',
+				settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false },
+				updatedAt: 300,
+			}]);
+			const conn = remote.addConnection('ssh:build');
+			conn.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'strict',
+				name: 'Strict',
+				sandbox: { [AgentHostSandboxKey.AllowNetwork]: false },
+				updatedAt: 100,
+			}));
+
+			assert.deepStrictEqual(conn.dispatched, [{
+				type: ActionType.RootConfigChanged,
+				config: {
+					[AgentHostSandboxConfigKey.SandboxProfile]: {
+						id: 'strict',
+						name: 'Strict',
+						sandbox: { [AgentHostSandboxKey.AllowNetwork]: false },
+						updatedAt: 300,
+					},
+				},
+			}]);
+		});
+
+		test('does not push while sandbox profiles are off, and pushes once they are turned on', async () => {
+			const { remote, storageService, configurationService } = setup(disposables, { [AgentSandboxSettingId.AgentSandboxProfilesEnabled]: false });
+			writeSandboxProfiles(storageService, [{
+				id: 'strict',
+				name: 'Strict',
+				settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false },
+				updatedAt: 200,
+			}]);
+			const conn = remote.addConnection('ssh:build');
+			conn.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'strict',
+				name: 'Strict',
+				sandbox: { [AgentHostSandboxKey.AllowNetwork]: true },
+				updatedAt: 100,
+			}));
+			const whileOff = [...conn.dispatched];
+
+			await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxProfilesEnabled, true);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectsConfiguration: (key: string) => key === AgentSandboxSettingId.AgentSandboxProfilesEnabled,
+				affectedKeys: new Set([AgentSandboxSettingId.AgentSandboxProfilesEnabled]),
+				change: { keys: [AgentSandboxSettingId.AgentSandboxProfilesEnabled], overrides: [] },
+			});
+
+			assert.deepStrictEqual({ whileOff, afterTurningOn: conn.dispatched }, {
+				whileOff: [],
+				afterTurningOn: [{
+					type: ActionType.RootConfigChanged,
+					config: {
+						[AgentHostSandboxConfigKey.SandboxProfile]: {
+							id: 'strict',
+							name: 'Strict',
+							sandbox: { [AgentHostSandboxKey.AllowNetwork]: false },
+							updatedAt: 200,
+						},
+					},
+				}],
+			});
+		});
+	});
+
+	suite('per-source sandbox forwarding (sandboxBySource)', () => {
+		test('writes under sandboxBySource[sourceId] without touching legacy root sandbox and waits for profile config reload before forwarding', async () => {
+			const profileA = toUserDataProfile('profile-a', 'Default', URI.file('/profiles/a'), URI.file('/profiles/a'));
+			const profileB = toUserDataProfile('profile-b', 'Secondary', URI.file('/profiles/b'), URI.file('/profiles/b'));
+			const profileService = disposables.add(new UserDataProfileService(profileA));
+
+			const instantiationService = disposables.add(new TestInstantiationService());
+			const local = new MockAgentHostService();
+			disposables.add({ dispose: () => local.dispose() });
+			const remote = new MockRemoteAgentHostService();
+			disposables.add({ dispose: () => remote.dispose() });
+			const storageService = disposables.add(new InMemoryStorageService());
+			const config = new TestConfigurationService({
+				[AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.Off,
+				[AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: true,
+			});
+
+			// Simulate ConfigurationService's async profile reload joined onto onDidChangeCurrentProfile.
+			const reloadB = new DeferredPromise<void>();
+			disposables.add(profileService.onDidChangeCurrentProfile(e => {
+				e.join((async () => {
+					await reloadB.p;
+					await config.setUserConfiguration(AgentSandboxSettingId.AgentSandboxEnabled, AgentSandboxEnabledValue.On);
+					await config.setUserConfiguration(AgentSandboxSettingId.AgentSandboxAllowLocalNetwork, false);
+				})());
+			}));
+
+			instantiationService.stub(IAgentHostService, local);
+			instantiationService.stub(IRemoteAgentHostService, remote);
+			instantiationService.stub(IConfigurationService, config);
+			instantiationService.stub(ILogService, new NullLogService());
+			instantiationService.stub(IPathService, new TestPathService());
+			instantiationService.stub(IStorageService, storageService);
+			instantiationService.stub(IUserDataProfileService, profileService);
+			const connectionsService = disposables.add(instantiationService.createInstance(AgentHostConnectionsService));
+			instantiationService.stub(IAgentHostConnectionsService, connectionsService);
+			disposables.add(instantiationService.createInstance(AgentHostSandboxForwarder));
+
+			local.setRootState({
+				agents: [],
+				config: {
+					schema: {
+						type: 'object',
+						properties: {
+							[AgentHostSandboxConfigKey.Sandbox]: { type: 'object', title: 'Agent Sandbox' },
+							[AgentHostSandboxConfigKey.SandboxBySource]: { type: 'object', title: 'Agent Sandbox by Profile' },
+						},
+					},
+					values: {
+						[AgentHostSandboxConfigKey.Sandbox]: { enabled: 'on' },
+						[AgentHostSandboxConfigKey.SandboxBySource]: {},
+					},
+				},
+			});
+			await Promise.resolve();
+			await Promise.resolve();
+
+			const firstPatch = (local.dispatched[0] as IRootConfigChangedAction).config;
+			const sourceA = Object.keys(firstPatch[AgentHostSandboxConfigKey.SandboxBySource] as Record<string, unknown>)[0];
+
+			// Switch from profile A to profile B: currentProfile is already B while config still holds A's values.
+			const switchPromise = profileService.updateCurrentProfile(profileB);
+			await Promise.resolve();
+			await Promise.resolve();
+			const dispatchesWhileLoadingB = local.dispatched.length;
+
+			// Finish loading B's configuration and let updateCurrentProfile settle.
+			reloadB.complete();
+			await switchPromise;
+			await Promise.resolve();
+			await Promise.resolve();
+
+			const secondPatch = (local.dispatched[1] as IRootConfigChangedAction).config;
+			const sourceB = Object.keys(secondPatch[AgentHostSandboxConfigKey.SandboxBySource] as Record<string, unknown>)[0];
+
+			assert.deepStrictEqual({
+				legacyTouched: local.dispatched.some(a => a.type === ActionType.RootConfigChanged && Object.hasOwn(a.config, AgentHostSandboxConfigKey.Sandbox)),
+				dispatchesWhileLoadingB,
+				totalDispatches: local.dispatched.length,
+				distinctSources: sourceA !== sourceB,
+				entryA: (firstPatch[AgentHostSandboxConfigKey.SandboxBySource] as Record<string, unknown>)[sourceA],
+				entryB: (secondPatch[AgentHostSandboxConfigKey.SandboxBySource] as Record<string, unknown>)[sourceB],
+			}, {
+				legacyTouched: false,
+				dispatchesWhileLoadingB: 1,
+				totalDispatches: 2,
+				distinctSources: true,
+				entryA: { rules: { enabled: 'off', allowLocalNetwork: true } },
+				entryB: { rules: { enabled: 'on', allowLocalNetwork: false } },
+			});
 		});
 	});
 });

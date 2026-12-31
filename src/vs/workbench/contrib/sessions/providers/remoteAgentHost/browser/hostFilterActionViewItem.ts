@@ -21,7 +21,7 @@ import { localize } from '../../../../../../nls.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
-import { IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IGitHubEnvironmentDevTunnelService, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { defaultButtonStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
 import { AgentHostFilterConnectionStatus, IAgentHostFilterEntry, IAgentHostFilterService } from '../../../common/agentHostFilter.js';
 import { getSessionsTelemetryProviderId } from '../../../common/sessionsTelemetry.js';
@@ -67,6 +67,7 @@ export class HostFilterActionViewItem extends BaseActionViewItem {
 		@IHoverService private readonly _hoverService: IHoverService,
 		@ICommandService private readonly _commandService: ICommandService,
 		@IRemoteGitHubEnvironmentSharingService private readonly _remoteSharing: IRemoteGitHubEnvironmentSharingService,
+		@IGitHubEnvironmentDevTunnelService private readonly _devTunnelSharing: IGitHubEnvironmentDevTunnelService,
 	) {
 		super(undefined, action);
 
@@ -142,13 +143,11 @@ export class HostFilterActionViewItem extends BaseActionViewItem {
 	}
 
 	/**
-	 * Sidebar appearance — full-width row matching the Customizations links
-	 * (`CustomizationLinkViewItem`). Same Monaco `Button` shell, same
-	 * `.sidebar-action-button` styling, same `supportIcons` label rendering.
+	 * Sidebar appearance — full-width row with a Monaco `Button` shell,
+	 * `.sidebar-action-button` styling and `supportIcons` label rendering.
 	 * The trailing connect indicator is rendered alongside the picker
-	 * button as a sibling control, so the row visually mirrors the
-	 * Customizations rows in the toolbar above without making the
-	 * indicator part of the picker label.
+	 * button as a sibling control, without making the indicator part of
+	 * the picker label.
 	 */
 	private _renderSidebar(): void {
 		if (!this.element) {
@@ -157,10 +156,9 @@ export class HostFilterActionViewItem extends BaseActionViewItem {
 
 		this.element.classList.add('sidebar-action');
 
-		// Picker button — same shell as `CustomizationLinkViewItem`. We
-		// drive the button content manually (rather than via `Button.label`)
-		// so the host name span can `flex: 1` and push the chevron all
-		// the way to the trailing edge.
+		// Picker button. We drive the button content manually (rather than
+		// via `Button.label`) so the host name span can `flex: 1` and push
+		// the chevron all the way to the trailing edge.
 		const buttonContainer = dom.append(this.element, dom.$('.customization-link-button-container'));
 		this._sidebarButton = this._register(new Button(buttonContainer, {
 			...defaultButtonStyles,
@@ -467,7 +465,7 @@ export class HostFilterActionViewItem extends BaseActionViewItem {
 
 	private async _disconnect(host: IAgentHostFilterEntry): Promise<void> {
 		// A grouped entry has no single address, and only directly connected remotes can be shared.
-		if (!host.address || await this._remoteSharing.confirmDisconnect(host.address, host.label)) {
+		if (!host.address || await this._remoteSharing.confirmDisconnect(host.address, host.label) && await this._devTunnelSharing.confirmDisconnect(host.address, host.label)) {
 			await this._filterService.disconnect(host.id);
 		}
 	}

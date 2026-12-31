@@ -20,7 +20,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import '../../../../../editor/contrib/wordOperations/browser/wordOperations.js';
 import { isICommandActionToggleInfo } from '../../../../../platform/action/common/action.js';
-import { isIMenuItem, isISubmenuItem, MenuId, MenuItemAction, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { isIMenuItem, isISubmenuItem, MenuId, MenuItemAction, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -33,13 +33,18 @@ import { KeybindingsRegistry } from '../../../../../platform/keybinding/common/k
 import { KeybindingResolver, ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/common/resolvedKeybindingItem.js';
 import { USLayoutResolvedKeybinding } from '../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
+import { TestKeybindingService } from '../../../../../platform/keybinding/test/common/keybindingsTestUtils.js';
+import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../../platform/quickinput/common/quickInput.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { IPaneCompositePartService } from '../../../../../workbench/services/panecomposite/browser/panecomposite.js';
-import { CloseEditorTabAction } from '../../../../../workbench/browser/parts/editor/editorActions.js';
+import { CloseEditorTabAction, MoveGroupLeftAction } from '../../../../../workbench/browser/parts/editor/editorActions.js';
 import { NAVIGATE_VIEW_COMMANDS } from '../../../../../workbench/browser/actions/navigationActions.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { IWorkbenchAssignmentService } from '../../../../../workbench/services/assignment/common/assignmentService.js';
@@ -50,8 +55,10 @@ import { createSessionsPartTestHarness, createTestActiveSession, renderTestPanes
 import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import { ISessionsNavigationService } from '../../../../../workbench/contrib/sessions/browser/sessionsNavigationService.js';
 import { SessionsServiceNavigationService } from '../../../../../workbench/contrib/sessions/browser/sessionsServiceNavigationService.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
-import { type IOpenNewSessionOptions, type IOpenNewSessionResult, type IOpenSessionOptions, type IOpenSessionsOptions, ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { type ICloseChatOptions, type IOpenNewSessionOptions, type IOpenNewSessionResult, type IOpenSessionOptions, type IOpenSessionsOptions, ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ICreateNewSessionOptions, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISideChatPlacementService } from '../../../../../workbench/contrib/sessions/browser/sideChatPlacement.js';
@@ -60,29 +67,32 @@ import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 
 import { Action } from '../../../../../base/common/actions.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
-import { getSessionsPickerChatWindow, MOVE_CHAT_TO_SESSION_ACTION_ID, MOVE_SESSION_INTO_SESSION_ACTION_ID, NewSessionActionViewItem, openPickedNewSession, openPickedSessionInChatWindow, type NewSessionButtonStyle, PROMOTE_CHAT_TO_SESSION_ACTION_ID, SessionConversationActionsContribution, SessionListActionsExperimentContribution } from '../../browser/sessionsActions.js';
+import { getSessionsPickerChatWindow, MOVE_CHAT_TO_SESSION_ACTION_ID, MOVE_SESSION_INTO_SESSION_ACTION_ID, NewSessionActionViewItem, NewSessionSplitButtonActionViewItem, openPickedNewSession, openPickedSessionInChatWindow, type NewSessionButtonStyle, PROMOTE_CHAT_TO_SESSION_ACTION_ID, SessionConversationActionsContribution, SessionListActionsExperimentContribution } from '../../browser/sessionsActions.js';
 import '../../../chat/browser/chat.contribution.js';
 import { NEW_SESSION_ACTION_ID, NEW_SESSION_IN_CHAT_WINDOW_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { ArchiveChatAction, ArchiveSessionAction } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import { createTestSession, TestCommandService } from './sessionsListTestUtils.js';
 import { INewSessionComposerService, NewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { ISessionDraftsService } from '../../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
-import { ISessionSection, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionItemIsCloudContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { ISessionGroupItem, ISessionSection, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, NEW_SESSION_IN_GROUP_ACTION_ID, SessionItemIsCloudContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { WorkspaceSelectionOrigin, ISelectWorkspaceOptions, WorkspaceSelectionResult } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
-import { ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARRANGE_SESSIONS_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_SESSION_COMMAND_ID, DETACH_CHAT_COMMAND_ID, EVEN_SESSION_SIZES_COMMAND_ID, FOCUS_ACTIVE_SESSION_COMMAND_ID, FOCUS_NEXT_CHAT_GROUP_COMMAND_ID, FOCUS_PREVIOUS_CHAT_GROUP_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, MOVE_CHAT_TO_NEXT_GROUP_COMMAND_ID, MOVE_CHAT_TO_PREVIOUS_GROUP_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, SESSION_GRID_DOCK_COMMANDS, SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SPLIT_CHAT_GROUP_DOWN_COMMAND_ID, SPLIT_CHAT_GROUP_RIGHT_COMMAND_ID, TOGGLE_MAXIMIZE_SESSION_COMMAND_ID, TOGGLE_PIN_CHAT_COMMAND_ID, TOGGLE_PIN_SESSION_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARRANGE_SESSIONS_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, CLOSE_SESSION_COMMAND_ID, DETACH_CHAT_COMMAND_ID, EVEN_SESSION_SIZES_COMMAND_ID, FOCUS_ACTIVE_SESSION_COMMAND_ID, FOCUS_NEXT_CHAT_GROUP_COMMAND_ID, FOCUS_PREVIOUS_CHAT_GROUP_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, MOVE_CHAT_TO_NEXT_GROUP_COMMAND_ID, MOVE_CHAT_TO_PREVIOUS_GROUP_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, SESSION_GRID_DOCK_COMMANDS, SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SPLIT_CHAT_GROUP_DOWN_COMMAND_ID, SPLIT_CHAT_GROUP_RIGHT_COMMAND_ID, TOGGLE_MAXIMIZE_SESSION_COMMAND_ID, TOGGLE_PIN_CHAT_COMMAND_ID, TOGGLE_PIN_SESSION_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { SessionInChatEditorContext, IsPhoneLayoutContext, MultipleSessionsVisibleContext, SessionHasSplitChatsContext, SessionActiveChatHasSideChatsContext, SessionActiveChatIsClosableContext, SessionActiveChatResourceContext, SessionIdContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionsFocusContext, SessionsListPromoteNewChatActionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority, toAgentHostUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { IAgentHostSessionsProvider } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
-import { IsAuxiliaryWindowContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
+import { ChordRepeatContext, IsAuxiliaryWindowContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { IFocusedSessionHostService, ISessionHost, ISessionHostService, SessionHostKind } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { IChatWindow, IChatWindowService } from '../../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
 import { ISessionEditorWorkingSetService, SessionEditorWorkingSetService } from '../../../layout/common/sessionEditorWorkingSet.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
 import { ChatHostOpenerService, IChatHostOpenerService } from '../../../../../workbench/services/sessions/browser/chatHostOpener.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
+import { ChatEntitlementContextKeys } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { resolveOnboardingTarget } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { ICustomViewService, ICustomViewDescriptor } from '../../../../../workbench/contrib/sessions/browser/customView.js';
 import { WindowCanvasInput, IWindowCanvasService } from '../../../../../workbench/contrib/sessions/browser/windowCanvas.js';
@@ -598,6 +608,7 @@ suite('Sessions - Actions', () => {
 			[MARK_SESSION_UNREAD_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID],
 			[TOGGLE_PIN_SESSION_COMMAND_ID],
 			[MenuId.ChatViewMode.id, 'sessions.sessionHeader.rename'],
+			['sessions.openInChatWindow'],
 		];
 
 		assert.deepStrictEqual({
@@ -1043,6 +1054,9 @@ suite('Sessions - Actions', () => {
 				}
 			});
 
+			// The Agents window's navigation, which the action starts the quick chat through
+			instantiationService.stub(ICommandService, upcastPartial<ICommandService>({}));
+			instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
 			await handler(instantiationService);
 			return { unsetNewSessionCalls, openQuickChatCalls, selectNoWorkspaceCalls, focusedSessionId };
 		};
@@ -1530,12 +1544,12 @@ suite('Sessions - Actions', () => {
 	}
 
 	/** A resolver of the default keybindings of `os`, limited to `commands` when given. */
-	function createKeybindingResolver(os: OperatingSystem, commands?: readonly string[]): KeybindingResolver {
+	function createKeybindingResolver(os: OperatingSystem, commands?: readonly string[], overrides: ResolvedKeybindingItem[] = []): KeybindingResolver {
 		const items = KeybindingsRegistry.getDefaultKeybindingsForOS(os)
 			.filter(binding => binding.command !== null && (!commands || commands.includes(binding.command)))
 			.flatMap(binding => binding.keybinding ? USLayoutResolvedKeybinding.resolveKeybinding(binding.keybinding, os)
-				.map(resolved => new ResolvedKeybindingItem(resolved, binding.command, binding.commandArgs, binding.when ?? undefined, true, null, false)) : []);
-		return new KeybindingResolver(items, [], () => { });
+				.map(resolved => new ResolvedKeybindingItem(resolved, binding.command, binding.commandArgs, binding.when ?? undefined, true, null, false, false, binding.repeat)) : []);
+		return new KeybindingResolver(items, overrides, () => { });
 	}
 
 	test('macOS Alt-arrow aliases preserve word movement in composers and native inputs', () => {
@@ -1630,6 +1644,47 @@ suite('Sessions - Actions', () => {
 				'Toggle Vertical/Horizontal Editor Layout': blocked,
 				'Move Editor into Next Group': blocked,
 				'Move Editor into First Group': blocked,
+			});
+		});
+	}
+
+	for (const os of [OperatingSystem.Macintosh, OperatingSystem.Windows, OperatingSystem.Linux]) {
+		test(`the chords of Focus, Move and Dock Session repeat with their last key alone, without arguments, and not once a user removed them, nor as those of editor groups (${os})`, () => {
+			disposables.add(registerAction2(MoveGroupLeftAction));
+			const gridCommands: readonly string[] = [SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SESSION_GRID_DOCK_COMMANDS].flatMap(commands => Object.values(commands));
+			const chord = KeyMod.CtrlCmd | KeyCode.KeyK;
+			// The chat input of a session pane beside others has focus.
+			const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
+			IsSessionsWindowContext.bindTo(context).set(true);
+			ChatContextKeys.enabled.bindTo(context).set(true);
+			for (const key of ['sessionsFocus', 'multipleSessionsVisible', 'inputFocus', 'textInputFocus']) {
+				context.createKey(key, true);
+			}
+			// Presses `keys` with the keybindings of the session grid, those of editor groups that it blocks, and `overrides`, and
+			// returns the commands they run.
+			const press = (keys: number[], ...overrides: ResolvedKeybindingItem[]) => {
+				const ran: string[] = [];
+				const commandService = upcastPartial<ICommandService>({ executeCommand: async (command: string) => { ran.push(command); return undefined; } });
+				const keybindingService = new TestKeybindingService(createKeybindingResolver(os, [...gridCommands, '', 'workbench.action.moveActiveEditorGroupLeft'], overrides), context, commandService, new TestNotificationService(), os);
+				keys.forEach(key => keybindingService.testDispatch(key));
+				keybindingService.dispose();
+				return ran;
+			};
+			const describe = (command: string) => KeybindingsRegistry.getDefaultKeybindingsForOS(os).filter(binding => binding.command === command)
+				.map(binding => `${USLayoutResolvedKeybinding.resolveKeybinding(binding.keybinding!, os)[0].getUserSettingsLabel()}${binding.repeat === ChordRepeatContext ? ' repeats' : ''}${binding.commandArgs === undefined ? '' : ' with arguments'}`);
+			const removal = new ResolvedKeybindingItem(USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(KeyChord(chord, KeyCode.LeftArrow), os)!, os)[0], `-${SESSION_GRID_MOVE_COMMANDS.left}`, null, undefined, false, null, false);
+			const ctrlCmd = os === OperatingSystem.Macintosh ? 'cmd' : 'ctrl';
+
+			assert.deepStrictEqual({
+				keybindings: gridCommands.map(describe),
+				labels: gridCommands.map(command => createKeybindingResolver(os, gridCommands).lookupPrimaryKeybinding(command, context)?.resolvedKeybinding?.getUserSettingsLabel()),
+				pressed: press([chord, KeyCode.RightArrow, KeyCode.LeftArrow, chord, KeyMod.CtrlCmd | KeyCode.RightArrow, KeyMod.CtrlCmd | KeyCode.UpArrow, chord, KeyMod.Shift | KeyCode.RightArrow, KeyMod.Shift | KeyCode.DownArrow]),
+				removed: press([chord, KeyCode.RightArrow, KeyCode.LeftArrow], removal),
+			}, {
+				keybindings: [`${ctrlCmd}+`, '', 'shift+'].flatMap(modifier => ['left', 'right', 'up', 'down'].map(key => [`${ctrlCmd}+k ${modifier}${key} repeats`])),
+				labels: [`${ctrlCmd}+`, '', 'shift+'].flatMap(modifier => ['left', 'right', 'up', 'down'].map(key => `${ctrlCmd}+k ${modifier}${key}`)),
+				pressed: [SESSION_GRID_MOVE_COMMANDS.right, SESSION_GRID_MOVE_COMMANDS.left, SESSION_GRID_FOCUS_COMMANDS.right, SESSION_GRID_FOCUS_COMMANDS.up, SESSION_GRID_DOCK_COMMANDS.right, SESSION_GRID_DOCK_COMMANDS.down],
+				removed: [SESSION_GRID_MOVE_COMMANDS.right],
 			});
 		});
 	}
@@ -1811,6 +1866,109 @@ suite('Sessions - Actions', () => {
 			`closeGroup:${mainChat.resource.toString()}`,
 		]);
 	});
+
+	test('Close Others closes every other chat of the strip, the main chat included, in one batch Reopen Closed Chat does not offer', async () => {
+		const instantiationService = disposables.add(new TestInstantiationService());
+		const { session } = createTestSession('close-others');
+		const mainChat = session.mainChat.get();
+		const createChat = (name: string, status: SessionStatus): IChat => ({ ...mainChat, resource: URI.parse(`test-chat://${name}`), title: constObservable(name), status: constObservable(status) });
+		const keptChat = createChat('kept', SessionStatus.Completed);
+		const otherChat = createChat('other', SessionStatus.Completed);
+		const draftChat = createChat('draft', SessionStatus.Untitled);
+		const operations: string[] = [];
+		instantiationService.stub(ISessionsService, new class extends mock<ISessionsService>() {
+			override async closeChat(_session: ISession, chat: IChat, options?: ICloseChatOptions): Promise<void> {
+				operations.push(`close:${chat.resource.toString()}:skipHistory=${options?.skipHistory}:allowMainChat=${options?.allowMainChat}`);
+			}
+		});
+		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
+			override async deleteChat(_session: ISession, chatResource: URI, options?: { readonly skipConfirmation?: boolean }): Promise<boolean> {
+				operations.push(`delete:${chatResource.toString()}:skipConfirmation=${options?.skipConfirmation}`);
+				return true;
+			}
+		});
+		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
+
+		const command = CommandsRegistry.getCommand(CLOSE_OTHER_CHATS_COMMAND_ID);
+		assert.ok(command);
+		await command.handler(instantiationService, session, keptChat, undefined, [mainChat, otherChat, keptChat, draftChat]);
+		// Without the tabs of a strip there is nothing to close.
+		await command.handler(instantiationService, session, keptChat, undefined, undefined);
+
+		assert.deepStrictEqual(operations, [
+			`close:${mainChat.resource.toString()}:skipHistory=true:allowMainChat=true`,
+			`close:${otherChat.resource.toString()}:skipHistory=true:allowMainChat=true`,
+			`delete:${draftChat.resource.toString()}:skipConfirmation=true`,
+		]);
+	});
+
+	test('Close Others hides an untitled main chat instead of deleting it, which would delete the session', async () => {
+		const instantiationService = disposables.add(new TestInstantiationService());
+		const { session: model } = createTestSession('close-others-untitled-main');
+		const mainChat: IChat = { ...model.mainChat.get(), status: constObservable(SessionStatus.Untitled) };
+		const session: ISession = { ...model, mainChat: constObservable(mainChat) };
+		const keptChat: IChat = { ...mainChat, resource: URI.parse('test-chat://kept'), title: constObservable('kept'), status: constObservable(SessionStatus.Completed) };
+		const operations: string[] = [];
+		instantiationService.stub(ISessionsService, new class extends mock<ISessionsService>() {
+			override async closeChat(_session: ISession, chat: IChat, options?: ICloseChatOptions): Promise<void> {
+				operations.push(`close:${chat.resource.toString()}:allowMainChat=${options?.allowMainChat}`);
+			}
+		});
+		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
+			override async deleteChat(_session: ISession, chatResource: URI): Promise<boolean> {
+				operations.push(`delete:${chatResource.toString()}`);
+				return true;
+			}
+		});
+		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
+
+		await CommandsRegistry.getCommand(CLOSE_OTHER_CHATS_COMMAND_ID)!.handler(instantiationService, session, keptChat, undefined, [mainChat, keptChat]);
+
+		assert.deepStrictEqual(operations, [`close:${mainChat.resource.toString()}:allowMainChat=true`]);
+	});
+
+	// `beside` stands for a chat of another group of the pane: it is listed last, so closing the shown chat falls back to it.
+	for (const scenario of [
+		{ name: 'selects the kept chat before it closes the chat the pane shows, so the pane does not fall back to a chat of another group', shown: 'closing', expected: { shown: 'kept', operations: ['open:kept', 'close:main', 'close:closing'] } },
+		{ name: 'selects the kept chat before it closes the main chat the pane shows', shown: 'main', expected: { shown: 'kept', operations: ['open:kept', 'close:main', 'close:closing'] } },
+		{ name: 'keeps the chat of the tab selected', shown: 'kept', expected: { shown: 'kept', operations: ['close:main', 'close:closing'] } },
+		{ name: 'keeps a chat of another group selected', shown: 'beside', expected: { shown: 'beside', operations: ['close:main', 'close:closing'] } },
+	] as const) {
+		test(`Close Others ${scenario.name}`, async () => {
+			const { session: model } = createTestSession('close-others-selection');
+			const mainChat: IChat = { ...model.mainChat.get(), resource: URI.parse('test-chat://main'), interactivity: constObservable(ChatInteractivity.Full), status: constObservable(SessionStatus.Completed) };
+			const createChat = (name: string): IChat => ({ ...mainChat, resource: URI.parse(`test-chat://${name}`), title: constObservable(name) });
+			const chats = { main: mainChat, kept: createChat('kept'), closing: createChat('closing'), beside: createChat('beside') };
+			const session: ISession = { ...model, mainChat: constObservable(mainChat), chats: constObservable(Object.values(chats)) };
+			const grid = disposables.add(new VisibleSessions(candidate => candidate.mainChat.get(), () => [], () => [], () => { }, upcastPartial<IUriIdentityService>({ extUri })));
+			grid.restoreGrid([{ session, sticky: false }], 0);
+			grid.setActiveChat(session, chats[scenario.shown]);
+			const pane = grid.slotPanes.get()[0];
+			const host = upcastPartial<ISessionHost>({ id: 'pane:close-others', kind: SessionHostKind.Pane, session: constObservable(session), chat: pane.chat, commandContext: { sessionHostId: 'pane:close-others' } });
+			const operations: string[] = [];
+			const instantiationService = disposables.add(new TestInstantiationService());
+			instantiationService.stub(ISessionHostService, upcastPartial<ISessionHostService>({ getHost: id => id === host.id ? host : undefined }));
+			// As the sessions service does, the grid keeps the selection the chat it opens makes and falls back when it closes the shown one.
+			instantiationService.stub(ISessionsService, new class extends mock<ISessionsService>() {
+				override async openChat(target: ISession, chatResource: URI): Promise<void> {
+					operations.push(`open:${chatResource.authority}`);
+					const chat = target.chats.get().find(candidate => isEqual(candidate.resource, chatResource))!;
+					grid.openChat(target, chat);
+					grid.setActiveChat(target, chat);
+				}
+				override async closeChat(target: ISession, chat: IChat, options?: ICloseChatOptions): Promise<void> {
+					operations.push(`close:${chat.resource.authority}`);
+					grid.closeChat(target, chat, options);
+				}
+			});
+			instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({}));
+			instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
+
+			await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(CLOSE_OTHER_CHATS_COMMAND_ID)!.handler(accessor, session, chats.kept, host.commandContext, [chats.main, chats.kept, chats.closing]));
+
+			assert.deepStrictEqual({ shown: pane.chat.get()?.resource.authority, tabs: pane.tabs.visibleChatTabs.get().map(chat => chat.resource.authority), operations }, { ...scenario.expected, tabs: ['kept', 'beside'] });
+		});
+	}
 
 	for (const scenario of [
 		{ name: 'succeeds', deleteResult: true, expectedOperations: ['delete', 'closeGroup'] },
@@ -2090,6 +2248,87 @@ suite('Sessions - Actions', () => {
 			}, { lightweight: false, keybindingBackground: false });
 		});
 	}
+
+	test('New split button of the sessions header starts a session, to the side with Alt, by mouse and keyboard, and offers the New menu', () => {
+		const instantiationService = disposables.add(workbenchInstantiationService(undefined, disposables));
+		const commandService = new TestCommandService();
+		instantiationService.stub(ICommandService, commandService);
+		const logged: unknown[] = [];
+		instantiationService.stub(ITelemetryService, new class extends mock<ITelemetryService>() {
+			override publicLog2(eventName: string, data?: unknown) { logged.push({ eventName, data }); }
+		}());
+		const contextKeyService = instantiationService.get(IContextKeyService);
+		const [newSession, newQuickChat] = [NEW_SESSION_ACTION_ID, 'sessionsView.newQuickChat'].map(id =>
+			new MenuItemAction({ id, title: id }, undefined, undefined, undefined, undefined, contextKeyService, commandService));
+		const menu = new SubmenuItemAction({ submenu: Menus.SidebarSessionsNew, title: 'New' }, undefined, [newSession, newQuickChat]);
+		const style = observableValue<NewSessionButtonStyle>('newButtonStyle', 'default');
+		const container = document.createElement('div');
+		mainWindow.document.body.appendChild(container);
+		disposables.add(toDisposable(() => container.remove()));
+		// As the sessions header's toolbar shows it
+		const actionBar = disposables.add(new ActionBar(container, {
+			actionViewItemProvider: (candidate, options) => candidate === menu ? instantiationService.createInstance(NewSessionSplitButtonActionViewItem, menu, newSession, options, style) : undefined,
+		}));
+		actionBar.push(menu);
+		const element = container.querySelector<HTMLElement>('.action-item.new-split-button')!;
+		const label = element.querySelector<HTMLElement>('.action-label.filled-label')!;
+		const target = resolveOnboardingTarget(mainWindow, 'sessions.newSession.button');
+		let activations = 0;
+		disposables.add(target!.onDidActivate!(() => activations++));
+
+		label.click();
+		label.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, altKey: true }));
+		actionBar.focus(0);
+		const focused = mainWindow.document.activeElement!;
+		focused.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+		focused.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+		style.set('lightweightWithKeybindingBackground', undefined);
+
+		assert.deepStrictEqual({
+			label: label.textContent,
+			hasDropdown: !!element.querySelector('.monaco-dropdown'),
+			onboardingTargetIsLabel: target?.element === label,
+			commands: commandService.calls,
+			logged,
+			activations,
+			classes: ['lightweight', 'lightweight-keybinding-background'].filter(name => element.classList.contains(name)),
+		}, {
+			label: 'New',
+			hasDropdown: true,
+			onboardingTargetIsLabel: true,
+			// Click, Alt-click, Enter
+			commands: [
+				{ commandId: NEW_SESSION_ACTION_ID, args: [] },
+				{ commandId: NEW_SESSION_ACTION_ID, args: [{ toSide: true }] },
+				{ commandId: NEW_SESSION_ACTION_ID, args: [] },
+			],
+			logged: Array.from({ length: 3 }, () => ({ eventName: 'vscodeAgents.interaction', data: { button: 'newSession', source: 'sidebar' } })),
+			activations: 3,
+			classes: ['lightweight', 'lightweight-keybinding-background'],
+		});
+	});
+
+	test('sessions header shows New as a menu of New Session, New Quick Chat and New Session in Folder where the sidebar shows no New Session row', () => {
+		const header = MenuRegistry.getMenuItems(Menus.SidebarSessionsHeader).filter(isISubmenuItem).find(item => item.submenu === Menus.SidebarSessionsNew);
+		const shownWith = (values: Record<string, boolean>) => !!header?.when?.evaluate({ getValue: <T>(key: string) => values[key] as T | undefined });
+		assert.deepStrictEqual({
+			header: header && { group: header.group, order: header.order },
+			shown: {
+				desktop: shownWith({ [ChatContextKeys.enabled.key]: true }),
+				phone: shownWith({ [ChatContextKeys.enabled.key]: true, [IsPhoneLayoutContext.key]: true }),
+				aiDisabled: shownWith({}),
+				aiHidden: shownWith({ [ChatContextKeys.enabled.key]: true, [ChatEntitlementContextKeys.Setup.hidden.key]: true }),
+			},
+			newSessionInHeader: MenuRegistry.getMenuItems(Menus.SidebarSessionsHeader).filter(isIMenuItem).some(item => item.command.id === NEW_SESSION_ACTION_ID),
+			// The ways to start a session; other groups, such as New Workspace..., register with their own contributions
+			menu: MenuRegistry.getMenuItems(Menus.SidebarSessionsNew).filter(isIMenuItem).filter(item => item.group === '1_new').sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map(item => item.command.id),
+		}, {
+			header: { group: 'navigation', order: 0 },
+			shown: { desktop: false, phone: true, aiDisabled: true, aiHidden: true },
+			newSessionInHeader: false,
+			menu: [NEW_SESSION_ACTION_ID, 'sessionsView.newQuickChat', 'workbench.action.sessions.newSession.pickFolderQuickPick'],
+		});
+	});
 
 	test('New button of a chat window\'s title bar starts the session in the window it is in also as its toolbar runs it by the keyboard, once', () => {
 		const instantiationService = disposables.add(workbenchInstantiationService(undefined, disposables));
@@ -2479,6 +2718,7 @@ suite('Sessions - Actions', () => {
 		});
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 			activeSession: constObservable(undefined),
+			gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
 			focusActiveSession: () => { },
 			openNewSession: () => opening.p,
 		}));
@@ -2493,6 +2733,7 @@ suite('Sessions - Actions', () => {
 			focusNewSessionSlot: () => { },
 		}));
 		instantiationService.stub(ICommandService, new TestCommandService());
+		instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
 		const command = CommandsRegistry.getCommand(NEW_SESSION_FOR_WORKSPACE_ACTION_ID);
 		assert.ok(command);
 		const request = command.handler(instantiationService, upcastPartial<ISessionSection>({ sessions: [session] }));
@@ -2506,6 +2747,152 @@ suite('Sessions - Actions', () => {
 				options: { providerId: session.providerId, selectionOrigin: WorkspaceSelectionOrigin.User },
 			}],
 		});
+	});
+
+	for (const enabled of [true, false]) {
+		test(`a workspace section starts its new session in its workspace, with or without sessions (workspaces enabled: ${enabled})`, async () => {
+			const folder = URI.file('/work/api');
+			const workspaceFile = URI.file('/workspaces/product.code-workspace');
+			const workspace: IRecentSessionWorkspace = { uri: workspaceFile, name: 'Product', folders: [folder, URI.file('/work/web')], owned: true };
+			const standalone: IRecentSessionWorkspace = { uri: URI.file('/work/tools'), name: 'tools', folders: [URI.file('/work/tools')], owned: false };
+			const missing: IRecentSessionWorkspace = { uri: URI.file('/workspaces/gone.code-workspace'), name: 'gone', folders: [URI.file('/work/gone')], owned: true, missing: true };
+			// Another workspace of the same name, which lists under the same label
+			const namesake: IRecentSessionWorkspace = { uri: URI.file('/other/product.code-workspace'), name: 'Product', folders: [URI.file('/other/app')], owned: true };
+			// A workspace named like the row of sessions without a workspace
+			const unknown: IRecentSessionWorkspace = { uri: URI.file('/workspaces/Unknown.code-workspace'), name: 'Unknown', folders: [URI.file('/work/unknown')], owned: true };
+			const workspaces = [workspace, standalone, missing, namesake, unknown];
+			// The session recorded the workspace's folders as they were when it was created
+			const { session } = createTestSession('in-workspace', { providerId: 'local-provider', folders: [folder], workspaceFile, workspaceLabel: 'product' });
+			const instantiationService = disposables.add(new TestInstantiationService());
+			let opened = 0;
+			const selections: string[] = [];
+			const picks: string[][] = [];
+			const warnings: string[] = [];
+			instantiationService.stub(INewSessionComposerService, disposables.add(new NewSessionComposerService()));
+			instantiationService.stub(ILabelService, upcastPartial<ILabelService>({ getUriLabel: uri => uri.path }));
+			instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ warn: message => { warnings.push(String(message)); return undefined!; } }));
+			instantiationService.stub(IQuickInputService, upcastPartial<IQuickInputService>({
+				pick: async <T extends IQuickPickItem>(items: QuickPickInput<T>[] | Promise<QuickPickInput<T>[]>) => {
+					const resolved = (await items).filter((item): item is T => item.type !== 'separator');
+					picks.push(resolved.map(item => `${item.label} ${item.description}`));
+					return resolved[1];
+				},
+			}));
+			instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
+				getNewSessionTarget: () => undefined,
+				isNewSessionTargetAvailable: () => true,
+				resolveWorkspace: () => ({ providerId: 'resolved-provider', workspace: upcastPartial<ISessionWorkspace>({}) }),
+			}));
+			instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService(workspaces, enabled));
+			instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
+				activeSession: constObservable(undefined),
+				gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
+				focusActiveSession: () => { },
+				openNewSession: async () => {
+					opened++;
+					return { session: undefined, trustDeclined: false };
+				},
+			}));
+			stubMissingSessionHostsFromSessionsService(instantiationService);
+			instantiationService.stub(ISessionsPartService, upcastPartial<ISessionsPartService>({
+				getSessionView: () => upcastPartial<SessionView>({
+					selectWorkspace: (folder, options) => {
+						selections.push(`${options?.providerId} ${folder.path} ${options?.workspaceConfig?.uri.path}`);
+						return 'applied';
+					},
+				}),
+				focusNewSessionSlot: () => { },
+			}));
+			instantiationService.stub(ICommandService, new TestCommandService());
+			instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
+			const run = (section: Partial<ISessionSection>) => CommandsRegistry.getCommand(NEW_SESSION_FOR_WORKSPACE_ACTION_ID)!.handler(instantiationService, upcastPartial<ISessionSection>(section));
+
+			// With sessions, by its sessions' workspace
+			await run({ label: 'product', sessions: [session] });
+			// Without sessions, by the workspace the separate Workspaces header lists, or by the one listed under the label otherwise
+			await run({ label: 'Product', sessions: [], workspace: { uri: workspaceFile, known: true } });
+			await run({ label: 'tools', sessions: [], listedWorkspaces: [standalone.uri] });
+			// Of workspaces of the same name, the one the user picks
+			await run({ label: 'Product', sessions: [], listedWorkspaces: [workspaceFile, namesake.uri] });
+			await run({ label: 'Unknown', sessions: [], listedWorkspaces: [unknown.uri] });
+			// A missing workspace, or one the workspaces service no longer has, has nothing to start in, which the user is told
+			await run({ label: 'gone', sessions: [], workspace: { uri: missing.uri, known: true } });
+			await run({ label: 'removed', sessions: [], listedWorkspaces: [URI.file('/workspaces/removed.code-workspace')] });
+
+			assert.deepStrictEqual({ opened, selections, picks, warnings: warnings.length }, enabled ? {
+				opened: 5,
+				selections: [
+					'local-provider /work/api /workspaces/product.code-workspace',
+					'resolved-provider /work/api /workspaces/product.code-workspace',
+					'resolved-provider /work/tools /work/tools',
+					'resolved-provider /other/app /other/product.code-workspace',
+					'resolved-provider /work/unknown /workspaces/Unknown.code-workspace',
+				],
+				picks: [['Product /workspaces/product.code-workspace', 'Product /other/product.code-workspace']],
+				warnings: 2,
+			} : {
+				opened: 1,
+				selections: ['local-provider /work/api undefined'],
+				picks: [],
+				warnings: 0,
+			});
+		});
+	}
+
+	test('a group starts its new session like its most recent session, in the workspace it was created in, and the session joins the group', async () => {
+		const api = URI.file('/work/api');
+		const workspaceFile = URI.file('/workspaces/product.code-workspace');
+		const workspace: IRecentSessionWorkspace = { uri: workspaceFile, name: 'Product', folders: [api, URI.file('/work/web')], owned: true };
+		const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+		const inFolder = createTestSession('in-folder', { providerId: 'local-provider', folders: [URI.file('/work/tools')], createdAt: minutesAgo(2) }).session;
+		const inWorkspace = createTestSession('in-workspace', { providerId: 'local-provider', folders: [api], workspaceFile, workspaceLabel: 'product', createdAt: minutesAgo(1) }).session;
+		const calls: string[] = [];
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(INewSessionComposerService, disposables.add(new NewSessionComposerService()));
+		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
+			getNewSessionTarget: () => undefined,
+			isNewSessionTargetAvailable: () => true,
+			resolveWorkspace: () => ({ providerId: 'resolved-provider', workspace: upcastPartial<ISessionWorkspace>({}) }),
+		}));
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService([workspace]));
+		instantiationService.stub(ISessionGroupsService, upcastPartial<ISessionGroupsService>({ setPendingNewSessionGroup: groupId => calls.push(`group ${groupId}`) }));
+		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
+			activeSession: constObservable(undefined),
+			gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
+			focusActiveSession: () => calls.push('focus'),
+			openNewSession: async () => {
+				calls.push('open');
+				return { session: undefined, trustDeclined: false };
+			},
+		}));
+		stubMissingSessionHostsFromSessionsService(instantiationService);
+		instantiationService.stub(ISessionsPartService, upcastPartial<ISessionsPartService>({
+			getSessionView: () => upcastPartial<SessionView>({
+				selectWorkspace: (folder, options) => {
+					calls.push(`select ${options?.providerId} ${folder.path} ${options?.workspaceConfig?.uri.path}`);
+					return 'applied';
+				},
+			}),
+		}));
+		instantiationService.stub(ICommandService, new TestCommandService());
+		instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
+		const run = async (id: string, sessions: ISession[]) => {
+			await CommandsRegistry.getCommand(NEW_SESSION_IN_GROUP_ACTION_ID)!.handler(instantiationService, upcastPartial<ISessionGroupItem>({ group: { id, name: id, createdAt: 0 }, sessions, subtreeSessions: sessions, isEmpty: sessions.length === 0 }));
+			calls.push('---');
+		};
+
+		// Sessions of several workspaces start like the most recent one, in the workspace it was created in
+		await run('mixed', [inFolder, inWorkspace]);
+		// A session created for a folder alone starts in its folder
+		await run('folder', [inFolder]);
+		// Without sessions, the composer keeps its own choice
+		await run('empty', []);
+
+		assert.deepStrictEqual(calls, [
+			'open', 'select local-provider /work/api /workspaces/product.code-workspace', 'focus', 'group mixed', '---',
+			'open', 'select local-provider /work/tools undefined', 'focus', 'group folder', '---',
+			'open', 'group empty', 'focus', '---',
+		]);
 	});
 
 	test('a repository section starts like its most recent session in an available environment, or in a chosen environment', async () => {
@@ -2545,6 +2932,7 @@ suite('Sessions - Actions', () => {
 		}));
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 			activeSession: constObservable(undefined),
+			gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
 			focusActiveSession: () => { },
 			openNewSession: async () => ({ session: undefined, trustDeclined: false }),
 		}));
@@ -2559,6 +2947,7 @@ suite('Sessions - Actions', () => {
 			focusNewSessionSlot: () => { },
 		}));
 		instantiationService.stub(ICommandService, new TestCommandService());
+		instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
 		const run = (commandId: string, ...args: unknown[]) => CommandsRegistry.getCommand(commandId)!.handler(instantiationService, ...args);
 
 		await run(NEW_SESSION_FOR_WORKSPACE_ACTION_ID, section);
@@ -2605,6 +2994,7 @@ suite('Sessions - Actions', () => {
 				});
 				instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 					activeSession: constObservable(draft),
+					gridHost: upcastPartial<ISessionHost>({ session: constObservable(draft) }),
 					openNewSession: async () => ({ session: draft, trustDeclined: false }),
 					focusActiveSession: () => { focused.push(draft); },
 				}));
@@ -2618,6 +3008,7 @@ suite('Sessions - Actions', () => {
 					}),
 				});
 				instantiationService.stub(ICommandService, new TestCommandService());
+				instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
 
 				const commands = grouping === 'repository'
 					? [NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID]
@@ -2672,6 +3063,7 @@ suite('Sessions - Actions', () => {
 			});
 			instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 				activeSession: constObservable(undefined),
+				gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
 				focusActiveSession: () => { },
 				openNewSession: async () => ({ session: undefined, trustDeclined: false }),
 			}));
@@ -2689,6 +3081,7 @@ suite('Sessions - Actions', () => {
 				}),
 			});
 			instantiationService.stub(ICommandService, new TestCommandService());
+			instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
 			const run = (commandId: string, context: Partial<ISessionSection>) =>
 				CommandsRegistry.getCommand(commandId)!.handler(instantiationService, upcastPartial<ISessionSection>(context), environment.id);
 
@@ -2737,6 +3130,7 @@ suite('Sessions - Actions', () => {
 		}));
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 			activeSession: constObservable(undefined),
+			gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
 			focusActiveSession: () => { },
 			openNewSession: async () => {
 				opened++;
@@ -2758,6 +3152,7 @@ suite('Sessions - Actions', () => {
 			focusNewSessionSlot: () => { },
 		}));
 		instantiationService.stub(ICommandService, new TestCommandService());
+		instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
 		const run = (section: Partial<ISessionSection>) => CommandsRegistry.getCommand(NEW_SESSION_FOR_WORKSPACE_ACTION_ID)!.handler(instantiationService, upcastPartial<ISessionSection>(section));
 
 		// A repository section of only cloud sandbox sessions opens a new session in the composer's own workspace.

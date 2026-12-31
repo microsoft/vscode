@@ -767,9 +767,10 @@ export class PromptsService extends Disposable implements IPromptsService {
 					const hookWorkspaceFolder = this.workspaceService.getWorkspaceFolder(uri) ?? defaultFolder;
 					const workspaceRootUri = hookWorkspaceFolder?.uri;
 					const target = getTarget(PromptsType.agent, ast.header ?? promptPath.uri);
-					const plugin = promptPath.storage === PromptsStorage.plugin && promptPath.pluginUri
+					const agentPlugin = promptPath.storage === PromptsStorage.plugin && promptPath.pluginUri
 						? this.agentPluginService.plugins.get().find(candidate => isEqual(candidate.uri, promptPath.pluginUri))
 						: undefined;
+					const plugin = agentPlugin && { uri: agentPlugin.uri, format: agentPlugin.format, targetOs: await this.pathService.getOperatingSystem(agentPlugin.uri) };
 					hooks = parseSubagentHooksFromYaml(hooksRaw, workspaceRootUri, userHome, target, plugin);
 				}
 				const extra = {

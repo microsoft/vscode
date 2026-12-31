@@ -12,6 +12,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../ba
 import { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../../../../../../../platform/agentHost/common/state/protocol/channels-changeset/commands.js';
 import { createPullRequestChatMeta, createPullRequestConversationMeta, createPullRequestOperationMeta, createPullRequestValidationMeta, PREPARE_PULL_REQUEST_OPERATION_ID } from '../../../../../../../platform/agentHost/common/meta/agentPullRequestOperationMeta.js';
+import { AhpErrorCodes, ProtocolError } from '../../../../../../../platform/agentHost/common/state/sessionProtocol.js';
+import { SessionPullRequestSignInRequiredError } from '../../../../common/pullRequestCreation.js';
 import { AgentHostPullRequestCreation } from '../../browser/agentHostPullRequestCreation.js';
 
 suite('AgentHostPullRequestCreation', () => {
@@ -105,6 +107,48 @@ suite('AgentHostPullRequestCreation', () => {
 	test('reports a cancelled submission', async () => {
 		const creation = new AgentHostPullRequestCreation(() => undefined, () => channel, async () => undefined);
 		await assert.rejects(() => creation.create(options), /Canceled/);
+	});
+
+	test('offers a sign-in for the resources an authentication error names and reports other errors as they are', async () => {
+		const repository = { resource: 'https://api.github.com/repos', authorization_servers: ['https://github.com/login/oauth'], scopes_supported: ['repo'] };
+		const failures = [
+			{ error: new ProtocolError(AhpErrorCodes.AuthRequired, 'Sign in for repository access.', { resources: [repository] }), canSignIn: true },
+			{ error: new ProtocolError(AhpErrorCodes.AuthRequired, 'Older VS Code host.', [repository]), canSignIn: true },
+			{ error: new ProtocolError(AhpErrorCodes.AuthRequired, 'Signing in is not offered.', { resources: [repository] }), canSignIn: false },
+			{ error: new ProtocolError(AhpErrorCodes.AuthRequired, 'No usable resource.', { resources: [{ scopes_supported: ['repo'] }] }), canSignIn: true },
+			{ error: new Error('Offline'), canSignIn: true },
+		];
+		const signIns: string[][] = [];
+		const outcomes: { message: string; signIn: boolean }[] = [];
+		for (const { error, canSignIn } of failures) {
+			const connection = new class extends mock<IAgentConnection>() {
+				override async invokeChangesetOperation(): Promise<InvokeChangesetOperationResult> { throw error; }
+			}();
+			const creation = new AgentHostPullRequestCreation(() => connection, () => channel, async () => { throw error; }, undefined,
+				canSignIn ? async resources => { signIns.push(resources.map(resource => resource.resource)); } : undefined);
+			for (const operation of [() => creation.prepare(CancellationToken.None), () => creation.create(options)]) {
+				const thrown = await operation().then(() => assert.fail('Expected the operation to fail'), (error: Error) => error);
+				if (thrown instanceof SessionPullRequestSignInRequiredError) {
+					await thrown.signIn();
+				}
+				outcomes.push({ message: thrown.message, signIn: thrown instanceof SessionPullRequestSignInRequiredError });
+			}
+		}
+		assert.deepStrictEqual({ outcomes, signIns }, {
+			outcomes: [
+				{ message: 'Sign in for repository access.', signIn: true },
+				{ message: 'Sign in for repository access.', signIn: true },
+				{ message: 'Older VS Code host.', signIn: true },
+				{ message: 'Older VS Code host.', signIn: true },
+				{ message: 'Signing in is not offered.', signIn: false },
+				{ message: 'Signing in is not offered.', signIn: false },
+				{ message: 'No usable resource.', signIn: false },
+				{ message: 'No usable resource.', signIn: false },
+				{ message: 'Offline', signIn: false },
+				{ message: 'Offline', signIn: false },
+			],
+			signIns: [[repository.resource], [repository.resource], [repository.resource], [repository.resource]],
+		});
 	});
 
 	test('preserves plain-text outcomes and renders markdown outcomes as plain text', async () => {

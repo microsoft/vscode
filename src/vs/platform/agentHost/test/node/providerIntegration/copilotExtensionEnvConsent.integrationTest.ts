@@ -156,7 +156,7 @@ await joinSession({
 			const steps: string[] = [];
 			const answer = async (name: string, optionId: AgentExtensionConsentOption) => {
 				const asked = await open(name);
-				assert.strictEqual(asked.kind, 'consentRequired', `${name} must ask for consent`);
+				assert.ok(asked.kind === 'consentRequired' && asked.consent.kind === 'environment', `${name} must ask for environment access`);
 				steps.push(`${name} asks for ${asked.consent.items.join(', ')}`);
 				const result = await open(name, { kind: 'consent', consentId: asked.consent.id, optionId });
 				steps.push(`${name} ${optionId}: ${outcome(result)}`);
@@ -167,8 +167,9 @@ await joinSession({
 			await answer('allowed-canvas', AgentExtensionConsentOption.Allow);
 			await answer('declined-canvas', AgentExtensionConsentOption.NotNow);
 			const beforeRetry = canvases.length;
-			// Since runtime 1.0.115 the replacement runtime restores the decline from the session and does not ask again.
-			steps.push(`declined-canvas retry: ${outcome(await open('declined-canvas', { kind: 'retry' }))}`);
+			const retried = await open('declined-canvas', { kind: 'retry' });
+			assert.ok(retried.kind !== 'consentRequired' || retried.consent.kind !== 'launch', `Retry unexpectedly asked to start ${retried.kind === 'consentRequired' ? retried.consent.extensionName : 'an extension'}`);
+			steps.push(`declined-canvas retry: ${outcome(retried)}`);
 			// The retry replaced the runtime: the allowed canvas reopens in the background without asking again.
 			await retry(async () => assert.ok(canvases.slice(beforeRetry).some(canvas => canvas.instanceId === 'allowed-canvas' && canvas.uri)), 200, 150);
 

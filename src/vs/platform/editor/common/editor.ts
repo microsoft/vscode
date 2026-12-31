@@ -198,6 +198,8 @@ export enum ViewColumn {
 	Nine = 9
 }
 
+export type EditorInitialMode = 'read' | 'edit';
+
 export interface IEditorOptions {
 
 	/**
@@ -207,6 +209,13 @@ export interface IEditorOptions {
 	 * the active one. This behaviour can be overridden via the `activation` option.
 	 */
 	preserveFocus?: boolean;
+
+	/**
+	 * Optional hint for editors with separate reading and editing modes (such as the
+	 * Markdown editor) to open in a specific mode without changing the user's persisted default.
+	 * Applies only when creating a new editor; reusing an already-open editor keeps its current mode.
+	 */
+	initialMode?: EditorInitialMode;
 
 	/**
 	 * This option is only relevant if an editor is opened into a group that is not active
@@ -355,12 +364,15 @@ export interface IEditorOptions {
 	};
 
 	/**
-	 * Options that only apply when `MODAL_GROUP` is used for opening.
+	 * Options that only apply when opening in a modal editor part.
 	 */
 	modal?: IModalEditorPartOptions;
 }
 
 export interface IModalEditorPartOptions {
+
+	/** The window that hosts the modal. Defaults to the active window. */
+	readonly windowId?: number;
 
 	/**
 	 * Whether the modal editor should be maximized.
@@ -456,7 +468,9 @@ export interface IModalEditorOptions {
 	 * When true and the modal holds more than one editor, its header
 	 * lists the editors as tabs to switch between, in place of the
 	 * title of the active editor. One editor asking is enough, whether
-	 * it is the active one or not. The tabs cannot be closed or moved.
+	 * it is the active one or not. The tabs cannot be moved. The tabs of
+	 * the editors that ask for them cannot be closed; any other editor,
+	 * such as a file opened beside them, can be closed from its tab.
 	 * Has no effect while the modal shows the tabs of its editor group.
 	 */
 	readonly showEditorsInHeader?: boolean;

@@ -65,8 +65,13 @@ export interface IToolCallMeta {
 	readonly subagentDescription?: string;
 	/** Agent name for a `subagent` tool call (e.g. "explore"). */
 	readonly subagentAgentName?: string;
-	/** Chat URI of the subagent this tool call spawns, stamped by the host (see {@link buildSubagentChatUri}); the resource may not be registered yet. */
+	/**
+	 * Chat URI of the subagent this tool call spawns, stamped by the host (see {@link buildSubagentChatUri}); the resource may not be registered yet.
+	 * A `modelRouterDecision` call names the chat that holds its decisions, which the catalog records under the first call that named it.
+	 */
 	readonly subagentChatUri?: string;
+	/** The turn of {@link subagentChatUri}'s chat that holds the decision of a `modelRouterDecision` call. */
+	readonly 'vscode.subagentChatTurnId'?: string;
 	/** Originating MCP server name, when the call came from an MCP server. */
 	readonly mcpServerName?: string;
 	/**
@@ -112,7 +117,7 @@ const toolCallMetaKeys = [
 	'vscode.terminalWorkingDirectory',
 	'vscode.terminalEnvironment',
 	'vscode.mcpServerDisplayName',
-	'agentHost.sandboxBypass', 'toolKind', 'language', 'subagentDescription', 'subagentAgentName', 'subagentChatUri',
+	'agentHost.sandboxBypass', 'toolKind', 'language', 'subagentDescription', 'subagentAgentName', 'subagentChatUri', 'vscode.subagentChatTurnId',
 	'mcpServerName', 'mcpToolName', 'autoApproveBySetting', 'toolSearchCandidates', 'progressMessage', 'fusionPhase',
 ] as const;
 
@@ -161,7 +166,7 @@ export interface IToolSearchCandidate {
  * The set of VS Code-recognized tool-call rendering kinds. Add a new value here
  * (and teach the renderer to handle it) rather than matching on tool name.
  */
-export type ToolKind = 'terminal' | 'subagent' | 'fusionPhase' | 'search' | 'read';
+export type ToolKind = 'terminal' | 'subagent' | 'fusionPhase' | 'modelRouterDecision' | 'search' | 'read';
 
 /**
  * MCP App render data carried under {@link IToolCallMeta.ui}. Clients gate
@@ -176,7 +181,7 @@ export interface IToolCallUiMeta {
 }
 
 function isToolKind(value: unknown): value is ToolKind {
-	return value === 'terminal' || value === 'subagent' || value === 'fusionPhase' || value === 'search' || value === 'read';
+	return value === 'terminal' || value === 'subagent' || value === 'fusionPhase' || value === 'modelRouterDecision' || value === 'search' || value === 'read';
 }
 
 function readFusionPhase(value: unknown): IFusionPhaseMeta | undefined {
@@ -270,6 +275,7 @@ export function readToolCallMeta(source: IHasToolCallMeta): IToolCallMeta {
 	if (typeof meta.subagentDescription === 'string') { result.subagentDescription = meta.subagentDescription; }
 	if (typeof meta.subagentAgentName === 'string') { result.subagentAgentName = meta.subagentAgentName; }
 	if (typeof meta.subagentChatUri === 'string') { result.subagentChatUri = meta.subagentChatUri; }
+	if (typeof meta['vscode.subagentChatTurnId'] === 'string') { result['vscode.subagentChatTurnId'] = meta['vscode.subagentChatTurnId']; }
 	if (typeof meta.mcpServerName === 'string') { result.mcpServerName = meta.mcpServerName; }
 	const rawMcpServerDisplayName = meta['vscode.mcpServerDisplayName'];
 	const mcpServerDisplayName = typeof rawMcpServerDisplayName === 'string' ? rawMcpServerDisplayName.trim() : undefined;
@@ -289,11 +295,13 @@ export function readToolCallMeta(source: IHasToolCallMeta): IToolCallMeta {
 }
 
 /**
- * Identifies tool calls that present progress without executing a tool.
+ * Identifies tool calls that the host adds to show what happened, such as a Fusion phase or a
+ * model router's decision. No agent ran them as a tool, so none is told when they complete.
  * Producers must stamp `_meta.toolKind` on every lifecycle action.
  */
 export function isPresentationOnlyToolCall(source: IHasToolCallMeta): boolean {
-	return readToolCallMeta(source).toolKind === 'fusionPhase';
+	const { toolKind } = readToolCallMeta(source);
+	return toolKind === 'fusionPhase' || toolKind === 'modelRouterDecision';
 }
 
 /**

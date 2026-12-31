@@ -76,7 +76,7 @@ import { IUserInteractionService } from '../../../platform/userInteraction/brows
 import { UserInteractionService } from '../../../platform/userInteraction/browser/userInteractionServiceImpl.js';
 import { IWebWorkerService } from '../../../platform/webWorker/browser/webWorkerService.js';
 import { ISingleFolderWorkspaceIdentifier, IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, IWorkspaceFoldersWillChangeEvent, IWorkspaceIdentifier, STANDALONE_EDITOR_WORKSPACE_ID, WorkbenchState, WorkbenchMode, WorkspaceFolder, getWorkspaceScope } from '../../../platform/workspace/common/workspace.js';
-import { IWorkspaceTrustManagementService, IWorkspaceTrustTransitionParticipant, IWorkspaceTrustUriInfo } from '../../../platform/workspace/common/workspaceTrust.js';
+import { IWorkspaceTrustAuthorityMapping, IWorkspaceTrustManagementService, IWorkspaceTrustTransitionParticipant, IWorkspaceTrustUriInfo } from '../../../platform/workspace/common/workspaceTrust.js';
 import { ICodeEditor, IDiffEditor } from '../../browser/editorBrowser.js';
 import { IBulkEditOptions, IBulkEditResult, IBulkEditService, ResourceEdit, ResourceTextEdit } from '../../browser/services/bulkEditService.js';
 import { ICodeEditorService } from '../../browser/services/codeEditorService.js';
@@ -1003,6 +1003,9 @@ class StandaloneWorkspaceTrustManagementService implements IWorkspaceTrustManage
 		// noop
 	}
 	registerTrustedAuthority(scheme: string, authority: string): IDisposable {
+		return Disposable.None;
+	}
+	registerTrustAuthorityMapping(_mapping: IWorkspaceTrustAuthorityMapping): IDisposable {
 		return Disposable.None;
 	}
 	getTrustedUris(): URI[] {

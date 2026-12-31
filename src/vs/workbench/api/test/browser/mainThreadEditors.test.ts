@@ -51,6 +51,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { SerializableObjectWithBuffers } from '../../../services/extensions/common/proxyIdentifier.js';
 import { LabelService } from '../../../services/label/common/labelService.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { IUnattendedRestartService, UnattendedRestartService } from '../../../services/lifecycle/common/unattendedRestart.js';
 import { IPaneCompositePartService } from '../../../services/panecomposite/browser/panecomposite.js';
@@ -108,6 +109,7 @@ suite('MainThreadEditors', () => {
 		const services = new ServiceCollection();
 		services.set(IBulkEditService, new SyncDescriptor(BulkEditService));
 		services.set(ILabelService, new SyncDescriptor(LabelService));
+		services.set(IAgentsModeService, new NullAgentsModeService());
 		services.set(ILogService, new NullLogService());
 		services.set(IWorkspaceContextService, new TestContextService());
 		services.set(IEnvironmentService, TestEnvironmentService);

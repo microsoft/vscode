@@ -51,6 +51,12 @@ const VERBOSE_VARIABLE: &str = "VSCODE_COPILOT_SHIM_VERBOSE";
 const VERBOSE_HINT: &str =
 	"For details, run copilot --vscode-shim verbose, or set VSCODE_COPILOT_SHIM_VERBOSE=1.";
 
+/// Set by VS Code on a terminal whose only process runs the shim, which closes as soon as the shim exits. When the
+/// copilot command fails, the shim then names the Copilot CLI that failed and waits for Enter, so the reason can be read.
+const WAIT_ON_ERROR_VARIABLE: &str = "VSCODE_COPILOT_SHIM_WAIT_ON_ERROR";
+
+const WAIT_ON_ERROR_PROMPT: &str = "Press Enter to close this terminal.";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ApplicationExit {
 	Code(i32),
@@ -353,6 +359,7 @@ pub(crate) fn run<R: Runtime>(
 				.environment_variable(VERBOSE_VARIABLE)
 				.is_some_and(|value| !value.is_empty() && value != "0"),
 	);
+	let wait_on_error = take_wait_on_error(runtime);
 	let (clear, arguments) = match invocation.result {
 		Ok(Invocation::Launch { clear, arguments }) => (clear, arguments),
 		// Commands for VS Code report and exit; they never launch the Copilot CLI.
@@ -403,11 +410,64 @@ pub(crate) fn run<R: Runtime>(
 	let mut interpreters = Interpreters::default();
 	let result = prepare_workflow(runtime, target, &mut interpreters, InstallConsent::Prompt).map(
 		|action| match action {
-			WorkflowAction::Launch(candidate, _) => launch_candidate(runtime, candidate, arguments),
+			WorkflowAction::Launch(candidate, _) => {
+				let path = candidate.path.clone();
+				let exit = launch_candidate(runtime, candidate, arguments);
+				if let ApplicationExit::Code(code) = exit {
+					report_cli_exit(runtime, &path, code, wait_on_error);
+				}
+				exit
+			}
 			WorkflowAction::Exit(code) => ApplicationExit::Code(code),
 		},
 	);
-	result.map_or_else(ApplicationExit::code, ApplicationExit::code)
+	let code = result.map_or_else(ApplicationExit::code, ApplicationExit::code);
+	if wait_on_error {
+		wait_after_failure(runtime, code);
+	}
+	code
+}
+
+/// Reads whether VS Code asked the shim to wait after a failure, and removes the request so that processes the shim
+/// starts, such as a `copilot` that the Copilot CLI runs, don't inherit it.
+fn take_wait_on_error<R: Runtime>(runtime: &R) -> bool {
+	let requested = runtime
+		.environment_variable(WAIT_ON_ERROR_VARIABLE)
+		.is_some_and(|value| !value.is_empty() && value != "0");
+	runtime.remove_environment_variable(WAIT_ON_ERROR_VARIABLE);
+	requested
+}
+
+/// Names the Copilot CLI that exited with an error. A `copilot` earlier on PATH can hide a working one, and it may fail
+/// without printing anything.
+fn report_cli_exit<R: Runtime>(runtime: &R, path: &Path, code: i32, wait_on_error: bool) {
+	if code == 0 || code == CANCELLED_EXIT_CODE {
+		return;
+	}
+	let message = format!(
+		"GitHub Copilot CLI at {} exited with code {code}.",
+		path.display()
+	);
+	if wait_on_error {
+		runtime.write_message(&message);
+	} else {
+		runtime.write_diagnostic(&message);
+	}
+}
+
+/// Keeps the terminal open after a failure until the user presses Enter. It doesn't wait after Ctrl+C, which is how
+/// people quit.
+fn wait_after_failure<R: Runtime>(runtime: &R, code: i32) {
+	if code == 0
+		|| code == CANCELLED_EXIT_CODE
+		|| runtime.cancellation_requested()
+		|| !runtime.can_prompt()
+	{
+		return;
+	}
+	if let Err(error) = runtime.wait_for_enter(WAIT_ON_ERROR_PROMPT) {
+		runtime.write_diagnostic(&format!("could not wait for Enter: {error}"));
+	}
 }
 
 /// Exits with `0` when the `CopilotCliCommand` policy allows the command and with the policy install status when it
@@ -689,6 +749,8 @@ mod tests {
 		policy_disabled: Cell<bool>,
 		policy_reads: Cell<usize>,
 		no_terminal: Cell<bool>,
+		ctrl_c_pressed: Cell<bool>,
+		waits: RefCell<Vec<String>>,
 	}
 
 	impl Default for FakeRuntime {
@@ -724,6 +786,8 @@ mod tests {
 				policy_disabled: Cell::new(false),
 				policy_reads: Cell::new(0),
 				no_terminal: Cell::new(false),
+				ctrl_c_pressed: Cell::new(false),
+				waits: RefCell::new(Vec::new()),
 			}
 		}
 	}
@@ -795,6 +859,10 @@ mod tests {
 		fn environment_variable(&self, name: &str) -> Option<OsString> {
 			self.environment.borrow().get(name).cloned()
 		}
+
+		fn remove_environment_variable(&self, name: &str) {
+			self.environment.borrow_mut().remove(name);
+		}
 	}
 
 	impl FileSystemEffects for FakeRuntime {
@@ -840,6 +908,15 @@ mod tests {
 				.borrow_mut()
 				.pop_front()
 				.unwrap_or(PromptResponse::Declined))
+		}
+
+		fn cancellation_requested(&self) -> bool {
+			self.ctrl_c_pressed.get()
+		}
+
+		fn wait_for_enter(&self, message: &str) -> io::Result<()> {
+			self.waits.borrow_mut().push(message.to_owned());
+			Ok(())
 		}
 
 		fn write_diagnostic(&self, message: &str) {
@@ -1033,6 +1110,89 @@ mod tests {
 				true,
 				Some(CommandArguments::Native(Vec::new())),
 			)
+		);
+	}
+
+	#[test]
+	fn a_failed_launch_names_the_cli_and_waits_only_when_vs_code_asks() {
+		let configured_runtime = |result: Result<ProcessOutcome, ProcessError>,
+		                          wait_on_error: bool| {
+			let runtime = FakeRuntime::default();
+			runtime.add_program(&cli_path("/old"));
+			runtime.set_path(&[Path::new("/old")]);
+			if wait_on_error {
+				runtime
+					.environment
+					.borrow_mut()
+					.insert(String::from(WAIT_ON_ERROR_VARIABLE), OsString::from("1"));
+			}
+			runtime.push_process_result(result);
+			runtime
+		};
+		let outcome = |runtime: &FakeRuntime, arguments: Vec<OsString>| {
+			let exit = run(runtime, arguments, Some(HostTarget::LinuxGnuX64));
+			(
+				exit,
+				runtime.messages.borrow().clone(),
+				runtime.diagnostics.borrow().clone(),
+				runtime.waits.borrow().clone(),
+				runtime
+					.environment
+					.borrow()
+					.contains_key(WAIT_ON_ERROR_VARIABLE),
+			)
+		};
+
+		let failed = configured_runtime(Ok(interactive_exit(1)), true);
+		let succeeded = configured_runtime(Ok(interactive_exit(0)), true);
+		let quit_with_ctrl_c = configured_runtime(Ok(interactive_exit(1)), true);
+		quit_with_ctrl_c.ctrl_c_pressed.set(true);
+		let no_terminal = configured_runtime(Ok(interactive_exit(1)), true);
+		no_terminal.no_terminal.set(true);
+		let not_started = configured_runtime(
+			Err(ProcessError::SpawnFailed {
+				program: cli_path("/old").into_os_string(),
+				error: SystemError {
+					kind: io::ErrorKind::PermissionDenied,
+					raw_os_error: None,
+				},
+			}),
+			true,
+		);
+		let not_requested = configured_runtime(Ok(interactive_exit(1)), false);
+		let verbose = configured_runtime(Ok(interactive_exit(1)), false);
+
+		let exited = format!(
+			"GitHub Copilot CLI at {} exited with code 1.",
+			cli_path("/old").display()
+		);
+		let not_started_message = format!(
+			"Could not start GitHub Copilot CLI: {}: PermissionDenied",
+			cli_path("/old").display()
+		);
+		let wait = vec![String::from(WAIT_ON_ERROR_PROMPT)];
+		assert_eq!(
+			[
+				outcome(&failed, Vec::new()),
+				outcome(&succeeded, Vec::new()),
+				outcome(&quit_with_ctrl_c, Vec::new()),
+				outcome(&no_terminal, Vec::new()),
+				outcome(&not_started, Vec::new()),
+				outcome(&not_requested, Vec::new()),
+				outcome(
+					&verbose,
+					vec![OsString::from("--vscode-shim"), OsString::from("verbose")]
+				),
+			],
+			[
+				(1, vec![exited.clone()], vec![], wait.clone(), false),
+				(0, vec![], vec![], vec![], false),
+				(1, vec![exited.clone()], vec![], vec![], false),
+				(1, vec![exited.clone()], vec![], vec![], false),
+				(1, vec![not_started_message], vec![], wait, false),
+				(1, vec![], vec![], vec![], false),
+				(1, vec![], vec![exited], vec![], false),
+			]
 		);
 	}
 

@@ -8,16 +8,16 @@ import { createTestGitHubService } from './testGitHubService.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import type { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
-import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { IAgentHostGitService, parseBaseBranchRef, type BaseBranch } from '../../common/agentHostGitService.js';
+import { parseBaseBranchRef, type BaseBranch } from '../../common/agentHostGitService.js';
 import { getWorkingDirectoryScopeId } from '../../common/agentHostWorkingDirectories.js';
 import { buildBranchChangesetUri, buildFolderChangesetOwnerUri } from '../../common/changesetUri.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { buildDefaultChatUri, SessionStatus, withSessionGitHubState, withSessionGitState, type ISessionGitState } from '../../common/state/sessionState.js';
 import { AgentHostMergeOperationHandler } from '../../node/agentHostMergeOperationHandler.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 const session = URI.parse('agent:/session');
 const worktreeRoot = URI.file('/repo.worktrees/session');
@@ -25,9 +25,7 @@ const repositoryRoot = URI.file('/repo');
 const branchOwner = buildFolderChangesetOwnerUri(session.toString(), getWorkingDirectoryScopeId([worktreeRoot.toString()]));
 const branchChangeset = buildBranchChangesetUri(branchOwner);
 
-class TestGitService extends mock<IAgentHostGitService>() {
-	declare readonly _serviceBrand: undefined;
-
+class TestGitService extends TestAgentHostGitService {
 	readonly calls: string[] = [];
 	readonly requestedBaseBranches: Array<string | undefined> = [];
 	sourceBranch = 'agents/session';

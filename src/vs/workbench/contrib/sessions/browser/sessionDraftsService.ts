@@ -96,7 +96,18 @@ export class SessionDraftComposer implements IDisposable {
 		this.service.updateSavedDraft(this);
 	}
 
-	updateTarget(target: ISavedSessionDraftTarget): void {
+	updateTarget(target: ISavedSessionDraftTarget, restoringConfig = false): void {
+		if (restoringConfig && this.scheduledSnapshot && target.configuration) {
+			// Only provider defaults belong to restoration. The model, its options and the agent are independently editable.
+			const saved = this.scheduledSnapshot.target;
+			const { config: _previousConfig, ...choices } = saved.configuration?.sessionTemplate ?? {};
+			const config = target.configuration.sessionTemplate?.config;
+			const sessionTemplate = config ? { ...choices, config } : Object.keys(choices).length ? choices : undefined;
+			this.scheduledSnapshot.target = {
+				...saved,
+				configuration: { ...target.configuration, modelId: saved.configuration?.modelId, sessionTemplate },
+			};
+		}
 		this.target = target;
 		this.updateScheduledChanges();
 		this.service.updateSavedDraft(this);

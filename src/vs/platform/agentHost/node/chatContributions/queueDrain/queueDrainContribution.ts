@@ -17,7 +17,7 @@ import { createUnknownAgentHostClientTelemetryContext } from '../../../common/ag
 import { IAgentHostChatContributions, createChatMementoKey, type IAgentHostChatContribution, type IAgentHostChatContributionContext, type IAgentHostChatContributionHost, type IAppliedClientAction, type IDispatchedAction, type IQueuedMessageSender, type ITurnEnd } from '../../../common/agentHostChatContributionsService.js';
 import { captureCredentialSource, isAuthRequiredError, type IAgentHostQueuedCredentialSource } from '../../../common/agentHostCredentials.js';
 import { ActionType, isChatAction, type ChatAction, type ChatPendingMessageSetAction } from '../../../common/state/sessionActions.js';
-import { getErrorResponsePart, isAhpChatChannel, PendingMessageKind, TurnState, type Message, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
+import { getErrorResponsePart, isAhpChatChannel, MessageKind, PendingMessageKind, TurnState, type Message, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostStateManager.js';
 import { IAgentHostProviderService } from '../../agentHostProviderService.js';
 import { AgentHostTurnTracker, IAgentHostTurnTracker } from '../../agentHostTurnTracker.js';
@@ -112,16 +112,20 @@ export class QueueDrainContribution extends Disposable implements IAgentHostChat
 			return;
 		}
 		const action = dispatched.action;
-		if (dispatched.credentials && action.type === ActionType.ChatPendingMessageSet) {
-			const clientContext = createUnknownAgentHostClientTelemetryContext(AgentHostClientType.Unknown);
-			const host = this._getHost();
-			const sender = {
-				clientId: undefined,
-				clientContext: host ? { ...clientContext, hostLaunchKind: host.hostLaunchKind } : clientContext,
-				credentials: dispatched.credentials,
-			};
-			if (this._isAcceptedQueuedMessage(dispatched.channel, action) || this._isAcceptedSteeringMessage(dispatched.channel, action)) {
-				this._rememberPendingSender(dispatched.channel, action.id, sender);
+		if (action.type === ActionType.ChatPendingMessageSet) {
+			// Handoffs carry tool provenance but still inherit the initiating client of the calling turn.
+			const kind = action.message.origin.kind;
+			const activeTurnId = action.kind === PendingMessageKind.Queued && (kind === MessageKind.User || kind === MessageKind.Tool)
+				? this._stateManager.getActiveTurnId(dispatched.channel) : undefined;
+			if ((activeTurnId || dispatched.credentials) && (this._isAcceptedQueuedMessage(dispatched.channel, action) || this._isAcceptedSteeringMessage(dispatched.channel, action))) {
+				const clientContext = activeTurnId ? this._turnTracker.getClientTelemetryContext(dispatched.channel, activeTurnId) : undefined;
+				const fallbackContext = createUnknownAgentHostClientTelemetryContext(AgentHostClientType.Unknown);
+				const host = this._chatContributions.getHost();
+				this._rememberPendingSender(dispatched.channel, action.id, {
+					clientId: activeTurnId ? this._turnTracker.getInitiatorClientId(dispatched.channel, activeTurnId) : undefined,
+					clientContext: clientContext ?? (host ? { ...fallbackContext, hostLaunchKind: host.hostLaunchKind } : fallbackContext),
+					...(dispatched.credentials ? { credentials: dispatched.credentials } : {}),
+				});
 			}
 		}
 		if (!this._handlePendingMessageAction(dispatched.channel, action)) {
