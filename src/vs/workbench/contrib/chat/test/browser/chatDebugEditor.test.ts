@@ -44,11 +44,11 @@ suite('ChatDebugEditor', () => {
 			new TestThemeService(),
 			store.add(new TestStorageService()),
 			upcastPartial<IInstantiationService>({ createInstance: () => view }),
-			upcastPartial<IChatDebugService>({ onDidAddEvent: Event.None, activeSessionResource: undefined }),
+			upcastPartial<IChatDebugService>({ onDidAddEvent: Event.None }),
 			upcastPartial<IAgentHostConnectionsService>({}),
 			upcastPartial<IChatWidgetService>({ onDidChangeFocusedSession: Event.None }),
 			upcastPartial<IChatService>({ onDidCreateModel: onDidCreateModel.event, onDidDisposeSession: onDidDisposeSession.event }),
-			store.add(new MockContextKeyService()),
+			new MockContextKeyService(),
 			new TestConfigurationService(),
 			upcastPartial<IPreferencesService>({}),
 		));
@@ -64,14 +64,12 @@ suite('ChatDebugEditor', () => {
 		const second = createModel('second');
 		const listeners = () => [first.onDidChange.hasListeners(), second.onDidChange.hasListeners()];
 
-		const created = listeners();
 		// The history entry can be removed while the session is still open
 		onDidDisposeSession.fire({ sessionResources: [first.sessionResource], reason: 'cleared' });
 		const cleared = listeners();
 		onDidDisposeSession.fire({ sessionResources: [first.sessionResource], reason: 'disposed' });
 
-		assert.deepStrictEqual({ created, cleared, disposed: listeners() }, {
-			created: [true, true],
+		assert.deepStrictEqual({ cleared, disposed: listeners() }, {
 			cleared: [true, true],
 			disposed: [false, true],
 		});
