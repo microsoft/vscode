@@ -204,3 +204,16 @@ Continue $$x\$$ past the escaped delimiter
 	  $$
 	  \theta
 	  $$
+
+[^note]: An equation $\theta$.
+
+        $\theta$
+
+    ```text
+    $\theta$
+    ```
+
+Name | Value
+--- | ---
+value | $\theta$
+code | `$\theta$`

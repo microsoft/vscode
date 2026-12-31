@@ -1,6 +1,6 @@
 {
 	"fileTypes": [],
-	"injectionSelector": "L:meta.paragraph.markdown - (comment, string, markup.math.inline.markdown, markup.fenced_code.block.markdown)",
+	"injectionSelector": "L:(meta.paragraph.markdown, meta.link.reference.def.markdown, markup.table.markdown) - (comment, string, markup.math, markup.inline.raw.string.markdown, markup.fenced_code.block.markdown, markup.raw.block.markdown)",
 	"patterns": [
 		{
 			"match": "\\\\\\$",
