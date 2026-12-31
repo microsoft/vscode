@@ -24,8 +24,8 @@ export class CellDiagnostics extends Disposable implements INotebookEditorContri
 	private enabled = false;
 	private listening = false;
 	private diagnosticsByHandle: Map<number, IDisposable[]> = new Map();
-	// cells that were deleted while their diagnostics were shown
-	private readonly deletedCellHandles = new Set<number>();
+	// cells that were removed while their diagnostics were shown
+	private readonly removedCellHandles = new Set<number>();
 
 	constructor(
 		private readonly notebookEditor: INotebookEditor,
@@ -64,7 +64,7 @@ export class CellDiagnostics extends Disposable implements INotebookEditorContri
 					this.notebookExecutionStateService.onDidChangeExecution, 200
 				)((e) => this.handleChangeExecutionState(e)));
 				this._register(this.notebookEditor.onDidChangeViewCells(e => this.handleChangeViewCells(e)));
-				this._register(this.notebookEditor.onDidChangeModel(() => this.deletedCellHandles.clear())); // handles are only unique in one notebook
+				this._register(this.notebookEditor.onDidChangeModel(() => this.clearAll())); // handles are only unique in one notebook
 			}
 		}
 	}
@@ -91,23 +91,17 @@ export class CellDiagnostics extends Disposable implements INotebookEditorContri
 	}
 
 	private handleChangeViewCells(e: INotebookViewCellsUpdateEvent) {
-		const cells = this.notebookEditor.textModel?.cells;
-		if (!this.enabled || !cells) {
-			return;
-		}
-
-		const handles = new Set(cells.map(cell => cell.handle));
-		for (const handle of [...this.diagnosticsByHandle.keys()]) {
-			if (!handles.has(handle)) {
+		for (const handle of this.diagnosticsByHandle.keys()) {
+			if (!this.notebookEditor.getCellByHandle(handle)) {
 				this.clear(handle);
-				this.deletedCellHandles.add(handle);
+				this.removedCellHandles.add(handle);
 			}
 		}
 
-		// the deletion of a cell can be undone
+		// the deletion of a cell can be undone, and a moved cell is removed and added again
 		for (const [, , newCells] of e.splices) {
 			for (const cell of newCells) {
-				if (this.deletedCellHandles.delete(cell.handle)) {
+				if (this.removedCellHandles.delete(cell.handle)) {
 					this.setDiagnostics(cell.handle);
 				}
 			}
@@ -115,7 +109,7 @@ export class CellDiagnostics extends Disposable implements INotebookEditorContri
 	}
 
 	private clearAll() {
-		this.deletedCellHandles.clear();
+		this.removedCellHandles.clear();
 		for (const handle of this.diagnosticsByHandle.keys()) {
 			this.clear(handle);
 		}
