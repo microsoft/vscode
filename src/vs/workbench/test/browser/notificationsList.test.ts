@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { NotificationAccessibilityProvider, NotificationsList } from '../../browser/parts/notifications/notificationsList.js';
 import { NotificationViewItem, INotificationsFilter, INotificationViewItem, NotificationsModel, NotificationsPosition, NotificationsSettings } from '../../common/notifications.js';
-import { INotificationService, INotificationSourceFilter, Severity, NotificationsFilter } from '../../../platform/notification/common/notification.js';
+import { INotificationService, Severity, NotificationsFilter } from '../../../platform/notification/common/notification.js';
 import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
@@ -22,7 +22,6 @@ import { legacyExtensionLinkParsing } from '../../../platform/notification/commo
 import { mock } from '../../../base/test/common/mock.js';
 import { IContextMenuDelegate } from '../../../base/browser/contextmenu.js';
 import { IContextMenuService } from '../../../platform/contextview/browser/contextView.js';
-import { TestNotificationService } from '../../../platform/notification/test/common/testNotificationService.js';
 import { IOpenerService } from '../../../platform/opener/common/opener.js';
 import { URI } from '../../../base/common/uri.js';
 import { Dimension, getWindow } from '../../../base/browser/dom.js';
@@ -672,24 +671,18 @@ suite('NotificationsCenter', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('memory leak: opening the do not disturb menu does not create another action for more sources', () => {
+	test('opening the do not disturb menu does not create another action for more sources', () => {
 		const container = document.createElement('div');
 		container.classList.add('monaco-workbench');
 		document.body.appendChild(container);
 		store.add(toDisposable(() => container.remove()));
 
 		const instantiationService = workbenchInstantiationService(undefined, store);
-		instantiationService.stub(INotificationService, new class extends TestNotificationService {
-			override getFilters(): INotificationSourceFilter[] {
-				return Array.from({ length: 11 }, (_, i) => ({ id: `source-${i}`, label: `Source ${i}`, filter: NotificationsFilter.OFF }));
-			}
-		});
+		instantiationService.stub(INotificationService, 'getFilters', Array.from({ length: 11 }, (_, i) => ({ id: `source-${i}`, label: `Source ${i}`, filter: NotificationsFilter.OFF })));
 		const lastActions: IAction[] = [];
-		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
-			override showContextMenu(delegate: IContextMenuDelegate): void {
-				lastActions.push(delegate.getActions().at(-1)!);
-				delegate.onHide?.(false);
-			}
+		instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => {
+			lastActions.push(delegate.getActions().at(-1)!);
+			delegate.onHide?.(false);
 		});
 		const model = store.add(new NotificationsModel());
 		const center = store.add(instantiationService.createInstance(NotificationsCenter, container, model));
