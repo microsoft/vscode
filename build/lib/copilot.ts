@@ -254,7 +254,8 @@ const browserUsePluginDevStampPath = `${browserUsePluginDevPath}.sha256`;
 
 function isBrowserUsePluginStaged(): boolean {
 	try {
-		return fs.readFileSync(browserUsePluginDevStampPath, 'utf8') === browserUsePlugin.sha256;
+		return fs.readFileSync(browserUsePluginDevStampPath, 'utf8') === browserUsePlugin.sha256
+			&& fs.existsSync(path.join(browserUsePluginDevPath, '.plugin', 'plugin.json'));
 	} catch {
 		return false;
 	}
