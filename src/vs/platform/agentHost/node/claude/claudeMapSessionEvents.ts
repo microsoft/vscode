@@ -291,7 +291,7 @@ export function mapSDKMessageToAgentSignals(
 				registry,
 			);
 		default:
-			// Phase 12 step 7 — system subtypes for subagent task discrimination.
+			// Phase 12 — system subtypes for subagent task discrimination.
 			if (message.type === 'system') {
 				return mapSubagentSystemMessage(message, chat, registry);
 			}
@@ -351,13 +351,12 @@ function mapAssistantCanonical(
 /**
  * Handle synthetic `user` messages whose `message.content` carries
  * `tool_result` blocks. The SDK delivers these as the response to a
- * prior `tool_use`. Per Phase 7 S3.3.4, each such block emits a
+ * prior `tool_use`. Each such block emits a
  * {@link ActionType.ChatToolCallComplete} action targeting the turn
  * that owned the original `tool_use`.
  *
  * Cross-message linkage is via {@link ClaudeMapperState.lookupToolCall};
- * unknown `tool_use_id`s warn and drop (defense-in-depth, mirrors the
- * Phase 7 plan S3.3.5 directive).
+ * unknown `tool_use_id`s warn and drop (defense-in-depth).
  */
 function mapUserMessage(
 	message: Extract<SDKMessage, { type: 'user' }>,
@@ -656,7 +655,7 @@ function mapStreamEvent(
 				// Phase 8.5 — `_meta.toolKind` drives the workbench's terminal /
 				// search / subagent renderers. Single write at the tool-open
 				// seam; the reducer carries `_meta` forward to all subsequent
-				// state transitions (D6). Subagent meta from Phase 12 is now
+				// state transitions. Subagent meta from Phase 12 is now
 				// produced by `buildClaudeToolMeta` because
 				// `getClaudeToolKind('Task') === 'subagent'`.
 				const meta = isClientTool ? undefined : buildClaudeToolMeta(toolName);

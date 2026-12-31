@@ -29,6 +29,7 @@ The clone is **slim**: workspace storage, browser caches, file history, cached V
 - A VS Code checkout with sources built. Run `pnpm run compile` once (one-shot) or `pnpm run watch` for incremental rebuilds. Both build the full client **and** all built-in extensions under `extensions/`. You must build the full product to run successfully, building just the client is not enough.
   - The launcher compiles only when outputs are missing; it does **not** detect stale dependencies or `out/` files. After pulling, switching branches, or changing dependency manifests, run `pnpm install` when needed and rebuild before launching.
 - An authenticated Code OSS profile is recommended but not required. By default the launcher tries to seed from `~/.vscode-oss-dev` on macOS/Linux or `$env:USERPROFILE\.vscode-oss-dev` on Windows, which is the user-data-dir the repo's `launch.json` configs use. Only pass `--source-user-data-dir <path>` (or set `$CODE_OSS_DEV_AUTHED_USER_DATA_DIR`) when you specifically want to seed from a different profile (e.g. your regular `~/Library/Application Support/Code` install). If the source profile is missing, the launcher continues with an empty isolated profile.
+  - For a run that must not inherit your credentials, turn seeding off: pass `--source-user-data-dir` a path that does not exist, for example inside a throwaway folder. On Windows, also set `$env:CODE_OSS_DEV_AUTHED_SHARED_DATA_DIR` to a nonexistent path for that process; otherwise `launch.ps1` still copies the GitHub session from the default shared-data dir. This turns off profile seeding only; it does not isolate a provider SDK's home directory (see the `agent-host-e2e-tests` skill).
 - `@playwright/cli` available (it's a devDependency in the vscode repo - `pnpm install` then use `npx @playwright/cli`).
 - For debugger work: `dap-cli` on `PATH`. If debugger support would be useful but the `dap-cli` skill is not present, prompt the user to install it from https://github.com/roblourens/dap-cli.
 - CSS selectors are internal implementation details. If a selector-based `eval` stops working, take a fresh `snapshot`, inspect the current DOM, and update the selector rather than assuming an old one still applies.
@@ -87,6 +88,10 @@ At that point, use the questions tool with these choices:
 
 - **I have signed in**
 - **Bootstrap profile to pre-authenticate future launches**
+
+For a launch that turned seeding off (see Prerequisites), do not bootstrap the profile; offer only **I have signed in**.
+
+If the window shows a one-time GitHub device code, ask the user to enter and approve that code on GitHub's device page first, and only then click **Copy & Continue to Browser**. The window checks for approval for only about two minutes after that click.
 
 If the user has signed in, continue with the current isolated launch. If they choose to bootstrap, clean up the current isolated launch and run the platform bootstrap script:
 

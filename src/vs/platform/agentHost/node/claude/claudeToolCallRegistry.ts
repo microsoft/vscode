@@ -176,8 +176,8 @@ export class ClaudeToolCallRegistry {
 	 * than via streamed `input_json_delta` chunks. Without this the
 	 * registry entry's `info` would stay `undefined` and the live
 	 * `tool_result` handler would emit the generic
-	 * `"{displayName} finished"` past-tense, violating D6 (live/replay
-	 * parity).
+	 * `"{displayName} finished"` past-tense, breaking live/replay
+	 * parity.
 	 */
 	seedParsedInput(toolUseId: string, parsedInput: unknown): void {
 		const entry = this._entries.get(toolUseId);

@@ -18,8 +18,8 @@
  *    what the real Claude SDK subprocess would do when forked.
  *
  * The test does NOT fork the bundled `@anthropic-ai/claude-agent-sdk`
- * subprocess. That fork is exercised live by the Phase 6 smoke run
- * (`smoke.md`). What this test guarantees in CI is the cross-component
+ * subprocess. That fork is exercised by the Agent Host E2E suite
+ * (`e2e/providers/claudeAgentHostE2E.integrationTest.ts`). What this test guarantees in CI is the cross-component
  * wiring that connects the two:
  *  - The agent constructs `Bearer <nonce>.<sessionId>` in a format the
  *    real proxy's auth parser accepts.
@@ -712,7 +712,7 @@ suite('ClaudeAgent integration (proxy-backed)', function () {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('agent → proxy → CAPI → SSE → agent: end-to-end pipeline with real proxy and stubbed CAPI', async () => {
-		// This is the Phase 6 §5.2 integration test: real ClaudeProxyService
+		// This is the Phase 6 integration test: real ClaudeProxyService
 		// + real ClaudeAgent + stubbed ICopilotApiService + recording SDK
 		// service that performs a real HTTP round-trip on the proxy from
 		// inside `startup()`. Catches regressions in any of:
@@ -854,11 +854,11 @@ suite('ClaudeAgent integration (proxy-backed)', function () {
 	});
 
 	test('Phase 7 §5.3 — canUseTool / onElicitation closures wired through to Options on materialize', async () => {
-		// Phase 7 §5.3. The Phase-6 round-trip above exercised the
+		// Phase 7. The Phase-6 round-trip above exercised the
 		// proxy / CAPI / settings-env wiring; this test pins the
 		// Phase-7 callback surface — `canUseTool` and `onElicitation`
 		// must both be present in the Options the SDK service receives
-		// from `_materializeProvisional` and behave per §3.4 / §3.7.
+		// from `_materializeProvisional`.
 		// We don't need a full SDK message stream with tool_use blocks
 		// to validate the wiring — the unit suites in
 		// `claudeAgent.test.ts` cover the in-process tool round-trip
@@ -943,7 +943,7 @@ suite('ClaudeAgent integration (proxy-backed)', function () {
 	});
 
 	test('Phase 7 §5.3 — Read tool round-trip: SDK tool_use → pending_confirmation → respondToPermissionRequest(true) → tool_result → continuation', async () => {
-		// §5.3 of the Phase-7 plan: drive a one-tool round-trip end-to-end
+		// Drive a one-tool round-trip end-to-end
 		// through a materialized agent backed by the real proxy. Unit
 		// tests in `claudeAgent.test.ts` already cover the in-process
 		// `_handleCanUseTool` mechanics; what this test pins is the

@@ -282,7 +282,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	readonly subagents: SubagentRegistry = this._register(new SubagentRegistry());
 
 	/**
-	 * Phase 7 / S3.2. Tool-permission deferreds parked inside
+	 * Phase 7. Tool-permission deferreds parked inside
 	 * {@link Options.canUseTool}. Keyed by SDK `tool_use_id`.
 	 */
 	private readonly _pendingPermissions = new PendingRequestRegistry<boolean, { readonly skippedResult?: string }>();
@@ -291,7 +291,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	private _agentMergeTurn = false;
 
 	/**
-	 * Phase 7 / S3.2. User-input deferreds parked for interactive tools
+	 * Phase 7. User-input deferreds parked for interactive tools
 	 * (`AskUserQuestion`, `ExitPlanMode`). Keyed by `ChatInputRequest.id`.
 	 */
 	private readonly _pendingUserInputs = new PendingRequestRegistry<{ response: ChatInputResponseKind; answers?: Record<string, ChatInputAnswer> }>();
@@ -302,7 +302,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	 * "changed since last successful build" dirty bit. Read by the
 	 * agent's sendMessage diff check; used by the materialize /
 	 * rematerializer flow to pin the SDK build against a specific
-	 * snapshot. See {@link SessionClientToolsDiff} for the C6 race
+	 * snapshot. See {@link SessionClientToolsDiff} for the race
 	 * semantics this collaborator enforces.
 	 */
 	readonly toolDiff: SessionClientToolsDiff;
@@ -602,7 +602,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	 * `abortController` fires while `sdk.startup()` is in flight, the SDK
 	 * unwinds via the controller; if `startup` resolves anyway, the
 	 * `WarmQuery` is asyncDisposed and a {@link CancellationError} is
-	 * thrown (Q8 belt-and-suspenders).
+	 * thrown (belt-and-suspenders).
 	 */
 	async materialize(ctx: IMaterializeContext): Promise<void> {
 		if (this._pipeline) {
@@ -1355,7 +1355,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		return this._pipeline.setPermissionMode(restrictClaudePermissionMode(this._configurationService, mode ?? this._permissionModeFallback));
 	}
 
-	// #region Phase 7 / S3.2 — pending state
+	// #region Phase 7 — pending state
 
 	/**
 	 * Atomically register a pending-permission deferred and fire the
@@ -1372,7 +1372,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		readonly permissionUrl?: string;
 		readonly shellLanguage?: 'bash';
 		readonly shellCommand?: string;
-		/** Phase 12 step 5 — when the confirmation belongs to a subagent context, route it to the subagent session. */
+		/** Phase 12 — when the confirmation belongs to a subagent context, route it to the subagent session. */
 		readonly parentToolCallId?: string;
 		/** The server tool's result when a person skips this confirmation; the request then resolves as approved. */
 		readonly skippedResult?: string;

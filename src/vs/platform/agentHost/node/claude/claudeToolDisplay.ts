@@ -16,7 +16,7 @@ import type { StringOrMarkdown } from '../../common/state/protocol/state.js';
 import { getServerToolDisplay } from '../shared/serverToolGroups.js';
 
 /**
- * Phase 7 S4 — pure tool-name → display/permission helpers for Claude.
+ * Phase 7 — pure tool-name → display/permission helpers for Claude.
  *
  * Mirrors the shape of [copilotToolDisplay.ts](../copilot/copilotToolDisplay.ts)
  * but is keyed off the SDK's built-in tool list. The mapping table lives
@@ -136,7 +136,7 @@ const claudeSdkBuiltinTools = {
 export const CLAUDE_BUILTIN_TOOL_NAMES: readonly string[] = [...new Set([...Object.keys(claudeSdkBuiltinTools), ...Object.keys(TOOL_ROWS)])];
 
 /**
- * S4 row lookup. Falls back to `'custom-tool'` for unknown tools so
+ * `TOOL_ROWS` lookup. Falls back to `'custom-tool'` for unknown tools so
  * Claude's growing built-in list never breaks the host.
  */
 export function getClaudePermissionKind(toolName: string): AgentPermissionKind {
@@ -151,7 +151,7 @@ export function getClaudePermissionKind(toolName: string): AgentPermissionKind {
 }
 
 /**
- * Localized display name for the SDK's built-in tools (S4). Falls back
+ * Localized display name for the SDK's built-in tools. Falls back
  * to the raw tool name so unknown tools still render something
  * sensible. For `mcp__server__tool` the prefix is stripped to surface
  * the server/tool pair.
@@ -198,7 +198,7 @@ export function getClaudeToolDisplayName(toolName: string): string {
  * `undefined` for tools without a path field, for missing fields, or
  * for wrong-typed fields (defensive against malformed SDK input).
  *
- * Used both for `pending_confirmation.permissionPath` (S4) and Phase 8
+ * Used both for `pending_confirmation.permissionPath` and Phase 8
  * file-edit tracking — callers that only care about edits gate with
  * {@link isClaudeFileEditTool} first.
  */
@@ -222,11 +222,11 @@ export function isClaudeFileEditTool(toolName: string): boolean {
 }
 
 /**
- * Phase 7 S3.5. Tools whose `canUseTool` invocation is satisfied by a
+ * Phase 7. Tools whose `canUseTool` invocation is satisfied by a
  * host-driven round-trip rather than the SDK's auto-approval:
- * - `AskUserQuestion` — carousel (S3.5a).
+ * - `AskUserQuestion` — carousel.
  * - `ExitPlanMode` — `pending_confirmation` with custom Approve/Deny
- *   labels and the plan body as `invocationMessage` (S3.5b).
+ *   labels and the plan body as `invocationMessage`.
  *
  * Membership only signals that the SDK does not auto-approve under any
  * `permissionMode`, ensuring the call always reaches the host.
@@ -243,7 +243,7 @@ export const INTERACTIVE_CLAUDE_TOOLS: ReadonlySet<string> = new Set(
 
 /**
  * Confirmation-card title shown when a tool needs explicit user
- * approval (S3.4 `pending_confirmation` flow). Mirrors the per-kind
+ * approval (`pending_confirmation` flow). Mirrors the per-kind
  * titles in {@link getPermissionDisplay} for CopilotAgent so both
  * agents render identical wording. The workbench keys off
  * `confirmationTitle` to render the Approve/Deny buttons — when it

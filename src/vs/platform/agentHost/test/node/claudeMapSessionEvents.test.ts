@@ -251,7 +251,7 @@ suite('claudeMapSessionEvents — direct mapper tests', () => {
 		}]);
 	});
 
-	// #region Phase 7 §3.3 tool_use / tool_result — Tests 8/9/10/11
+	// #region Phase 7 tool_use / tool_result — Tests 8/9/10/11
 
 	test('Test 8 — content_block_start tool_use emits ChatToolCallStart with displayName', () => {
 		const log = new CapturingLogService();

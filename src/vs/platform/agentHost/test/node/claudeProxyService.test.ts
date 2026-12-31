@@ -975,7 +975,7 @@ suite('ClaudeProxyService', () => {
 		test('pre-stream CopilotApiError with streaming sentinel coerces to 502 but preserves envelope', async () => {
 			// The 520 sentinel is meaningless as an HTTP status pre-
 			// header; the proxy must coerce to 502 while keeping the
-			// upstream envelope verbatim. See plan §1.5.
+			// upstream envelope verbatim.
 			const fake = new FakeCopilotApiService();
 			const envelope: Anthropic.ErrorResponse = {
 				type: 'error',

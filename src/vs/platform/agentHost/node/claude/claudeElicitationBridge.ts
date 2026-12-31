@@ -30,8 +30,7 @@ export interface IClaudeElicitationDeps {
  * `pending_confirmation` permission gate.
  *
  * Result mapping: only an explicit user Decline returns `decline`; a missing
- * session, a pre-aborted request, and an SDK-aborted park all return `cancel`
- * (see phase 10.6 Decisions).
+ * session, a pre-aborted request, and an SDK-aborted park all return `cancel`.
  */
 export async function handleElicitation(
 	deps: IClaudeElicitationDeps,

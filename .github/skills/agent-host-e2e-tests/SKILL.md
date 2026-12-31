@@ -17,7 +17,7 @@ When validating an upstream provider/runtime fix, use [ci-artifact-testing](../c
 
 1. **Replay is default and strict.** No env var serves committed fixtures without a token or network. An unrecorded request is a hard cache miss.
 2. **Fixture names derive from test titles.** Renaming a model-backed test orphans `${provider}-${slug}.yaml`; re-record after a rename. Tests registered with `conformanceTest(...)` or `providerHostOnlyTest(...)` share `captures/empty.yaml`.
-3. **Recording is intentional and credentialed.** `AGENT_HOST_REPLAY_RECORD=1` talks to real CAPI and needs `GITHUB_TOKEN` or `gh auth token`. Keep prompts trivial and read-only in temporary directories.
+3. **Recording is intentional and credentialed.** `AGENT_HOST_REPLAY_RECORD=1`, and `AGENT_HOST_UPDATE_SNAPSHOTS=1` which also records, send model traffic to real CAPI and need `GITHUB_TOKEN` or `gh auth token`. Keep prompts trivial and read-only in temporary directories.
 4. **Fixtures are generated, never hand-edited.** Fix normalization or redaction and re-record if a capture contains unstable or sensitive data.
 5. **Disabled variants stay accountable.** Record every gate in `e2e/KNOWN_ISSUES.md` with its scope, expected and observed behavior, and focused reproduction command.
 6. **Azure validation is required.** Every new Agent Host E2E or real-provider integration test must pass a focused build from VS Code pipeline definition `111` before merge.
@@ -45,6 +45,7 @@ Keep this section curated. Add or refine a principle only when root-cause analys
 - **Separate storage semantics from device latency.** RAM-backed files can retain real SQLite transactions, close/reopen, and host-restart behavior; keep required disk-backed lifecycle coverage separately. Compare unchanged workloads on the same worker and inspect phase timings, not just pass counts, before attributing a timeout to physical storage.
 - **Centralize recurring lifecycle barriers.** If several tests need the same multi-step prerequisite, encode it in a shared helper so tests cannot choose a weaker intermediate condition.
 - **Gate genuine nondeterminism narrowly.** Use record-only or provider/platform gates only for behavior that cannot replay deterministically or is unsupported; never use a gate to hide an unexplained failure.
+- **Isolate the provider's home.** A run that starts a real provider SDK must use the full set of environment variables that `createIsolatedProviderEnvironment` in `providerTestEnvironment.ts` applies; `HOME` and `USERPROFILE` are the easy ones to miss, and `CLAUDE_CONFIG_DIR` on its own does not isolate. For a run outside the tests, check that the agent host process has them before sending a turn.
 
 ## Record or re-record fixtures
 
@@ -88,5 +89,6 @@ New Agent Host E2E and real-provider integration tests are not ready to merge af
 
 - Run a single provider in replay: `./scripts/test-integration.sh --run <path>` (no env var).
 - Filter to one test: add `--grep "<test title fragment>"`.
+- To check Claude startup and streaming, run `e2e/providers/claudeAgentHostE2E.integrationTest.ts`: its shared tests from `suites/coreSuite.ts` check that models are listed after authentication and that a simple message receives a response. Replay does not cover the workbench model picker or interactive sign-in; for those, use the [launch](../../../.agents/skills/launch/SKILL.md) skill and confirm the picker offers Claude and a read-only prompt completes.
 - **On a hang / timeout, read the runtime log first.** For the **Copilot** provider, a failed test tails the most recent Copilot runtime (`copilot-runtime` from `@microsoft/copilot-sdk-<platform>`) `process-*.log` into the test output (`[agent-host-e2e] # …` lines) — the SDK/CLI's own account of startup, auth, the model request, and the turn lifecycle. It runs at `--log trace`. A turn that never produced a model response, a panic, or an out-of-order/protocol error points at the SDK/CLI (re-record if a bump left the fixture stale; otherwise it's a real regression). Claude/Codex use their own runtimes and are not captured here. See the README's "A turn hangs or times out with no OS pattern".
 - For any failure (`cache miss`, missing fixture, per-OS timeout, leaked PII, subagent staleness, accidental real-CAPI contact), go to the **Troubleshooting** section of the README — it maps each symptom to its cause and fix.

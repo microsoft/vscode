@@ -242,7 +242,7 @@ suite('claudeSubagentSignals — Phase 12 emission', () => {
 			fromToolResultHasComplete: completeAction !== undefined,
 			everyActionTaggedWithParent: allParentIds.every(p => p === PARENT),
 			modelCallParentId,
-			// D6 parity: inner-tool past-tense must use the rich helper
+			// Live/replay parity: inner-tool past-tense must use the rich helper
 			// (seeded by `seedParsedInput` at start time), not fall back to
 			// the generic "{displayName} finished" — replay always renders
 			// rich text, so a generic live message would silently diverge.

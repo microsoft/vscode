@@ -31,7 +31,7 @@ export const CLAUDE_SDK_DEFAULT_AGENT_NAME = 'general-purpose';
 
 /**
  * Scheme for synthetic, non-openable URIs that mark SDK-only customizations
- * the disk scan couldn't locate (Decision D2). It has no file provider, so
+ * the disk scan couldn't locate. It has no file provider, so
  * the workbench renders such entries read-only. The writer ({@link nonEditableUri})
  * and reader ({@link resolveClaudeAgentName}) share this constant so the two
  * never drift.
@@ -176,7 +176,7 @@ export function mapDiscoveredCustomizations(
 /**
  * A synthetic, non-openable URI that marks an SDK-only customization the
  * disk scan couldn't locate. The `claude-internal:` scheme has no file
- * provider, so the workbench renders the entry read-only (Decision D2).
+ * provider, so the workbench renders the entry read-only.
  */
 function nonEditableUri(kind: string, name: string): URI {
 	return URI.from({ scheme: CLAUDE_INTERNAL_SCHEME, path: `/${kind}/${encodeURIComponent(name)}` });
@@ -196,7 +196,7 @@ export function createClaudeInternalMcpServerCustomization(name: string): McpSer
  * so the name is recovered from the source:
  *
  * - A `claude-internal:` URI — an SDK-only agent the disk scan couldn't
- *   locate (Decision D2); the name is the path segment encoded by
+ *   locate; the name is the path segment encoded by
  *   {@link nonEditableUri} (this is its inverse).
  * - A real `file:` agent — the SDK keys agents by their frontmatter
  *   `name`, which may differ from the filename, so it is parsed (falling
@@ -259,7 +259,7 @@ export async function resolveClaudeAgentName(
  *   agent set; skills against the SDK command set; MCP against the SDK
  *   server set, enriched with live state). SDK-known AGENTS and MCP servers
  *   with no matching disk file are surfaced as NON-EDITABLE entries
- *   (`claude-internal:` — Decision D2): a non-editable agent is still
+ *   (`claude-internal:`): a non-editable agent is still
  *   selectable and a non-editable MCP server still shows status. SDK-only
  *   SKILLS (Claude's built-in slash commands like `/init`) are NOT mixed in
  *   among the editable disk skills — instead they appear, read-only, in the
@@ -384,7 +384,7 @@ export function buildDiscoveredCustomizations(
 		}
 	}
 
-	// SDK-known-but-not-on-disk AGENTS → non-editable fallback (Decision D2):
+	// SDK-known-but-not-on-disk AGENTS → non-editable fallback:
 	// still selectable as the session agent even without an editable file.
 	// (Skills get no such fallback — see the doc comment: a non-openable
 	// skill entry is only ever a dead link.)

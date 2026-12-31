@@ -534,7 +534,7 @@ Descriptive catalogue of how the `IAgent` protocol surface
 
 **This section is mapping, not planning.** Each entry describes how a
 surface fits together; it does not commit to an implementation order or
-a phase. Roadmap and phase-plan updates flow from this catalogue in a
+a phase. Roadmap updates flow from this catalogue in a
 separate pass.
 
 Conventions:
@@ -747,7 +747,7 @@ The shape is the same; the SDK callbacks differ.
 | Auto-approve hook | None on the host — `_handleCanUseTool` is a pure UI bridge. The SDK owns all auto-approval / auto-denial via `permissionMode` ([sdk.d.ts:1558](../../../../../../extensions/copilot/node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts#L1558)) before `canUseTool` is invoked. | Host-side: internal session-resource paths, `copilot-tool-output-*.txt` SDK temp files, `autopilot` config |
 | Edit-preview building | None at this layer (Phase 7) | Builds `FileEdit` with `pending-edit-content:` URI before firing `pending_confirmation` so the client can show a diff |
 | `ExitPlanMode` analogue | Routed through `pending_confirmation` like a normal permission gate, with custom Approve/Deny labels and the plan body as `invocationMessage`. (`INTERACTIVE_CLAUDE_TOOLS` membership only signals that the SDK does not auto-approve it under any `permissionMode`, ensuring it always reaches the host.) On Approve, host writes `permissionMode: 'acceptEdits'` to `IAgentConfigurationService`; the next `sendMessage` forwards it via `Query.setPermissionMode` between turns. | `_pendingPlanReviews` map; `_resolveExitPlanMode` maps the response back to `IExitPlanModeResponse { approved, feedback?, selectedAction?, autoApproveEdits? }` |
-| Status (Phase 6) | Stub — both methods throw `TODO: Phase 7` ([`claudeAgent.ts:790, 794`](claudeAgent.ts#L790-L794)). Re-implementation explicitly mirrors `copilotAgent.ts:1239-1254` (see [phase7-plan.md](phase7-plan.md)) | Fully implemented |
+| Status (Phase 6) | Stub — both methods throw `TODO: Phase 7` ([`claudeAgent.ts:790, 794`](claudeAgent.ts#L790-L794)). Re-implementation explicitly mirrors `copilotAgent.ts:1239-1254` | Fully implemented |
 
 The Copilot CLI SDK pre-resolves the Claude-side fan-in: its single
 `onUserInputRequest` covers the `ask_user` case directly, and

@@ -1751,7 +1751,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	}
 
 	resolveChatConfig(_params: IAgentResolveChatConfigParams): Promise<ResolveSessionConfigResult> {
-		// Decision B5 (plan section 3.3.5): Claude collapses the platform's
+		// Claude collapses the platform's
 		// `autoApprove` × `mode` two-axis approval surface onto a single
 		// `permissionMode` axis matching the SDK's native enum. The
 		// platform `Permissions` key is reused unchanged because the
