@@ -5,7 +5,6 @@
 
 import { deepStrictEqual } from 'assert';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
-import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IModelService } from '../../../../../../editor/common/services/model.js';
 import { createModelServices } from '../../../../../../editor/test/common/testTextModel.js';
@@ -14,33 +13,21 @@ import { TerminalInlineChatWidget } from '../../browser/terminalChatWidget.js';
 suite('TerminalChatWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createWidget(markdown: string, renderedCodeBlocks: { uri: URI }[]) {
+	test('reads code blocks without creating models', async () => {
 		const modelService = createModelServices(store.add(new DisposableStore())).get(IModelService);
-		const response = { setVote: () => { }, response: { getMarkdown: () => markdown } };
-		const widget: Pick<TerminalInlineChatWidget, 'getCodeBlockText'> = Object.create(TerminalInlineChatWidget.prototype, {
-			chatWidget: { value: { viewModel: { getItems: () => [response] }, getCodeBlockInfosForResponse: () => renderedCodeBlocks } },
-			_modelService: { value: modelService }
+		const renderedModel = store.add(modelService.createModel('rendered', null));
+		const response = { setVote: () => { }, response: { getMarkdown: () => 'Text\n```sh\necho 1\n```\n```sh\necho 2\necho 3\n```\n```sh\n```' } };
+		const widget: TerminalInlineChatWidget = Object.assign(Object.create(TerminalInlineChatWidget.prototype), {
+			chatWidget: { viewModel: { getItems: () => [response] }, getCodeBlockInfosForResponse: () => [{ uri: renderedModel.uri }] },
+			_modelService: modelService
 		});
-		return { widget, modelService };
-	}
-
-	test('reads code blocks that are not rendered yet without creating models', async () => {
-		const { widget, modelService } = createWidget('Text\n```sh\necho 1\necho 2\n```\n```sh\n```\n', []);
 
 		deepStrictEqual({
-			codeBlocks: [await widget.getCodeBlockText(0), await widget.getCodeBlockText(1), await widget.getCodeBlockText(2)],
+			codeBlocks: [await widget.getCodeBlockText(0), await widget.getCodeBlockText(1), await widget.getCodeBlockText(2), await widget.getCodeBlockText(3)],
 			models: modelService.getModels().length
 		}, {
-			codeBlocks: ['echo 1\necho 2', '', undefined],
-			models: 0
+			codeBlocks: ['rendered', 'echo 2\necho 3', '', undefined],
+			models: 1
 		});
-	});
-
-	test('reads rendered code blocks from their model', async () => {
-		const uri = URI.parse('test://code-block/0');
-		const { widget, modelService } = createWidget('```sh\necho 1\n```', [{ uri }]);
-		const model = store.add(modelService.createModel('echo 1', null, uri));
-
-		deepStrictEqual(await widget.getCodeBlockText(0), model.getValue());
 	});
 });
