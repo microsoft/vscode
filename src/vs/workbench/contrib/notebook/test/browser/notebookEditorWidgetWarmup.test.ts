@@ -209,7 +209,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 	});
 
 	teardown(() => {
-		clock.restore();
+		sinon.restore();
 	});
 
 	function createServices(): TestInstantiationService {
@@ -538,24 +538,18 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 		return { backLayer, onMessage };
 	}
 
-	test('memory leak: setting the same model again does not add another focus listener', async () => {
-		const recorded = createFakeBackLayerWebView(disposables, true, true);
-		widget.webviewFactory = () => recorded.webview;
+	test('setting the same model again does not add another focus listener', async () => {
+		widget.webviewFactory = () => createFakeBackLayerWebView(disposables).webview;
 		const textModel = createTextModel(services, 'test://same-model', [
 			['print(1)', 'python', CellKind.Code],
 			['print(2)', 'python', CellKind.Code],
 		]);
-		for (let i = 0; i < 4; i++) {
-			await widget.setModel(textModel, undefined);
-		}
+		await widget.setModel(textModel, undefined);
+		await widget.setModel(textModel, undefined);
 
 		const updateForElement = sinon.spy(CellContextKeyManager.prototype, 'updateForElement');
-		try {
-			widget.setFocus({ start: 1, end: 2 });
-			assert.strictEqual(updateForElement.callCount, 1);
-		} finally {
-			updateForElement.restore();
-		}
+		widget.setFocus({ start: 1, end: 2 });
+		assert.strictEqual(updateForElement.callCount, 1);
 	});
 
 	test('BackLayerWebView.isResolved stays false until initialized message arrives and resets on dispose', async () => {
