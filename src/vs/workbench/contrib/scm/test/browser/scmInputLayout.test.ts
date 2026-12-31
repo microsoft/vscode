@@ -16,6 +16,7 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ConfigurationTarget } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IUserInteractionService, MockUserInteractionService } from '../../../../../platform/userInteraction/browser/userInteractionService.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../common/views.js';
@@ -106,6 +107,25 @@ suite('SCM input layout', () => {
 		}
 	});
 
+	test('turns word based suggestions off until the text model is disposed', () => {
+		const { config, instantiationService, repository } = createRepository();
+		instantiationService.stub(ISCMViewService, {});
+		config.setUserConfiguration('editor.wordBasedSuggestions', 'matchingDocuments');
+		const updates: unknown[][] = [];
+		config.updateValue = async (...args: unknown[]) => { updates.push(args); };
+		const widget = store.add(instantiationService.createInstance(SCMInputWidget, $('div'), $('div')));
+		const textModel = repository.provider.inputBoxTextModel;
+
+		widget.input = repository.input;
+		widget.dispose();
+		const whileOpen = [...updates];
+		textModel.dispose();
+
+		const off = ['editor.wordBasedSuggestions', 'off', { resource: textModel.uri }, ConfigurationTarget.MEMORY];
+		const removed = ['editor.wordBasedSuggestions', undefined, { resource: textModel.uri }, ConfigurationTarget.MEMORY];
+		assert.deepStrictEqual({ whileOpen, updates }, { whileOpen: [off], updates: [off, removed] });
+	});
+
 	function createRepository() {
 		const config = new TestConfigurationService({ 'scm.inputFontFamily': 'default', 'scm.inputFontSize': 14, 'editor.wordBasedSuggestions': 'off' });
 		const instantiationService = workbenchInstantiationService({ configurationService: () => config }, store);
@@ -145,7 +165,7 @@ suite('SCM input layout', () => {
 			override setValue(): void { }
 			override validateInput = async () => undefined;
 		};
-		return { instantiationService, repository, onDidChangeResourceGroups };
+		return { config, instantiationService, repository, onDidChangeResourceGroups };
 	}
 
 	async function refreshWithFocusedInput(duringRefresh: (view: SCMViewPane) => void) {

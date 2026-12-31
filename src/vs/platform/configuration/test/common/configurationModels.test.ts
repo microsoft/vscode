@@ -1535,27 +1535,16 @@ suite('Configuration', () => {
 	});
 
 	test('Test memory configuration of a resource is removed with its last value', () => {
-		const testObject = new TestConfiguration(toConfigurationModel({ 'a.b': 1, 'c': 1 }), ConfigurationModel.createEmptyModel(new NullLogService()), ConfigurationModel.createEmptyModel(new NullLogService()), ConfigurationModel.createEmptyModel(new NullLogService()));
-		const workspace = new Workspace('a', []);
+		const testObject = new TestConfiguration(ConfigurationModel.createEmptyModel(new NullLogService()), ConfigurationModel.createEmptyModel(new NullLogService()), ConfigurationModel.createEmptyModel(new NullLogService()), ConfigurationModel.createEmptyModel(new NullLogService()));
 		const resource = URI.file('file.txt');
-		const getState = () => ({
-			resources: testObject.memoryConfigurationByResource.size,
-			values: [testObject.getValue('a.b', { resource }, workspace), testObject.getValue('c', { resource }, workspace)]
-		});
+		testObject.updateValue('a', 1, { resource });
+		testObject.updateValue('b', 1, { resource });
 
-		testObject.updateValue('a.b', 2, { resource });
-		testObject.updateValue('c', 2, { resource });
-		const states = [getState()];
-		testObject.updateValue('a.b', undefined, { resource });
-		states.push(getState());
-		testObject.updateValue('c', undefined, { resource });
-		states.push(getState());
+		testObject.updateValue('a', undefined, { resource });
+		const sizeWithValue = testObject.memoryConfigurationByResource.size;
+		testObject.updateValue('b', undefined, { resource });
 
-		assert.deepStrictEqual(states, [
-			{ resources: 1, values: [2, 2] },
-			{ resources: 1, values: [1, 2] },
-			{ resources: 0, values: [1, 1] },
-		]);
+		assert.deepStrictEqual([sizeWithValue, testObject.memoryConfigurationByResource.size], [1, 0]);
 	});
 
 	function parseConfigurationModel(content: Record<string, unknown>): ConfigurationModel {

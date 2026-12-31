@@ -86,21 +86,15 @@ const enum SCMInputWidgetStorageKey {
 }
 
 /**
- * Turns off word based suggestions for the text model, until the text model is disposed.
+ * Turns word based suggestions off for the text model, until the text model is disposed.
+ * Not a method of the widget, so that the listener does not keep the widget in memory as long as the text model.
  */
-export function disableWordBasedSuggestions(textModel: ITextModel, configurationService: IConfigurationService): void {
+function disableWordBasedSuggestions(textModel: ITextModel, configurationService: IConfigurationService): void {
 	const overrides = { resource: textModel.uri };
-	if (configurationService.getValue('editor.wordBasedSuggestions', overrides) === 'off') {
-		return;
+	if (configurationService.getValue('editor.wordBasedSuggestions', overrides) !== 'off') {
+		configurationService.updateValue('editor.wordBasedSuggestions', 'off', overrides, ConfigurationTarget.MEMORY);
+		Event.once(textModel.onWillDispose)(() => configurationService.updateValue('editor.wordBasedSuggestions', undefined, overrides, ConfigurationTarget.MEMORY));
 	}
-
-	configurationService.updateValue('editor.wordBasedSuggestions', 'off', overrides, ConfigurationTarget.MEMORY);
-
-	// Not tied to an input widget, since the widget can show another input before the text model is disposed
-	const listener = textModel.onWillDispose(() => {
-		listener.dispose();
-		configurationService.updateValue('editor.wordBasedSuggestions', undefined, overrides, ConfigurationTarget.MEMORY);
-	});
 }
 
 export class SCMInputWidgetActionRunner extends ActionRunner {
