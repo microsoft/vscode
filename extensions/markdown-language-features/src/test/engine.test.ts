@@ -36,6 +36,15 @@ suite('markdown.engine', () => {
 			assert.doesNotMatch(html, /katex-error/);
 			assert.ok(html.includes('$.getJSON'));
 		});
+
+		test('Keeps one source marker outside an HTML paragraph containing math', async () => {
+			const markdown = '# Heading\n\n<p>before $x$ between $$y$$ after</p>';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.strictEqual(html.match(/<div\b/g)?.length, 1);
+			assert.match(html, /<div\s+data-line="2" class="code-line"[^>]*><\/div>\s*<p>before /);
+			assert.ok(html.includes('</span> between <span '));
+			assert.ok(html.includes('</span> after</p>'));
+		});
 	});
 
 	suite('image-caching', () => {
