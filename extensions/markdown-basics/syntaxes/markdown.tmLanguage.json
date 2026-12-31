@@ -4,7 +4,7 @@
 		"If you want to provide a fix or improvement, please create a pull request against the original repository.",
 		"Once accepted there, we are happy to receive an update request."
 	],
-	"version": "https://github.com/microsoft/vscode-markdown-tm-grammar/commit/e8c3fd33ac84732f6831c338b3d27372f91cb64a",
+	"version": "https://github.com/microsoft/vscode-markdown-tm-grammar/commit/c3a1043adbf62df18ad2d4bae0875f3e725dd8b3",
 	"name": "Markdown",
 	"scopeName": "text.html.markdown",
 	"injections": {
@@ -2184,13 +2184,13 @@
 		"footnote-def": {
 			"begin": "(?:^|\\G)[ ]{0,3}(\\[)(\\^[^\\s\\[\\]]+)(\\])(:)",
 			"while": "(?:^|\\G)(?:[ \\t]*$|(?:[ ]{4}|[ ]{0,3}\\t))",
-			"name": "meta.link.reference.def.markdown",
+			"name": "meta.footnote.definition.markdown",
 			"beginCaptures": {
 				"1": {
 					"name": "punctuation.definition.constant.markdown"
 				},
 				"2": {
-					"name": "constant.other.reference.link.markdown"
+					"name": "meta.link.reference.def.markdown constant.other.reference.link.markdown"
 				},
 				"3": {
 					"name": "punctuation.definition.constant.markdown"
@@ -2218,13 +2218,13 @@
 		"footnote-def-1": {
 			"begin": "(?:^|\\G)[ ]{0,3}(\\[)(\\^[^\\s\\[\\]]+)(\\])(:)",
 			"while": "\\G(?:[ \\t]*$|(?:(?<=\\t)|[ ]{0,2}\\t|[ ]{3})(?:[ ]{0,3}\\t|[ ]{1}))",
-			"name": "meta.link.reference.def.markdown",
+			"name": "meta.footnote.definition.markdown",
 			"beginCaptures": {
 				"1": {
 					"name": "punctuation.definition.constant.markdown"
 				},
 				"2": {
-					"name": "constant.other.reference.link.markdown"
+					"name": "meta.link.reference.def.markdown constant.other.reference.link.markdown"
 				},
 				"3": {
 					"name": "punctuation.definition.constant.markdown"
@@ -2252,13 +2252,13 @@
 		"footnote-def-2": {
 			"begin": "(?:^|\\G)[ ]{0,3}(\\[)(\\^[^\\s\\[\\]]+)(\\])(:)",
 			"while": "\\G(?:[ \\t]*$|(?:(?<=\\t)|[ ]{0,1}\\t|[ ]{2})(?:[ ]{0,3}\\t|[ ]{2}))",
-			"name": "meta.link.reference.def.markdown",
+			"name": "meta.footnote.definition.markdown",
 			"beginCaptures": {
 				"1": {
 					"name": "punctuation.definition.constant.markdown"
 				},
 				"2": {
-					"name": "constant.other.reference.link.markdown"
+					"name": "meta.link.reference.def.markdown constant.other.reference.link.markdown"
 				},
 				"3": {
 					"name": "punctuation.definition.constant.markdown"
@@ -2286,13 +2286,13 @@
 		"footnote-def-3": {
 			"begin": "(?:^|\\G)[ ]{0,3}(\\[)(\\^[^\\s\\[\\]]+)(\\])(:)",
 			"while": "\\G(?:[ \\t]*$|(?:(?<=\\t)|[ ]{0,0}\\t|[ ]{1})(?:[ ]{0,3}\\t|[ ]{3}))",
-			"name": "meta.link.reference.def.markdown",
+			"name": "meta.footnote.definition.markdown",
 			"beginCaptures": {
 				"1": {
 					"name": "punctuation.definition.constant.markdown"
 				},
 				"2": {
-					"name": "constant.other.reference.link.markdown"
+					"name": "meta.link.reference.def.markdown constant.other.reference.link.markdown"
 				},
 				"3": {
 					"name": "punctuation.definition.constant.markdown"
@@ -4917,10 +4917,11 @@
 					"name": "punctuation.definition.link.title.begin.markdown"
 				},
 				"2": {
-					"name": "string.other.link.title.markdown"
+					"name": "string.other.link.title.markdown.shortcut",
+					"patterns": []
 				},
 				"3": {
-					"name": "string.other.link.title.markdown",
+					"name": "string.other.link.title.markdown.shortcut",
 					"patterns": [
 						{
 							"include": "#inline"

@@ -220,3 +220,11 @@ code | `$\theta$`
 |$x|y$|
 |$x$ `$y$`|$\theta$|
 | $\theta$ \ | `$x$` |
+
+[value $\theta$]
+
+[value $x$ and `$y$`]
+
+[literal <span title="$z$">text</span>]
+
+[explicit $x$](url) and [reference $y$][ref]

@@ -4225,7 +4225,7 @@
 	},
 	{
 		"c": "ABBR",
-		"t": "text.html.markdown meta.paragraph.markdown meta.link.reference.markdown string.other.link.title.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown meta.link.reference.markdown string.other.link.title.markdown.shortcut",
 		"r": {
 			"dark_plus": "string: #CE9178",
 			"light_plus": "string: #A31515",
@@ -5041,7 +5041,7 @@
 	},
 	{
 		"c": "[",
-		"t": "text.html.markdown markup.quote.markdown meta.link.reference.def.markdown punctuation.definition.constant.markdown",
+		"t": "text.html.markdown markup.quote.markdown meta.footnote.definition.markdown punctuation.definition.constant.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -5057,7 +5057,7 @@
 	},
 	{
 		"c": "^n",
-		"t": "text.html.markdown markup.quote.markdown meta.link.reference.def.markdown constant.other.reference.link.markdown",
+		"t": "text.html.markdown markup.quote.markdown meta.footnote.definition.markdown meta.link.reference.def.markdown constant.other.reference.link.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -5073,7 +5073,7 @@
 	},
 	{
 		"c": "]",
-		"t": "text.html.markdown markup.quote.markdown meta.link.reference.def.markdown punctuation.definition.constant.markdown",
+		"t": "text.html.markdown markup.quote.markdown meta.footnote.definition.markdown punctuation.definition.constant.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -5089,7 +5089,7 @@
 	},
 	{
 		"c": ":",
-		"t": "text.html.markdown markup.quote.markdown meta.link.reference.def.markdown punctuation.separator.key-value.markdown",
+		"t": "text.html.markdown markup.quote.markdown meta.footnote.definition.markdown punctuation.separator.key-value.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -5105,7 +5105,7 @@
 	},
 	{
 		"c": " note",
-		"t": "text.html.markdown markup.quote.markdown meta.link.reference.def.markdown meta.paragraph.markdown",
+		"t": "text.html.markdown markup.quote.markdown meta.footnote.definition.markdown meta.paragraph.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -5169,7 +5169,7 @@
 	},
 	{
 		"c": "  ",
-		"t": "text.html.markdown markup.quote.markdown meta.link.reference.def.markdown",
+		"t": "text.html.markdown markup.quote.markdown meta.footnote.definition.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -5185,7 +5185,7 @@
 	},
 	{
 		"c": "  ",
-		"t": "text.html.markdown markup.quote.markdown meta.link.reference.def.markdown meta.paragraph.markdown",
+		"t": "text.html.markdown markup.quote.markdown meta.footnote.definition.markdown meta.paragraph.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -5201,7 +5201,7 @@
 	},
 	{
 		"c": "**",
-		"t": "text.html.markdown markup.quote.markdown meta.link.reference.def.markdown meta.paragraph.markdown markup.bold.markdown punctuation.definition.bold.markdown",
+		"t": "text.html.markdown markup.quote.markdown meta.footnote.definition.markdown meta.paragraph.markdown markup.bold.markdown punctuation.definition.bold.markdown",
 		"r": {
 			"dark_plus": "markup.bold: #569CD6",
 			"light_plus": "markup.bold: #000080",
@@ -5217,7 +5217,7 @@
 	},
 	{
 		"c": "six",
-		"t": "text.html.markdown markup.quote.markdown meta.link.reference.def.markdown meta.paragraph.markdown markup.bold.markdown",
+		"t": "text.html.markdown markup.quote.markdown meta.footnote.definition.markdown meta.paragraph.markdown markup.bold.markdown",
 		"r": {
 			"dark_plus": "markup.bold: #569CD6",
 			"light_plus": "markup.bold: #000080",
@@ -5233,7 +5233,7 @@
 	},
 	{
 		"c": "**",
-		"t": "text.html.markdown markup.quote.markdown meta.link.reference.def.markdown meta.paragraph.markdown markup.bold.markdown punctuation.definition.bold.markdown",
+		"t": "text.html.markdown markup.quote.markdown meta.footnote.definition.markdown meta.paragraph.markdown markup.bold.markdown punctuation.definition.bold.markdown",
 		"r": {
 			"dark_plus": "markup.bold: #569CD6",
 			"light_plus": "markup.bold: #000080",
@@ -5297,7 +5297,7 @@
 	},
 	{
 		"c": "\t",
-		"t": "text.html.markdown markup.quote.markdown meta.link.reference.def.markdown",
+		"t": "text.html.markdown markup.quote.markdown meta.footnote.definition.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -5313,7 +5313,7 @@
 	},
 	{
 		"c": "  **eight**",
-		"t": "text.html.markdown markup.quote.markdown meta.link.reference.def.markdown markup.raw.block.markdown",
+		"t": "text.html.markdown markup.quote.markdown meta.footnote.definition.markdown markup.raw.block.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -6673,7 +6673,7 @@
 	},
 	{
 		"c": "[",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.fenced_code.block.markdown meta.embedded.block.markdown meta.link.reference.def.markdown punctuation.definition.constant.markdown",
+		"t": "text.html.markdown markup.list.unnumbered.markdown markup.fenced_code.block.markdown meta.embedded.block.markdown meta.footnote.definition.markdown punctuation.definition.constant.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6689,7 +6689,7 @@
 	},
 	{
 		"c": "^n",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.fenced_code.block.markdown meta.embedded.block.markdown meta.link.reference.def.markdown constant.other.reference.link.markdown",
+		"t": "text.html.markdown markup.list.unnumbered.markdown markup.fenced_code.block.markdown meta.embedded.block.markdown meta.footnote.definition.markdown meta.link.reference.def.markdown constant.other.reference.link.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6705,7 +6705,7 @@
 	},
 	{
 		"c": "]",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.fenced_code.block.markdown meta.embedded.block.markdown meta.link.reference.def.markdown punctuation.definition.constant.markdown",
+		"t": "text.html.markdown markup.list.unnumbered.markdown markup.fenced_code.block.markdown meta.embedded.block.markdown meta.footnote.definition.markdown punctuation.definition.constant.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6721,7 +6721,7 @@
 	},
 	{
 		"c": ":",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.fenced_code.block.markdown meta.embedded.block.markdown meta.link.reference.def.markdown punctuation.separator.key-value.markdown",
+		"t": "text.html.markdown markup.list.unnumbered.markdown markup.fenced_code.block.markdown meta.embedded.block.markdown meta.footnote.definition.markdown punctuation.separator.key-value.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6737,7 +6737,7 @@
 	},
 	{
 		"c": " note",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.fenced_code.block.markdown meta.embedded.block.markdown meta.link.reference.def.markdown meta.paragraph.markdown",
+		"t": "text.html.markdown markup.list.unnumbered.markdown markup.fenced_code.block.markdown meta.embedded.block.markdown meta.footnote.definition.markdown meta.paragraph.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
