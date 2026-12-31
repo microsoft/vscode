@@ -24,8 +24,6 @@ interface ITestWebviewWindow extends Window {
 		postMessage(msg: IPostedWebviewMessage): void;
 	};
 	Date: DateConstructor;
-	KeyboardEvent: typeof KeyboardEvent;
-	MessageEvent: typeof MessageEvent;
 	WheelEvent: typeof WheelEvent;
 }
 
@@ -39,7 +37,6 @@ interface IWebviewHarness {
 	createOutputCell(cellId: string): HTMLElement;
 	createScrollableBox(parent: HTMLElement, id: string, overflowY: string, scrollHeight: number, clientHeight: number, scrollTop: number): HTMLElement;
 	dispatchWheel(target: Element, deltaY: number, preventDefault?: boolean): number;
-	pressAlt(): void;
 	sendMessage(message: ToWebviewMessage): Promise<void>;
 }
 
@@ -83,7 +80,7 @@ function installIframeClock(win: ITestWebviewWindow): IFakeClock {
 	};
 }
 
-suite('Notebook Webview Preloads Wheel Scrolling', () => {
+suite('Notebook Webview Preloads', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	async function setupWebview(): Promise<IWebviewHarness> {
@@ -191,12 +188,9 @@ suite('Notebook Webview Preloads Wheel Scrolling', () => {
 				target.dispatchEvent(event);
 				return postedMessages.filter(m => m.type === 'did-scroll-wheel').length - before;
 			},
-			pressAlt(): void {
-				win.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Alt', altKey: true }));
-			},
 			async sendMessage(message: ToWebviewMessage): Promise<void> {
-				win.dispatchEvent(new win.MessageEvent('message', { data: message }));
-				await timeout(0);
+				win.dispatchEvent(new MessageEvent('message', { data: message }));
+				await timeout(0); // outputs are created in a microtask
 			}
 		};
 	}
@@ -413,11 +407,28 @@ suite('Notebook Webview Preloads Wheel Scrolling', () => {
 		const visible = await showOutput('output-2');
 
 		await wv.sendMessage({ type: 'clearOutput', cellId: 'cell-1', outputId: 'output-1', cellUri: '', rendererId: undefined });
-		wv.pressAlt();
+
+		// Start from the opposite value, so that it only changes if the output still listens
+		const getDraggableAfter = (event: Event, draggable: boolean) => {
+			removed.draggable = draggable;
+			visible.draggable = draggable;
+			wv.doc.defaultView!.dispatchEvent(event);
+			return { removed: removed.draggable, visible: visible.draggable };
+		};
 
 		assert.deepStrictEqual(
-			{ removedIsConnected: removed.isConnected, removed: removed.draggable, visible: visible.draggable },
-			{ removedIsConnected: false, removed: false, visible: true }
+			{
+				removedIsConnected: removed.isConnected,
+				keydown: getDraggableAfter(new KeyboardEvent('keydown', { altKey: true }), false),
+				keyup: getDraggableAfter(new KeyboardEvent('keyup'), true),
+				blur: getDraggableAfter(new FocusEvent('blur'), true)
+			},
+			{
+				removedIsConnected: false,
+				keydown: { removed: false, visible: true },
+				keyup: { removed: true, visible: false },
+				blur: { removed: true, visible: false }
+			}
 		);
 	});
 });
