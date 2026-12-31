@@ -64,6 +64,7 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					'    <code>$z$</code> It costs $5 or $10',
 					'</details>',
 				].join('\n'), 'text/markdown');
+				const unmatched = render('<code>\n\n\\begin{equation}\n</code>\n\n# After', 'text/markdown');
 				const nested = [
 					String.raw`\left[\begin{matrix}\left(1+2\right) & 3 \\ 4 & 5\end{matrix}\right]`,
 					String.raw`\left\langle \begin{matrix} \left(\%\right) & 2 \\right & 3 % ignore \right]
@@ -88,6 +89,7 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					htmlTitle: html.querySelector('details')?.title,
 					htmlCode: html.querySelector('code')?.textContent,
 					htmlPrices: html.textContent.includes('It costs $5 or $10'),
+					headingAfterCode: unmatched.querySelector('h1')?.textContent,
 					invalidMatchesMarkdown,
 					macroExpansion: [beforeInvalid, afterInvalid],
 					macroRemainsUndefined: !!render(String.raw`$\failedmarker$`).querySelector('.katex-error'),
@@ -100,6 +102,7 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 			matrixMatchesInline: true, nestedMatricesMatchInline: [true, true], displayModes: [false, false, true], proseMatchesMarkdown: true,
 			markdownMath: false, invalidMatchesMarkdown: true, macroExpansion: ['xy', 'xy'], macroRemainsUndefined: true, restrictedClass: false, form: trusted,
 			htmlInline: 'x', htmlDisplay: 'x+y=z', htmlTitle: '$title$', htmlCode: '$z$', htmlPrices: true,
+			headingAfterCode: 'After',
 		})));
 	} finally {
 		await browser.close();
