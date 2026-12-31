@@ -4,11 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Emitter } from '../../../../../base/common/event.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { Event } from '../../../../../base/common/event.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { IRange, Range } from '../../../../../editor/common/core/range.js';
+import { Range } from '../../../../../editor/common/core/range.js';
 import { CommentThread, CommentThreadCollapsibleState } from '../../../../../editor/common/languages.js';
 import { withTestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
 import { ICommentInfo, ICommentService } from '../../browser/commentService.js';
@@ -17,40 +16,28 @@ import { CommentThreadRangeDecorator } from '../../browser/commentThreadRangeDec
 suite('CommentThreadRangeDecorator', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('removes the previous listeners when the comment threads are updated', () => {
+	test('disposes the listener of a comment thread once when the thread is collapsed', () => {
 		withTestCodeEditor('first line\nsecond line', {}, editor => {
-			const onDidChangeCurrentCommentThread = store.add(new Emitter<CommentThread | undefined>());
-			const onDidUpdateCommentThreads = store.add(new Emitter<never>());
-			const onDidChangeCollapsibleState = store.add(new Emitter<CommentThreadCollapsibleState | undefined>());
-			const decorator = store.add(new CommentThreadRangeDecorator(new class extends mock<ICommentService>() {
-				override readonly onDidChangeCurrentCommentThread = onDidChangeCurrentCommentThread.event;
-				override readonly onDidUpdateCommentThreads = onDidUpdateCommentThreads.event;
-			}));
-			const thread = new class extends mock<CommentThread<IRange>>() {
-				override readonly isDisposed = false;
-				override readonly range = new Range(1, 1, 2, 5);
-				override readonly collapsibleState = CommentThreadCollapsibleState.Expanded;
-				override readonly onDidChangeCollapsibleState = onDidChangeCollapsibleState.event;
-			};
-			const commentInfo = new class extends mock<ICommentInfo<IRange>>() {
-				override readonly threads = [thread];
-			};
+			const decorator = store.add(new CommentThreadRangeDecorator(upcastPartial<ICommentService>({
+				onDidChangeCurrentCommentThread: Event.None,
+				onDidUpdateCommentThreads: Event.None
+			})));
+			const events: string[] = [];
+			const listeners: ((state: CommentThreadCollapsibleState) => unknown)[] = [];
+			const thread = upcastPartial<CommentThread>({
+				range: new Range(1, 1, 2, 5),
+				onDidChangeCollapsibleState: listener => {
+					const id = listeners.push(listener);
+					events.push(`add ${id}`);
+					return { dispose: () => { events.push(`dispose ${id}`); } };
+				}
+			});
 
-			decorator.update(editor, [commentInfo]);
-			onDidChangeCollapsibleState.fire(CommentThreadCollapsibleState.Expanded);
-			onDidChangeCollapsibleState.fire(CommentThreadCollapsibleState.Expanded);
-
-			const listeners: DisposableStore = Reflect.get(decorator, 'threadCollapseStateListeners');
-			const listenerCount = Reflect.get(listeners, '_toDispose')?.size;
+			decorator.update(editor, [upcastPartial<ICommentInfo>({ threads: [thread] })]);
+			listeners[0](CommentThreadCollapsibleState.Collapsed);
 			decorator.dispose();
 
-			assert.deepStrictEqual({
-				listenerCount,
-				hasListenersAfterDispose: onDidChangeCollapsibleState.hasListeners()
-			}, {
-				listenerCount: 1,
-				hasListenersAfterDispose: false
-			});
+			assert.deepStrictEqual(events, ['add 1', 'dispose 1', 'add 2', 'dispose 2']);
 		});
 	});
 });
