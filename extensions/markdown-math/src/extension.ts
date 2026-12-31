@@ -2,9 +2,10 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
+import type MarkdownIt from 'markdown-it';
 import * as vscode from 'vscode';
 
-declare function require(path: string): any;
+declare function require(path: '@vscode/markdown-it-katex'): MarkdownIt.PluginWithOptions;
 
 const markdownMathSetting = 'markdown.math';
 
@@ -26,19 +27,21 @@ export function activate(context: vscode.ExtensionContext) {
 	}, undefined, context.subscriptions);
 
 	return {
-		extendMarkdownIt(md: any) {
+		extendMarkdownIt(md: MarkdownIt) {
 			if (isEnabled()) {
-				const katex = require('@vscode/markdown-it-katex').default;
+				const markdownItKatex = require('@vscode/markdown-it-katex');
 				const settingsMacros = getMacros();
 				const options = {
 					enableFencedBlocks: true,
+					enableMathInlineInHtml: true,
+					enableMathBlockInHtml: true,
 					globalGroup: true,
 					macros: { ...settingsMacros }
 				};
 				md.core.ruler.push('reset-katex-macros', () => {
 					options.macros = { ...settingsMacros };
 				});
-				return md.use(katex, options);
+				return md.use(markdownItKatex, options);
 			}
 			return md;
 		}

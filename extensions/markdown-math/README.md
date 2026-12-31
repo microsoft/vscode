@@ -4,4 +4,6 @@
 
 Adds math rendering using [KaTeX](https://katex.org) to VS Code's built-in markdown preview and markdown cells in notebooks.
 
+Both render `$…$` inline math and `$$…$$` display math in the text of HTML blocks, such as `<div>$x$</div>`. Math stays literal in HTML attributes, comments, and `code` and `pre` elements.
+
 Notebook `text/latex` outputs can mix prose with `$…$` inline math or `$$…$$` display math. A standalone `\left … \right` pair, such as a bracketed matrix from `IPython.display.Latex`, also renders without dollar signs.

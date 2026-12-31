@@ -1601,12 +1601,12 @@ importers:
         specifier: file:../../vendor/markdown-it-katex-6b3d326.tgz
         version: file:vendor/markdown-it-katex-6b3d326.tgz
       katex:
-        specifier: ^0.16.47
-        version: 0.16.47
+        specifier: ^0.19.1
+        version: 0.19.1
     devDependencies:
       '@types/markdown-it':
-        specifier: ^0.0.0
-        version: 0.0.0
+        specifier: ^14.1.2
+        version: 14.1.2
       '@types/node':
         specifier: 24.x
         version: 24.12.4
@@ -5172,9 +5172,6 @@ packages:
 
   '@types/lodash@4.17.25':
     resolution: {integrity: sha512-+K1NIO8I+F9/wNulfVvu23QYd0Pe9/OCqRrim4NoYIf1VoEDL90Ve4ClzpyqBLc7NpGGWRvYNCKZ1BE/Jpf8dQ==}
-
-  '@types/markdown-it@0.0.0':
-    resolution: {integrity: sha512-rLEOTm6Wi9M8GFnIK7VczXSEThIN/eVoevpTYVk+FD/DPX3N15Sj9b3vkjjDY63U0Zw1yawf13CI92CCHpC5kw==}
 
   '@types/markdown-it@12.2.3':
     resolution: {integrity: sha512-GKMHFfv3458yYy+v/N8gjufHO6MSZKCOXpZc5GXIWWy8uldwfmPn98vp81gZ5f9SVw8YYBctgfJ22a2d7AOMeQ==}
@@ -15399,8 +15396,6 @@ snapshots:
   '@types/lodash@4.14.104': {}
 
   '@types/lodash@4.17.25': {}
-
-  '@types/markdown-it@0.0.0': {}
 
   '@types/markdown-it@12.2.3':
     dependencies:

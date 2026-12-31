@@ -55,6 +55,15 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				};
 				const bare = render(matrix);
 				const inline = render(`$${matrix}$`);
+				const html = render([
+					'<details title="$title$">',
+					'    <summary>Equation for $x$</summary>',
+					'    $$',
+					'    x + y = z',
+					'    $$',
+					'    <code>$z$</code> It costs $5 or $10',
+					'</details>',
+				].join('\n'), 'text/markdown');
 				const nested = [
 					String.raw`\left[\begin{matrix}\left(1+2\right) & 3 \\ 4 & 5\end{matrix}\right]`,
 					String.raw`\left\langle \begin{matrix} \left(\%\right) & 2 \\right & 3 % ignore \right]
@@ -74,6 +83,11 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					displayModes: [bare, inline, render(`$$${matrix}$$`)].map(node => !!node.querySelector('.katex-display')),
 					proseMatchesMarkdown: [mixed, String.raw`\left[x\right] followed by \left[y\right]`].every(text => render(text).innerHTML === render(text, 'text/markdown').innerHTML),
 					markdownMath: !!render(matrix, 'text/markdown').querySelector('.katex'),
+					htmlInline: html.querySelector('summary .katex-html')?.textContent,
+					htmlDisplay: html.querySelector('details .katex-display .katex-html')?.textContent,
+					htmlTitle: html.querySelector('details')?.title,
+					htmlCode: html.querySelector('code')?.textContent,
+					htmlPrices: html.textContent.includes('It costs $5 or $10'),
 					invalidMatchesMarkdown,
 					macroExpansion: [beforeInvalid, afterInvalid],
 					macroRemainsUndefined: !!render(String.raw`$\failedmarker$`).querySelector('.katex-error'),
@@ -85,6 +99,7 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 		assert.deepStrictEqual(actual, trustModes.map(trusted => ({
 			matrixMatchesInline: true, nestedMatricesMatchInline: [true, true], displayModes: [false, false, true], proseMatchesMarkdown: true,
 			markdownMath: false, invalidMatchesMarkdown: true, macroExpansion: ['xy', 'xy'], macroRemainsUndefined: true, restrictedClass: false, form: trusted,
+			htmlInline: 'x', htmlDisplay: 'x+y=z', htmlTitle: '$title$', htmlCode: '$z$', htmlPrices: true,
 		})));
 	} finally {
 		await browser.close();
@@ -98,7 +113,7 @@ it('preserves wide typeset math and its accessible MathML in a narrow Markdown p
 	// The preview's notebook-out assets are copied verbatim from the plugin's KaTeX, not the top-level KaTeX.
 	const katexDist = path.dirname(createRequire(plugin).resolve('katex/dist/katex.min.css'));
 	const mathStyles: string[] = mathRequire('./package.json').contributes['markdown.previewStyles'];
-	const html = new MarkdownIt().use(mathRequire(plugin).default).render(`$$\n${'x_i + '.repeat(24)}\\frac{a}{b}\n$$`);
+	const html = new MarkdownIt().use(mathRequire(plugin)).render(`$$\n${'x_i + '.repeat(24)}\\frac{a}{b}\n$$`);
 
 	const browser = await chromium.launch();
 	try {

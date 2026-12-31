@@ -27,6 +27,15 @@ suite('markdown.engine', () => {
 			const engine = createNewMarkdownEngine();
 			assert.strictEqual((await engine.render(input)).html, output);
 		});
+
+		test('Renders math in HTML without interpreting jQuery in a table as math', async () => {
+			const markdown = '<div>$x$ and $$y$$</div>\n\n| Calls |\n|---|\n| $("#dialog").show() / $.getJSON |';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.strictEqual(html.match(/class="katex"/g)?.length, 2);
+			assert.match(html, /class="katex-display"/);
+			assert.doesNotMatch(html, /katex-error/);
+			assert.ok(html.includes('$.getJSON'));
+		});
 	});
 
 	suite('image-caching', () => {

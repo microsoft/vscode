@@ -111,7 +111,7 @@
     "build-notebook": "node ./esbuild.notebook.mts"
   },
   "devDependencies": {
-    "@types/markdown-it": "^0.0.0",
+    "@types/markdown-it": "^14.1.2",
     "@types/node": "24.x",
     "@types/vscode-notebook-renderer": "^1.60.0"
   },
@@ -121,6 +121,6 @@
   },
   "dependencies": {
     "@vscode/markdown-it-katex": "file:../../vendor/markdown-it-katex-6b3d326.tgz",
-    "katex": "^0.16.47"
+    "katex": "^0.19.1"
   }
 }
