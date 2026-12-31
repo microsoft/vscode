@@ -5,14 +5,13 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { raceTimeout, timeout } from '../../../../../base/common/async.js';
+import { timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { constObservable, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
-import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ICodeEditorService } from '../../../../../editor/browser/services/codeEditorService.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { Selection } from '../../../../../editor/common/core/selection.js';
@@ -176,44 +175,54 @@ suite('InlineChatController', () => {
 		assert.deepStrictEqual({ handled, saves }, { handled: false, saves: [] });
 	});
 
-	test('resolveOnResponse finishes when the session is closed without an edit', () => runWithFakedTimers({}, async () => {
+	test('resolveOnResponse finishes when the file is edited or the session is closed', async () => {
+		// Has a listener as long as the run observes the selected model
 		const modelChanges = store.add(new Emitter<void>());
-		const zone = upcastPartial<InlineChatZoneWidget>({
-			widget: upcastPartial<InlineChatZoneWidget['widget']>({
-				chatWidget: upcastPartial<ChatWidget>({
-					attachmentModel,
-					input: upcastPartial<ChatWidget['input']>({
-						selectedLanguageModel: observableFromEvent(modelChanges.event, () => undefined),
-						switchModelByQualifiedName: () => true,
-					}),
-					setModel: () => { },
-				}),
-				focus: () => { },
-				updateInfo: () => { },
-			}),
-			domNode: mainWindow.document.createElement('div'),
-			show: () => { },
-			hide: () => { },
-			dispose: () => { },
-		});
-		const entryState = observableValue('entryState', ModifiedFileEntryState.Modified);
-		const entry = upcastPartial<IModifiedFileEntry>({ state: entryState, isCurrentlyBeingModifiedBy: constObservable(undefined) });
 
-		const run = async (edits: boolean) => {
+		const run = async (event: 'edited' | 'closed' | 'closedBeforeSending' | 'closedWhileSending') => {
 			const onDidDispose = store.add(new Emitter<void>());
-			const session = upcastPartial<IInlineChatSession>({
-				uri: model.uri,
-				editingSession: upcastPartial<IChatEditReviewSession>({
-					onDidDispose: onDidDispose.event,
-					readEntry: () => edits ? entry : undefined,
+			const entry = observableValue<IModifiedFileEntry | undefined>('entry', undefined);
+			let sent = false;
+			const zone = upcastPartial<InlineChatZoneWidget>({
+				widget: upcastPartial<InlineChatZoneWidget['widget']>({
+					chatWidget: upcastPartial<ChatWidget>({
+						attachmentModel,
+						input: upcastPartial<ChatWidget['input']>({
+							selectedLanguageModel: observableFromEvent(modelChanges.event, () => undefined),
+							switchModelByQualifiedName: () => {
+								if (event === 'closedBeforeSending') {
+									onDidDispose.fire();
+								}
+								return true;
+							},
+						}),
+						setInput: () => { },
+						acceptInput: async () => {
+							sent = true;
+							if (event === 'closedWhileSending') {
+								onDidDispose.fire();
+							}
+							return undefined;
+						},
+					}),
+					focus: () => { },
 				}),
+				domNode: mainWindow.document.createElement('div'),
+				show: () => { },
+				dispose: () => { },
 			});
 			const controller = store.add(new InlineChatController(
 				store.add(createTestCodeEditor(model)),
 				upcastPartial<IInstantiationService>({ createInstance: (ctor: unknown) => ctor === InlineChatZoneWidget ? zone : Disposable.None }),
 				upcastPartial<INotebookEditorService>({ getNotebookForPossibleCell: () => undefined }),
-				upcastPartial<IInlineChatSessionService>({ onDidChangeSessions: Event.None, getSessionByTextModel: () => undefined, createSession: async () => session }),
-				upcastPartial<ICodeEditorService>({ listCodeEditors: () => [] }),
+				upcastPartial<IInlineChatSessionService>({
+					onDidChangeSessions: Event.None,
+					getSessionByTextModel: () => undefined,
+					createSession: async () => upcastPartial<IInlineChatSession>({
+						editingSession: upcastPartial<IChatEditReviewSession>({ onDidDispose: onDidDispose.event, readEntry: (_uri, reader) => entry.read(reader) }),
+					}),
+				}),
+				upcastPartial<ICodeEditorService>({}),
 				store.add(new MockContextKeyService()),
 				new TestConfigurationService({ [InlineChatConfigKeys.DefaultModel]: 'test-model' }),
 				upcastPartial<IEditorService>({ visibleEditorPanes: [] }),
@@ -223,16 +232,29 @@ suite('InlineChatController', () => {
 				upcastPartial<IChatEditingService>({ editingSessionsObs: constObservable([]) }),
 				upcastPartial<IChatService>({}),
 			));
-			const result = controller.run({ resolveOnResponse: true, attachDiagnostics: false });
+			let result: boolean | undefined;
+			void controller.run({ message: 'question', autoSend: true, resolveOnResponse: true, attachDiagnostics: false }).then(value => result = value);
 			await timeout(0);
 			const waiting = modelChanges.hasListeners();
-			onDidDispose.fire();
-			return { waiting, result: await raceTimeout(result, 1000), listening: modelChanges.hasListeners() };
+			if (event === 'edited') {
+				entry.set(upcastPartial<IModifiedFileEntry>({ state: constObservable(ModifiedFileEntryState.Modified), isCurrentlyBeingModifiedBy: constObservable(undefined) }), undefined);
+			} else if (event === 'closed') {
+				onDidDispose.fire();
+			}
+			await timeout(0);
+			return { sent, waiting, result, listening: modelChanges.hasListeners() };
 		};
 
-		assert.deepStrictEqual({ withEdit: await run(true), withoutEdit: await run(false) }, {
-			withEdit: { waiting: false, result: true, listening: false },
-			withoutEdit: { waiting: true, result: false, listening: false },
+		assert.deepStrictEqual({
+			edited: await run('edited'),
+			closed: await run('closed'),
+			closedBeforeSending: await run('closedBeforeSending'),
+			closedWhileSending: await run('closedWhileSending'),
+		}, {
+			edited: { sent: true, waiting: true, result: true, listening: false },
+			closed: { sent: true, waiting: true, result: false, listening: false },
+			closedBeforeSending: { sent: false, waiting: false, result: false, listening: false },
+			closedWhileSending: { sent: true, waiting: false, result: false, listening: false },
 		});
-	}));
+	});
 });

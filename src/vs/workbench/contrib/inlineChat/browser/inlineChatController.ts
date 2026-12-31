@@ -10,7 +10,7 @@ import { CancellationTokenSource } from '../../../../base/common/cancellation.js
 import { CancellationError, isCancellationError, onUnexpectedError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
 import { Lazy } from '../../../../base/common/lazy.js';
-import { DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { autorun, derived, IObservable, observableFromEvent, observableSignalFromEvent, observableValue, waitForState } from '../../../../base/common/observable.js';
 import { isEqual } from '../../../../base/common/resources.js';
@@ -770,6 +770,10 @@ export class InlineChatController implements IEditorContribution {
 		const sessionStore = new DisposableStore();
 
 		try {
+			// The session can be closed during every await below, so listen before the first one
+			const isClosed = observableValue(this, false);
+			sessionStore.add(session.editingSession.onDidDispose(() => isClosed.set(true, undefined)));
+
 			await this.#applyModelDefaults(session, sessionStore);
 
 			if (arg) {
@@ -821,7 +825,7 @@ export class InlineChatController implements IEditorContribution {
 					}
 					this.#zone.value.widget.chatWidget.input.setCurrentLanguageModel({ metadata: model, identifier: id }, true);
 				}
-				if (arg.message) {
+				if (arg.message && !isClosed.get()) {
 					this.#zone.value.widget.chatWidget.setInput(arg.message);
 					if (arg.autoSend) {
 						await this.#zone.value.widget.chatWidget.acceptInput();
@@ -836,24 +840,13 @@ export class InlineChatController implements IEditorContribution {
 				return !rejected;
 
 			} else {
-				// resolveOnResponse: ONLY wait for the file to be modified
+				// resolveOnResponse: ONLY wait for the file to be modified, or for the session to be closed without any edit, e.g. when the response is only text
 				const modifiedObs = derived(r => {
 					const entry = session.editingSession.readEntry(uri, r);
-					return entry?.state.read(r) === ModifiedFileEntryState.Modified && !entry?.isCurrentlyBeingModifiedBy.read(r);
+					const isModified = entry?.state.read(r) === ModifiedFileEntryState.Modified && !entry.isCurrentlyBeingModifiedBy.read(r);
+					return isModified || isClosed.read(r) ? isModified : undefined;
 				});
-				// The session can also be closed without any edit, e.g. when the response is only text
-				const closedCts = new CancellationTokenSource();
-				sessionStore.add(toDisposable(() => closedCts.dispose()));
-				sessionStore.add(session.editingSession.onDidDispose(() => closedCts.cancel()));
-				try {
-					await waitForState(modifiedObs, state => state === true, undefined, closedCts.token);
-				} catch (error) {
-					if (isCancellationError(error)) {
-						return false;
-					}
-					throw error;
-				}
-				return true;
+				return await waitForState(modifiedObs);
 			}
 		} finally {
 			sessionStore.dispose();
