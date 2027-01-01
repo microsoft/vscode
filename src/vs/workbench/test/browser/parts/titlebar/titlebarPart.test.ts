@@ -77,7 +77,7 @@ suite('CustomMenubarControl', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const allMenus = [MenuId.MenubarFileMenu, MenuId.MenubarEditMenu, MenuId.MenubarHelpMenu];
 
-	function createMenubar(menuBarVisibility = 'classic') {
+	function createMenubar(menuBarVisibility = 'classic', getRecentFile = () => 'recent.txt') {
 		const configuration = new TestConfigurationService({ window: { menuStyle: 'custom', menuBarVisibility } });
 		const instantiationService = workbenchInstantiationService({ configurationService: () => configuration }, store);
 		const recents = store.add(new Emitter<void>());
@@ -86,7 +86,8 @@ suite('CustomMenubarControl', () => {
 		instantiationService.stub(IWorkspacesService, new class extends TestWorkspacesService {
 			override onDidChangeRecentlyOpened = recents.event;
 			override async getRecentlyOpened() {
-				return { files: [{ fileUri: URI.file('recent.txt'), label: 'recent.txt' }], workspaces: [] };
+				const label = getRecentFile();
+				return { files: [{ fileUri: URI.file(label), label }], workspaces: [] };
 			}
 		}());
 		let state: State = State.Uninitialized;
@@ -168,19 +169,39 @@ suite('CustomMenubarControl', () => {
 		});
 	}));
 
+	function openMenu(container: HTMLElement, title: string) {
+		const button = container.querySelector<HTMLElement>(`[aria-label="${title}"]`)!;
+		button.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+		return [...button.querySelectorAll('.action-label')].map(item => item.textContent?.trim()).filter(Boolean);
+	}
+
 	for (const [title, label] of [['File', 'recent.txt'], ['Help', 'Checking for Updates...']]) {
 		(isMacintosh || isWeb ? test.skip : test)(`shows current ${title} actions on first opening a toggle menu`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { control, container, updates } = createMenubar('toggle');
 			await timeout(250);
 			updates.fire(State.CheckingForUpdates(true));
 			control.toggleFocus();
-			const button = container.querySelector<HTMLElement>(`[aria-label="${title}"]`)!;
-			button.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-			const labels = [...button.querySelectorAll('.action-label')].map(item => item.textContent?.trim());
+			const labels = openMenu(container, title);
 			control.dispose();
 			assert.ok(labels.includes(label), JSON.stringify(labels));
 		}));
 	}
+
+	(isMacintosh || isWeb ? test.skip : test)('keeps recent files current without rebuilding a collapsed toggle menu', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		let file = 'first.txt';
+		const { control, container, recents, reads } = createMenubar('toggle', () => file);
+		await timeout(250);
+		reads.length = 0;
+		file = 'second.txt';
+		recents.fire();
+		await timeout(250);
+		const collapsed = reads.splice(0);
+
+		control.toggleFocus();
+		const labels = openMenu(container, 'File');
+		control.dispose();
+		assert.deepStrictEqual({ collapsed, labels }, { collapsed: [], labels: ['second.txt', 'workbench.action.openRecent'] });
+	}));
 
 	(isMacintosh && !isWeb ? test.skip : test)('recovers updates after tabbing past the compact menu button', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { control, container, reads, updates } = createMenubar('compact');

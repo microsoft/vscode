@@ -117,7 +117,7 @@ export abstract class MenubarControl extends Disposable {
 		this._register(this.configurationService.onDidChangeConfiguration(e => this.onConfigurationUpdated(e)));
 
 		// Listen to update service
-		this._register(this.updateService.onStateChange(() => this.onUpdateStateChange()));
+		this._register(this.updateService.onStateChange(() => this.updateMenubar('Help')));
 
 		// Listen for changes in recently opened menu
 		this._register(this.workspacesService.onDidChangeRecentlyOpened(() => { this.onDidChangeRecentlyOpened(); }));
@@ -163,10 +163,6 @@ export abstract class MenubarControl extends Disposable {
 		}
 
 		return label;
-	}
-
-	protected onUpdateStateChange(): void {
-		this.updateMenubar('Help');
 	}
 
 	protected getOpenRecentActions(): (Separator | IOpenRecentAction)[] {
@@ -506,9 +502,9 @@ export class CustomMenubarControl extends MenubarControl {
 	private onDidVisibilityChange(visible: boolean): void {
 		if (visible) {
 			// A toggle menu receives focus immediately after becoming visible, blocking deferred updates.
+			this.updateMenubar('File');
 			this.updateMenubar('Help');
 			this.menuUpdater.flush();
-			this.onDidChangeRecentlyOpened();
 		}
 		this._onVisibilityChange.fire(visible);
 	}
@@ -570,7 +566,7 @@ export class CustomMenubarControl extends MenubarControl {
 			}));
 
 			// Prime File even when the menu starts collapsed in toggle or fullscreen mode.
-			super.onDidChangeRecentlyOpened();
+			this.onDidChangeRecentlyOpened();
 			if (this.menubar.isVisible) {
 				this._onVisibilityChange.fire(true);
 			}
@@ -727,20 +723,11 @@ export class CustomMenubarControl extends MenubarControl {
 		}
 	}
 
-	protected override onUpdateStateChange(): void {
-		if (!this.menubar?.isVisible) {
-			return;
+	protected override updateMenubar(menu?: 'File' | 'Help'): void {
+		// Keep the recent-file cache current while collapsed, but defer building File and Help until reveal.
+		if (!menu || this.menubar?.isVisible) {
+			super.updateMenubar(menu);
 		}
-
-		super.onUpdateStateChange();
-	}
-
-	protected override onDidChangeRecentlyOpened(): void {
-		if (!this.menubar?.isVisible) {
-			return;
-		}
-
-		super.onDidChangeRecentlyOpened();
 	}
 
 	protected override registerListeners(): void {
