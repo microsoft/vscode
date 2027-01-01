@@ -130,6 +130,7 @@ export function installTerminalBufferListeners(): Disposable[] {
 		}),
 		window.onDidCloseTerminal(e => {
 			terminalBuffers.delete(e);
+			terminalCommands.delete(e);
 		})
 	];
 }
