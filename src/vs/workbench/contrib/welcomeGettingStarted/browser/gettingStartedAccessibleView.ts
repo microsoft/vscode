@@ -56,7 +56,7 @@ export class GettingStartedAccessibleView implements IAccessibleViewImplementati
 	};
 }
 
-class GettingStartedAccessibleProvider extends Disposable implements IAccessibleViewContentProvider {
+export class GettingStartedAccessibleProvider extends Disposable implements IAccessibleViewContentProvider {
 
 	private _currentStepIndex: number = 0;
 	private _activeWalkthroughSteps: IResolvedWalkthroughStep[] = [];
@@ -126,7 +126,7 @@ class GettingStartedAccessibleProvider extends Disposable implements IAccessible
 
 	private _getContent(waltkrough: IResolvedWalkthrough, step: IResolvedWalkthroughStep, includeTitle?: boolean): string {
 
-		const description = step.description.map(lt => lt.nodes.filter(node => typeof node === 'string')).join('\n');
+		const description = step.description.map(lt => lt.toString()).join('\n');
 		const stepsContent =
 			localize('gettingStarted.step', '{0}\n{1}', step.title, description);
 
