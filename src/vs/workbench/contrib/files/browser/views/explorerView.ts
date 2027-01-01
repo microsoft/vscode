@@ -867,6 +867,11 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		}
 
 		const toRefresh = item || this.tree.getInput();
+		if (!toRefresh) {
+			// The tree has no input yet, the pending `setTreeInput` will load it
+			return Promise.resolve(undefined);
+		}
+
 		return this.tree.updateChildren(toRefresh, recursive, !!item);
 	}
 

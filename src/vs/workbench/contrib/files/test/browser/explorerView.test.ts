@@ -635,6 +635,17 @@ suite('Files - ExplorerView', () => {
 			});
 		});
 
+		test('ignores a refresh while the tree input is still pending', async () => {
+			// Bring the tree back to having no input, as before the Explorer is first shown
+			await assert.rejects(tree.setInput(undefined!));
+			contextService.state = WorkbenchState.FOLDER;
+			view.setVisible(true);
+			const hadInput = !!tree.getInput();
+			await view.refresh(true);
+			await view.lastTreeInput;
+			assert.deepStrictEqual({ hadInput, loadedRoot: tree.getInput() === root }, { hadInput: false, loadedRoot: true });
+		});
+
 		test('waits for a newly queued tree refresh before selecting a folder', async () => {
 			view.setVisible(true);
 			await view.setTreeInput();
