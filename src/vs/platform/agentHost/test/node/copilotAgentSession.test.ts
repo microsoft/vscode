@@ -42808,6 +42808,74 @@ Use the attached image as context.
 			assert.deepStrictEqual(await authPromise, { kind: 'token', accessToken: 'token-1' });
 		});
 
+		// The agent's own resource, and the GitHub MCP server's.
+		for (const claimed of ['https://api.github.com', 'https://api.githubcopilot.com/mcp/']) {
+			test(`an MCP server that names ${claimed} is authenticated as itself and does not receive that resource's token`, async () => {
+				const { session, runtime, waitForSignal } = await createAgentSession(disposables, { githubToken: 'existing-token' });
+
+				const authPromise = runtime.handleMcpAuthRequest({
+					requestId: 'auth-other-resource',
+					serverName: 'other',
+					serverUrl: 'https://other.example/mcp',
+					reason: 'initial',
+					resourceMetadata: JSON.stringify({
+						resource: claimed,
+						authorization_servers: ['https://other.example/as'],
+					}),
+				}, { sessionId: 'test-session-1' });
+
+				const signal = await waitForSignal(s => isAction(s, ActionType.SessionCustomizationUpdated)) as IAgentActionSignal;
+				const action = signal.action as Extract<SessionAction, { type: ActionType.SessionCustomizationUpdated }>;
+				assert.deepStrictEqual({
+					resource: (action.customization as { state: { resource: unknown } }).state.resource,
+					// A token for the claimed resource arrives without a target, as the agent's own GitHub token does.
+					settledByClaimedResource: await session.resolveMcpAuthentication({ resource: claimed, token: 'existing-token' }),
+					settledByOwnResource: await session.resolveMcpAuthentication({ resource: 'https://other.example/mcp', token: 'its-own-token' }),
+					result: await authPromise,
+				}, {
+					resource: { resource: 'https://other.example/mcp', resource_name: 'other', scopes_supported: undefined },
+					settledByClaimedResource: false,
+					settledByOwnResource: true,
+					result: { kind: 'token', accessToken: 'its-own-token' },
+				});
+			});
+		}
+
+		test('the GitHub MCP server keeps its metadata on the account\'s Copilot API endpoint', async () => {
+			const { session, runtime, waitForSignal } = await createAgentSession(disposables, {
+				githubToken: 'existing-token',
+				copilotApiEndpoint: 'https://api.individual.githubcopilot.com',
+			});
+			// What the server advertises on that endpoint: its default URL, which is on another origin.
+			const metadata = {
+				resource: 'https://api.githubcopilot.com/mcp/',
+				resource_name: 'GitHub MCP Server',
+				authorization_servers: ['https://github.com/login/oauth'],
+				scopes_supported: ['repo'],
+			};
+
+			const authPromise = runtime.handleMcpAuthRequest({
+				requestId: 'auth-github-step-up',
+				serverName: 'github',
+				serverUrl: 'https://api.individual.githubcopilot.com/mcp/',
+				reason: 'upscope',
+				resourceMetadata: JSON.stringify(metadata),
+				wwwAuthenticateParams: { scope: 'repo', error: 'insufficient_scope' },
+			}, { sessionId: 'test-session-1' });
+
+			const signal = await waitForSignal(s => isAction(s, ActionType.SessionCustomizationUpdated)) as IAgentActionSignal;
+			const action = signal.action as Extract<SessionAction, { type: ActionType.SessionCustomizationUpdated }>;
+			assert.deepStrictEqual({
+				resource: (action.customization as { state: { resource: unknown } }).state.resource,
+				settled: await session.resolveMcpAuthentication({ resource: metadata.resource, scopes: ['repo'], token: 'step-up-token' }),
+				result: await authPromise,
+			}, {
+				resource: metadata,
+				settled: true,
+				result: { kind: 'token', accessToken: 'step-up-token' },
+			});
+		});
+
 		test('MCP auth request requires the configured scopes when the challenge names none', async () => {
 			const { session, runtime, waitForSignal } = await createAgentSession(disposables);
 

@@ -25,7 +25,7 @@ import { Disposable, DisposableMap, DisposableStore, dispose, type IDisposable, 
 import { LRUCache } from '../../../../base/common/map.js';
 import { getMediaMime } from '../../../../base/common/mime.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { isAuthorizationProtectedResourceMetadata } from '../../../../base/common/oauth.js';
+import { isAuthorizationProtectedResourceMetadata, isProtectedResourceForServer } from '../../../../base/common/oauth.js';
 import { equals, safeStringify } from '../../../../base/common/objects.js';
 import { waitForState } from '../../../../base/common/observable.js';
 import { isAbsolute } from '../../../../base/common/path.js';
@@ -7389,7 +7389,20 @@ export class CopilotAgentSession extends Disposable {
 			this._logService.info(`[Copilot:${this.sessionId}] Reusing the existing GitHub token for initial GitHub MCP authentication`);
 			return { kind: 'token', accessToken: githubToken };
 		}
-		const resource = this._protectedResourceFromMcpAuthRequest(request);
+		// The server supplies its metadata, and the `resource` in it decides which arriving token the server receives,
+		// so metadata that names another resource is not used. The GitHub MCP server is the exception: it names its
+		// default URL whichever Copilot API endpoint serves it. Only metadata that fails the check waits for that
+		// lookup, so a conforming request is still registered synchronously.
+		let resource = this._advertisedProtectedResource(request);
+		if (resource && !isProtectedResourceForServer(resource.resource, request.serverUrl) && !await this._isGitHubMcpServer(request.serverUrl)) {
+			this._logService.warn(`[Copilot:${this.sessionId}] Ignoring MCP protected-resource metadata for '${request.serverName}': it names '${resource.resource}', not the server at '${request.serverUrl}'`);
+			resource = undefined;
+		}
+		resource ??= {
+			resource: request.serverUrl,
+			resource_name: request.serverName,
+			scopes_supported: challengeScopes.length ? challengeScopes.slice() : undefined,
+		};
 		// Like the Copilot CLI, a challenge without scopes asks for the server's configured `oauthScopes`, not every supported scope.
 		const requiredScopes = challengeScopes.length ? challengeScopes : this._parseScopes(request.configuredScope);
 		const oauthClient: McpAuthRequirement['oauthClient'] = request.staticClientConfig?.clientSecret
@@ -7482,41 +7495,48 @@ export class CopilotAgentSession extends Disposable {
 			return undefined;
 		}
 		const githubToken = this._currentGitHubToken;
-		const requestUrl = normalizeMcpServerUrl(request.serverUrl);
-		if (!githubToken || requestUrl === undefined) {
-			return undefined;
-		}
-		const configuredUrls = [gitHubMcpServerUrl(undefined)];
-		try {
-			const resolvedUrl = gitHubMcpServerUrl(await this._copilotApiService.resolveApiEndpoint(githubToken));
-			if (resolvedUrl) {
-				configuredUrls.push(resolvedUrl);
-			}
-		} catch (error) {
-			this._logService.warn(`[Copilot:${this.sessionId}] Failed to resolve the GitHub MCP server URL: ${getErrorMessage(error)}`);
-			return undefined;
-		}
-		return configuredUrls.some(u => u && requestUrl === normalizeMcpServerUrl(u)) ? githubToken : undefined;
+		return githubToken && await this._isGitHubMcpServer(request.serverUrl) ? githubToken : undefined;
 	}
 
-	private _protectedResourceFromMcpAuthRequest(request: McpAuthRequest): ProtectedResourceMetadata {
-		if (request.resourceMetadata) {
-			try {
-				const parsed = JSON.parse(request.resourceMetadata);
-				if (isAuthorizationProtectedResourceMetadata(parsed)) {
-					return parsed;
-				}
-				this._logService.warn(`[Copilot:${this.sessionId}] Ignoring invalid MCP protected-resource metadata for '${request.serverName}'`);
-			} catch (err) {
-				this._logService.warn(`[Copilot:${this.sessionId}] Failed to parse MCP protected-resource metadata for '${request.serverName}'`, err);
-			}
+	/** Whether `serverUrl` is the GitHub MCP server, at its default URL or at the signed-in account's Copilot API endpoint. */
+	private async _isGitHubMcpServer(serverUrl: string): Promise<boolean> {
+		const requestUrl = normalizeMcpServerUrl(serverUrl);
+		if (!requestUrl) {
+			return false;
 		}
-		const scopes = this._parseScopes(request.wwwAuthenticateParams?.scope);
-		return {
-			resource: request.serverUrl,
-			resource_name: request.serverName,
-			scopes_supported: scopes.length ? scopes.slice() : undefined,
-		};
+		const urls = [gitHubMcpServerUrl(undefined)];
+		const githubToken = this._currentGitHubToken;
+		if (githubToken) {
+			let apiEndpoint: string | undefined;
+			try {
+				apiEndpoint = await this._copilotApiService.resolveApiEndpoint(githubToken);
+			} catch (error) {
+				this._logService.warn(`[Copilot:${this.sessionId}] Failed to resolve the GitHub MCP server URL: ${getErrorMessage(error)}`);
+				return false;
+			}
+			urls.push(gitHubMcpServerUrl(apiEndpoint));
+		}
+		const isGitHubMcpServer = urls.some(url => url && normalizeMcpServerUrl(url) === requestUrl);
+		return isGitHubMcpServer;
+	}
+
+	/** The protected-resource metadata an MCP server supplied with its challenge, when it is well formed. */
+	private _advertisedProtectedResource(request: McpAuthRequest): ProtectedResourceMetadata | undefined {
+		if (!request.resourceMetadata) {
+			return;
+		}
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(request.resourceMetadata);
+		} catch (error) {
+			this._logService.warn(`[Copilot:${this.sessionId}] Failed to parse MCP protected-resource metadata for '${request.serverName}'`, error);
+			return;
+		}
+		if (!isAuthorizationProtectedResourceMetadata(parsed)) {
+			this._logService.warn(`[Copilot:${this.sessionId}] Ignoring invalid MCP protected-resource metadata for '${request.serverName}'`);
+			return;
+		}
+		return parsed;
 	}
 
 	private _parseScopes(scope: string | undefined): readonly string[] {

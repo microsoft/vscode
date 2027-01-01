@@ -847,6 +847,40 @@ export function isAuthorizationProtectedResourceMetadata(obj: unknown): obj is I
 	return true;
 }
 
+/**
+ * Whether two protected resource identifiers name the same resource. They are compared as URLs, so the case of the host
+ * and a default port do not matter. A trailing slash on the path does not matter either: servers advertise one form
+ * whichever form they were reached at. A value that is not a URL matches nothing.
+ */
+function isSameResourceIdentifier(resource: string, expected: string): boolean {
+	if (!URL.canParse(resource) || !URL.canParse(expected)) {
+		return false;
+	}
+	const [resourceUrl, expectedUrl] = [resource, expected].map(value => {
+		const url = new URL(value);
+		url.pathname = url.pathname.replace(/\/+$/, '');
+		return url.toString();
+	});
+	return resourceUrl === expectedUrl;
+}
+
+/**
+ * Whether a server may advertise a protected resource identifier as its own: the server's URL, or its origin.
+ * RFC 9728 section 3.3 allows the origin only for metadata served from the origin's well-known location,
+ * which a caller that holds just the metadata cannot tell apart.
+ *
+ * Metadata that fails this check must not be used. Its `resource` decides which token the server is sent,
+ * so a server that names another resource would receive that resource's token.
+ *
+ * @param resource The `resource` value of the protected resource metadata the server advertised.
+ * @param serverUrl The URL the server was reached at.
+ * @returns Whether `resource` is the server's URL or its origin.
+ */
+export function isProtectedResourceForServer(resource: string, serverUrl: string): boolean {
+	return isSameResourceIdentifier(resource, serverUrl)
+		|| URL.canParse(serverUrl) && isSameResourceIdentifier(resource, new URL(serverUrl).origin);
+}
+
 const urisToCheck: Array<keyof IAuthorizationServerMetadata> = [
 	'issuer',
 	'authorization_endpoint',
@@ -1245,12 +1279,8 @@ export async function fetchResourceMetadata(
 
 		const body = await response.json();
 		if (isAuthorizationProtectedResourceMetadata(body)) {
-			// Validate that the resource matches the target resource
-			// Use URL constructor for normalization - it handles hostname case and trailing slashes
-			const prmValue = new URL(body.resource).toString();
-			const expectedResource = new URL(validateUrl).toString();
-			if (prmValue !== expectedResource) {
-				throw new Error(`Protected Resource Metadata 'resource' property value "${prmValue}" does not match expected value "${expectedResource}" for URL ${prmUrl}. Per RFC 9728, these MUST match. See https://datatracker.ietf.org/doc/html/rfc9728#PRConfigurationValidation`);
+			if (!isSameResourceIdentifier(body.resource, validateUrl)) {
+				throw new Error(`Protected Resource Metadata 'resource' property value "${body.resource}" does not match expected value "${validateUrl}" for URL ${prmUrl}. Per RFC 9728, these MUST match. See https://datatracker.ietf.org/doc/html/rfc9728#PRConfigurationValidation`);
 			}
 			return body;
 		} else {
