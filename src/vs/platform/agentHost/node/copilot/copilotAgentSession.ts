@@ -3811,6 +3811,15 @@ export class CopilotAgentSession extends Disposable {
 		return this._pendingRootCompactionOwners.length === 1 ? this._pendingRootCompactionOwners[0] : undefined;
 	}
 
+	/** True when pending root compactions span multiple turns, so an id-less
+	 * completion cannot be matched to a single owning turn. */
+	private _hasAmbiguousPendingRootCompactionOwners(): boolean {
+		if (this._pendingRootCompactionOwners.length < 2) {
+			return false;
+		}
+		return new Set(this._pendingRootCompactionOwners.map(owner => owner.turnId)).size > 1;
+	}
+
 	private _takePendingRootCompactionOwner(attemptId?: string): { readonly attemptId?: string; readonly turnId?: string } | undefined {
 		const index = attemptId
 			? this._pendingRootCompactionOwners.findIndex(owner => owner.attemptId === attemptId)
@@ -14634,15 +14643,24 @@ export class CopilotAgentSession extends Disposable {
 		// only, rather than being carried onto whatever runs next and inflating an unrelated
 		// response footer by what is often the session's single most expensive call.
 		store.add(wrapper.onSessionCompactionComplete(async e => {
-			if ((!e.agentId || !this._parentToolCallIdForSubagentEvent(e)) && this._shouldDropLateRootTurnEvent('session.compaction_complete', true)) {
+			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
+			if ((!e.agentId || !parentToolCallId) && this._shouldDropLateRootTurnEvent('session.compaction_complete', true)) {
 				if (!e.agentId) {
 					this._takePendingRootCompactionOwner(e.data.compactionAttemptId);
 				}
 				await this._refreshSessionUsageMetrics();
 				return;
 			}
+			// An id-less completion cannot be matched to one attempt while pending
+			// root compactions span multiple turns (e.g. a cancelled attempt
+			// overlapping its replacement). Quarantine it instead of consuming the
+			// oldest owner or charging it to the current turn.
+			if (!e.agentId && !parentToolCallId && !e.data.compactionAttemptId && this._hasAmbiguousPendingRootCompactionOwners()) {
+				this._logService.trace(`[Copilot:${sessionId}] Quarantining root compaction completion without an attempt id while multiple attempts are pending`);
+				await this._refreshSessionUsageMetrics();
+				return;
+			}
 			const compactionTokens = e.data.compactionTokensUsed;
-			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 			const attemptOwner = e.data.compactionAttemptId ? this._compactionAccountingTurnIds.get(e.data.compactionAttemptId) : undefined;
 			this._recordCompactionTurn(e);
 			const pendingRootOwner = !e.agentId && !parentToolCallId

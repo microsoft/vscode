@@ -10977,6 +10977,89 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+	test('quarantines id-less compaction completions when overlapping attempts finish in reversed order', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-before-late-compaction');
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'cancelled-compaction' } as SessionEventPayload<'session.compaction_start'>['data']);
+		session.cancelTurnBeforeSend();
+		session.resetTurnState('replacement-turn');
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'replacement-compaction' } as SessionEventPayload<'session.compaction_start'>['data']);
+		mockSession.fire('assistant.usage', {
+			model: 'replacement-model',
+			inputTokens: 10,
+			outputTokens: 2,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		// With no attempt id, this could be late usage from the cancelled compaction.
+		mockSession.fire('assistant.usage', {
+			model: 'cancelled-summarizer',
+			inputTokens: 40,
+			outputTokens: 2,
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		// The replacement compaction finishes first, but its completion omits the
+		// attempt id, so it cannot be matched to one of the two pending attempts.
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'replacement-summarizer', inputTokens: 30, outputTokens: 4, copilotUsage: { totalNanoAiu: 300_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		// The cancelled compaction's completion arrives second, also without an id.
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'cancelled-summarizer', inputTokens: 40, outputTokens: 2, copilotUsage: { totalNanoAiu: 250_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		// Neither ambiguous completion may be charged to the replacement turn: its
+		// totals keep only the turn's own model call, without either compaction.
+		let usageActions = getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[];
+		let meta = usageActions.at(-1)?.usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnId: usageActions.at(-1)?.turnId,
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			turnId: 'replacement-turn',
+			turnTokens: [{ model: 'replacement-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 }],
+			directTokens: [{ model: 'replacement-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 }],
+			credits: undefined,
+			directCredits: undefined,
+		});
+
+		// A later compaction that carries its attempt id still attributes normally.
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'next-compaction' } as SessionEventPayload<'session.compaction_start'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionAttemptId: 'next-compaction',
+			compactionTokensUsed: { model: 'next-summarizer', inputTokens: 5, outputTokens: 1, copilotUsage: { totalNanoAiu: 100_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		usageActions = getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[];
+		meta = usageActions.at(-1)?.usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnId: usageActions.at(-1)?.turnId,
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			turnId: 'replacement-turn',
+			turnTokens: [
+				{ model: 'replacement-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 },
+				{ model: 'next-summarizer', inputTokens: 5, cachedTokens: 0, outputTokens: 1 },
+			],
+			directTokens: [
+				{ model: 'replacement-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 },
+				{ model: 'next-summarizer', inputTokens: 5, cachedTokens: 0, outputTokens: 1 },
+			],
+			credits: 100_000_000,
+			directCredits: 100_000_000,
+		});
+	});
+
 	test('compaction billed outside a turn shows in the session total, not on the next turn', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 
