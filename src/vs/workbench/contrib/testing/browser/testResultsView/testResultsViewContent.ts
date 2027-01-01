@@ -532,6 +532,9 @@ export class FollowupActionWidget extends Disposable {
 		// Wait for completion otherwise results will not be available to the ext host:
 		if (subject.result instanceof LiveTestResult && !subject.result.completedAt) {
 			await Event.toPromise(subject.result.onComplete, this.visibleStore);
+			if (cts.token.isCancellationRequested) {
+				return;
+			}
 		}
 
 		const followups = await this.testService.provideTestFollowups({

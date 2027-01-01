@@ -58,4 +58,19 @@ suite('FollowupActionWidget', () => {
 
 		assert.strictEqual(requestCount, 1);
 	});
+
+	test('does not request followups when the widget is disposed right after the run completes', async () => {
+		const result = store.add(new LiveTestResult('result', false, { group: TestRunProfileBitset.Run, targets: [] }, 0, NullTelemetryService));
+		let requestCount = 0;
+		const widget = createWidget(async () => {
+			requestCount++;
+			return { followups: [], dispose: () => { } };
+		});
+		widget.show(createMessageSubject(result));
+		result.markComplete();
+		widget.dispose();
+		await timeout(0);
+
+		assert.strictEqual(requestCount, 0);
+	});
 });
