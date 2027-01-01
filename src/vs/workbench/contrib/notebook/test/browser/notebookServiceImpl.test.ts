@@ -153,4 +153,24 @@ suite('NotebookProviderInfoStore', function () {
 
 		assert.deepStrictEqual({ beforeDispose, afterDispose: hasEditor() }, { beforeDispose: true, afterDispose: false });
 	});
+
+	test('disposing a registration twice does not remove a new notebook type with the same id', function () {
+		sinon.stub(notebooksExtensionPoint, 'setHandler');
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const store = disposables.add(instantiationService.createInstance(NotebookProviderInfoStore));
+		const createInfo = () => new NotebookProviderInfo({
+			id: 'foo',
+			displayName: 'foo',
+			selectors: [],
+			priority: RegisteredEditorPriority.default,
+			providerDisplayName: 'foo',
+		});
+
+		const registration = store.add(createInfo());
+		registration.dispose();
+		store.add(createInfo());
+		registration.dispose();
+
+		assert.deepStrictEqual(Array.from(store, info => info.id), ['foo']);
+	});
 });

@@ -388,8 +388,13 @@ export class NotebookProviderInfoStore extends Disposable {
 		}
 
 		// Not registered on the store: the notebook types are added again on every extension change
+		let isDisposed = false;
 		return {
 			dispose: () => {
+				if (isDisposed) {
+					return;
+				}
+				isDisposed = true;
 				const mementoObject = this._memento.getMemento(StorageScope.PROFILE, StorageTarget.MACHINE);
 				mementoObject[NotebookProviderInfoStore.CUSTOM_EDITORS_ENTRY_ID] = Array.from(this._contributedEditors.values());
 				this._memento.saveMemento();
