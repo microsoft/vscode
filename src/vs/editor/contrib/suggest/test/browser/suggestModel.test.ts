@@ -1107,6 +1107,40 @@ suite('SuggestModel - TriggerAndCancelOracle', function () {
 		});
 	});
 
+	test('Completion list is filtered when typing a number after a hyphen #188162', function () {
+
+		disposables.add(registry.register({ scheme: 'test' }, {
+			_debugDisplayName: 'test',
+			provideCompletionItems(doc, pos) {
+				return {
+					suggestions: ['foo-1', 'foo-2'].map(label => ({
+						kind: CompletionItemKind.Text,
+						label,
+						insertText: label,
+						range: new Range(pos.lineNumber, 1, pos.lineNumber, pos.column)
+					}))
+				};
+			}
+		}));
+
+		return withOracle(async function (model, editor) {
+
+			await assertEvent(model.onDidSuggest, () => {
+				editor.setValue('foo');
+				editor.setSelection(new Selection(1, 4, 1, 4));
+				model.trigger({ auto: true });
+			}, () => { });
+
+			editor.trigger('keyboard', Handler.Type, { text: '-' });
+
+			await assertEvent(model.onDidSuggest, () => {
+				editor.trigger('keyboard', Handler.Type, { text: '2' });
+			}, event => {
+				assert.deepStrictEqual(event.completionModel.items.map(item => item.textLabel), ['foo-2']);
+			});
+		});
+	});
+
 	test('Set refilter-flag, keep triggerKind', function () {
 
 		disposables.add(registry.register({ scheme: 'test' }, {
