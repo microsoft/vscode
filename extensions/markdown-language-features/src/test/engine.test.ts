@@ -60,6 +60,19 @@ suite('markdown.engine', () => {
 			assert.deepStrictEqual(mathAnnotations(html), ['(y)']);
 		});
 
+		test('Tracks HTML context across split tags, implicit end tags and plaintext', async () => {
+			const markdown = [
+				'<div><code title="one\n\n<div>$x$">$y$</code></div>',
+				'<ul><li>one</ul>',
+				String.raw`$\text{\&lt;}$`,
+				'<div><plaintext>$x$</plaintext> $y$</div>',
+				'$$z$$',
+			].join('\n\n');
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual(mathAnnotations(html), [String.raw`\text{\&amp;lt;}`]);
+			assert.ok(html.includes('$y$</code>') && html.includes('$x$</plaintext> $y$') && html.includes('$$z$$'));
+		});
+
 		test('Renders angle-bracket formulas without introducing HTML tags', async () => {
 			const markdown = '$a<b> c$ and $a<b>-c$ and $a <b> c$ and $a<b>+c$ and $<x>^2$ and $a^{<t>}$';
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);

@@ -65,12 +65,20 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 		});
 		const trustModes = [true, false];
 		const actual = [];
-		const previewHtml = new MarkdownIt({ html: true }).use(mathRequire(plugin), {
+		const previewParser = new MarkdownIt({ html: true }).use(mathRequire(plugin), {
 			enableMathInlineInHtml: true, enableMathBlockInHtml: true
-		}).render(literalCorpus);
+		});
+		const previewHtml = previewParser.render(literalCorpus);
+		const plain = new MarkdownIt({ html: true });
+		const contextCases = [
+			'<div><code title="one\n\n<div>$x$">$y$</code></div>',
+			'<div><plaintext>$x$</plaintext> $y$</div>\n\n$z$',
+		].map(source => ({ source, expected: plain.render(source), preview: previewParser.render(source) }));
+		const afterList = '<ul><li>one</ul>\n\n$\\text{\\&lt;}$';
+		const previewAfterList = previewParser.render(afterList);
 		for (const trusted of trustModes) {
 			await page.goto('https://notebook.test/');
-			actual.push(await page.evaluate(async ({ trusted, matrix, mixed, invalid, restricted, literalCorpus, previewHtml }) => {
+			actual.push(await page.evaluate(async ({ trusted, matrix, mixed, invalid, restricted, literalCorpus, previewHtml, contextCases, afterList, previewAfterList }) => {
 				const load = (name: string) => import(name);
 				const renderer = (await load('/markdown.js')).activate({ workspace: { isTrusted: trusted } });
 				await (await load('/katex.js')).activate({ getRenderer: async () => renderer });
@@ -79,7 +87,21 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					return output.shadowRoot!.getElementById('preview')!;
 				};
 				const cell = document.body.appendChild(document.createElement('div'));
-				const preview = new DOMParser().parseFromString(previewHtml, 'text/html').body;
+				const parse = (html: string) => new DOMParser().parseFromString(html, 'text/html').body;
+				const preview = parse(previewHtml);
+				const boundaries = contextCases.map(({ source, expected, preview }) => {
+					const reference = parse(expected);
+					const notebook = render(source, 'text/markdown');
+					// Untrusted cells strip the entire obsolete plaintext element.
+					if (!trusted) {
+						reference.querySelector('plaintext')?.remove();
+					}
+					return {
+						preview: parse(preview).isEqualNode(parse(expected)),
+						notebookText: notebook.textContent === reference.textContent,
+						title: notebook.querySelector('code')?.title === reference.querySelector('code')?.title,
+					};
+				});
 				const inspect = (root: HTMLElement) => ({
 					labels: Array.from(root.querySelectorAll('svg text'), node => node.textContent),
 					// The HTML parser can move the rect outside SVG even if the source string contains it.
@@ -128,6 +150,8 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				const invalidMatchesMarkdown = render(invalid).innerHTML === render(invalid, 'text/markdown').innerHTML;
 				const afterInvalid = readMacros();
 				return {
+					boundaries,
+					afterList: [parse(previewAfterList), render(afterList, 'text/markdown')].map(root => root.querySelector('.katex-html')?.textContent),
 					literals: [inspect(preview), inspect(render(literalCorpus, 'text/markdown'))],
 					fraction: accessible.querySelector('math mfrac')?.textContent,
 					power: accessible.querySelector('math msup')?.textContent,
@@ -173,7 +197,7 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					restrictedClass: !!render(restricted).querySelector('.inert-test-marker'),
 					form: !!render('<form>Given $x$</form>').querySelector('form'),
 				};
-			}, { trusted, matrix, mixed, invalid, restricted, literalCorpus, previewHtml }));
+			}, { trusted, matrix, mixed, invalid, restricted, literalCorpus, previewHtml, contextCases, afterList, previewAfterList }));
 			const formulas = await page.locator('.katex').all();
 			assert.deepStrictEqual(await Promise.all(formulas.map(formula => formula.ariaSnapshot())), [
 				'- math: x', '- math: a b + x 2', '- math: z',
@@ -184,6 +208,8 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 			alt: ['$', 'graph $x$', '<span>$x$</span>'], attribute: 'text', formulas: ['z'],
 		};
 		assert.deepStrictEqual(actual, trustModes.map(trusted => ({
+			boundaries: contextCases.map(() => ({ preview: true, notebookText: true, title: true })),
+			afterList: ['&lt;', '&lt;'],
 			literals: [literals, literals],
 			fraction: 'ab', power: 'x2', matrixCells: 4, annotationXml: trusted,
 			matrixMatchesInline: true, nestedMatricesMatchInline: [true, true], displayModes: [false, false, true], proseMatchesMarkdown: true,
