@@ -98,11 +98,11 @@ export class TerminalUriLinkDetector implements ITerminalLinkDetector {
 
 				// Create the link if validated
 				if (linkStat) {
-					const type = getTerminalLinkType(uriCandidate, linkStat.isDirectory, this._uriIdentityService, this._workspaceContextService);
+					const type = getTerminalLinkType(linkStat.uri, linkStat.isDirectory, this._uriIdentityService, this._workspaceContextService);
 					const simpleLink: ITerminalSimpleLink = {
 						// Use computedLink.url if it's a string to retain the line/col suffix
 						text: isString(computedLink.url) ? computedLink.url : linkStat.link,
-						uri: uriCandidate,
+						uri: linkStat.uri,
 						bufferRange,
 						type
 					};
