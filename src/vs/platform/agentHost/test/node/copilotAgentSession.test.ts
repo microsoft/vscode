@@ -42841,6 +42841,47 @@ Use the attached image as context.
 			});
 		}
 
+		test('an MCP authentication request stopped while its metadata is being checked is cancelled and not published', async () => {
+			const serverName = 'other';
+			const id = 'mcp-top-level:copilotcli:test-session-1:other';
+			const { session, runtime, signals, copilotApiService } = await createAgentSession(disposables, {
+				githubToken: 'existing-token',
+				sessionCustomizations: () => [{ type: CustomizationType.McpServer, id, uri: id, name: serverName, state: { kind: McpServerStatus.Starting } }],
+				configureMockSession: mock => {
+					mock.mcpListResult = { servers: [{ name: serverName, status: 'pending' }] };
+				},
+			});
+			const lookupStarted = new DeferredPromise<void>();
+			const lookupGate = new DeferredPromise<void>();
+			copilotApiService.resolveApiEndpoint = async () => {
+				lookupStarted.complete();
+				await lookupGate.p;
+				return undefined;
+			};
+
+			// Metadata that names another resource waits for the account's GitHub MCP server URL.
+			const authPromise = runtime.handleMcpAuthRequest({
+				requestId: 'auth-stopped-during-check',
+				serverName,
+				serverUrl: 'https://other.example/mcp',
+				reason: 'upscope',
+				resourceMetadata: JSON.stringify({ resource: 'https://api.githubcopilot.com/mcp' }),
+				wwwAuthenticateParams: { scope: 'repo' },
+			}, { sessionId: 'test-session-1' });
+			await lookupStarted.p;
+			session.cancelMcpServerAuthentication(id);
+			lookupGate.complete();
+
+			assert.deepStrictEqual({
+				// `undefined` when the request is still waiting.
+				result: await raceTimeout(authPromise, 100),
+				published: getActions(signals).filter(action => action.type === ActionType.SessionCustomizationUpdated && hasKey(action.customization, { state: true }) && action.customization.state.kind === McpServerStatus.AuthRequired).length,
+			}, {
+				result: { kind: 'cancelled' },
+				published: 0,
+			});
+		});
+
 		test('the GitHub MCP server keeps its metadata on the account\'s Copilot API endpoint', async () => {
 			const { session, runtime, waitForSignal } = await createAgentSession(disposables, {
 				githubToken: 'existing-token',
