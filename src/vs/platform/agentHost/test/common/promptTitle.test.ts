@@ -20,11 +20,13 @@ suite('Prompt title', () => {
 			'#attachment:Pasted Image\n\nFix this\nand that',
 			'#app.ts Fix this',
 			'#file:app.ts Fix this',
+			'[app.ts](file:///src/(old)/app.ts) [app.ts](file:///src/\\)/app.ts) Fix this',
 		].map(prompt => getPromptTitleText(prompt, names)), [
 			'Fix this',
 			'Fix this',
 			'Fix this',
 			'Fix this\nand that',
+			'Fix this',
 			'Fix this',
 			'Fix this',
 		]);
@@ -37,11 +39,13 @@ suite('Prompt title', () => {
 			'[Pasted Image](file:///tmp/Pasted%20Image.png) [app.ts](file:///app.ts)',
 			'Compare [app.ts](file:///app.ts#L1-L3) with [a\\[1\\].png](file:///a.png)',
 			'#app.ts, explain it',
+			'Compare [app.ts](file:///src/(old)/app.ts) with [app.ts](file:///src/(new)/app.ts)',
 		].map(prompt => getPromptTitleText(prompt, names)), [
 			'Pasted Image',
 			'Pasted Image app.ts',
 			'Compare app.ts with a[1].png',
 			'app.ts, explain it',
+			'Compare app.ts with app.ts',
 		]);
 	});
 
@@ -50,6 +54,9 @@ suite('Prompt title', () => {
 			'#attachment:other.ts Fix this',
 			'[docs](https://example.com) Fix this',
 			'#app.tsx Fix this',
+			'#app.ts-other Fix this',
+			'#app.ts\u00e9 Fix this',
+			'[app.ts](file:///src/(old/app.ts Fix this',
 			'/create-pr for app.ts',
 			'https://github.com/microsoft/vscode/issues/1 Fix this',
 		];
@@ -72,6 +79,21 @@ suite('Prompt title', () => {
 			'Fix this',
 			'Compare app.ts with Fix login',
 			'@other.ts Fix this',
+		]);
+	});
+
+	test('takes the text at the range of an attachment for it, and no other text', () => {
+		const screenshot = (line: number, character: number): MessageAttachment => ({ type: MessageAttachmentKind.Resource, label: 'Screenshot', uri: 'file:///host/Screenshot.png', displayKind: 'image', range: { start: { line, character }, end: { line, character: character + 'Screenshot'.length } } });
+		assert.deepStrictEqual([
+			getMessageTitleText('Screenshot shows a bug Screenshot', [screenshot(0, 23)]),
+			getMessageTitleText('Screenshot Screenshot shows a bug', [screenshot(0, 0)]),
+			getMessageTitleText('Screenshot\r\nScreenshot Screenshot shows a bug', [screenshot(1, 0), screenshot(0, 0)]),
+			getMessageTitleText('Screenshot', [screenshot(0, 0)]),
+		], [
+			'Screenshot shows a bug Screenshot',
+			'Screenshot shows a bug',
+			'Screenshot shows a bug',
+			'Screenshot',
 		]);
 	});
 

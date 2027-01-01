@@ -50,6 +50,7 @@ import { IViewsService } from '../../../../services/views/common/viewsService.js
 import { getGitHubRepositoryFromRemoteUrl } from '../../../git/common/utils.js';
 import { ISCMService } from '../../../scm/common/scm.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
+import { getRequestTitleText } from '../../common/attachments/chatInlineAttachments.js';
 import { isImageVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { IChatProgress, IChatService } from '../../common/chatService/chatService.js';
 import { ChatSessionRefreshReason, IChatSession, IChatSessionItemController, IChatSessionItemsDelta, IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, IChatSessionsService, ReadonlyChatSessionOptionsMap, SessionType } from '../../common/chatSessionsService.js';
@@ -817,10 +818,12 @@ export class EditorCloudSandboxSessionContribution extends CloudSandboxSessionCo
 		const inputBlocked = this._draftInputBlocked.get(draftResource);
 		inputBlocked?.set(true, undefined);
 		try {
-			const { sessionResource, sessionType } = await this._provisionForDraft(draftResource, repoNwo, request.message, readCloudSandboxDraftConfig(draftOptions, this._draftConfig.get()), { report }, token, request);
+			const draftRequest = this._chatService.getSession(draftResource)?.getRequests().find(candidate => candidate.id === request.requestId);
+			// The prompt sent to the model mentions an image by only its name, while the draft's own text marks it as an attachment.
+			const titleText = getRequestTitleText(draftRequest?.message.text ?? request.message, request.variables.variables);
+			const { sessionResource, sessionType } = await this._provisionForDraft(draftResource, repoNwo, request.message, titleText, readCloudSandboxDraftConfig(draftOptions, this._draftConfig.get()), { report }, token, request);
 			// Session-option lookups for the new session resolve to the draft's picks.
 			this._editorChatSessionsService.registerSessionResourceAlias(draftResource, sessionResource);
-			const draftRequest = this._chatService.getSession(draftResource)?.getRequests().find(candidate => candidate.id === request.requestId);
 			await this._commitDraft(draftResource, sessionResource);
 			// Stopping the draft while it was being committed must not start remote work.
 			if (token.isCancellationRequested) {
@@ -839,13 +842,13 @@ export class EditorCloudSandboxSessionContribution extends CloudSandboxSessionCo
 	}
 
 	/** Provision a sandbox and confirm the draft's config with it; resolves to the session it hosts. */
-	private async _provisionForDraft(draftResource: URI, repoNwo: string | undefined, prompt: string, draftConfig: Record<string, unknown>, stepProgress: IProgress<string>, token: CancellationToken, request: IChatAgentRequest): Promise<{ sessionResource: URI; sessionType: string }> {
+	private async _provisionForDraft(draftResource: URI, repoNwo: string | undefined, prompt: string, titleText: string, draftConfig: Record<string, unknown>, stepProgress: IProgress<string>, token: CancellationToken, request: IChatAgentRequest): Promise<{ sessionResource: URI; sessionType: string }> {
 		const cts = new CancellationTokenSource(token);
 		const store = new DisposableStore();
 		store.add(cts);
 		store.add(this._enabledCts.token.onCancellationRequested(() => cts.cancel()));
 		try {
-			const provisioned = await this._provisionSandbox({ repoNwo, prompt }, cts.token, stepProgress, draftResource, request.variables.variables);
+			const provisioned = await this._provisionSandbox({ repoNwo, prompt }, cts.token, stepProgress, draftResource, titleText);
 			const { provider, address, sessionId } = provisioned;
 			if (repoNwo) {
 				store.add(this.trackSessionCreationProgress(provisioned.environmentId, repoNwo, stepProgress));

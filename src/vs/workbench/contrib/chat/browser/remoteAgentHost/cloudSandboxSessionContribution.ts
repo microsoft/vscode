@@ -52,8 +52,6 @@ import { IProgress } from '../../../../../platform/progress/common/progress.js';
 import { IStorageEntry, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
-import { getRequestTitleText } from '../../common/attachments/chatInlineAttachments.js';
-import type { IChatRequestVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { ChatSessionsExtensions, IAsyncChatSessionActivationRegistry, IChatSessionContentProvider, IChatSessionsService, SessionType } from '../../common/chatSessionsService.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
@@ -161,8 +159,8 @@ export interface ICloudSandboxProvisionedEnvironment<T extends ICloudSandboxSess
 }
 
 /** The Agents window titles a new session's placeholder the same way. */
-function newSessionTitle(prompt: string, attachments: readonly IChatRequestVariableEntry[] | undefined, fallback: string): string {
-	return getRequestTitleText(prompt, attachments).trim().substring(0, 100) || fallback;
+function newSessionTitle(prompt: string, fallback: string): string {
+	return prompt.split('\n')[0].trim().substring(0, 100) || fallback;
 }
 
 export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSessionList> extends Disposable implements IWorkbenchContribution {
@@ -1293,8 +1291,10 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 	 *
 	 * The seeded session stays withheld on providers that support it until the caller publishes
 	 * it (or this method fails, in which case the remote task is published so it is not lost).
+	 *
+	 * @param titleText The text to title the session with, when it is not the prompt.
 	 */
-	protected async _provisionSandbox(request: ICloudSandboxCreateSessionRequest, token: CancellationToken, progress?: IProgress<string>, draftResource?: URI, attachments?: readonly IChatRequestVariableEntry[]): Promise<ICloudSandboxProvisionedEnvironment<T>> {
+	protected async _provisionSandbox(request: ICloudSandboxCreateSessionRequest, token: CancellationToken, progress?: IProgress<string>, draftResource?: URI, titleText = request.prompt): Promise<ICloudSandboxProvisionedEnvironment<T>> {
 		if (!this._isEnabled()) {
 			throw new Error('Copilot cloud sandbox connections are not enabled.');
 		}
@@ -1328,7 +1328,7 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 		}
 		this._logService.info(`${LOG_PREFIX} event=${reused ? 'taskReused' : 'taskSubmitted'} taskCreationPath=${taskCreationPath} taskId=${JSON.stringify(created.taskId)} environmentId=${JSON.stringify(created.environmentId)} reservationWaitMs=${reservationWaitMs} durationMs=${Math.max(0, Date.now() - provisioningStartedAt)}`);
 		const name = request.repoNwo ?? created.taskId;
-		const title = newSessionTitle(request.prompt, attachments, name);
+		const title = newSessionTitle(titleText, name);
 		const address = cloudSandboxAddress(created.environmentId);
 		if (!this._isEnabled() || token.isCancellationRequested || enabledToken.isCancellationRequested) {
 			throw new CancellationError();

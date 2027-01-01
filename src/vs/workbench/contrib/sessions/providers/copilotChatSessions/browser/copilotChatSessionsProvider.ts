@@ -2128,7 +2128,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 		const provisioned = await this._getCloudSandboxContribution().provisionSession({
 			...(session.repoNwo ? { repoNwo: session.repoNwo } : {}),
 			prompt: query,
-		}, token, progress, session.resource, attachedContext);
+		}, token, progress, session.resource, getRequestTitleText(query, attachedContext));
 		if (token.isCancellationRequested || this._store.isDisposed || this._newSessions.get(session.sessionId) !== session) {
 			this._publishSandboxSession(provisioned);
 			throw new CancellationError();
