@@ -8,7 +8,7 @@ import { AsyncIterableProducer, raceCancellation, raceCancellationError, RunOnce
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { combinedDisposable, Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../../base/common/map.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import * as resources from '../../../../../base/common/resources.js';
@@ -713,90 +713,96 @@ export class ChatSessionsService extends Disposable implements IChatSessionsServ
 
 	private _registerCommands(contribution: IChatSessionsExtensionPoint): IDisposable {
 		const isAvailableInSessionTypePicker = isAgentSessionProviderType(contribution.type);
+		const disposables = new DisposableStore();
 
-		return combinedDisposable(
-			registerAction2(class OpenChatSessionAction extends Action2 {
-				constructor() {
-					super({
-						id: `workbench.action.chat.openSessionWithPrompt.${contribution.type}`,
-						title: localize2('interactiveSession.openSessionWithPrompt', "New {0} with Prompt", contribution.displayName),
-						category: CHAT_CATEGORY,
-						icon: Codicon.plus,
-						f1: false,
-						precondition: ChatContextKeys.enabled
-					});
-				}
+		const promptCommandId = `workbench.action.chat.openSessionWithPrompt.${contribution.type}`;
+		disposables.add(registerAction2(class OpenChatSessionAction extends Action2 {
+			constructor() {
+				super({
+					id: promptCommandId,
+					title: localize2('interactiveSession.openSessionWithPrompt', "New {0} with Prompt", contribution.displayName),
+					category: CHAT_CATEGORY,
+					icon: Codicon.plus,
+					f1: false,
+					precondition: ChatContextKeys.enabled
+				});
+			}
 
-				async run(accessor: ServicesAccessor, chatOptions?: { resource: UriComponents; prompt: string; attachedContext?: IChatRequestVariableEntry[] }): Promise<void> {
-					const chatService = accessor.get(IChatService);
-					const customizationHarnessService = accessor.get(ICustomizationHarnessService);
-					const toolsService = accessor.get(ILanguageModelToolsService);
-					const { type } = contribution;
+			async run(accessor: ServicesAccessor, chatOptions?: { resource: UriComponents; prompt: string; attachedContext?: IChatRequestVariableEntry[] }): Promise<void> {
+				const chatService = accessor.get(IChatService);
+				const customizationHarnessService = accessor.get(ICustomizationHarnessService);
+				const toolsService = accessor.get(ILanguageModelToolsService);
+				const { type } = contribution;
 
-					if (chatOptions) {
-						let attachedContext = chatOptions.attachedContext;
+				if (chatOptions) {
+					let attachedContext = chatOptions.attachedContext;
 
-						const sessionResource = URI.revive(chatOptions.resource);
-						const ref = await chatService.acquireOrLoadSession(sessionResource, ChatAgentLocation.Chat, CancellationToken.None, 'ChatSessionsContribution#sendPrompt');
-						try {
-							const promptFile = await resolvePromptSlashCommand(chatOptions.prompt, sessionResource, customizationHarnessService, toolsService);
-							if (promptFile) {
-								attachedContext = [promptFile, ...(attachedContext ?? [])];
-							}
-
-							const result = await chatService.sendRequest(sessionResource, chatOptions.prompt, { agentIdSilent: type, attachedContext });
-							if (result.kind === 'queued') {
-								await result.deferred;
-							} else if (result.kind === 'sent') {
-								await result.data.responseCompletePromise;
-							}
-						} finally {
-							ref?.dispose();
+					const sessionResource = URI.revive(chatOptions.resource);
+					const ref = await chatService.acquireOrLoadSession(sessionResource, ChatAgentLocation.Chat, CancellationToken.None, 'ChatSessionsContribution#sendPrompt');
+					try {
+						const promptFile = await resolvePromptSlashCommand(chatOptions.prompt, sessionResource, customizationHarnessService, toolsService);
+						if (promptFile) {
+							attachedContext = [promptFile, ...(attachedContext ?? [])];
 						}
+
+						const result = await chatService.sendRequest(sessionResource, chatOptions.prompt, { agentIdSilent: type, attachedContext });
+						if (result.kind === 'queued') {
+							await result.deferred;
+						} else if (result.kind === 'sent') {
+							await result.data.responseCompletePromise;
+						}
+					} finally {
+						ref?.dispose();
 					}
 				}
-			}),
-			// Creates a chat editor
-			registerAction2(class OpenNewChatSessionEditorAction extends Action2 {
-				constructor() {
-					super({
-						id: `workbench.action.chat.openNewSessionEditor.${contribution.type}`,
-						title: localize2('interactiveSession.openNewSessionEditor', "New {0} Session", contribution.displayName),
-						category: CHAT_CATEGORY,
-						icon: Codicon.plus,
-						f1: true,
-						precondition: ChatContextKeys.enabled,
-					});
-				}
+			}
+			}));
 
-				async run(accessor: ServicesAccessor, chatOptions?: NewChatSessionSendOptions): Promise<URI | undefined> {
-					const { type, displayName } = contribution;
-					return openChatSession(accessor, { type, displayName, position: ChatSessionPosition.Editor }, chatOptions);
-				}
-			}),
-			// New chat in sidebar chat (+ button)
-			registerAction2(class OpenNewChatSessionSidebarAction extends Action2 {
-				constructor() {
-					super({
-						id: `workbench.action.chat.openNewSessionSidebar.${contribution.type}`,
-						title: localize2('interactiveSession.openNewSessionSidebar', "New {0} Session", contribution.displayName),
-						category: CHAT_CATEGORY,
-						icon: Codicon.plus,
-						f1: false, // Hide from Command Palette
-						precondition: ChatContextKeys.enabled,
-						menu: !isAvailableInSessionTypePicker ? {
-							id: MenuId.ChatNewMenu,
-							group: '3_new_special',
-						} : undefined,
-					});
-				}
+		// Creates a chat editor
+		const editorCommandId = `workbench.action.chat.openNewSessionEditor.${contribution.type}`;
+		disposables.add(registerAction2(class OpenNewChatSessionEditorAction extends Action2 {
+			constructor() {
+				super({
+					id: editorCommandId,
+					title: localize2('interactiveSession.openNewSessionEditor', "New {0} Session", contribution.displayName),
+					category: CHAT_CATEGORY,
+					icon: Codicon.plus,
+					f1: true,
+					precondition: ChatContextKeys.enabled,
+				});
+			}
 
-				async run(accessor: ServicesAccessor, chatOptions?: NewChatSessionSendOptions): Promise<URI | undefined> {
-					const { type, displayName } = contribution;
-					return openChatSession(accessor, { type, displayName, position: ChatSessionPosition.Sidebar }, chatOptions);
-				}
-			})
-		);
+			async run(accessor: ServicesAccessor, chatOptions?: NewChatSessionSendOptions): Promise<URI | undefined> {
+				const { type, displayName } = contribution;
+				return openChatSession(accessor, { type, displayName, position: ChatSessionPosition.Editor }, chatOptions);
+			}
+			}));
+
+		// New chat in sidebar chat (+ button)
+		const sidebarCommandId = `workbench.action.chat.openNewSessionSidebar.${contribution.type}`;
+		disposables.add(registerAction2(class OpenNewChatSessionSidebarAction extends Action2 {
+			constructor() {
+				super({
+					id: sidebarCommandId,
+					title: localize2('interactiveSession.openNewSessionSidebar', "New {0} Session", contribution.displayName),
+					category: CHAT_CATEGORY,
+					icon: Codicon.plus,
+					f1: false, // Hide from Command Palette
+					precondition: ChatContextKeys.enabled,
+					menu: !isAvailableInSessionTypePicker ? {
+						id: MenuId.ChatNewMenu,
+						group: '3_new_special',
+					} : undefined,
+				});
+			}
+
+			async run(accessor: ServicesAccessor, chatOptions?: NewChatSessionSendOptions): Promise<URI | undefined> {
+				const { type, displayName } = contribution;
+				return openChatSession(accessor, { type, displayName, position: ChatSessionPosition.Sidebar }, chatOptions);
+			}
+			}));
+
+		return disposables;
 	}
 
 	private _evaluateAvailability(): void {
