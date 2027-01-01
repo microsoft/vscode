@@ -163,7 +163,7 @@ Each line is a JSON object sharing one envelope:
 ### Event types (\`data.*\` fields)
 
 - **\`session.start\`** (once) — \`selectedModel\`, \`reasoningEffort\`.
-- **\`user.message\`** — \`content\`; \`transformedContent\` (expanded prompt, when it differs).
+- **\`user.message\`** — \`content\`; \`transformedContent\` (expanded prompt; may equal \`content\`).
 - **\`assistant.turn_start\` / \`assistant.turn_end\`** — \`turnId\`; measure a turn's duration vs the following \`assistant.message\`.
 - **\`assistant.message\`** — \`model\`, \`outputTokens\`, \`content\`, \`reasoningText\` (thinking, when present), \`turnId\`. Sub-agent attribution is the envelope's \`agentId\`.
 - **\`tool.execution_start\`** — \`toolName\`, \`toolCallId\`, \`arguments\`. Sub-agent attribution is the envelope's \`agentId\`.
