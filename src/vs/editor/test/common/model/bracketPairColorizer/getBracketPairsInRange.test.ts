@@ -125,6 +125,44 @@ suite('Bracket Pair Colorizer - getBracketPairsInRange', () => {
 		});
 	});
 
+	test('brackets configured with uppercase letters (#197970)', () => {
+		disposeOnReturn(store => {
+			const languageId = 'testLanguage';
+			const instantiationService = createModelServices(store);
+			const languageConfigurationService = instantiationService.get(ILanguageConfigurationService);
+			const languageService = instantiationService.get(ILanguageService);
+			store.add(languageService.registerLanguage({ id: languageId }));
+			store.add(languageConfigurationService.register(languageId, {
+				colorizedBracketPairs: [
+					['I(', ')'],
+					['BEGIN', 'END'],
+				]
+			}));
+			const model = store.add(instantiateTextModel(instantiationService, 'BEGIN I(a) end', languageId));
+
+			assert.deepStrictEqual(
+				model.bracketPairs
+					.getBracketPairsInRange(model.getFullModelRange())
+					.map(bracketPairToJSON)
+					.toArray(),
+				[
+					{
+						level: 0,
+						range: '[1,1 -> 1,6]',
+						openRange: '[1,1 -> 1,6]',
+						closeRange: '[1,12 -> 1,15]',
+					},
+					{
+						level: 1,
+						range: '[1,7 -> 1,9]',
+						openRange: '[1,7 -> 1,9]',
+						closeRange: '[1,10 -> 1,11]',
+					},
+				]
+			);
+		});
+	});
+
 	test('unmatched closing brackets after position', () => {
 		disposeOnReturn(store => {
 			const languageId = 'testLanguage';

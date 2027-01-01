@@ -10,6 +10,7 @@ import { createBracketOrRegExp } from './richEditBrackets.js';
 
 /**
  * Captures all bracket related configurations for a single language.
+ * Bracket texts are matched case insensitively, but keep the spelling they were first configured with.
  * Immutable.
 */
 export class LanguageBracketsConfiguration {
@@ -21,7 +22,8 @@ export class LanguageBracketsConfiguration {
 		config: LanguageConfiguration,
 	) {
 		const bracketPairs = config.brackets ? filterValidBrackets(config.brackets) : [];
-		const openingBracketInfos = new CachedFunction((bracket: string) => {
+		const cacheOptions = { getCacheKey: (bracket: string) => bracket.toLowerCase() };
+		const openingBracketInfos = new CachedFunction(cacheOptions, (bracket: string) => {
 			const closing = new Set<ClosingBracketKind>();
 
 			return {
@@ -29,7 +31,7 @@ export class LanguageBracketsConfiguration {
 				closing,
 			};
 		});
-		const closingBracketInfos = new CachedFunction((bracket: string) => {
+		const closingBracketInfos = new CachedFunction(cacheOptions, (bracket: string) => {
 			const opening = new Set<OpeningBracketKind>();
 			const openingColorized = new Set<OpeningBracketKind>();
 			return {
@@ -64,8 +66,8 @@ export class LanguageBracketsConfiguration {
 			closing.opening.add(opening.info);
 		}
 
-		this._openingBrackets = new Map([...openingBracketInfos.cachedValues].map(([k, v]) => [k, v.info]));
-		this._closingBrackets = new Map([...closingBracketInfos.cachedValues].map(([k, v]) => [k, v.info]));
+		this._openingBrackets = new Map([...openingBracketInfos.cachedValues].map(([k, v]) => [k.toLowerCase(), v.info]));
+		this._closingBrackets = new Map([...closingBracketInfos.cachedValues].map(([k, v]) => [k.toLowerCase(), v.info]));
 	}
 
 	/**
@@ -83,11 +85,11 @@ export class LanguageBracketsConfiguration {
 	}
 
 	public getOpeningBracketInfo(bracketText: string): OpeningBracketKind | undefined {
-		return this._openingBrackets.get(bracketText);
+		return this._openingBrackets.get(bracketText.toLowerCase());
 	}
 
 	public getClosingBracketInfo(bracketText: string): ClosingBracketKind | undefined {
-		return this._closingBrackets.get(bracketText);
+		return this._closingBrackets.get(bracketText.toLowerCase());
 	}
 
 	public getBracketInfo(bracketText: string): BracketKind | undefined {
