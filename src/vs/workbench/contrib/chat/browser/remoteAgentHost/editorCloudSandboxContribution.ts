@@ -845,7 +845,7 @@ export class EditorCloudSandboxSessionContribution extends CloudSandboxSessionCo
 		store.add(cts);
 		store.add(this._enabledCts.token.onCancellationRequested(() => cts.cancel()));
 		try {
-			const provisioned = await this._provisionSandbox({ repoNwo, prompt }, cts.token, stepProgress, draftResource);
+			const provisioned = await this._provisionSandbox({ repoNwo, prompt }, cts.token, stepProgress, draftResource, request.variables.variables);
 			const { provider, address, sessionId } = provisioned;
 			if (repoNwo) {
 				store.add(this.trackSessionCreationProgress(provisioned.environmentId, repoNwo, stepProgress));

@@ -8,7 +8,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { OffsetRange } from '../../../../../../editor/common/core/ranges/offsetRange.js';
-import { canOpenAttachment, canShowAttachmentInline, getAttachmentMention, getAttachmentPromptText, getInlineRequestAttachments, getMarkdownCodeRanges, INLINE_ATTACHMENT_ANCHOR as A, isInlineAttachmentCandidate, projectInlineAttachments, recoverAttachmentMentions } from '../../../common/attachments/chatInlineAttachments.js';
+import { canOpenAttachment, canShowAttachmentInline, getAttachmentMention, getAttachmentPromptText, getInlineRequestAttachments, getMarkdownCodeRanges, getRequestTitleText, INLINE_ATTACHMENT_ANCHOR as A, isInlineAttachmentCandidate, projectInlineAttachments, recoverAttachmentMentions } from '../../../common/attachments/chatInlineAttachments.js';
 import { IChatRequestVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
 import { IDynamicVariable } from '../../../common/attachments/chatVariables.js';
 import { ChatRequestDynamicVariablePart, ChatRequestTextPart, ChatRequestToolPart } from '../../../common/requestParser/chatParserTypes.js';
@@ -178,6 +178,23 @@ suite('Chat inline attachments', () => {
 			['a', '[a.ts](file:///a.ts)'],
 			['a', undefined],
 		]);
+	});
+
+	test('a title leaves out the attachments a prompt starts with, but not its tools', () => {
+		const attachments = [
+			{ kind: 'image', id: 'pasted', name: 'Pasted Image', value: new Uint8Array(), references: [{ kind: 'reference', reference: URI.file('/tmp/a (1).png') }] },
+			{ kind: 'file', id: 'file', name: 'file:a [b].ts', value: URI.file('/src/a [b].ts') },
+			{ kind: 'paste', id: 'paste', name: 'echo 1\necho 2', value: 'x', code: 'x', language: 'plaintext', pastedLines: '2 lines', fileName: 'echo', copiedFrom: undefined },
+			{ kind: 'tool', id: 'codebase', name: 'codebase', value: undefined },
+		] as IChatRequestVariableEntry[];
+		const [image, file, paste] = attachments;
+		assert.deepStrictEqual([
+			`${getAttachmentMention(image.name)} ${getAttachmentMention('a [b].ts')} ${getAttachmentMention(paste.name)} Fix this\nand that`,
+			`${getAttachmentPromptText(image)}\n${getAttachmentPromptText(file)} Fix this`,
+			`#file:a [b].ts Fix this`,
+			`#codebase Fix this`,
+			getAttachmentMention(image.name),
+		].map(text => getRequestTitleText(text, attachments)), ['Fix this', 'Fix this', 'Fix this', '#codebase Fix this', 'Pasted Image']);
 	});
 
 	test('mentions an attachment on a single line', () => {

@@ -20,6 +20,7 @@ import { findDevContainerSample, getDevContainerSampleUrl } from '../../../../..
 import { AgentCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { AgentSandboxEnabledSettingValue, AgentSandboxSettingId, isAgentSandboxEnabledValue } from '../../../../../../platform/sandbox/common/settings.js';
+import type { IChatRequestVariableEntry } from '../../../../chat/common/attachments/chatVariableEntries.js';
 import { ILanguageModelChatMetadata } from '../../../../chat/common/languageModels.js';
 import { isAgentHostProvider } from '../../../common/agentHostSessionsProvider.js';
 import { DevContainerWorktreeEnabledSettingId, IDevContainerAgentHostService } from '../../../common/devContainerAgentHostService.js';
@@ -235,7 +236,7 @@ export abstract class DevContainerAgentHostSessionsProvider extends BaseAgentHos
 			: undefined));
 	}
 
-	async prepareNewSession(sessionId: string, token: CancellationToken, query: string): Promise<IPreparedNewSession> {
+	async prepareNewSession(sessionId: string, token: CancellationToken, query: string, attachedContext?: readonly IChatRequestVariableEntry[]): Promise<IPreparedNewSession> {
 		const draft = this._getNewSession(sessionId);
 		if (!draft) {
 			throw new Error(`Cannot prepare unknown new session '${sessionId}'.`);
@@ -268,7 +269,7 @@ export abstract class DevContainerAgentHostSessionsProvider extends BaseAgentHos
 				draft.setWorkspaceLabel(hostLabel);
 			}
 		};
-		draft.setRequestTitle(query);
+		draft.setRequestTitle(query, attachedContext);
 		if (containerLabel) {
 			draft.setWorkspaceLabel(containerLabel);
 		}

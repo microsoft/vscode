@@ -18551,6 +18551,25 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.strictEqual(committed.resource.scheme, 'agent-host-codex', `expected the committed session to be the codex session, got ${committed.resource.toString()}`);
 	});
 
+	test('a sent draft is titled with the text after its attachments', async () => {
+		const provider = createProvider(disposables, agentHost, undefined, {
+			openSession: true,
+			sendRequest: async (): Promise<ChatSendResult> => ({ kind: 'sent' as const, data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never }),
+		});
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
+		const chat = await provider.createNewChat(session.sessionId);
+		const request = provider.sendRequest(session.sessionId, chat.resource, {
+			query: '#attachment:Pasted Image Fix the counter',
+			attachedContext: [{ kind: 'image', id: 'image', name: 'Pasted Image', value: new Uint8Array() }],
+		});
+		await timeout(0);
+		const title = session.title.get();
+		fireSessionAdded(agentHost, AgentSession.id(chat.resource), { title: 'Fix the counter' });
+		await request;
+
+		assert.strictEqual(title, 'Fix the counter');
+	});
+
 	test('sendRequest ignores newly discovered same-type archived and unarchived sessions until its own session appears', async () => {
 		const provider = createProvider(disposables, agentHost, undefined, {
 			openSession: true,

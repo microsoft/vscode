@@ -2937,7 +2937,7 @@ suite('Editor cloud sandbox discovery', () => {
 		h.state.result = { kind: 'complete', sessions: [] };
 		h.state.hostSessions = [];
 		await h.refresh();
-		await h.startDraft('Fix the build\nIt fails on main');
+		await h.startDraft('#attachment:a.ts Fix the build\nIt fails on main', { variables: [{ kind: 'file', id: 'a', name: 'a.ts', value: URI.file('/a.ts') }] });
 		const newResource = cloudSandboxTaskResource(created.taskId);
 		const newSession = AgentSession.uri('ahp-session', created.sessionId);
 		const label = () => h.items().find(item => isEqual(item.resource, newResource))?.label;

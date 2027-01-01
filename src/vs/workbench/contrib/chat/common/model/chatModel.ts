@@ -34,6 +34,7 @@ import { ArtifactRequestPresentation } from '../../../../../platform/artifactInt
 import { isArtifactRequestPresentation } from '../../../../../platform/artifactIntegrations/common/artifactPresentationValidation.js';
 import { canLog, ILogService, LogLevel } from '../../../../../platform/log/common/log.js';
 import { CellUri, ICellEditOperation } from '../../../notebook/common/notebookCommon.js';
+import { getRequestTitleText } from '../attachments/chatInlineAttachments.js';
 import { ChatRequestToolReferenceEntry, IChatRequestVariableEntry, isImplicitVariableEntry, isStringImplicitContextValue, isStringVariableEntry } from '../attachments/chatVariableEntries.js';
 import { migrateLegacyTerminalToolSpecificData } from '../chat.js';
 import { formatChatToolError } from '../chatProgressFormatting.js';
@@ -2920,11 +2921,12 @@ function creditsExceed(actual: number, reported: number): boolean {
 
 export class ChatModel extends Disposable implements IChatModel {
 	static getDefaultTitle(requests: (ISerializableChatRequestData | IChatRequestModel)[]): string {
-		const firstRequestMessage = requests.at(0)?.message ?? '';
+		const firstRequest = requests.at(0);
+		const firstRequestMessage = firstRequest?.message ?? '';
 		const message = typeof firstRequestMessage === 'string' ?
 			firstRequestMessage :
 			firstRequestMessage.text;
-		return message.split('\n')[0].substring(0, 200);
+		return getRequestTitleText(message, firstRequest?.variableData.variables).substring(0, 200);
 	}
 
 	private readonly _onDidDispose = this._register(new Emitter<void>());

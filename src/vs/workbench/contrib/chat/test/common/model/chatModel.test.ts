@@ -61,6 +61,12 @@ suite('ChatModel', () => {
 		instantiationService.stub(IChatService, new MockChatService());
 	});
 
+	test('the default title leaves out the attachments of the first request', () => {
+		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+		model.addRequest({ text: '#attachment:a.ts Fix this', parts: [] }, { variables: [{ kind: 'file', id: 'a', name: 'a.ts', value: URI.file('/a.ts') }] }, 0);
+		assert.strictEqual(model.title, 'Fix this');
+	});
+
 	test('initialization with exported data only (imported)', async () => {
 		const exportedData: IExportableChatData = {
 			initialLocation: ChatAgentLocation.Chat,

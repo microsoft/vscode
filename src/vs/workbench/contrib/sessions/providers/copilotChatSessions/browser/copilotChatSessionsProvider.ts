@@ -43,6 +43,7 @@ import { COPILOT_VENDOR_ID, ILanguageModelChatMetadataAndIdentifier, ILanguageMo
 import { getRegisteredLanguageModels, resolveModelIdentifier, resolveModelIdentifierFromLanguageModels } from '../../../../chat/common/modelSelection.js';
 import { IContextKeyService, ContextKeyExpr } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
+import { getRequestTitleText } from '../../../../chat/common/attachments/chatInlineAttachments.js';
 import { IChatRequestVariableEntry } from '../../../../chat/common/attachments/chatVariableEntries.js';
 import { localize } from '../../../../../../nls.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -253,8 +254,8 @@ function isRepositoriesOptionGroup(group: IChatSessionProviderOptionGroup): bool
 	return group.id === 'repositories';
 }
 
-function getSandboxSessionTitle(query: string, title?: string): string {
-	return (title || query.split('\n')[0]).trim().substring(0, 100) || localize('new session', "New Session");
+function getSandboxSessionTitle(query: string, attachedContext: readonly IChatRequestVariableEntry[] | undefined, title?: string): string {
+	return (title || getRequestTitleText(query, attachedContext)).trim().substring(0, 100) || localize('new session', "New Session");
 }
 
 /**
@@ -2041,7 +2042,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 		return session.startPreparation();
 	}
 
-	async prepareNewSession(sessionId: string, token: CancellationToken, query: string): Promise<IPreparedNewSession> {
+	async prepareNewSession(sessionId: string, token: CancellationToken, query: string, attachedContext?: readonly IChatRequestVariableEntry[]): Promise<IPreparedNewSession> {
 		this._assertCloudSessionsEnabled();
 		const session = this._newSessions.get(sessionId);
 		if (!session) {
@@ -2058,7 +2059,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 			throw new Error(localize('sandbox.alreadyStarting', "A GitHub sandbox session is already being started. Wait for it to finish before sending another message."));
 		}
 		// The draft is already listed while sandbox preparation is pending.
-		session.setTitle(getSandboxSessionTitle(query));
+		session.setTitle(getSandboxSessionTitle(query, attachedContext));
 		if (this._preparedSandboxes.has(sessionId)) {
 			return { session: this._chatToSession(session) };
 		}
@@ -2075,7 +2076,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 			if (source.token.isCancellationRequested) {
 				throw new CancellationError();
 			}
-			const provisioning = this._provisionSandboxSession(session, query, source.token, {
+			const provisioning = this._provisionSandboxSession(session, query, attachedContext, source.token, {
 				report: message => {
 					if (!store.isDisposed) {
 						session.reportPreparationProgress(message);
@@ -2123,11 +2124,11 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 		}
 	}
 
-	private async _provisionSandboxSession(session: RemoteNewSession, query: string, token: CancellationToken, progress: IProgress<string>): Promise<ICloudSandboxProvisionedSession> {
+	private async _provisionSandboxSession(session: RemoteNewSession, query: string, attachedContext: readonly IChatRequestVariableEntry[] | undefined, token: CancellationToken, progress: IProgress<string>): Promise<ICloudSandboxProvisionedSession> {
 		const provisioned = await this._getCloudSandboxContribution().provisionSession({
 			...(session.repoNwo ? { repoNwo: session.repoNwo } : {}),
 			prompt: query,
-		}, token, progress, session.resource);
+		}, token, progress, session.resource, attachedContext);
 		if (token.isCancellationRequested || this._store.isDisposed || this._newSessions.get(session.sessionId) !== session) {
 			this._publishSandboxSession(provisioned);
 			throw new CancellationError();
@@ -2190,7 +2191,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 		this._sandboxSends.add(session.sessionId);
 		const preparation = session.startPreparation();
 		const token = preparation.object;
-		session.setTitle(getSandboxSessionTitle(options.query, options.title));
+		session.setTitle(getSandboxSessionTitle(options.query, options.attachedContext, options.title));
 		session.setStatus(SessionStatus.InProgress);
 		this._sessionCache.set(session.resource.toString(), session);
 		const placeholder = this._chatToSession(session);
@@ -2215,7 +2216,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 			const contribution = this._getCloudSandboxContribution();
 			provisioned = this._preparedSandboxes.get(session.sessionId);
 			this._preparedSandboxes.delete(session.sessionId);
-			provisioned ??= await raceCancellationError(this._provisionSandboxSession(session, options.query, token, progress), token);
+			provisioned ??= await raceCancellationError(this._provisionSandboxSession(session, options.query, options.attachedContext, token, progress), token);
 			if (token.isCancellationRequested) {
 				throw new CancellationError();
 			}
@@ -2420,7 +2421,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 	private async _sendFirstChat(session: RemoteNewSession, chatResource: URI, options: ISendRequestOptions): Promise<ISession> {
 		const { query, attachedContext } = options;
 
-		session.setTitle((options.title || query.split('\n')[0]).substring(0, 100) || localize('new session', "New Session"));
+		session.setTitle((options.title || getRequestTitleText(query, attachedContext)).substring(0, 100) || localize('new session', "New Session"));
 		session.setStatus(SessionStatus.InProgress);
 		this._sessionCache.set(session.resource.toString(), session);
 

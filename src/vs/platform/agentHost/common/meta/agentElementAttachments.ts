@@ -4,4 +4,4 @@
  *--------------------------------------------------------------------------------------------*/
 
 export type { IAgentHostElementAttachmentMetadata } from './vscode/agentElementAttachments.js';
-export { AgentHostElementAttachmentDisplayKind, AgentHostElementAttachmentMetadataKey, toElementAttachmentMeta, getElementAttachmentCorrelationId } from './vscode/agentElementAttachments.js';
+export { AgentHostElementAttachmentDisplayKind, AgentHostElementAttachmentMetadataKey, toElementAttachmentMeta, getElementAttachmentCorrelationId, getElementAttachmentFullName } from './vscode/agentElementAttachments.js';

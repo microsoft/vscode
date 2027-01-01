@@ -715,8 +715,9 @@ export interface ISessionsProvider {
 	 * the provider or workspace backing the session. The first query is supplied
 	 * so preparation that depends on it, such as worktree branch naming, does not
 	 * need to delay until the replacement provider sends the request.
+	 * @param attachedContext The attachments of the first query, which its title leaves out.
 	 */
-	prepareNewSession?(sessionId: string, token: CancellationToken, query: string): Promise<IPreparedNewSession>;
+	prepareNewSession?(sessionId: string, token: CancellationToken, query: string, attachedContext?: readonly IChatRequestVariableEntry[]): Promise<IPreparedNewSession>;
 
 	/**
 	 * Mark a new session as preparing its first request before asynchronous

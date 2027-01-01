@@ -7253,7 +7253,7 @@ suite('SessionsManagementService', () => {
 			workspace: constObservable(workspace),
 		});
 		const preparation = new DeferredPromise<void>();
-		let preparedQuery: string | undefined;
+		let preparedRequest: { query: string; attachments: string[] | undefined } | undefined;
 		const deleted: string[] = [];
 		const originalProvider = new class extends TestSessionsProvider {
 			override readonly id = 'local';
@@ -7264,8 +7264,8 @@ suite('SessionsManagementService', () => {
 				originalRequestInProgress.set(true, undefined);
 				return toDisposable(() => originalRequestInProgress.set(false, undefined));
 			}
-			override async prepareNewSession(_sessionId: string, _token: CancellationToken, query: string) {
-				preparedQuery = query;
+			override async prepareNewSession(_sessionId: string, _token: CancellationToken, query: string, attachedContext?: readonly IChatRequestVariableEntry[]) {
+				preparedRequest = { query, attachments: attachedContext?.map(attachment => attachment.name) };
 				await preparation.p;
 				return { session: replacement };
 			}
@@ -7294,7 +7294,7 @@ suite('SessionsManagementService', () => {
 		const replacements: string[] = [];
 		disposables.add(service.onDidReplaceNewDraftSession(({ from, to }) => replacements.push(`${from.sessionId}->${to.sessionId}`)));
 
-		const send = service.sendNewChatRequest(original, { query: 'hi' });
+		const send = service.sendNewChatRequest(original, { query: 'hi', attachedContext: [{ kind: 'file', id: 'a', name: 'a.ts', value: URI.file('/a.ts') }] });
 		assert.deepStrictEqual({
 			statusDuringPreparation: original.status.get(),
 			requestInProgressDuringPreparation: original.isNewSessionRequestInProgress?.get(),
@@ -7313,7 +7313,7 @@ suite('SessionsManagementService', () => {
 
 		assert.deepStrictEqual({
 			deleted,
-			preparedQuery,
+			preparedRequest,
 			replacements,
 			sent,
 			visibleSessions: slotSessionsOf(view).map(session => session?.sessionId ?? null),
@@ -7322,7 +7322,7 @@ suite('SessionsManagementService', () => {
 			replacementRequestInProgress: replacement.isNewSessionRequestInProgress?.get(),
 		}, {
 			deleted: ['local-draft'],
-			preparedQuery: 'hi',
+			preparedRequest: { query: 'hi', attachments: ['a.ts'] },
 			replacements: ['local-draft->dev-draft'],
 			sent: ['createNewChat', 'sendRequest:dev-draft'],
 			visibleSessions: ['dev-draft'],

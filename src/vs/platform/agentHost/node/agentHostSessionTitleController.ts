@@ -13,10 +13,11 @@ import { ILogService } from '../../log/common/log.js';
 import { buildConversationContext, renderResponseMarkdown, truncateMiddle } from '../common/agentHostConversationContext.js';
 import type { IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
 import { AgentHostTitleGenerationStrategies, type AgentHostTitleGenerationStrategy } from '../common/agentHostSchema.js';
+import { getMessageTitleText } from '../common/promptTitle.js';
 import { SessionServerToolName } from '../common/serverToolNames.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
 import { ActionType } from '../common/state/sessionActions.js';
-import { TurnState, isAhpChatChannel, type ModelSelection, type URI as ProtocolURI, type Turn } from '../common/state/sessionState.js';
+import { TurnState, isAhpChatChannel, type MessageAttachment, type ModelSelection, type URI as ProtocolURI, type Turn } from '../common/state/sessionState.js';
 import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import type { IAgentHostGitHubService } from './agentHostGitHubService.js';
 import type { IAgentHostPeerChatPersistenceService } from './agentHostPeerChatStore.js';
@@ -130,7 +131,7 @@ export interface IAgentHostSessionTitleController {
 	readonly _serviceBrand: undefined;
 	getAutomaticTitleGenerationStrategy(channel?: ProtocolURI): AutomaticTitleGenerationStrategy;
 	restoreTitleGenerationStrategy(channel: ProtocolURI, chatChannel?: ProtocolURI): Promise<void>;
-	seedTitleFromFirstMessage(channel: ProtocolURI, userPrompt: string, chatChannel?: ProtocolURI, model?: ModelSelection): void;
+	seedTitleFromFirstMessage(channel: ProtocolURI, userPrompt: string, chatChannel?: ProtocolURI, model?: ModelSelection, attachments?: readonly MessageAttachment[]): void;
 	seedProvisionalTitle(channel: ProtocolURI, suggestedTitle: string, chatChannel?: ProtocolURI): void;
 	refineTitleFromFirstTurn(channel: ProtocolURI, chatChannel?: ProtocolURI, successful?: boolean): void;
 	generateForkedTitle(channel: ProtocolURI, chatChannel: ProtocolURI | undefined, turns: readonly Turn[], fallbackTitle: string, sourceTitle?: string, initialPrompt?: string): void;
@@ -187,14 +188,15 @@ export class AgentHostSessionTitleController extends Disposable implements IAgen
 		super();
 	}
 
-	seedTitleFromFirstMessage(channel: ProtocolURI, userPrompt: string, chatChannel?: ProtocolURI, model?: ModelSelection): void {
+	seedTitleFromFirstMessage(channel: ProtocolURI, userPrompt: string, chatChannel?: ProtocolURI, model?: ModelSelection, attachments: readonly MessageAttachment[] = []): void {
 		if (this._isEphemeralSession(channel)) {
 			return;
 		}
 		const strategy = this.getAutomaticTitleGenerationStrategy(channel);
+		const titleText = getMessageTitleText(userPrompt, attachments);
 		const fallbackTitle = strategy !== 'utility'
-			? this._normalizeActiveAgentFallbackTitle(userPrompt)
-			: this._normalizeTitle(userPrompt);
+			? this._normalizeActiveAgentFallbackTitle(titleText)
+			: this._normalizeTitle(titleText);
 		if (!fallbackTitle) {
 			return;
 		}

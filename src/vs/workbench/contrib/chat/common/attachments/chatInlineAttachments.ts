@@ -11,6 +11,7 @@ import { IRange, Range } from '../../../../../editor/common/core/range.js';
 import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
 import { PositionOffsetTransformer } from '../../../../../editor/common/core/text/positionToOffset.js';
 import { isLocation } from '../../../../../editor/common/languages.js';
+import { getPromptTitleText } from '../../../../../platform/agentHost/common/promptTitle.js';
 import { chatAgentLeader, ChatRequestDynamicVariablePart, ChatRequestTextPart, ChatRequestToolPart, ChatRequestToolSetPart, chatVariableLeader, IParsedChatRequest, IParsedChatRequestPart } from '../requestParser/chatParserTypes.js';
 import { IChatRequestVariableEntry, isAgentHostCompletionVariableEntry, isPastedTextArtifact } from './chatVariableEntries.js';
 import { IDynamicVariable } from './chatVariables.js';
@@ -265,6 +266,12 @@ export function getAttachmentLabel(attachment: IChatRequestVariableEntry): strin
 	}
 	// The full name of a dropped image is its path.
 	return attachment.kind === 'image' ? attachment.name : attachment.fullName ?? attachment.name;
+}
+
+/** The first line of a request to use as its title, without the attachments that the request starts with. */
+export function getRequestTitleText(text: string, attachments: readonly IChatRequestVariableEntry[] | undefined): string {
+	const names = attachments?.filter(({ kind }) => kind !== 'tool' && kind !== 'toolset').flatMap(attachment => [attachment.name, getAttachmentLabel(attachment)]);
+	return getPromptTitleText(text, names ?? []).split('\n')[0];
 }
 
 /** Where what an attachment stands for is, such as the URI of a file, or the link of a pull request. */

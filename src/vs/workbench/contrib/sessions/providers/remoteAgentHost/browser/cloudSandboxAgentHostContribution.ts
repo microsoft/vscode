@@ -22,6 +22,7 @@ import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IProgress } from '../../../../../../platform/progress/common/progress.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
+import type { IChatRequestVariableEntry } from '../../../../chat/common/attachments/chatVariableEntries.js';
 import { IChatSessionsService } from '../../../../chat/common/chatSessionsService.js';
 import { CloudSandboxSessionContribution, ICloudSandboxSessionEnvironment } from '../../../../chat/browser/remoteAgentHost/cloudSandboxSessionContribution.js';
 import { IRemoteAgentHostConnectionCustomizationService } from '../../../../chat/browser/remoteAgentHost/remoteAgentHostConnectionCustomization.js';
@@ -241,8 +242,8 @@ export class CloudSandboxAgentHostContribution extends CloudSandboxSessionContri
 		return this._instantiationService.createInstance(CloudSandboxSessionsProvider, config);
 	}
 
-	async provisionSession(request: ICloudSandboxCreateSessionRequest, token: CancellationToken, progress?: IProgress<string>, draftResource?: URI): Promise<ICloudSandboxProvisionedSession> {
-		const { provider, ...created } = await this._provisionSandbox(request, token, progress, draftResource);
+	async provisionSession(request: ICloudSandboxCreateSessionRequest, token: CancellationToken, progress?: IProgress<string>, draftResource?: URI, attachments?: readonly IChatRequestVariableEntry[]): Promise<ICloudSandboxProvisionedSession> {
+		const { provider, ...created } = await this._provisionSandbox(request, token, progress, draftResource, attachments);
 		const session = provider.getCachedSession(created.sessionId);
 		if (!session) {
 			throw new Error(`Provisioned sandbox session ${created.sessionId} did not surface on its provider`);
