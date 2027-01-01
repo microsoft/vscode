@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { RequestQueue, RequestQueueingType } from '../../tsServer/requestQueue';
 
 suite('RequestQueue', () => {

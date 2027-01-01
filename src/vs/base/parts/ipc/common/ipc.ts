@@ -158,6 +158,7 @@ export interface IRoutingChannelClient<TContext = string> {
 }
 
 interface IReader {
+	readUInt8(): number;
 	read(bytes: number): VSBuffer;
 }
 
@@ -172,9 +173,9 @@ interface IWriter {
 function readIntVQL(reader: IReader) {
 	let value = 0;
 	for (let n = 0; ; n += 7) {
-		const next = reader.read(1);
-		value |= (next.buffer[0] & 0b01111111) << n;
-		if (!(next.buffer[0] & 0b10000000)) {
+		const next = reader.readUInt8();
+		value |= (next & 0b01111111) << n;
+		if (!(next & 0b10000000)) {
 			return value;
 		}
 	}
@@ -213,6 +214,10 @@ export class BufferReader implements IReader {
 	private pos = 0;
 
 	constructor(private buffer: VSBuffer) { }
+
+	readUInt8(): number {
+		return this.buffer.readUInt8(this.pos++);
+	}
 
 	read(bytes: number): VSBuffer {
 		const result = this.buffer.slice(this.pos, this.pos + bytes);
@@ -302,7 +307,7 @@ export function serialize(writer: IWriter, data: any): void {
 }
 
 export function deserialize(reader: IReader): any {
-	const type = reader.read(1).readUInt8(0);
+	const type = reader.readUInt8();
 
 	switch (type) {
 		case DataType.Undefined: return undefined;
@@ -394,16 +399,22 @@ export class ChannelServer<TContext = string> implements IChannelServer<TContext
 	private onRawMessage(message: VSBuffer): void {
 		const reader = new BufferReader(message);
 		const header = deserialize(reader);
-		const body = deserialize(reader);
 		const type = header[0] as RequestType;
 
+		// An `IPCClient` attaches a `ChannelServer` and a `ChannelClient` to the
+		// same protocol, so this also receives every response meant for the
+		// client. Only decode the body of messages handled here.
 		switch (type) {
-			case RequestType.Promise:
+			case RequestType.Promise: {
+				const body = deserialize(reader);
 				this.logger?.logIncoming(message.byteLength, header[1], RequestInitiator.OtherSide, `${requestTypeToStr(type)}: ${header[2]}.${header[3]}`, body);
 				return this.onPromise({ type, id: header[1], channelName: header[2], name: header[3], arg: body });
-			case RequestType.EventListen:
+			}
+			case RequestType.EventListen: {
+				const body = deserialize(reader);
 				this.logger?.logIncoming(message.byteLength, header[1], RequestInitiator.OtherSide, `${requestTypeToStr(type)}: ${header[2]}.${header[3]}`, body);
 				return this.onEventListen({ type, id: header[1], channelName: header[2], name: header[3], arg: body });
+			}
 			case RequestType.PromiseCancel:
 				this.logger?.logIncoming(message.byteLength, header[1], RequestInitiator.OtherSide, `${requestTypeToStr(type)}`);
 				return this.disposeActiveRequest({ type, id: header[1] });
@@ -640,7 +651,7 @@ export class ChannelClient implements IChannelClient, IDisposable {
 				uninitializedPromise.then(() => {
 					uninitializedPromise = null;
 					doRequest();
-				});
+				}, () => { });
 			}
 
 			const cancel = () => {
@@ -680,6 +691,8 @@ export class ChannelClient implements IChannelClient, IDisposable {
 
 		const emitter = new Emitter<any>({
 			onWillAddFirstListener: () => {
+				const handler: IHandler = (res: IRawResponse) => emitter.fire((res as IRawEventFireResponse).data);
+				this.handlers.set(id, handler);
 				const doRequest = () => {
 					this.activeRequests.add(emitter);
 					this.sendRequest(request);
@@ -691,7 +704,7 @@ export class ChannelClient implements IChannelClient, IDisposable {
 					uninitializedPromise.then(() => {
 						uninitializedPromise = null;
 						doRequest();
-					});
+					}, () => { });
 				}
 			},
 			onDidRemoveLastListener: () => {
@@ -705,9 +718,6 @@ export class ChannelClient implements IChannelClient, IDisposable {
 				this.handlers.delete(id);
 			}
 		});
-
-		const handler: IHandler = (res: IRawResponse) => emitter.fire((res as IRawEventFireResponse).data);
-		this.handlers.set(id, handler);
 
 		return emitter.event;
 	}
@@ -754,9 +764,11 @@ export class ChannelClient implements IChannelClient, IDisposable {
 	private onBuffer(message: VSBuffer): void {
 		const reader = new BufferReader(message);
 		const header = deserialize(reader);
-		const body = deserialize(reader);
 		const type: ResponseType = header[0];
 
+		// An `IPCClient` attaches a `ChannelClient` and a `ChannelServer` to the
+		// same protocol, so this also receives every request meant for the
+		// server. Only decode the body of messages handled here.
 		switch (type) {
 			case ResponseType.Initialize:
 				this.logger?.logIncoming(message.byteLength, 0, RequestInitiator.LocalSide, responseTypeToStr(type));
@@ -765,9 +777,11 @@ export class ChannelClient implements IChannelClient, IDisposable {
 			case ResponseType.PromiseSuccess:
 			case ResponseType.PromiseError:
 			case ResponseType.EventFire:
-			case ResponseType.PromiseErrorObj:
+			case ResponseType.PromiseErrorObj: {
+				const body = deserialize(reader);
 				this.logger?.logIncoming(message.byteLength, header[1], RequestInitiator.LocalSide, responseTypeToStr(type), body);
 				return this.onResponse({ type: header[0], id: header[1], data: body });
+			}
 		}
 	}
 
@@ -1054,7 +1068,10 @@ export function getDelayedChannel<T extends IChannel>(promise: Promise<T>): T {
 
 		listen<T>(event: string, arg?: any): Event<T> {
 			const relay = new Relay<any>();
-			promise.then(c => relay.input = c.listen(event, arg));
+			void promise.then(
+				c => relay.input = c.listen(event, arg),
+				() => relay.dispose(),
+			);
 			return relay.event;
 		}
 	} as T;
@@ -1139,11 +1156,18 @@ export namespace ProxyChannel {
 		disableMarshalling?: boolean;
 	}
 
-	export interface ICreateServiceChannelOptions extends IProxyOptions { }
+	export interface ICreateServiceChannelOptions extends IProxyOptions {
+
+		/**
+		 * Events that should subscribe lazily and not replay emissions before the first IPC listener.
+		 */
+		unbufferedEvents?: readonly string[];
+	}
 
 	export function fromService<TContext>(service: unknown, disposables: DisposableStore, options?: ICreateServiceChannelOptions): IServerChannel<TContext> {
 		const handler = service as { [key: string]: unknown };
 		const disableMarshalling = options?.disableMarshalling;
+		const unbufferedEvents = options?.unbufferedEvents ? new Set(options.unbufferedEvents) : undefined;
 
 		// Buffer any event that should be supported by
 		// iterating over all property keys and finding them
@@ -1152,7 +1176,7 @@ export namespace ProxyChannel {
 		// still need to check later (see below).
 		const mapEventNameToEvent = new Map<string, Event<unknown>>();
 		for (const key in handler) {
-			if (propertyIsEvent(key)) {
+			if (propertyIsEvent(key) && !unbufferedEvents?.has(key)) {
 				mapEventNameToEvent.set(key, Event.buffer(handler[key] as Event<unknown>, key, true, undefined, disposables));
 			}
 		}
@@ -1172,6 +1196,10 @@ export namespace ProxyChannel {
 					}
 
 					if (propertyIsEvent(event)) {
+						if (unbufferedEvents?.has(event)) {
+							return handler[event] as Event<T>;
+						}
+
 						mapEventNameToEvent.set(event, Event.buffer(handler[event] as Event<unknown>, event, true, undefined, disposables));
 
 						return mapEventNameToEvent.get(event) as Event<T>;
@@ -1229,6 +1257,11 @@ export namespace ProxyChannel {
 					// Check for predefined values
 					if (options?.properties?.has(propKey)) {
 						return options.properties.get(propKey);
+					}
+
+					// Answering `then` makes this proxy a thenable, so `await` would forward it and never settle.
+					if (propKey === 'then') {
+						return undefined;
 					}
 
 					// Dynamic Event

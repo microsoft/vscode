@@ -115,7 +115,7 @@ export interface IObservableWithChange<T, TChange = unknown> {
 export interface IObserver {
 	/**
 	 * Signals that the given observable might have changed and a transaction potentially modifying that observable started.
-	 * Before the given observable can call this method again, is must call {@link IObserver.endUpdate}.
+	 * Every call to this method must eventually be accompanied by a corresponding {@link IObserver.endUpdate} call.
 	 *
 	 * Implementations must not get/read the value of other observables, as they might not have received this event yet!
 	 * The method {@link IObservable.reportChanges} can be used to force the observable to report the changes.
@@ -159,6 +159,25 @@ export interface IReader {
 	readObservable<T>(observable: IObservableWithChange<T, any>): T;
 }
 
+/** Subscribe before reading for caching, but let the reader track the dependency only after get() reports changes. */
+export function subscribeAndGet<T>(
+	observable: IObservable<T>,
+	observer: IObserver,
+	dependencies: ReadonlySet<IObservable<unknown>>,
+	dependenciesToBeRemoved: ReadonlySet<IObservable<unknown>>,
+): T {
+	observable.addObserver(observer);
+	try {
+		return observable.get();
+	} catch (error) {
+		// A successful read in this run or the previous one already owns the subscription.
+		if (!dependencies.has(observable) && !dependenciesToBeRemoved.has(observable)) {
+			observable.removeObserver(observer);
+		}
+		throw error;
+	}
+}
+
 export interface ISettable<T, TChange = void> {
 	/**
 	 * Sets the value of the observable.
@@ -172,8 +191,8 @@ export interface ISettable<T, TChange = void> {
 
 export interface ITransaction {
 	/**
-	 * Calls {@link Observer.beginUpdate} immediately
-	 * and {@link Observer.endUpdate} when the transaction ends.
+	 * Calls {@link IObserver.beginUpdate} immediately
+	 * and {@link IObserver.endUpdate} when the transaction ends.
 	 */
 	updateObserver(observer: IObserver, observable: IObservableWithChange<any, any>): void;
 }

@@ -16,6 +16,7 @@ import { CloudSessionStoreClient } from '../../chronicle/node/cloudSessionStoreC
 import { reindexSessions } from '../../chronicle/node/sessionReindexer';
 import { IRunCommandExecutionService } from '../../../platform/commands/common/runCommandExecutionService';
 import { IConfigurationService } from '../../../platform/configuration/common/configurationService';
+import { IEnvService } from '../../../platform/env/common/envService';
 import { IFetcherService } from '../../../platform/networking/common/fetcherService';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry';
 import { ToolName } from '../common/toolNames';
@@ -84,8 +85,9 @@ class SessionStoreSqlTool implements ICopilotTool<SessionStoreSqlParams> {
 		@IFetcherService private readonly _fetcherService: IFetcherService,
 		@IChatDebugFileLoggerService private readonly _debugLogService: IChatDebugFileLoggerService,
 		@IRunCommandExecutionService private readonly _runCommandService: IRunCommandExecutionService,
+		@IEnvService envService: IEnvService,
 	) {
-		this._indexingPreference = new SessionIndexingPreference(configService);
+		this._indexingPreference = new SessionIndexingPreference(configService, () => envService.isUsageTelemetryEnabled);
 	}
 
 	async invoke(
@@ -195,7 +197,8 @@ class SessionStoreSqlTool implements ICopilotTool<SessionStoreSqlParams> {
 	/**
 	 * Execute a model-supplied SQL query against the local SQLite session store.
 	 * The query has already been validated by the allowlist + blocklist in `_invokeQuery`.
-	 * `executeReadOnly` adds engine-level enforcement via `setAuthorizer` when available.
+	 * `executeReadOnly` requires engine-level enforcement via `setAuthorizer` and fails closed
+	 * when unavailable.
 	 */
 	private _executeLocal(sql: string): Record<string, unknown>[] {
 		return this._sessionStore.executeReadOnly(sql);

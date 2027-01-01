@@ -10,7 +10,7 @@ use std::{
 
 use super::{
 	code_server::CodeServerArgs,
-	control_server::ServerTermination,
+	control_server::{AgentHostServeOptions, ServerTermination},
 	dev_tunnels::{ActiveTunnel, StatusLock},
 	protocol,
 	shutdown_signal::{ShutdownRequest, ShutdownSignal},
@@ -22,7 +22,7 @@ use crate::{
 	rpc::{RpcCaller, RpcDispatcher},
 	singleton::SingletonServer,
 	state::LauncherPaths,
-	tunnels::code_server::print_listening,
+	tunnels::{code_server::print_listening, machine_status},
 	update_service::Platform,
 	util::{
 		errors::{AnyError, CodeError},
@@ -34,7 +34,7 @@ use futures::future::Either;
 use tokio::{
 	pin,
 	sync::{broadcast, mpsc},
-	task::JoinHandle,
+	task::{JoinHandle, JoinSet},
 };
 
 pub struct SingletonServerArgs<'a> {
@@ -44,12 +44,15 @@ pub struct SingletonServerArgs<'a> {
 	pub paths: &'a LauncherPaths,
 	pub code_server_args: &'a CodeServerArgs,
 	pub platform: Platform,
+	pub user_data_dir: Option<String>,
+	pub delegate_to_editor: bool,
 	pub shutdown: Barrier<ShutdownSignal>,
 	pub log_broadcast: &'a BroadcastLogSink,
 }
 
 struct StatusInfo {
 	name: String,
+	tunnel_id: String,
 	lock: StatusLock,
 }
 
@@ -70,6 +73,18 @@ pub struct RpcServer {
 	fut: JoinHandle<Result<(), CodeError>>,
 	shutdown_broadcast: broadcast::Sender<ShutdownSignal>,
 	current_status: Arc<Mutex<Option<StatusInfo>>>,
+}
+
+impl RpcServer {
+	/// Stops the singleton RPC server, which releases the singleton lock, closes
+	/// its socket and disconnects attached clients. This must happen before
+	/// respawning after an update: otherwise the new process finds the lock
+	/// still held by this process, connects to it as a client, and no process
+	/// serves the tunnel.
+	pub async fn shutdown(self) {
+		self.fut.abort();
+		let _ = self.fut.await;
+	}
 }
 
 pub fn make_singleton_server(
@@ -107,6 +122,8 @@ pub fn make_singleton_server(
 				.as_ref()
 				.map(|s| protocol::singleton::StatusWithTunnelName {
 					name: Some(s.name.clone()),
+					tunnel_id: Some(s.tunnel_id.clone()),
+					has_editor_link: Some(true),
 					status: s.lock.read(),
 				})
 				.unwrap_or_default())
@@ -145,16 +162,26 @@ pub fn make_singleton_server(
 pub async fn start_singleton_server(
 	args: SingletonServerArgs<'_>,
 ) -> Result<ServerTermination, AnyError> {
+	let broadcast_tx = args.log_broadcast.get_brocaster();
+	machine_status::install_sink(move |status| {
+		let _ = broadcast_tx.send(RpcCaller::serialize_notify(
+			&JsonRpcSerializer {},
+			protocol::singleton::METHOD_MACHINE_STATUS,
+			status,
+		));
+	});
+
 	let shutdown_rx = ShutdownRequest::create_rx([
 		ShutdownRequest::Derived(Box::new(args.server.shutdown_broadcast.subscribe())),
 		ShutdownRequest::Derived(Box::new(args.shutdown.clone())),
 	]);
 
 	{
-		print_listening(&args.log, &args.tunnel.name);
+		print_listening(&args.log, &args.tunnel.name, true);
 		let mut status = args.server.current_status.lock().unwrap();
 		*status = Some(StatusInfo {
 			name: args.tunnel.name.clone(),
+			tunnel_id: args.tunnel.id.clone(),
 			lock: args.tunnel.status(),
 		})
 	}
@@ -165,6 +192,10 @@ pub async fn start_singleton_server(
 		args.paths,
 		args.code_server_args,
 		args.platform,
+		AgentHostServeOptions {
+			user_data_dir: args.user_data_dir,
+			delegate_to_editor: args.delegate_to_editor,
+		},
 		shutdown_rx,
 	);
 
@@ -192,17 +223,25 @@ async fn serve_singleton_rpc<C: Clone + Send + Sync + 'static>(
 	let shutdown_fut = own_shutdown.wait();
 	pin!(shutdown_fut);
 
+	// Client connections are owned by this task, so they are closed when it
+	// ends or is aborted (see `RpcServer::shutdown`). Attached clients then
+	// reconnect to whichever process holds the singleton next.
+	let mut connections = JoinSet::new();
+
 	loop {
 		let cnx = tokio::select! {
 			c = server.accept() => c?,
 			_ = &mut shutdown_fut => return Ok(()),
 		};
 
+		// reap connections that have already ended
+		while connections.try_join_next().is_some() {}
+
 		let (read, write) = socket_stream_split(cnx);
 		let dispatcher = dispatcher.clone();
 		let msg_rx = log_broadcast.replay_and_subscribe();
 		let shutdown_rx = shutdown_rx.clone();
-		tokio::spawn(async move {
+		connections.spawn(async move {
 			let _ = start_json_rpc(dispatcher.clone(), read, write, msg_rx, shutdown_rx).await;
 		});
 	}
@@ -276,5 +315,86 @@ impl log::LogSink for BroadcastLogSink {
 
 	fn write_result(&self, message: &str) {
 		self.write_log(log::Level::Info, "", message);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::singleton::{acquire_singleton, SingletonConnection};
+	use crate::util::sync::new_barrier;
+	use tokio::io::AsyncReadExt;
+
+	#[tokio::test]
+	async fn test_shutdown_releases_singleton() {
+		let dir = tempfile::tempdir().expect("expected to make temp dir");
+		let lockfile = dir.path().join("lock");
+
+		let server = match acquire_singleton(&lockfile)
+			.await
+			.expect("expected to acquire")
+		{
+			SingletonConnection::Singleton(s) => s,
+			_ => panic!("expected to be singleton"),
+		};
+		let (shutdown_rx, _shutdown_tx) = new_barrier();
+		let rpc = make_singleton_server(
+			BroadcastLogSink::new(),
+			log::Logger::test(),
+			server,
+			shutdown_rx,
+		);
+
+		rpc.shutdown().await;
+
+		match acquire_singleton(&lockfile)
+			.await
+			.expect("expected to acquire again")
+		{
+			SingletonConnection::Singleton(_) => {}
+			_ => panic!("expected the singleton lock to be released after shutdown"),
+		}
+	}
+
+	#[tokio::test]
+	async fn test_shutdown_disconnects_attached_clients() {
+		let dir = tempfile::tempdir().expect("expected to make temp dir");
+		let lockfile = dir.path().join("lock");
+
+		let server = match acquire_singleton(&lockfile)
+			.await
+			.expect("expected to acquire")
+		{
+			SingletonConnection::Singleton(s) => s,
+			_ => panic!("expected to be singleton"),
+		};
+		let (shutdown_rx, _shutdown_tx) = new_barrier();
+		let rpc = make_singleton_server(
+			BroadcastLogSink::new(),
+			log::Logger::test(),
+			server,
+			shutdown_rx,
+		);
+
+		let mut client = match acquire_singleton(&lockfile)
+			.await
+			.expect("expected to connect")
+		{
+			SingletonConnection::Client(c) => c,
+			_ => panic!("expected to be client"),
+		};
+
+		// the server sends the log replay as soon as it serves the connection
+		let mut buf = [0u8; 1024];
+		let n = client.read(&mut buf).await.expect("expected to read");
+		assert!(n > 0, "expected the server to serve the client");
+
+		rpc.shutdown().await;
+
+		let read_to_end =
+			async { while client.read(&mut buf).await.expect("expected to read") > 0 {} };
+		tokio::time::timeout(std::time::Duration::from_secs(5), read_to_end)
+			.await
+			.expect("expected the client to be disconnected after shutdown");
 	}
 }

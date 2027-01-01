@@ -32,6 +32,8 @@ suite('Objects', () => {
 		check({}, {}, 'empty objects');
 		check({ a: 1, b: '123' }, { a: 1, b: '123' }, 'objects');
 		check({ a: 1, b: '123' }, { b: '123', a: 1 }, 'objects (key order)');
+		check(Object.create({ a: 1 }), { a: 1 }, 'inherited enumerable key');
+		check(Object.assign(Object.create(null), { a: 1, b: 2 }), { b: 2, a: 1 }, 'null prototype with reordered keys');
 		check({ a: { b: 1, c: 2 }, b: 3 }, { a: { b: 1, c: 2 }, b: 3 }, 'nested objects');
 
 		checkNot(null, undefined, 'null != undefined');
@@ -53,6 +55,8 @@ suite('Objects', () => {
 		checkNot('1234', 1234, 'string !== number');
 
 		checkNot([[1, 2, 3], [4, 5, 6]], [[1, 2, 3], [4, 5, 6000]], 'arrays');
+		checkNot({ a: undefined }, { b: undefined }, 'different keys with undefined values');
+		checkNot({ a: undefined }, {}, 'undefined value versus missing key');
 		checkNot({ a: { b: 1, c: 2 }, b: 3 }, { b: 3, a: { b: 9, c: 2 } }, 'objects');
 	});
 
@@ -134,11 +138,20 @@ suite('Objects', () => {
 						friend: '[Circular]'
 					}
 				},
-				'[Circular]'
+				{
+					friend: {
+						friend: '[Circular]'
+					}
+				}
 			],
 			d: [1, '[Circular]', '[Circular]'],
 			e: '[BigInt 42]'
 		});
+	});
+
+	test('safeStringify does not treat shared references as circular', () => {
+		const shared = { a: 1 };
+		assert.strictEqual(objects.safeStringify([shared, { x: shared, y: [shared] }]), '[{"a":1},{"x":{"a":1},"y":[{"a":1}]}]');
 	});
 
 	test('stableStringify', () => {
@@ -180,6 +193,16 @@ suite('Objects', () => {
 		assert.strictEqual(
 			objects.stableStringify(circular),
 			'{"a":1,"self":"[Circular]"}'
+		);
+
+		const shared = { a: 1 };
+		assert.strictEqual(
+			objects.stableStringify({ x: shared, y: shared }),
+			'{"x":{"a":1},"y":{"a":1}}'
+		);
+		assert.strictEqual(
+			objects.stableStringify([shared, shared]),
+			'[{"a":1},{"a":1}]'
 		);
 	});
 

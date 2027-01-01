@@ -17,7 +17,7 @@ import { ExtensionIdentifier } from '../../../../../platform/extensions/common/e
 import { FileSystemProviderCapabilities, IFileService } from '../../../../../platform/files/common/files.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { IQuickInputButton, IQuickInputService, IQuickPickItem, IQuickTreeItem } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputButton, IQuickInputService, IQuickTreeItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
@@ -28,15 +28,11 @@ import { IMcpServer, IMcpService, IMcpWorkbenchService, McpConnectionState, McpS
 import { startServerAndWaitForLiveTools } from '../../../mcp/common/mcpTypesUtils.js';
 import { ILanguageModelChatMetadata } from '../../common/languageModels.js';
 import { ILanguageModelToolsConfirmationService } from '../../common/tools/languageModelToolsConfirmationService.js';
-import { ILanguageModelToolsService, IToolData, IToolSet, ToolDataSource, ToolSet } from '../../common/tools/languageModelToolsService.js';
+import { ILanguageModelToolsService, IToolData, IToolSet, ToolAndToolSetEnablementMap, ToolDataSource } from '../../common/tools/languageModelToolsService.js';
 import { ConfigureToolSets, deleteToolSetFromFileContents } from '../tools/toolSetsContribution.js';
 
 const enum BucketOrdinal { User, BuiltIn, Mcp, Extension }
 
-// Legacy QuickPick types (existing implementation)
-type BucketPick = IQuickPickItem & { picked: boolean; ordinal: BucketOrdinal; status?: string; toolset?: ToolSet; children: (ToolPick | ToolSetPick)[] };
-type ToolSetPick = IQuickPickItem & { picked: boolean; toolset: ToolSet; parent: BucketPick };
-type ToolPick = IQuickPickItem & { picked: boolean; tool: IToolData; parent: BucketPick };
 type ActionableButton = IQuickInputButton & { action: () => void; keepOpen?: boolean };
 
 // New QuickTree types for tree-based implementation
@@ -203,10 +199,10 @@ export async function showToolsPicker(
 	placeHolder: string,
 	source: string,
 	description?: string,
-	getToolsEntries?: () => ReadonlyMap<IToolSet | IToolData, boolean>,
+	getToolsEntries?: () => ToolAndToolSetEnablementMap,
 	model?: ILanguageModelChatMetadata | undefined,
 	token?: CancellationToken
-): Promise<ReadonlyMap<IToolSet | IToolData, boolean> | undefined> {
+): Promise<ToolAndToolSetEnablementMap | undefined> {
 
 	const quickPickService = accessor.get(IQuickInputService);
 	const mcpService = accessor.get(IMcpService);
@@ -265,7 +261,7 @@ export async function showToolsPicker(
 		}
 	}
 
-	function computeItems(previousToolsEntries?: ReadonlyMap<IToolData | IToolSet, boolean>) {
+	function computeItems(previousToolsEntries?: ToolAndToolSetEnablementMap) {
 		// Create default entries if none provided
 		let toolsEntries = getToolsEntries ? new Map([...getToolsEntries()].map(([k, enabled]) => [k.id, enabled])) : undefined;
 		if (!toolsEntries) {
@@ -276,13 +272,16 @@ export async function showToolsPicker(
 				}
 			}
 			for (const toolSet of toolsService.getToolSetsForModel(model)) {
+				if (toolSet.hiddenInToolsPicker) {
+					continue;
+				}
 				defaultEntries.set(toolSet, false);
 			}
 			toolsEntries = defaultEntries;
 		}
-		previousToolsEntries?.forEach((value, key) => {
-			toolsEntries.set(key.id, value);
-		});
+		for (const [entry, enabled] of previousToolsEntries ?? []) {
+			toolsEntries.set(entry.id, enabled);
+		}
 
 		// Build tree structure
 		const treeItems: AnyTreeItem[] = [];
@@ -297,6 +296,7 @@ export async function showToolsPicker(
 					return BucketOrdinal.BuiltIn.toString();
 				case 'user':
 					return BucketOrdinal.User.toString();
+				case 'agent-host-mcp':
 				case 'external':
 					throw new Error('should not be reachable');
 				default:
@@ -368,6 +368,7 @@ export async function showToolsPicker(
 					ordinal: BucketOrdinal.Mcp,
 					id: key,
 					label: source.serverLabel || source.label,
+					description: source.serverLabel && source.serverLabel !== source.label ? source.label : undefined,
 					checked: undefined,
 					collapsed,
 					children,
@@ -434,6 +435,9 @@ export async function showToolsPicker(
 		};
 
 		for (const toolSet of toolsService.getToolSetsForModel(model)) {
+			if (toolSet.hiddenInToolsPicker) {
+				continue;
+			}
 			if (!toolsEntries.has(toolSet.id)) {
 				continue;
 			}
@@ -563,7 +567,7 @@ export async function showToolsPicker(
 		}
 	}));
 
-	const collectResults = () => {
+	const collectResults = (): ToolAndToolSetEnablementMap => {
 
 		const result = new Map<IToolData | IToolSet, boolean>();
 		const traverse = (items: readonly AnyTreeItem[]) => {
@@ -596,7 +600,7 @@ export async function showToolsPicker(
 		};
 
 		traverse(treePicker.itemTree);
-		return result;
+		return ToolAndToolSetEnablementMap.fromMap(result);
 	};
 
 	// Handle acceptance
@@ -695,6 +699,8 @@ function categorizeTool(item: IToolData | IToolSet, mcpRegistry: IMcpRegistry): 
 		case 'user':
 			// User-defined tool sets: don't include names for privacy
 			return { category: 'user-toolset' };
+		case 'agent-host-mcp':
+			return { category: 'user-mcp' };
 		case 'external':
 			// External tools shouldn't appear in the picker, treat as user-defined for safety
 			return { category: 'user-toolset' };
@@ -729,8 +735,8 @@ interface IToolToggleSummary {
 }
 
 function computeToolToggleSummary(
-	initialState: ReadonlyMap<IToolData | IToolSet, boolean>,
-	finalState: ReadonlyMap<IToolData | IToolSet, boolean>,
+	initialState: ToolAndToolSetEnablementMap,
+	finalState: ToolAndToolSetEnablementMap,
 	mcpRegistry: IMcpRegistry
 ): IToolToggleSummary {
 	const summary: IToolToggleSummary = {
@@ -793,8 +799,8 @@ function computeToolToggleSummary(
 function sendDidChangeEvent(
 	source: string,
 	telemetryService: ITelemetryService,
-	initialState: ReadonlyMap<IToolData | IToolSet, boolean>,
-	finalState: ReadonlyMap<IToolData | IToolSet, boolean>,
+	initialState: ToolAndToolSetEnablementMap,
+	finalState: ToolAndToolSetEnablementMap,
 	mcpRegistry: IMcpRegistry
 ): void {
 	const summary = computeToolToggleSummary(initialState, finalState, mcpRegistry);

@@ -5,66 +5,34 @@
 
 import { equalsIgnoreCase } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
-import { GitRemote, GitRepositoryState } from './gitService.js';
 
-export function hasGitHubRemotes(repositoryState: GitRepositoryState): boolean {
-	const hosts = ['github.com', 'ghe.com'];
-	const remotes = getOrderedRemotes(repositoryState!)
-		.filter(remote => !!remote.fetchUrl)
-		.map(remote => parseRemoteUrl(remote.fetchUrl!));
-
-	for (const remote of remotes) {
-		if (!remote?.host) {
-			continue;
-		}
-
-		if (
-			hosts.some(host => equalsIgnoreCase(remote.host, host)) ||
-			hosts.some(host => remote.host.endsWith(host))
-		) {
-			return true;
-		}
-	}
-
-	return false;
+export interface IGitHubRemoteInfo {
+	readonly owner: string;
+	readonly repo: string;
 }
 
-function getOrderedRemotes(repositoryState: GitRepositoryState): readonly GitRemote[] {
-	if (repositoryState.remotes.length < 2) {
-		return repositoryState.remotes;
+const DEFAULT_GITHUB_HOSTS = ['github.com', 'www.github.com'];
+
+export function getGitHubRepositoryFromRemoteUrl(remoteUrl: string, supportedHosts: readonly string[] = DEFAULT_GITHUB_HOSTS): IGitHubRemoteInfo | undefined {
+	const remote = parseRemoteUrl(remoteUrl);
+	if (!remote) {
+		return undefined;
 	}
-
-	const remotes = new Map<string, GitRemote>();
-
-	// If there's an upstream remote, use that
-	const remoteIndex = repositoryState.remotes.findIndex(r => r.name === repositoryState.HEAD?.upstream?.remote);
-	if (remoteIndex !== -1) {
-		const fetchUrl = repositoryState.remotes[remoteIndex].fetchUrl;
-		if (fetchUrl) {
-			remotes.set(repositoryState.remotes[remoteIndex].name, repositoryState.remotes[remoteIndex]);
-		}
+	const host = equalsIgnoreCase(remote.scheme, 'ssh') ? remote.host : remote.rawHost;
+	if (!supportedHosts.map(normalizeHost).some(supportedHost => equalsIgnoreCase(host, supportedHost))) {
+		return undefined;
 	}
-
-	// If there's a remote named "origin", use that
-	const originIndex = repositoryState.remotes.findIndex(r => r.name === 'origin');
-	if (originIndex !== -1) {
-		const fetchUrl = repositoryState.remotes[originIndex].fetchUrl;
-		if (fetchUrl) {
-			remotes.set(repositoryState.remotes[originIndex].name, repositoryState.remotes[originIndex]);
-		}
-	}
-
-	// Add everything else
-	for (const remote of repositoryState.remotes) {
-		if (!remotes.has(remote.name)) {
-			remotes.set(remote.name, remote);
-		}
-	}
-
-	return Array.from(remotes.values());
+	const segments = remote.path.replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.git$/i, '').split('/');
+	return segments.length === 2 && segments[0] && segments[1]
+		? { owner: segments[0], repo: segments[1] }
+		: undefined;
 }
 
-function parseRemoteUrl(fetchUrl: string): { host: string; rawHost: string; path: string } | undefined {
+function normalizeHost(host: string): string {
+	return host.trim().replace(/:\d+$/, '');
+}
+
+function parseRemoteUrl(fetchUrl: string): { scheme: string; host: string; rawHost: string; path: string } | undefined {
 	fetchUrl = fetchUrl.trim();
 	try {
 		// Normalize git shorthand syntax (git@github.com:user/repo.git) into an explicit ssh:// url
@@ -102,7 +70,7 @@ function parseRemoteUrl(fetchUrl: string): { host: string; rawHost: string; path
 			.replace(/^[\w\-]+-/, '') // Remove common ssh syntax: abc-github.com
 			.replace(/-[\w\-]+$/, '');// Remove common ssh syntax: github.com-abc
 
-		return { host: normalizedHost, rawHost, path: path };
+		return { scheme: repoUrl.scheme, host: normalizedHost, rawHost, path: path };
 	} catch (err) {
 		return undefined;
 	}

@@ -5,6 +5,7 @@
 
 import * as assert from 'assert';
 import { Barrier, timeout } from '../../../../../base/common/async.js';
+import { Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -12,13 +13,14 @@ import { FileChangeType, FileSystemProviderErrorCode, FileType, IFileChange, IFi
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILoggerService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { IAllowedMcpServersService } from '../../../../../platform/mcp/common/mcpManagement.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
-import { TestContextService, TestLoggerService, TestProductService, TestStorageService } from '../../../../test/common/workbenchTestServices.js';
+import { TestContextService, TestLoggerService, TestProductService, TestStorageService, TestUserDataProfileService } from '../../../../test/common/workbenchTestServices.js';
 import { IMcpRegistry } from '../../common/mcpRegistryTypes.js';
 import { McpResourceFilesystem } from '../../common/mcpResourceFilesystem.js';
 import { McpService } from '../../common/mcpService.js';
@@ -44,13 +46,14 @@ suite('Workbench - MCP - ResourceFilesystem', () => {
 			[IWorkbenchEnvironmentService, {}],
 			[ITelemetryService, NullTelemetryService],
 			[IProductService, TestProductService],
+			[IAllowedMcpServersService, { _serviceBrand: undefined, onDidChangeAllowedMcpServers: Event.None, isAllowed: () => true, isServerAllowedBeforeResolution: () => true, isServerAllowed: () => true, getServerPolicyVariableValues: () => [] }],
 		);
 
 		const parentInsta1 = ds.add(new TestInstantiationService(services));
 		const registry = new TestMcpRegistry(parentInsta1);
 
 		const parentInsta2 = ds.add(parentInsta1.createChild(new ServiceCollection([IMcpRegistry, registry])));
-		const mcpService = ds.add(new McpService(parentInsta2, registry, new NullLogService(), new TestConfigurationService(), storageService));
+		const mcpService = ds.add(new McpService(parentInsta2, registry, new NullLogService(), new TestConfigurationService(), storageService, new TestUserDataProfileService()));
 		mcpService.updateCollectedServers();
 
 		const instaService = ds.add(parentInsta2.createChild(new ServiceCollection(
@@ -160,6 +163,31 @@ suite('Workbench - MCP - ResourceFilesystem', () => {
 		assert.deepStrictEqual(dirEntries, [
 			['file1.txt', FileType.File],
 			['file2.txt', FileType.File],
+			['subdir', FileType.Directory],
+		]);
+	});
+
+	test('readdir returns root directory contents', async () => {
+		transport.setResponder('resources/read', msg => {
+			const request = msg as { id: string | number; params: { uri: string } };
+			assert.strictEqual(request.params.uri, 'file://prompts/');
+			return {
+				id: request.id,
+				jsonrpc: '2.0',
+				result: {
+					contents: [
+						{ uri: 'file://prompts/prompt-1.md', text: 'foo1' },
+						{ uri: 'file://prompts/prompt-2.md', text: 'foo2' },
+						{ uri: 'file://prompts/subdir/prompt-3.md', text: 'foo3' },
+					],
+				} satisfies MCP.ReadResourceResult
+			};
+		});
+
+		const dirEntries = await fs.readdir(URI.parse('mcp-resource://746573742D736572766572/file/prompts/'));
+		assert.deepStrictEqual(dirEntries, [
+			['prompt-1.md', FileType.File],
+			['prompt-2.md', FileType.File],
 			['subdir', FileType.Directory],
 		]);
 	});

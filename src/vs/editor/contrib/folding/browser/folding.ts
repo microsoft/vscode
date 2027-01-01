@@ -31,7 +31,7 @@ import * as nls from '../../../../nls.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { FoldingDecorationProvider } from './foldingDecorations.js';
-import { FoldingRegion, FoldingRegions, FoldRange, FoldSource, ILineRange } from './foldingRanges.js';
+import { FoldingRegion, FoldingRegions, FoldRange, FoldSource } from './foldingRanges.js';
 import { SyntaxRangeProvider } from './syntaxRangeProvider.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IFeatureDebounceInformation, ILanguageFeatureDebounceService } from '../../../common/services/languageFeatureDebounce.js';
@@ -448,11 +448,14 @@ export class FoldingController extends Disposable implements IEditorContribution
 
 	private onEditorMouseUp(e: IEditorMouseEvent): void {
 		const foldingModel = this.foldingModel;
-		if (!foldingModel || !this.mouseDownInfo || !e.target) {
+		const mouseDownInfo = this.mouseDownInfo;
+		// A touch tap emits two mouse up events, see https://github.com/microsoft/vscode/issues/121203
+		this.mouseDownInfo = null;
+		if (!foldingModel || !mouseDownInfo || !e.target) {
 			return;
 		}
-		const lineNumber = this.mouseDownInfo.lineNumber;
-		const iconClicked = this.mouseDownInfo.iconClicked;
+		const lineNumber = mouseDownInfo.lineNumber;
+		const iconClicked = mouseDownInfo.iconClicked;
 
 		const range = e.target.range;
 		if (!range || range.startLineNumber !== lineNumber) {
@@ -1203,12 +1206,7 @@ class RemoveFoldRangeFromSelectionAction extends FoldingAction<void> {
 	invoke(foldingController: FoldingController, foldingModel: FoldingModel, editor: ICodeEditor): void {
 		const selections = editor.getSelections();
 		if (selections) {
-			const ranges: ILineRange[] = [];
-			for (const selection of selections) {
-				const { startLineNumber, endLineNumber } = selection;
-				ranges.push(endLineNumber >= startLineNumber ? { startLineNumber, endLineNumber } : { endLineNumber, startLineNumber });
-			}
-			foldingModel.removeManualRanges(ranges);
+			foldingModel.removeManualRanges(selections);
 			foldingController.triggerFoldingModelChanged();
 		}
 	}

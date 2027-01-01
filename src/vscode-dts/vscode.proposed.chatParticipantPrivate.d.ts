@@ -127,12 +127,52 @@ declare module 'vscode' {
 		readonly hasHooksEnabled: boolean;
 
 		/**
+		 * Whether this request was submitted through Agents Voice Mode.
+		 */
+		readonly isVoiceModeInput?: boolean;
+
+		/**
 		 * When true, this request was initiated by the system (e.g. a terminal
 		 * command completion notification) rather than by the user typing a
 		 * message. Extensions can use this to render the prompt differently
 		 * and skip billing.
 		 */
 		readonly isSystemInitiated?: boolean;
+	}
+
+	/**
+	 * A transient progress update intended for Voice Mode narration.
+	 */
+	export type ChatResponseVoiceProgressStage = 'investigating' | 'planning' | 'editing' | 'validating' | 'recovering';
+
+	export class ChatResponseVoiceProgressPart {
+		/**
+		 * A stable identifier used to de-duplicate the progress update.
+		 */
+		readonly id: ChatResponseVoiceProgressStage;
+		/**
+		 * The concise text to narrate.
+		 */
+		readonly value: string;
+		/**
+		 * Creates a Voice Mode progress update.
+		 * @param id A stable identifier used to de-duplicate the update.
+		 * @param value The concise text to narrate.
+		 */
+		constructor(id: ChatResponseVoiceProgressStage, value: string);
+	}
+
+	export interface ExtendedChatResponseParts {
+		ChatResponseVoiceProgressPart: ChatResponseVoiceProgressPart;
+	}
+
+	export interface ChatResponseStream {
+		/**
+		 * Reports transient progress for Voice Mode narration.
+		 * @param id A stable identifier used to de-duplicate the update.
+		 * @param value The concise text to narrate.
+		 */
+		voiceProgress(id: ChatResponseVoiceProgressStage, value: string): void;
 	}
 
 	export enum ChatRequestEditedFileEventKind {
@@ -199,10 +239,16 @@ declare module 'vscode' {
 		 */
 		readonly modeInstructions2?: ChatRequestModeInstructions;
 
+		/** Whether this request was initiated by the system rather than the user. */
+		readonly isSystemInitiated?: boolean;
+
+		/** When returned in session history, omit the request row but keep its response visible. */
+		isRequestHidden?: boolean;
+
 		/**
 		 * @hidden
 		 */
-		constructor(prompt: string, command: string | undefined, references: ChatPromptReference[], participant: string, toolReferences: ChatLanguageModelToolReference[], editedFileEvents: ChatRequestEditedFileEvent[] | undefined, id: string | undefined, modelId: string | undefined, modeInstructions2: ChatRequestModeInstructions | undefined);
+		constructor(prompt: string, command: string | undefined, references: ChatPromptReference[], participant: string, toolReferences: ChatLanguageModelToolReference[], editedFileEvents: ChatRequestEditedFileEvent[] | undefined, id: string | undefined, modelId: string | undefined, modeInstructions2: ChatRequestModeInstructions | undefined, isSystemInitiated?: boolean);
 	}
 
 	export class ChatResponseTurn2 {
@@ -297,6 +343,8 @@ declare module 'vscode' {
 		chatSessionResource?: Uri;
 		chatInteractionId?: string;
 		terminalCommand?: string;
+		/** The canonical URI approved during preparation of a built-in external read. */
+		resolvedReadPath?: Uri;
 		/**
 		 * The working directory URI for the session, if set.
 		 * In the agents window, each session can have its own working directory
@@ -353,6 +401,8 @@ declare module 'vscode' {
 	export interface PreparedToolInvocation {
 		pastTenseMessage?: string | MarkdownString;
 		presentation?: 'hidden' | 'hiddenAfterComplete' | undefined;
+		/** The requested URI (with its parent folder resolved) and the canonical URI checked by the built-in external read confirmation. */
+		externalReadTarget?: { readonly requested: Uri; readonly resolved: Uri; readonly isDirectory: boolean };
 	}
 
 	export class ExtendedLanguageModelToolResult extends LanguageModelToolResult {

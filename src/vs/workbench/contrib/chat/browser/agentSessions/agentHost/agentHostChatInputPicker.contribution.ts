@@ -5,9 +5,22 @@
 
 import { localize2 } from '../../../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
+import { ClaudeSessionConfigKey } from '../../../../../../platform/agentHost/common/claudeSessionConfigKeys.js';
+import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
+import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { ContextKeyExpr } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IsSessionsWindowContext, WorkspaceFolderCountContext } from '../../../../../common/contextkeys.js';
 import { ChatContextKeys, ChatContextKeyExprs } from '../../../common/actions/chatContextKeys.js';
+import { agentHostWorktreeChoicesWhen, ChatAgentHostFolderChipVisible } from './agentHostNewWorktreeToggle.js';
+import { SessionType } from '../../../common/chatSessionsService.js';
+
+const modeAndPermissionsWhen = ContextKeyExpr.and(
+	ChatContextKeys.enabled,
+	ContextKeyExpr.or(
+		ChatContextKeyExprs.isAgentHostSession,
+		ContextKeyExpr.and(IsSessionsWindowContext.negate(), ChatContextKeys.chatSessionType.isEqualTo(SessionType.CloudSandbox)),
+	),
+);
 
 /**
  * Agent-host pickers live under `MenuId.ChatInputSecondary` group
@@ -17,11 +30,11 @@ import { ChatContextKeys, ChatContextKeyExprs } from '../../../common/actions/ch
  * Order layout in the secondary toolbar (existing items annotated):
  *   0    OpenSessionTargetPickerAction        (Copilot CLI - Agent Host)
  *   0.5  OpenDelegationPickerAction
- *   0.6  OpenWorkspacePickerAction
  *   0.7  OpenAgentHostModePickerAction        (NEW — Mode)
  *   0.8  OpenAgentHostAutoApprovePickerAction (NEW — Auto-Approve)
  *   0.9  OpenAgentHostPermissionModePickerAction (NEW — Claude Approvals)
- *   1    OpenPermissionPickerAction           (Default Approvals)
+ *   0.9  OpenAgentHostCodexApprovalsPickerAction (NEW — Codex Approvals)
+ *   1    OpenPermissionPickerAction           (Manual permissions)
  *   1.1  OpenAgentHostFolderPickerAction      (NEW — Folder, multi-root only;
  *                                              ordered last to match the
  *                                              extension-host Copilot CLI)
@@ -36,7 +49,8 @@ export class OpenAgentHostFolderPickerAction extends Action2 {
 			f1: false,
 			// The working directory is an argument to session creation and is
 			// fixed once the session has started (its first request), so the
-			// chip stays visible afterwards but is disabled.
+			// chip stays visible afterwards, when it offers a real choice, but
+			// is disabled.
 			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ChatContextKeys.chatSessionIsEmpty),
 			menu: [{
 				id: MenuId.ChatInputSecondary,
@@ -50,7 +64,19 @@ export class OpenAgentHostFolderPickerAction extends Action2 {
 					ChatContextKeyExprs.isAgentHostSession,
 					WorkspaceFolderCountContext.greater(1),
 					IsSessionsWindowContext.negate(),
+					// Equal-peer providers add every workspace folder automatically, so they do not need a primary picker.
+					ChatContextKeys.chatAgentHostHasImmutablePrimaryWorkingDirectory,
+					// Hidden by default; the harness decision reveals the picker (e.g. when several folders carry hooks),
+					// so the chip never flashes visible-then-hidden while the decision is resolving.
+					ChatContextKeys.chatAgentHostFolderPickerVisible,
 				),
+			}, {
+				id: MenuId.ChatInputSecondary,
+				group: 'navigation',
+				order: 1.1,
+				// With worktree support, a window with a single local folder offers New Worktree, the folder and its
+				// worktrees; only while that is more than the folder, and not where a New Worktree checkbox stands in for it
+				when: ContextKeyExpr.and(agentHostWorktreeChoicesWhen, ChatAgentHostFolderChipVisible),
 			}],
 		});
 	}
@@ -69,7 +95,7 @@ export class OpenAgentHostModePickerAction extends Action2 {
 				id: MenuId.ChatInputSecondary,
 				group: 'navigation',
 				order: 0.7,
-				when: ChatContextKeyExprs.isAgentHostSession,
+				when: modeAndPermissionsWhen,
 			}],
 		});
 	}
@@ -88,7 +114,7 @@ export class OpenAgentHostAutoApprovePickerAction extends Action2 {
 				id: MenuId.ChatInputSecondary,
 				group: 'navigation',
 				order: 0.8,
-				when: ChatContextKeyExprs.isAgentHostSession,
+				when: modeAndPermissionsWhen,
 			}],
 		});
 	}
@@ -114,7 +140,42 @@ export class OpenAgentHostPermissionModePickerAction extends Action2 {
 	override async run(): Promise<void> { /* the action view item handles interaction */ }
 }
 
+export class OpenAgentHostCodexApprovalsPickerAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.openAgentHostCodexApprovalsPicker';
+	constructor() {
+		super({
+			id: OpenAgentHostCodexApprovalsPickerAction.ID,
+			title: localize2('agentHost.codexApprovalsPicker', "Approvals"),
+			f1: false,
+			precondition: ChatContextKeys.enabled,
+			menu: [{
+				id: MenuId.ChatInputSecondary,
+				group: 'navigation',
+				order: 0.9,
+				when: ChatContextKeyExprs.isAgentHostSession,
+			}],
+		});
+	}
+	override async run(): Promise<void> { /* the action view item handles interaction */ }
+}
+
+export function getAgentHostPickerProperty(actionId: string): string | undefined {
+	switch (actionId) {
+		case OpenAgentHostModePickerAction.ID:
+			return SessionConfigKey.Mode;
+		case OpenAgentHostAutoApprovePickerAction.ID:
+			return SessionConfigKey.AutoApprove;
+		case OpenAgentHostPermissionModePickerAction.ID:
+			return ClaudeSessionConfigKey.PermissionMode;
+		case OpenAgentHostCodexApprovalsPickerAction.ID:
+			return CodexSessionConfigKey.PermissionsPreset;
+		default:
+			return undefined;
+	}
+}
+
 registerAction2(OpenAgentHostModePickerAction);
 registerAction2(OpenAgentHostAutoApprovePickerAction);
 registerAction2(OpenAgentHostPermissionModePickerAction);
+registerAction2(OpenAgentHostCodexApprovalsPickerAction);
 registerAction2(OpenAgentHostFolderPickerAction);

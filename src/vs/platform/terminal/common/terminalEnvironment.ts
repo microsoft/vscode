@@ -35,7 +35,8 @@ export function escapeNonWindowsPath(path: string, shellType?: TerminalShellType
 		case WindowsShellType.GitBash:
 			escapeConfig = {
 				bothQuotes: (path) => `$'${path.replace(/'/g, '\\\'')}'`,
-				singleQuotes: (path) => `'${path.replace(/'/g, '\\\'')}'`,
+				// A backslash does not escape inside single quotes, so close, escape, and reopen them
+				singleQuotes: (path) => `'${path.replace(/'/g, '\'\\\'\'')}'`,
 				noSingleQuotes: (path) => `'${path}'`
 			};
 			break;
@@ -59,7 +60,7 @@ export function escapeNonWindowsPath(path: string, shellType?: TerminalShellType
 			// Default to POSIX shell escaping for unknown shells
 			escapeConfig = {
 				bothQuotes: (path) => `$'${path.replace(/'/g, '\\\'')}'`,
-				singleQuotes: (path) => `'${path.replace(/'/g, '\\\'')}'`,
+				singleQuotes: (path) => `'${path.replace(/'/g, '\'\\\'\'')}'`,
 				noSingleQuotes: (path) => `'${path}'`
 			};
 			break;
@@ -80,26 +81,43 @@ export function escapeNonWindowsPath(path: string, shellType?: TerminalShellType
 }
 
 /**
- * Collapses the user's home directory into `~` if it exists within the path, this gives a shorter
- * path that is more suitable within the context of a terminal.
+ * Collapses the user's home directory to `~` using the terminal OS for case comparison.
+ * The separator controls only the displayed path.
  */
-export function collapseTildePath(path: string | undefined, userHome: string | undefined, separator: string): string {
+export function collapseTildePath(path: string | undefined, userHome: string | undefined, os: OperatingSystem, separator = os === OperatingSystem.Windows ? '\\' : '/'): string {
 	if (!path) {
 		return '';
 	}
 	if (!userHome) {
 		return path;
 	}
+	if (userHome.match(/^\/[a-zA-Z]:/)) {
+		userHome = userHome.slice(1);
+	}
 	// Trim the trailing separator from the end if it exists
 	if (userHome.match(/[\/\\]$/)) {
 		userHome = userHome.slice(0, userHome.length - 1);
 	}
-	const normalizedPath = path.replace(/\\/g, '/').toLowerCase();
-	const normalizedUserHome = userHome.replace(/\\/g, '/').toLowerCase();
-	if (!normalizedPath.includes(normalizedUserHome)) {
+	if (!userHome || userHome.match(/^[a-zA-Z]:$/)) {
 		return path;
 	}
-	return `~${separator}${path.slice(userHome.length + 1)}`;
+	let formattedPath = path;
+	if (formattedPath.match(/^\/[a-zA-Z]:/)) {
+		formattedPath = formattedPath.slice(1);
+	}
+	let normalizedPath = formattedPath.replace(/\\/g, '/');
+	let normalizedUserHome = userHome.replace(/\\/g, '/');
+	if (os !== OperatingSystem.Linux) {
+		normalizedPath = normalizedPath.toLowerCase();
+		normalizedUserHome = normalizedUserHome.toLowerCase();
+	}
+	if (normalizedPath === normalizedUserHome || normalizedPath === `${normalizedUserHome}/`) {
+		return '~';
+	}
+	if (!normalizedPath.startsWith(`${normalizedUserHome}/`)) {
+		return path;
+	}
+	return `~${separator}${formattedPath.slice(userHome.length + 1)}`;
 }
 
 /**

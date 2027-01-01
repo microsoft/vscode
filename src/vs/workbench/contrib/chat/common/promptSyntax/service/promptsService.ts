@@ -11,6 +11,7 @@ import { ITextModel } from '../../../../../../editor/common/model.js';
 import { ExtensionIdentifier, IExtensionDescription } from '../../../../../../platform/extensions/common/extensions.js';
 import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IChatModeInstructions, IVariableReference } from '../../chatModes.js';
+import { ChatModeKind } from '../../constants.js';
 import { PromptFileSource, PromptsType, Target } from '../promptTypes.js';
 import { IHandOff, ParsedPromptFile } from '../promptFileParser.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
@@ -29,6 +30,7 @@ export interface InstructionsCollectionDebugEntry {
 }
 
 export type InstructionsCollectionEvent = {
+	provider?: string;
 	applyingInstructionsCount: number;
 	referencedInstructionsCount: number;
 	agentInstructionsCount: number;
@@ -117,13 +119,14 @@ export enum PromptsStorage {
 	user = 'user',
 	extension = 'extension',
 	plugin = 'plugin',
+	builtIn = 'builtin',
 }
 
 /**
  * Represents a prompt path with its type.
  * This is used for both prompt files and prompt source folders.
  */
-export type IPromptPath = IExtensionPromptPath | ILocalPromptPath | IUserPromptPath | IPluginPromptPath;
+export type IPromptPath = IExtensionPromptPath | ILocalPromptPath | IUserPromptPath | IPluginPromptPath | IBuiltinPromptPath;
 
 
 export interface IPromptPathBase {
@@ -153,6 +156,11 @@ export interface IPromptPathBase {
 	readonly pluginUri?: URI;
 
 	/**
+	 * Human-readable name of the contributing plugin, used for plugin-scoped slash command names.
+	 */
+	readonly pluginLabel?: string;
+
+	/**
 	 * The source that produced this prompt path.
 	 */
 	readonly source?: PromptFileSource;
@@ -176,10 +184,6 @@ export interface IExtensionPromptPath extends IPromptPathBase {
 	readonly when?: string;
 }
 
-export function isExtensionPromptPath(obj: IPromptPath): obj is IExtensionPromptPath {
-	return obj.storage === PromptsStorage.extension;
-}
-
 export interface ILocalPromptPath extends IPromptPathBase {
 	readonly storage: PromptsStorage.local;
 }
@@ -193,14 +197,25 @@ export interface IPluginPromptPath extends IPromptPathBase {
 	readonly source: PromptFileSource.Plugin;
 }
 
-export type IAgentSource = {
+/**
+ * Prompt path for built-in prompts bundled with the application (e.g. skills
+ * shipped with the Agents app). These are read-only and provided by
+ * {@link IPromptsService.listPromptFiles}/`listPromptFilesForStorage`.
+ */
+export interface IBuiltinPromptPath extends IPromptPathBase {
+	readonly storage: PromptsStorage.builtIn;
+}
+
+export type IAgentSource = ({
 	readonly storage: PromptsStorage.extension;
 	readonly extensionId: ExtensionIdentifier;
 } | {
-	readonly storage: PromptsStorage.local | PromptsStorage.user;
+	readonly storage: PromptsStorage.local | PromptsStorage.user | PromptsStorage.builtIn;
 } | {
 	readonly storage: PromptsStorage.plugin;
 	readonly pluginUri: URI;
+}) & {
+	readonly label?: string;
 };
 
 export namespace IAgentSource {
@@ -221,7 +236,7 @@ export namespace IAgentSource {
 		if (!a || !b) {
 			return false;
 		}
-		if (a.storage !== b.storage) {
+		if (a.storage !== b.storage || a.label !== b.label) {
 			return false;
 		}
 		if (a.storage === PromptsStorage.extension && b.storage === PromptsStorage.extension) {
@@ -256,10 +271,18 @@ export function isCustomAgentVisibility(obj: unknown): obj is ICustomAgentVisibi
 export interface ICustomAgent {
 
 	readonly id: string;
+	/** Optional Ask semantics for a host-provided read-only agent. */
+	readonly kind?: ChatModeKind.Ask;
 	/**
 	 * URI of a custom agent file.
 	 */
 	readonly uri: URI;
+
+	/**
+	 * Original location of an agent that was copied for another host, such as a VS Code agent synced to an Agent Host.
+	 * Provenance checks, like whether an agent is organization-provided, need it because {@link uri} is the copy.
+	 */
+	readonly sourceUri?: URI;
 
 	/**
 	 * Name of the custom agent as used in prompt files or contexts
@@ -272,7 +295,7 @@ export interface ICustomAgent {
 	readonly description?: string;
 
 	/**
-	 * Tools metadata in the prompt header.
+	 * Tools metadata in the prompt header. Omitted tools or `['*']` enable all available tools; `[]` enables none.
 	 */
 	readonly tools?: readonly string[];
 
@@ -280,11 +303,15 @@ export interface ICustomAgent {
 	 * Model metadata in the prompt header.
 	 */
 	readonly model?: readonly string[];
+	/** Reasoning effort metadata in the prompt header. */
+	readonly reasoningEffort?: string;
+	readonly modelPolicy?: 'preferred' | 'required';
 
 	/**
 	 * Argument hint metadata in the prompt header that describes what inputs the agent expects or supports.
 	 */
 	readonly argumentHint?: string;
+	readonly welcomeMessage?: string;
 
 	/**
 	 * Target of the agent: Copilot, VSCode, Claude, or undefined if not specified.
@@ -334,6 +361,12 @@ export interface ICustomAgent {
 	readonly enabled: boolean;
 }
 
+export function isAgentAllowedAsSubagent(agent: ICustomAgent, allowedSubagents: readonly string[] | undefined): boolean {
+	return !allowedSubagents || allowedSubagents.includes('*')
+		? agent.visibility.agentInvocable
+		: allowedSubagents.includes(agent.name);
+}
+
 export interface IAgentInstructions {
 	readonly content: string;
 	readonly toolReferences: readonly IVariableReference[];
@@ -351,6 +384,7 @@ export interface IChatPromptSlashCommand {
 	readonly userInvocable: boolean;
 	readonly extension?: IExtensionDescription;
 	readonly pluginUri?: URI;
+	readonly pluginLabel?: string;
 	/**
 	 * Optional session types that describe when this slash command should be offered.
 	 */
@@ -358,7 +392,7 @@ export interface IChatPromptSlashCommand {
 }
 
 export interface IResolvedChatPromptSlashCommand extends IChatPromptSlashCommand {
-	readonly parsedPromptFile: ParsedPromptFile;
+	readonly parsedPromptFile?: ParsedPromptFile;
 }
 
 
@@ -430,6 +464,10 @@ export interface IAgentSkill {
 	 * Optional plugin URI describing where this skill originated.
 	 */
 	readonly pluginUri?: URI;
+	/**
+	 * Optional plugin display name describing where this skill originated.
+	 */
+	readonly pluginLabel?: string;
 	/**
 	 * Optional extension metadata describing where this skill originated.
 	 */
@@ -591,9 +629,9 @@ export interface IPromptsService extends IDisposable {
 	listPromptFiles(type: PromptsType, token: CancellationToken): Promise<readonly IPromptPath[]>;
 
 	/**
-	 * List all available prompt files.
+	 * Lists all available prompt files from a storage location. For local storage, root scopes relative locations; it is ignored for other storages, and without it the current workspace folders are used.
 	 */
-	listPromptFilesForStorage(type: PromptsType, storage: PromptsStorage, token: CancellationToken): Promise<readonly IPromptPath[]>;
+	listPromptFilesForStorage(type: PromptsType, storage: PromptsStorage, token: CancellationToken, root?: URI): Promise<readonly IPromptPath[]>;
 
 	/**
 	 * Get a list of prompt source folders based on the provided prompt type.
@@ -653,6 +691,11 @@ export interface IPromptsService extends IDisposable {
 	readonly onDidChangeInstructions: Event<void>;
 
 	/**
+	 * Event that is triggered when the list of agent instruction files changes.
+	 */
+	readonly onDidChangeAgentInstructions: Event<void>;
+
+	/**
 	 * Finds all available custom agents
 	 */
 	getCustomAgents(token: CancellationToken): Promise<readonly ICustomAgent[]>;
@@ -662,13 +705,6 @@ export interface IPromptsService extends IDisposable {
 	 * @param uris
 	 */
 	parseNew(uri: URI, token: CancellationToken): Promise<ParsedPromptFile>;
-
-	/**
-	 * Internal: register a contributed file. Returns a disposable that removes the contribution.
-	 * Not intended for extension authors; used by contribution point handler.
-	 */
-	registerContributedFile(type: PromptsType, uri: URI, extension: IExtensionDescription, name: string | undefined, description: string | undefined, when?: string, sessionTypes?: readonly string[]): IDisposable;
-
 
 	getPromptLocationLabel(promptPath: IPromptPath): string;
 
@@ -682,6 +718,18 @@ export interface IPromptsService extends IDisposable {
 	 * Combines results from listAgentMDs (non-nested), listClaudeMDs, and listCopilotInstructionsMDs.
 	 */
 	listAgentInstructions(token: CancellationToken, logger?: Logger): Promise<IAgentInstructionFile[]>;
+
+	/**
+	 * Gets the combined voice customization from `~/.copilot/voice.md` and each
+	 * trusted workspace's `.github/voice.md`.
+	 */
+	getVoiceInstructions(token: CancellationToken): Promise<string | undefined>;
+
+	/**
+	 * Gets the combined dictation customization from `~/.copilot/dictation.md`
+	 * and each trusted workspace's `.github/dictation.md`.
+	 */
+	getDictationInstructions(token: CancellationToken): Promise<string | undefined>;
 
 	/**
 	 * For a chat mode file URI, return the name of the agent file that it should use.
@@ -698,18 +746,6 @@ export interface IPromptsService extends IDisposable {
 	 * Persists the set of disabled prompt file URIs for the given type.
 	 */
 	setDisabledPromptFiles(type: PromptsType, uris: ResourceSet): void;
-
-	/**
-	 * Registers a prompt file provider that can provide prompt files for repositories.
-	 * @param extension The extension registering the provider.
-	 * @param type The type of contribution.
-	 * @param provider The provider implementation with optional change event.
-	 * @returns A disposable that unregisters the provider when disposed.
-	 */
-	registerPromptFileProvider(extension: IExtensionDescription, type: PromptsType, provider: {
-		onDidChangePromptFiles?: Event<void>;
-		providePromptFiles: (context: IPromptFileContext, token: CancellationToken) => Promise<IPromptFileResource[] | undefined>;
-	}): IDisposable;
 
 	/**
 	 * Gets list of agent skills files.

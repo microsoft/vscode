@@ -4,25 +4,36 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Event } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
-import { IConfigurationService, IConfigurationChangeEvent } from '../../../configuration/common/configuration.js';
+import { IConfigurationService, IConfigurationChangeEvent, IConfigurationOverrides, IConfigurationValue } from '../../../configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { IContextKeyService } from '../../../contextkey/common/contextkey.js';
 import { MockContextKeyService } from '../../../keybinding/test/common/mockKeybindingService.js';
 import { ILayoutService } from '../../../layout/browser/layoutService.js';
 import { AccessibilityService } from '../../browser/accessibilityService.js';
 
+class InspectCountingConfigurationService extends TestConfigurationService {
+	inspectCount = 0;
+
+	override inspect<T>(key: string, overrides?: IConfigurationOverrides): IConfigurationValue<T> {
+		this.inspectCount++;
+		return super.inspect<T>(key, overrides);
+	}
+}
+
 suite('AccessibilityService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
-	let configurationService: TestConfigurationService;
+	let configurationService: InspectCountingConfigurationService;
 	let container: HTMLElement;
+	let onDidAddContainerEmitter: Emitter<{ readonly container: HTMLElement; readonly disposables: DisposableStore }>;
 
 	function createService(config: Record<string, unknown> = {}): AccessibilityService {
 		const instantiationService = store.add(new TestInstantiationService());
 
-		configurationService = new TestConfigurationService({
+		configurationService = new InspectCountingConfigurationService({
 			'editor.accessibilitySupport': 'off',
 			'workbench.reduceMotion': 'off',
 			'workbench.reduceTransparency': 'off',
@@ -34,15 +45,49 @@ suite('AccessibilityService', () => {
 		instantiationService.stub(IContextKeyService, store.add(new MockContextKeyService()));
 
 		container = document.createElement('div');
+		onDidAddContainerEmitter = store.add(new Emitter());
 		instantiationService.stub(ILayoutService, {
 			mainContainer: container,
 			activeContainer: container,
+			containers: [container],
 			getContainer() { return container; },
+			onDidAddContainer: onDidAddContainerEmitter.event,
 			onDidLayoutContainer: Event.None,
 		});
 
 		return store.add(instantiationService.createInstance(AccessibilityService));
 	}
+
+	suite('isScreenReaderOptimized', () => {
+
+		test('reads configuration only when editor.accessibilitySupport changes', () => {
+			const service = createService({ 'editor.accessibilitySupport': 'off' });
+			let fired = 0;
+			store.add(service.onDidChangeScreenReaderOptimized(() => { fired++; }));
+			const inspectCountAfterCreation = configurationService.inspectCount;
+
+			const before = [service.isScreenReaderOptimized(), service.isScreenReaderOptimized()];
+
+			configurationService.setUserConfiguration('editor.accessibilitySupport', 'on');
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				affectsConfiguration(id: string) { return id === 'editor.accessibilitySupport'; },
+			} satisfies Partial<IConfigurationChangeEvent> as unknown as IConfigurationChangeEvent);
+
+			const after = [service.isScreenReaderOptimized(), service.isScreenReaderOptimized()];
+
+			assert.deepStrictEqual({
+				before,
+				after,
+				fired,
+				inspectCalls: configurationService.inspectCount - inspectCountAfterCreation
+			}, {
+				before: [false, false],
+				after: [true, true],
+				fired: 1,
+				inspectCalls: 1
+			});
+		});
+	});
 
 	suite('isTransparencyReduced', () => {
 
@@ -107,6 +152,20 @@ suite('AccessibilityService', () => {
 			createService({ 'workbench.reduceMotion': 'off' });
 			assert.strictEqual(container.classList.contains('monaco-reduce-motion'), false);
 			assert.strictEqual(container.classList.contains('monaco-enable-motion'), true);
+		});
+
+		test('adds CSS classes to new containers', () => {
+			createService({ 'workbench.reduceMotion': 'off' });
+			const auxiliaryContainer = document.createElement('div');
+			onDidAddContainerEmitter.fire({ container: auxiliaryContainer, disposables: store.add(new DisposableStore()) });
+
+			assert.deepStrictEqual({
+				reduceMotion: auxiliaryContainer.classList.contains('monaco-reduce-motion'),
+				enableMotion: auxiliaryContainer.classList.contains('monaco-enable-motion')
+			}, {
+				reduceMotion: false,
+				enableMotion: true
+			});
 		});
 	});
 });

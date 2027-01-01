@@ -5,20 +5,30 @@
 
 import * as fs from 'fs';
 import * as tar from 'tar';
+import { RunOnceScheduler } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { CancellationError } from '../../../base/common/errors.js';
+import { Emitter, Event } from '../../../base/common/event.js';
+import { Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import * as path from '../../../base/common/path.js';
 import { format2 } from '../../../base/common/strings.js';
 import { URI } from '../../../base/common/uri.js';
-import { detectLibc, type LibcFamily } from '../../../base/node/libc.js';
+import { generateUuid } from '../../../base/common/uuid.js';
+import { detectLibcSync, type LibcFamily } from '../../../base/node/libc.js';
+import { sha256OfFile } from '../../../base/node/fileHash.js';
+import { withFilePublishLock } from '../../../base/node/filePublishLock.js';
 import { INativeEnvironmentService } from '../../environment/common/environment.js';
 import { FileOperationError, FileOperationResult, IFileService, toFileOperationResult } from '../../files/common/files.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ILogService } from '../../log/common/log.js';
 import { IProductService } from '../../product/common/productService.js';
 import { IRequestService } from '../../request/common/request.js';
+import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { IRequestContext } from '../../../base/parts/request/common/request.js';
+import { IAgentHostStorageService } from './agentHostStorageService.js';
+import { AGENT_SDK_CACHE_SENTINEL, removeUnusedAgentSdkVersions } from './agentSdkCache.js';
+import { reportAgentSdkDownload } from './agentSdkDownloadTelemetry.js';
 
 // #region Per-package strategy
 
@@ -38,7 +48,7 @@ import { IRequestContext } from '../../../base/parts/request/common/request.js';
  * stays in those modules — the downloader doesn't name the providers it
  * serves.
  *
- * Each shipped `product.json` carries one `{version, urlTemplate}` per
+ * Each shipped `product.json` carries one `{version, urlTemplate, integrityByTarget}` per
  * SDK. The downloader substitutes `{sdkTarget}` (resolved via
  * `resolveSdkTarget(pkg)`) into the template to get the per-target
  * tarball URL. This shape supports macOS Universal builds, where the
@@ -47,6 +57,12 @@ import { IRequestContext } from '../../../base/parts/request/common/request.js';
 export interface IAgentSdkPackage {
 	/** Key under `product.agentSdks` — e.g. `'claude'`, `'codex'`. */
 	readonly id: string;
+	/**
+	 * Brand display name for user-facing progress, e.g. `'Claude'`, `'Codex'`.
+	 * The downloader puts this on {@link IAgentSdkDownloadProgress.displayName}
+	 * so clients can build a localized "Downloading {displayName} Agent" label.
+	 */
+	readonly displayName: string;
 	/** Env var that, when set, becomes the SDK root and short-circuits the download. */
 	readonly devOverrideEnvVar: string;
 	/**
@@ -94,7 +110,7 @@ const SUPPORTED_ARCHES = new Set<string>(['x64', 'arm64']);
  */
 export function resolveSdkTarget(
 	pkg: Pick<IAgentSdkPackage, 'hasSeparateMuslLinuxPackage'>,
-	host: ISdkTargetHost = { platform: process.platform, arch: process.arch, libc: detectLibc() },
+	host: ISdkTargetHost = { platform: process.platform, arch: process.arch, libc: detectLibcSync() },
 ): string | undefined {
 	if (!SUPPORTED_PLATFORMS.has(host.platform) || !SUPPORTED_ARCHES.has(host.arch)) {
 		return undefined;
@@ -111,8 +127,60 @@ export function resolveSdkTarget(
 
 export const IAgentSdkDownloader = createDecorator<IAgentSdkDownloader>('agentSdkDownloader');
 
+/** Lifecycle phase of a single SDK download (downloader-internal). */
+export type AgentSdkDownloadPhase = 'started' | 'progress' | 'completed' | 'failed';
+
+/**
+ * A process-global download-progress sample fired on
+ * {@link IAgentSdkDownloader.onDidDownloadProgress}. The downloader owns the
+ * lifecycle: one `started`, throttled `progress` frames, then exactly one
+ * terminal `completed` / `failed` — all sharing a `downloadId`. Concurrent
+ * `loadSdkRoot` callers for the same tarball are deduped, so they observe one
+ * shared download (one `downloadId`).
+ */
+export interface IAgentSdkDownloadProgress {
+	/** Stable id for one download; coalesces frames and distinguishes concurrent fetches. */
+	readonly downloadId: string;
+	/** Package id, e.g. `'claude'` / `'codex'`. */
+	readonly packageId: string;
+	/** Brand display name, e.g. `'Claude'`. */
+	readonly displayName: string;
+	/** Lifecycle phase of this frame. */
+	readonly phase: AgentSdkDownloadPhase;
+	/** Bytes written so far. Monotonically non-decreasing within a `downloadId`. */
+	readonly receivedBytes: number;
+	/** Total bytes from `Content-Length`, or `undefined` when unknown (indeterminate). */
+	readonly totalBytes: number | undefined;
+	/** Whether a user-initiated flow explicitly requested that this download be surfaced. */
+	readonly explicitlyRequested: boolean;
+	/** Short, non-localized failure reason; present only when `phase: 'failed'`. */
+	readonly error?: string;
+}
+
 export interface IAgentSdkDownloader {
 	readonly _serviceBrand: undefined;
+
+	/**
+	 * Fires while a tarball is being fetched (cold cache only): one `started`,
+	 * throttled `progress` samples, then one terminal `completed` / `failed`.
+	 * Never fires for dev-override or cache-hit resolutions (no bytes move).
+	 * Process-global so a single subscriber (the protocol server) can forward
+	 * progress to clients regardless of which session triggered the fetch.
+	 */
+	readonly onDidDownloadProgress: Event<IAgentSdkDownloadProgress>;
+
+	/** Whether the user has accepted future download-on-use for this package. */
+	hasDownloadConsent(pkg: IAgentSdkPackage): boolean;
+
+	/** Persist that the user accepted future download-on-use for this package. */
+	recordDownloadConsent(pkg: IAgentSdkPackage): Promise<void>;
+
+	/**
+	 * Keep download progress visible for a user-initiated flow that does not
+	 * have a session progress token, such as ChatGPT sign-in. Dispose the
+	 * returned handle when the flow finishes.
+	 */
+	acquireDownloadProgressInterest(pkg: IAgentSdkPackage): IDisposable;
 
 	/**
 	 * Returns the absolute path of the SDK root directory — the directory that
@@ -121,7 +189,7 @@ export interface IAgentSdkDownloader {
 	 *
 	 * Resolution order:
 	 *   1. dev-override env var (returned unchanged)
-	 *   2. on-disk cache hit (`.complete` sentinel present)
+	 *   2. completed on-disk cache hit (`.complete` sentinel and `node_modules` directory)
 	 *   3. download from `product.agentSdks?.[pkg.id]` with
 	 *      `{sdkTarget}` substituted into the urlTemplate
 	 *
@@ -138,6 +206,23 @@ export interface IAgentSdkDownloader {
 	 * download.
 	 */
 	isAvailable(pkg: IAgentSdkPackage): boolean;
+
+	/**
+	 * True iff {@link loadSdkRoot} would resolve WITHOUT a network download —
+	 * the dev override is set, or a completed cache for the configured version
+	 * already exists on disk. False when product config is present but the
+	 * cache is cold (a fetch would be required), and false when neither an
+	 * override nor product config is configured.
+	 *
+	 * Checks the cache's completion marker and directory without downloading.
+	 * Eager / background callers (e.g. a provider listing its sessions at
+	 * startup) use this to avoid kicking off a multi-second cold download
+	 * before the user has asked for anything.
+	 */
+	isSdkResolvableWithoutDownload(pkg: IAgentSdkPackage): Promise<boolean>;
+
+	/** Returns an existing SDK root without downloading or repairing its cache. */
+	resolveInstalledSdkRoot(pkg: IAgentSdkPackage): Promise<string | undefined>;
 }
 
 // #endregion
@@ -146,9 +231,42 @@ export interface IAgentSdkDownloader {
 
 /** How long a `loadSdkRoot` failure latches before we try again. */
 const LOAD_FAILURE_NEGATIVE_CACHE_MS = 30_000;
+const AGENT_SDK_DOWNLOAD_CONSENT_STORAGE_KEY = 'agentSdkDownloadConsent';
 
-export class AgentSdkDownloader implements IAgentSdkDownloader {
+/**
+ * Minimum gap between download-progress samples. A 70-95MB tarball over a fast
+ * link produces thousands of chunks; without throttling we'd flood the progress
+ * channel. ~250ms keeps the percentage visibly moving without spamming.
+ */
+const PROGRESS_EMIT_THROTTLE_MS = 250;
+
+/** How long after startup the SDK cache cleanup runs, so it stays out of the way of startup work. */
+const SDK_CACHE_CLEANUP_DELAY_MS = 30_000;
+
+/** Minimum gap between refreshes of a cached SDK's last-used time while it keeps being used. */
+const LAST_USED_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
+
+function sdkCacheReceipt(archiveSha256: string): string {
+	return `v1:${archiveSha256}\n`;
+}
+
+/**
+ * Parses a `Content-Length` header into a positive integer byte count, or
+ * `undefined` when the header is absent, an array, or not a clean integer.
+ */
+function parseContentLength(header: string | string[] | undefined): number | undefined {
+	if (typeof header !== 'string' || !/^\d+$/.test(header)) {
+		return undefined;
+	}
+	const parsed = parseInt(header, 10);
+	return parsed > 0 ? parsed : undefined;
+}
+
+export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloader {
 	declare readonly _serviceBrand: undefined;
+
+	private readonly _onDidDownloadProgress = this._register(new Emitter<IAgentSdkDownloadProgress>());
+	readonly onDidDownloadProgress: Event<IAgentSdkDownloadProgress> = this._onDidDownloadProgress.event;
 
 	/**
 	 * In-flight downloads keyed by the destination `cacheDir` (which
@@ -159,6 +277,8 @@ export class AgentSdkDownloader implements IAgentSdkDownloader {
 	 * cacheDirs differ.
 	 */
 	private readonly _pendingDownloads = new Map<string, Promise<string>>();
+	/** Refcounted user-initiated progress interest, keyed by package id. */
+	private readonly _explicitProgressInterest = new Map<string, number>();
 
 	/**
 	 * Negative cache: most recent failure per package id, with an expiry.
@@ -180,13 +300,72 @@ export class AgentSdkDownloader implements IAgentSdkDownloader {
 		@IRequestService private readonly _requestService: IRequestService,
 		@IFileService private readonly _fileService: IFileService,
 		@ILogService private readonly _logService: ILogService,
-	) { }
+		@ITelemetryService private readonly _telemetryService: ITelemetryService,
+		@IAgentHostStorageService private readonly _storageService: IAgentHostStorageService,
+	) {
+		super();
+		this._register(new RunOnceScheduler(() => {
+			removeUnusedAgentSdkVersions(URI.file(this._cacheRoot()), this._productService.agentSdks, this._fileService, this._logService).catch(err => {
+				this._logService.trace(`[AgentSdkDownloader] SDK cache cleanup failed: ${err}`);
+			});
+		}, SDK_CACHE_CLEANUP_DELAY_MS)).schedule();
+	}
 
 	isAvailable(pkg: IAgentSdkPackage): boolean {
 		if (process.env[pkg.devOverrideEnvVar]) {
 			return true;
 		}
 		return !!this._productService.agentSdks?.[pkg.id] && resolveSdkTarget(pkg) !== undefined;
+	}
+
+	hasDownloadConsent(pkg: IAgentSdkPackage): boolean {
+		return this._readDownloadConsents().includes(pkg.id);
+	}
+
+	async recordDownloadConsent(pkg: IAgentSdkPackage): Promise<void> {
+		const consented = this._readDownloadConsents();
+		if (!consented.includes(pkg.id)) {
+			await this._storageService.setAndFlush(AGENT_SDK_DOWNLOAD_CONSENT_STORAGE_KEY, [...consented, pkg.id]);
+		}
+	}
+
+	private _readDownloadConsents(): readonly string[] {
+		const stored = this._storageService.get<unknown>(AGENT_SDK_DOWNLOAD_CONSENT_STORAGE_KEY);
+		return Array.isArray(stored) ? stored.filter(packageId => typeof packageId === 'string') : [];
+	}
+
+	acquireDownloadProgressInterest(pkg: IAgentSdkPackage): IDisposable {
+		this._explicitProgressInterest.set(pkg.id, (this._explicitProgressInterest.get(pkg.id) ?? 0) + 1);
+		return toDisposable(() => {
+			const count = this._explicitProgressInterest.get(pkg.id) ?? 0;
+			if (count <= 1) {
+				this._explicitProgressInterest.delete(pkg.id);
+			} else {
+				this._explicitProgressInterest.set(pkg.id, count - 1);
+			}
+		});
+	}
+
+	async isSdkResolvableWithoutDownload(pkg: IAgentSdkPackage): Promise<boolean> {
+		return (await this.resolveInstalledSdkRoot(pkg)) !== undefined;
+	}
+
+	async resolveInstalledSdkRoot(pkg: IAgentSdkPackage): Promise<string | undefined> {
+		const override = process.env[pkg.devOverrideEnvVar];
+		if (override) {
+			return override;
+		}
+		const config = this._productService.agentSdks?.[pkg.id];
+		if (!config) {
+			return undefined;
+		}
+		const sdkTarget = resolveSdkTarget(pkg);
+		if (!sdkTarget) {
+			return undefined;
+		}
+		const archiveSha256 = this._archiveSha256ForTarget(pkg, sdkTarget);
+		const root = this._cacheDir(pkg.id, config.version, sdkTarget);
+		return await this._completedCache(root, URI.joinPath(URI.file(root), AGENT_SDK_CACHE_SENTINEL), archiveSha256) ? root : undefined;
 	}
 
 	async loadSdkRoot(pkg: IAgentSdkPackage, token: CancellationToken): Promise<string> {
@@ -197,9 +376,11 @@ export class AgentSdkDownloader implements IAgentSdkDownloader {
 			return override;
 		}
 
-		// 2. Negative cache: a recent failure short-circuits without I/O.
+		// 2. Negative cache: a recent failure short-circuits without I/O. Not for a
+		// user who asked by hand, though — the latch exists to stop background retry
+		// storms, not to leave a Download button doing nothing for half a minute.
 		const latched = this._failureLatch.get(pkg.id);
-		if (latched && latched.expiresAt > Date.now()) {
+		if (latched && latched.expiresAt > Date.now() && !this._explicitProgressInterest.has(pkg.id)) {
 			throw latched.error;
 		}
 
@@ -237,6 +418,7 @@ export class AgentSdkDownloader implements IAgentSdkDownloader {
 				`Set ${pkg.devOverrideEnvVar} to a local SDK root to bypass.`,
 			);
 		}
+		const archiveSha256 = this._archiveSha256ForTarget(pkg, sdkTarget);
 		const url = format2(config.urlTemplate, { sdkTarget });
 		// `format2` leaves unknown `{placeholder}` segments untouched; catch
 		// vscode-distro typos like `{sdkTaret}` here instead of letting the
@@ -251,22 +433,30 @@ export class AgentSdkDownloader implements IAgentSdkDownloader {
 		}
 
 		const cacheDir = this._cacheDir(pkg.id, config.version, sdkTarget);
-		const sentinel = URI.joinPath(URI.file(cacheDir), '.complete');
+		const sentinel = URI.joinPath(URI.file(cacheDir), AGENT_SDK_CACHE_SENTINEL);
 
-		// `.complete`'s mere presence is the integrity signal — extracts
-		// that crashed mid-way never write it. See `_download` for why
-		// the sentinel is written inside the tmp dir before the rename.
-		if (await this._fileService.exists(sentinel)) {
+		const inFlight = this._pendingDownloads.get(cacheDir);
+		if (inFlight) {
+			return inFlight;
+		}
+		const cached = await this._completedCache(cacheDir, sentinel, archiveSha256);
+		if (cached) {
+			// Logged, not counted: a cache hit happens on every SDK method call
+			// and would drown the download funnel. It matters here because "was
+			// the SDK already there?" is the first question asked of a log where
+			// no download was ever attempted.
+			this._logService.trace(`[AgentSdkDownloader] ${pkg.id}: cache hit at ${cacheDir}`);
+			await this._recordUse(sentinel, cached.mtime);
 			return cacheDir;
 		}
-
 		// Download (deduped across concurrent callers in the same process).
 		// cacheDir is already unique per (pkg, version, sdkTarget) — within
 		// a single downloader instance userDataPath is fixed, so it serves
 		// as the dedup key without an extra string allocation.
 		let pending = this._pendingDownloads.get(cacheDir);
 		if (!pending) {
-			pending = this._download(pkg, url, cacheDir, sentinel, token).finally(() => {
+			this._logService.info(`[AgentSdkDownloader] ${pkg.id}: cache miss for version ${config.version} (${sdkTarget}); a download is required`);
+			pending = this._download(pkg, url, cacheDir, sentinel, archiveSha256, token).finally(() => {
 				this._pendingDownloads.delete(cacheDir);
 			});
 			this._pendingDownloads.set(cacheDir, pending);
@@ -274,18 +464,62 @@ export class AgentSdkDownloader implements IAgentSdkDownloader {
 		return pending;
 	}
 
+	private _archiveSha256ForTarget(pkg: IAgentSdkPackage, sdkTarget: string): string {
+		const archiveSha256 = this._productService.agentSdks?.[pkg.id]?.integrityByTarget?.[sdkTarget];
+		if (typeof archiveSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(archiveSha256)) {
+			throw new Error(`Cannot load ${pkg.id} SDK: missing or invalid SHA-256 integrity data for ${sdkTarget} in product.agentSdks.`);
+		}
+		return archiveSha256;
+	}
+
+	private async _completedCache(cacheDir: string, sentinel: URI, archiveSha256: string): Promise<{ mtime: number } | undefined> {
+		try {
+			const cached = await this._fileService.stat(sentinel);
+			const receipt = sdkCacheReceipt(archiveSha256);
+			if (!cached.isFile || cached.size !== receipt.length || (await this._fileService.readFile(sentinel)).value.toString() !== receipt) {
+				return undefined;
+			}
+			const nodeModules = await this._fileService.stat(URI.joinPath(URI.file(cacheDir), 'node_modules'));
+			return nodeModules.isDirectory ? cached : undefined;
+		} catch (err) {
+			// A file in place of the cache directory reports FILE_NOT_DIRECTORY on macOS and Linux; repair it like a missing cache.
+			const result = toFileOperationResult(err as Error);
+			if (result === FileOperationResult.FILE_NOT_FOUND || result === FileOperationResult.FILE_NOT_DIRECTORY) {
+				return undefined;
+			}
+			throw err;
+		}
+	}
+
+	private _cacheRoot(): string {
+		return path.join(this._environmentService.userDataPath, 'agent-host', 'sdk-cache');
+	}
+
 	private _cacheDir(packageId: string, sdkVersion: string, sdkTarget: string): string {
 		// `sdkTarget` is in the path so macOS Universal builds keep two
 		// independent caches — one per resolved target — instead of
 		// thrashing a single shared one as launches alternate.
-		return path.join(
-			this._environmentService.userDataPath,
-			'agent-host',
-			'sdk-cache',
-			packageId,
-			sdkVersion,
-			sdkTarget,
-		);
+		return path.join(this._cacheRoot(), packageId, sdkVersion, sdkTarget);
+	}
+
+	/**
+	 * Refreshes the modification time of a cached SDK's sentinel, at most once per
+	 * {@link LAST_USED_REFRESH_INTERVAL_MS}. {@link removeUnusedAgentSdkVersions} in
+	 * any process sharing the cache, such as a remote server of another version,
+	 * reads it as the SDK's last use.
+	 */
+	private async _recordUse(sentinel: URI, lastUsed: number): Promise<void> {
+		if (Date.now() - lastUsed < LAST_USED_REFRESH_INTERVAL_MS) {
+			return;
+		}
+		try {
+			// `utimes`, not a rewrite: it fails instead of recreating a sentinel
+			// for a version that another process has just removed.
+			const now = new Date();
+			await fs.promises.utimes(sentinel.fsPath, now, now);
+		} catch (err) {
+			this._logService.trace(`[AgentSdkDownloader] could not record use of ${sentinel.fsPath}: ${err}`);
+		}
 	}
 
 	private async _download(
@@ -293,6 +527,7 @@ export class AgentSdkDownloader implements IAgentSdkDownloader {
 		url: string,
 		cacheDir: string,
 		sentinel: URI,
+		archiveSha256: string,
 		token: CancellationToken,
 	): Promise<string> {
 		this._logService.info(`[AgentSdkDownloader] ${pkg.id}: downloading from ${url}`);
@@ -300,66 +535,125 @@ export class AgentSdkDownloader implements IAgentSdkDownloader {
 		const parent = path.dirname(cacheDir);
 		await this._fileService.createFolder(URI.file(parent));
 
-		// Extract to a per-pid scratch dir alongside the final cache dir, then
-		// rename into place. If two windows of the same install race, the loser
-		// catches the `move`'s `FILE_MOVE_CONFLICT`, checks the existing
-		// .complete sentinel, and uses that instead — see the rename-loser
-		// path below.
-		const tmpDir = `${cacheDir}.tmp.${process.pid}`;
+		// Extract to a unique scratch dir alongside the final cache dir, then
+		// publish under a cross-process lock.
+		const tmpDir = `${cacheDir}.tmp.${process.pid}.${generateUuid()}`;
 		const tmpDirUri = URI.file(tmpDir);
 		await this._delIgnoringMissing(tmpDirUri);
 		await this._fileService.createFolder(tmpDirUri);
 
+		// Fire the download lifecycle on the process-global event so a single
+		// subscriber (the protocol server) can forward it to clients. One
+		// `started`, throttled `progress` from `_fetch`, then a terminal frame.
+		const downloadId = generateUuid();
+		let lastReceived = 0;
+		let lastTotal: number | undefined;
+		this._fireProgress(pkg, downloadId, start, 'started', 0, undefined);
+
 		try {
 			const tarballPath = path.join(tmpDir, 'sdk.tgz');
-			await this._fetch(url, tarballPath, token);
+			await this._fetch(url, tarballPath, token, (receivedBytes, totalBytes) => {
+				lastReceived = receivedBytes;
+				lastTotal = totalBytes;
+				this._fireProgress(pkg, downloadId, start, 'progress', receivedBytes, totalBytes);
+			});
+			if (await sha256OfFile(tarballPath) !== archiveSha256) {
+				throw new Error('SDK archive SHA-256 does not match the shipped product integrity data.');
+			}
 			await this._extractTarGz(tarballPath, tmpDir);
-			await this._fileService.del(URI.file(tarballPath));
-
-			// Write the `.complete` sentinel inside the tmp dir BEFORE the
-			// move so the move atomically publishes a directory that
-			// already carries its sentinel — a crash between move and
-			// sentinel-write can't leave a wedged, sentinel-less cacheDir
-			// behind. Content is intentionally empty: only existence
-			// matters, and the cache dir path already encodes
-			// `<pkg>/<version>/<sdkTarget>` for debugging.
-			await this._fileService.writeFile(
-				URI.joinPath(tmpDirUri, '.complete'),
-				VSBuffer.fromString(''),
-			);
-
-			// Atomic publish of the completed extraction.
-			try {
-				await this._fileService.move(tmpDirUri, URI.file(cacheDir));
-			} catch (err) {
-				if (await this._handleRenameLoser(err, sentinel, tmpDirUri)) {
-					this._logService.info(`[AgentSdkDownloader] ${pkg.id}: lost rename race, using existing cache`);
-					return cacheDir;
+			const nodeModules = await fs.promises.stat(path.join(tmpDir, 'node_modules')).catch(err => {
+				if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+					return undefined;
 				}
 				throw err;
+			});
+			if (!nodeModules?.isDirectory()) {
+				throw new Error('SDK archive is missing a node_modules directory.');
 			}
+			await this._fileService.del(URI.file(tarballPath));
 
+			// Publish the receipt with the verified payload so an interrupted
+			// move cannot leave an unverified cache that looks complete.
+			await this._fileService.writeFile(
+				URI.joinPath(tmpDirUri, AGENT_SDK_CACHE_SENTINEL),
+				VSBuffer.fromString(sdkCacheReceipt(archiveSha256)),
+			);
+
+			const usedExisting = await withFilePublishLock(`${cacheDir}.publish.lock`, token, async () => {
+				const existing = await this._completedCache(cacheDir, sentinel, archiveSha256);
+				if (existing) {
+					await this._recordUse(sentinel, existing.mtime);
+					return true;
+				}
+				await this._delIgnoringMissing(URI.file(cacheDir));
+				try {
+					await this._fileService.move(tmpDirUri, URI.file(cacheDir));
+				} catch (err) {
+					if (await this._handleRenameLoser(err, cacheDir, sentinel, archiveSha256)) {
+						return true;
+					}
+					throw err;
+				}
+				return false;
+			});
+			if (usedExisting) {
+				await this._delIgnoringMissing(tmpDirUri);
+				this._logService.info(`[AgentSdkDownloader] ${pkg.id}: lost rename race, using existing cache`);
+				this._fireProgress(pkg, downloadId, start, 'completed', lastReceived, lastTotal);
+				return cacheDir;
+			}
 			const elapsed = Math.round((Date.now() - start) / 1000);
-			this._logService.info(`[AgentSdkDownloader] ${pkg.id}: downloaded in ${elapsed}s`);
+			this._logService.info(`[AgentSdkDownloader] ${pkg.id}: downloaded ${lastTotal ?? lastReceived} bytes in ${elapsed}s`);
+			this._fireProgress(pkg, downloadId, start, 'completed', lastTotal ?? lastReceived, lastTotal);
 			return cacheDir;
 		} catch (err) {
 			await this._delIgnoringMissing(tmpDirUri);
 			if (token.isCancellationRequested) {
+				this._fireProgress(pkg, downloadId, start, 'failed', lastReceived, lastTotal, 'cancelled');
 				throw new CancellationError();
 			}
+			const message = err instanceof Error ? err.message : String(err);
+			this._fireProgress(pkg, downloadId, start, 'failed', lastReceived, lastTotal, message);
 			throw new Error(
 				`Failed to download ${pkg.id} SDK from ${url} ` +
 				`(cache target: ${cacheDir}). ` +
 				`Set ${pkg.devOverrideEnvVar} to a local SDK root to bypass. ` +
-				`Cause: ${err instanceof Error ? err.message : String(err)}`,
+				`Cause: ${message}`,
 			);
+		}
+	}
+
+	private _fireProgress(
+		pkg: IAgentSdkPackage,
+		downloadId: string,
+		startedAt: number,
+		phase: AgentSdkDownloadPhase,
+		receivedBytes: number,
+		totalBytes: number | undefined,
+		error?: string,
+	): void {
+		const progress: IAgentSdkDownloadProgress = {
+			downloadId,
+			packageId: pkg.id,
+			displayName: pkg.displayName,
+			phase,
+			receivedBytes,
+			totalBytes,
+			explicitlyRequested: this._explicitProgressInterest.has(pkg.id),
+			...(error !== undefined ? { error } : {}),
+		};
+		this._onDidDownloadProgress.fire(progress);
+		// Endpoints only — the throttled `progress` frames would flood the funnel.
+		if (phase !== 'progress') {
+			reportAgentSdkDownload(this._telemetryService, this._logService, progress, Date.now() - startedAt);
 		}
 	}
 
 	private async _handleRenameLoser(
 		err: unknown,
+		cacheDir: string,
 		sentinel: URI,
-		tmpDirUri: URI,
+		archiveSha256: string,
 	): Promise<boolean> {
 		// `IFileService.move` with default (overwrite: false) throws a
 		// FileOperationError with FILE_MOVE_CONFLICT when the target exists.
@@ -367,15 +661,18 @@ export class AgentSdkDownloader implements IAgentSdkDownloader {
 		if (!(err instanceof FileOperationError) || err.fileOperationResult !== FileOperationResult.FILE_MOVE_CONFLICT) {
 			return false;
 		}
-		if (!(await this._fileService.exists(sentinel))) {
+		if (!(await this._completedCache(cacheDir, sentinel, archiveSha256))) {
 			return false;
 		}
-		// Winner already published a complete cache. Drop our scratch dir.
-		await this._delIgnoringMissing(tmpDirUri);
 		return true;
 	}
 
-	private async _fetch(url: string, dest: string, token: CancellationToken): Promise<void> {
+	private async _fetch(
+		url: string,
+		dest: string,
+		token: CancellationToken,
+		onBytes?: (receivedBytes: number, totalBytes: number | undefined) => void,
+	): Promise<void> {
 		// Delegate to IRequestService (corporate proxy, strictSSL, kerberos,
 		// retries, redirect follow). `fs.createWriteStream` (not
 		// `IFileService.writeFile`) so that cancelling a multi-MB download
@@ -401,9 +698,31 @@ export class AgentSdkDownloader implements IAgentSdkDownloader {
 			throw new Error(`HTTP ${statusCode} fetching ${url}`);
 		}
 
+		// The CDN sends `Content-Length` for these static tarballs, which lets
+		// us report determinate percentage progress. A missing/garbled header
+		// degrades gracefully to an indeterminate (byte-count only) report.
+		const totalBytes = parseContentLength(context.res.headers['content-length']);
+
 		await new Promise<void>((resolve, reject) => {
 			const out = fs.createWriteStream(dest);
 			let settled = false;
+			// Throttle progress so a fast link doesn't fire thousands of
+			// samples. The first chunk always passes (lastEmit starts at 0)
+			// and 'end' forces a final sample, so consumers see a start and a
+			// 100% finish regardless of chunk timing.
+			let receivedBytes = 0;
+			let lastEmitTime = 0;
+			const emitBytes = (force: boolean) => {
+				if (!onBytes) {
+					return;
+				}
+				const now = Date.now();
+				if (!force && now - lastEmitTime < PROGRESS_EMIT_THROTTLE_MS) {
+					return;
+				}
+				lastEmitTime = now;
+				onBytes(receivedBytes, totalBytes);
+			};
 			const settleResolve = () => {
 				if (settled) { return; }
 				settled = true;
@@ -428,11 +747,16 @@ export class AgentSdkDownloader implements IAgentSdkDownloader {
 			// resume on 'drain'.
 			out.on('drain', () => context.stream.resume());
 			context.stream.on('data', chunk => {
+				receivedBytes += chunk.byteLength;
+				emitBytes(false);
 				if (!out.write(chunk.buffer)) {
 					context.stream.pause();
 				}
 			});
-			context.stream.on('end', () => out.end());
+			context.stream.on('end', () => {
+				emitBytes(true);
+				out.end();
+			});
 			context.stream.on('error', settleReject);
 		});
 	}

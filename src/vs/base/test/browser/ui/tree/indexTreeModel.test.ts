@@ -7,6 +7,7 @@ import assert from 'assert';
 import { IIndexTreeModelSpliceOptions, IIndexTreeNode, IndexTreeModel } from '../../../../browser/ui/tree/indexTreeModel.js';
 import { ITreeElement, ITreeFilter, ITreeNode, TreeVisibility } from '../../../../browser/ui/tree/tree.js';
 import { timeout } from '../../../../common/async.js';
+import { Iterable } from '../../../../common/iterator.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 import { DisposableStore, IDisposable } from '../../../../common/lifecycle.js';
 
@@ -38,12 +39,7 @@ function withSmartSplice(fn: (options: IIndexTreeModelSpliceOptions<number, any>
 
 suite('IndexTreeModel', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
-
-	const disposables = new DisposableStore();
-	teardown(() => {
-		disposables.clear();
-	});
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('ctor', () => {
 		const list: ITreeNode<number>[] = [];
@@ -466,6 +462,36 @@ suite('IndexTreeModel', () => {
 		assert.deepStrictEqual(toArray(list), [1, 11, 2]);
 
 		disposable.dispose();
+	});
+
+	test('auto-expands a deep chain of single visible children up to the first branch (#233056)', () => {
+		const depth = 10000;
+		const model = new IndexTreeModel<number>('test', -1, { autoExpandSingleChildren: true, filter: { filter: element => element !== -2 } });
+		let chain: ITreeElement<number> = {
+			element: depth,
+			collapsed: true,
+			children: [{ element: depth + 1, collapsed: true }, { element: depth + 2, collapsed: true }]
+		};
+		for (let level = depth - 1; level > 0; level--) {
+			chain = { element: level, collapsed: true, children: [chain] };
+		}
+
+		const list: ITreeNode<number>[] = [];
+		disposables.add(bindListToModel(list, model));
+		model.splice([0], 0, [{ element: 0, collapsed: true, children: [{ element: -2 }, chain] }, { element: depth + 3 }]);
+		const changed = model.setCollapsed([0], false);
+
+		assert.deepStrictEqual({ changed, count: list.length, last: list.slice(-4).map(node => [node.element, node.collapsed]) }, {
+			changed: true,
+			count: depth + 4,
+			last: [[depth, false], [depth + 1, true], [depth + 2, true], [depth + 3, false]]
+		});
+
+		model.setCollapsed([0], true, true);
+		model.setCollapsed([0, 1], false);
+		assert.deepStrictEqual({ visible: toArray(list), grandchildCollapsed: model.isCollapsed([0, 1, 0]) }, {
+			visible: [0, depth + 3], grandchildCollapsed: false
+		});
 	});
 
 	test('setCollapsible', () => {
@@ -963,5 +989,346 @@ suite('IndexTreeModel', () => {
 		assert.deepStrictEqual(model.getListIndex([1, 0]), 1);
 
 		disposable.dispose();
+	});
+
+	test('deeply nested elements do not overflow the call stack (#233056)', () => {
+		const depth = 20000;
+		const deepChain = (level: number): ITreeElement<number> => ({
+			element: level,
+			collapsed: false,
+			children: level < depth - 1 ? Iterable.map([level + 1], deepChain) : []
+		});
+
+		const list: ITreeNode<number>[] = [];
+		const model = new IndexTreeModel<number>('test', -1, { filter: { filter: () => TreeVisibility.Visible } });
+		disposables.add(bindListToModel(list, model));
+		const deepest = Array.from({ length: depth }, () => 0);
+		const counts = () => ({ rendered: list.length, last: list.at(-1)?.element, lastDepth: list.at(-1)?.depth });
+		const result: Record<string, unknown> = {};
+
+		model.splice([0], 0, [deepChain(0)]);
+		result.insert = counts();
+
+		model.setCollapsed([0], true);
+		result.collapse = counts();
+
+		model.setCollapsed([0], false);
+		result.expand = counts();
+
+		model.refilter();
+		result.refilter = counts();
+
+		model.setCollapsed([0], true, true);
+		result.collapseRecursively = { ...counts(), deepestCollapsed: model.isCollapsed(deepest) };
+
+		model.setCollapsed([0], false, true);
+		result.expandRecursively = { ...counts(), lastElementAncestor: model.getLastElementAncestor(), listIndex: model.getListIndex(deepest) };
+
+		const deleted: number[] = [];
+		model.splice([0], 1, [], { onDidDeleteNode: node => deleted.push(node.element) });
+		result.delete = { ...counts(), deleted: deleted.length };
+
+		assert.deepStrictEqual(result, {
+			insert: { rendered: depth, last: depth - 1, lastDepth: depth },
+			collapse: { rendered: 1, last: 0, lastDepth: 1 },
+			expand: { rendered: depth, last: depth - 1, lastDepth: depth },
+			refilter: { rendered: depth, last: depth - 1, lastDepth: depth },
+			collapseRecursively: { rendered: 1, last: 0, lastDepth: 1, deepestCollapsed: true },
+			expandRecursively: { rendered: depth, last: depth - 1, lastDepth: depth, lastElementAncestor: depth - 1, listIndex: depth - 1 },
+			delete: { rendered: 0, last: undefined, lastDepth: undefined, deleted: depth },
+		});
+	});
+
+	test('uses the original next method for the whole child iterator at every depth', () => {
+		const children = (...elements: ITreeElement<number>[]): Iterable<ITreeElement<number>> => ({
+			[Symbol.iterator]() {
+				const items = elements.values();
+				let read = false;
+				return {
+					get next() {
+						if (read) {
+							throw new Error('next was read twice');
+						}
+						read = true;
+						return () => items.next();
+					}
+				};
+			}
+		});
+
+		const model = new IndexTreeModel<number>('test', -1);
+		model.splice([0], 0, [{
+			element: 0, children: children(
+				{ element: 1, children: children({ element: 2 }, { element: 3 }) },
+				{ element: 4 }
+			)
+		}]);
+
+		assert.deepStrictEqual(toElements(model.getNode([0])), { e: 0, children: [{ e: 1, children: [2, 3] }, 4] });
+	});
+
+	test('closes only the outer iterators when reading a child iterator result throws', () => {
+		for (const property of ['done', 'value']) {
+			for (const failAt of [0, 1]) {
+				const closed: string[] = [];
+				const failure = new Error(`${property} failed at ${failAt}`);
+				const inner: Iterable<ITreeElement<number>> = {
+					[Symbol.iterator]() {
+						const items = [{ element: 2 }, { element: 3 }].values();
+						let index = 0;
+						return {
+							next: () => {
+								const result = items.next();
+								if (index++ === failAt) {
+									Object.defineProperty(result, property, { get: () => { throw failure; } });
+								}
+								return result;
+							},
+							return: () => {
+								closed.push('inner');
+								return { done: true, value: undefined };
+							}
+						};
+					}
+				};
+				function* outer(): Iterable<ITreeElement<number>> {
+					try {
+						yield { element: 1, children: inner };
+					} finally {
+						closed.push('outer');
+					}
+				}
+
+				const model = new IndexTreeModel<number>('test', -1);
+				assert.throws(() => model.splice([0], 0, [{ element: 0, children: outer() }]), new RegExp(failure.message));
+				assert.deepStrictEqual(closed, ['outer'], failure.message);
+			}
+		}
+	});
+
+	test('closes the child iterators in progress when creating a node throws', () => {
+		const closed: number[] = [];
+		const children = function* (level: number): Iterable<ITreeElement<number>> {
+			try {
+				yield { element: level + 1, children: level < 3 ? children(level + 1) : undefined };
+				yield { element: level + 100 };
+			} finally {
+				closed.push(level);
+			}
+		};
+
+		const model = new IndexTreeModel<number>('test', -1, {
+			filter: {
+				filter: element => {
+					if (element === 4) {
+						throw new Error('filter failed');
+					}
+					return TreeVisibility.Visible;
+				}
+			}
+		});
+
+		assert.throws(() => model.splice([0], 0, [{ element: 0, children: children(0) }]), /filter failed/);
+		assert.deepStrictEqual(closed, [3, 2, 1, 0]);
+	});
+
+	test('keeps the original error, and closes the other child iterators in progress, when an iterator or closing one throws', () => {
+		const closed: string[] = [];
+		const children = (name: string, elements: ITreeElement<string>[], { throwOnNext, throwOnReturn }: { throwOnNext?: number; throwOnReturn?: boolean } = {}): Iterable<ITreeElement<string>> => ({
+			[Symbol.iterator]: () => {
+				let index = 0;
+				return {
+					next: () => {
+						if (index === throwOnNext) {
+							throw new Error(`${name} next failed`);
+						}
+						return index < elements.length ? { done: false, value: elements[index++] } : { done: true, value: undefined };
+					},
+					return: () => {
+						closed.push(name);
+						if (throwOnReturn) {
+							throw new Error(`${name} return failed`);
+						}
+						return { done: true, value: undefined };
+					},
+				};
+			},
+		});
+		const splice = (treeElement: ITreeElement<string>, failingElement?: string) => {
+			closed.length = 0;
+			const model = new IndexTreeModel<string>('test', 'root', {
+				filter: {
+					filter: element => {
+						if (element === failingElement) {
+							throw new Error(`${element} filter failed`);
+						}
+						return TreeVisibility.Visible;
+					}
+				}
+			});
+
+			try {
+				model.splice([0], 0, [treeElement]);
+				return { error: undefined, closed: [...closed] };
+			} catch (error) {
+				return { error: error instanceof Error ? error.message : String(error), closed: [...closed] };
+			}
+		};
+
+		// Like `for...of`, which doesn't close an iterator whose `next()` threw
+		const nextThrew = splice({ element: 'a', children: children('a', [{ element: 'b', children: children('b', [{ element: 'c' }, { element: 'd' }], { throwOnNext: 1 }) }]) });
+		// Like `for...of`, which keeps the original error when closing an iterator throws too
+		const returnThrew = splice({ element: 'a', children: children('a', [{ element: 'b', children: children('b', [{ element: 'c' }], { throwOnReturn: true }) }]) }, 'c');
+
+		assert.deepStrictEqual({ nextThrew, returnThrew }, {
+			nextThrew: { error: 'b next failed', closed: ['a'] },
+			returnThrew: { error: 'c filter failed', closed: ['b', 'a'] },
+		});
+	});
+
+	test('fires onDidChangeRenderNodeCount for each node whose rendered rows change', () => {
+		const list: ITreeNode<string>[] = [];
+		let query = '';
+		const model = new IndexTreeModel<string>('test', 'root', {
+			filter: { filter: element => element.includes(query) ? TreeVisibility.Visible : TreeVisibility.Recurse }
+		});
+		const store = new DisposableStore();
+		const events: string[] = [];
+		store.add(bindListToModel(list, model));
+		store.add(model.onDidChangeRenderNodeCount(node => events.push(`${node.element}: ${model.getListRenderCount(model.getNodeLocation(node))}`)));
+		const record = (change: () => void) => {
+			events.length = 0;
+			change();
+			return { rows: toArray(list), events: [...events] };
+		};
+
+		model.splice([0], 0, [
+			{ element: 'a', children: [{ element: 'aa', children: [{ element: 'aaa' }, { element: 'aab' }] }, { element: 'ab' }] },
+			{ element: 'b' },
+		]);
+
+		const collapsed = record(() => model.setCollapsed([0], true));
+		const expanded = record(() => model.setCollapsed([0], false));
+		const filtered = record(() => {
+			query = 'aab';
+			model.refilter();
+		});
+		store.dispose();
+
+		// Like the Problems view, which shows the count of each file on its row, these are the counts of rendered rows
+		assert.deepStrictEqual({ collapsed, expanded, filtered }, {
+			collapsed: { rows: ['a', 'b'], events: ['a: 1', 'root: 2'] },
+			expanded: { rows: ['a', 'aa', 'aaa', 'aab', 'ab', 'b'], events: ['aaa: 1', 'aab: 1', 'aa: 3', 'ab: 1', 'a: 5', 'root: 6'] },
+			filtered: { rows: ['a', 'aa', 'aab'], events: ['aaa: 0', 'aab: 1', 'aa: 2', 'ab: 0', 'a: 3', 'b: 0', 'root: 3'] },
+		});
+	});
+
+	test('filters new nodes with the visibility of their parent, and does not render the children of hidden ones', () => {
+		const list: ITreeNode<string>[] = [];
+		const filtered: [string, TreeVisibility][] = [];
+		const visibility = new Map([['hidden', TreeVisibility.Hidden], ['shown/hidden', TreeVisibility.Hidden], ['shown/recurse', TreeVisibility.Recurse]]);
+		const model = new IndexTreeModel<string>('test', 'root', {
+			filter: {
+				// Like a filter that hides a folder, but not the files in it
+				filter: (element, parentVisibility) => {
+					filtered.push([element, parentVisibility]);
+					return visibility.get(element) ?? TreeVisibility.Visible;
+				}
+			}
+		});
+		const disposable = bindListToModel(list, model);
+
+		model.splice([0], 0, [
+			{ element: 'hidden', children: [{ element: 'hidden/child' }] },
+			{
+				element: 'shown', children: [
+					{ element: 'shown/hidden', children: [{ element: 'shown/hidden/child' }] },
+					{ element: 'shown/recurse', children: [{ element: 'shown/recurse/child' }] },
+				]
+			},
+		]);
+		disposable.dispose();
+
+		assert.deepStrictEqual({ rows: toArray(list), filtered }, {
+			rows: ['shown', 'shown/recurse', 'shown/recurse/child'],
+			filtered: [
+				['hidden', TreeVisibility.Visible],
+				['hidden/child', TreeVisibility.Hidden],
+				['shown', TreeVisibility.Visible],
+				['shown/hidden', TreeVisibility.Visible],
+				['shown/hidden/child', TreeVisibility.Hidden],
+				['shown/recurse', TreeVisibility.Visible],
+				['shown/recurse/child', TreeVisibility.Recurse],
+			],
+		});
+	});
+
+	test('makes parents collapsible unless allowNonCollapsibleParents is set, and never makes the root collapsible', () => {
+		const result = [false, true].map(allowNonCollapsibleParents => {
+			const list: ITreeNode<string>[] = [];
+			const model = new IndexTreeModel<string>('test', 'root', { allowNonCollapsibleParents });
+			const disposable = bindListToModel(list, model);
+
+			model.splice([0], 0, [
+				{ element: 'a', collapsible: false, children: [{ element: 'aa' }] },
+				{ element: 'b', collapsible: true, children: [{ element: 'ba' }] },
+			]);
+			const collapsible = [model.isCollapsible([0]), model.isCollapsible([1])];
+			const collapsedA = model.setCollapsed([0], true);
+			const rootMadeCollapsible = model.setCollapsible([], true);
+			disposable.dispose();
+
+			return { collapsible, collapsedA, rootMadeCollapsible, rows: toArray(list) };
+		});
+
+		assert.deepStrictEqual(result, [
+			{ collapsible: [true, true], collapsedA: true, rootMadeCollapsible: false, rows: ['a', 'b', 'ba'] },
+			{ collapsible: [false, true], collapsedA: false, rootMadeCollapsible: false, rows: ['a', 'aa', 'b', 'ba'] },
+		]);
+	});
+
+	test('accepts the end of a child list only as a splice position', () => withSmartSplice(options => {
+		const model = new IndexTreeModel<number>('test', -1);
+		model.splice([0], 0, [{ element: 0, children: [{ element: 1 }] }], options);
+
+		const end = [0, 1];
+		assert.strictEqual(model.has(end), false);
+		assert.throws(() => model.getNode(end), /Invalid tree location/);
+		assert.throws(() => model.getListIndex(end), /Invalid tree location/);
+		assert.throws(() => model.splice([...end, 0], 0, [{ element: 2 }], options), /Invalid tree location/);
+
+		model.splice(end, 0, [{ element: 2 }], options);
+		assert.deepStrictEqual({ exists: model.has(end), element: model.getNode(end).element, index: model.getListIndex(end) }, { exists: true, element: 2, index: 2 });
+	}));
+
+	test('looks up nodes by their location, and rejects invalid locations', () => {
+		const model = new IndexTreeModel<string>('test', 'root');
+		model.splice([0], 0, [
+			{ element: 'a', children: [{ element: 'aa' }, { element: 'ab', children: [{ element: 'aba' }, { element: 'abb' }] }] },
+			{ element: 'b', children: [{ element: 'ba' }, { element: 'bb' }] },
+		]);
+		const errorOf = (lookUp: () => void) => {
+			try {
+				lookUp();
+				return undefined;
+			} catch (error) {
+				return error instanceof Error ? error.message : String(error);
+			}
+		};
+
+		assert.deepStrictEqual({
+			has: [[0], [0, 1, 1], [-1], [3], [0, 5], [0, 1, 4]].map(location => model.has(location)),
+			lastElementAncestor: [[], [0], [0, 1], [1, 0]].map(location => model.getLastElementAncestor(location)),
+			invalidLocations: [
+				() => model.getNode([3]),
+				() => model.getNode([0, 5]),
+				() => model.getListIndex([3]),
+				() => model.splice([0, 5], 0, [{ element: 'x' }]),
+			].map(errorOf),
+		}, {
+			has: [true, true, false, false, false, false],
+			lastElementAncestor: ['bb', 'abb', 'abb', undefined],
+			invalidLocations: Array(4).fill('TreeError [test] Invalid tree location'),
+		});
 	});
 });

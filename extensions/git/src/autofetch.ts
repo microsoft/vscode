@@ -22,11 +22,22 @@ export class AutoFetcher {
 
 	private disposables: Disposable[] = [];
 
-	constructor(private repository: Repository, private globalState: Memento) {
+	constructor(private repository: Repository, private globalState: Memento, workspaceTrust: Pick<typeof workspace, 'isTrusted' | 'onDidGrantWorkspaceTrust'> = workspace) {
+		// Status can finish before trust is granted, so listen for it from the start.
+		onceEvent(repository.onDidRunGitStatus)(() => {
+			if (workspaceTrust.isTrusted) {
+				this.initialize();
+			} else {
+				onceEvent(workspaceTrust.onDidGrantWorkspaceTrust)(this.initialize, this, this.disposables);
+			}
+		}, undefined, this.disposables);
+	}
+
+	private initialize(): void {
 		workspace.onDidChangeConfiguration(this.onConfiguration, this, this.disposables);
 		this.onConfiguration();
 
-		const onGoodRemoteOperation = filterEvent(repository.onDidRunOperation, ({ operation, error }) => !error && operation.remote);
+		const onGoodRemoteOperation = filterEvent(this.repository.onDidRunOperation, ({ operation, error }) => !error && operation.remote);
 		const onFirstGoodRemoteOperation = onceEvent(onGoodRemoteOperation);
 		onFirstGoodRemoteOperation(this.onFirstGoodRemoteOperation, this, this.disposables);
 
@@ -49,7 +60,7 @@ export class AutoFetcher {
 		const yes: MessageItem = { title: l10n.t('Yes') };
 		const no: MessageItem = { isCloseAffordance: true, title: l10n.t('No') };
 		const askLater: MessageItem = { title: l10n.t('Ask Me Later') };
-		const result = await window.showInformationMessage(l10n.t('Would you like {0} to [periodically run "git fetch"]({1})?', env.appName, 'https://go.microsoft.com/fwlink/?linkid=865294'), yes, no, askLater);
+		const result = await window.showInformationMessage(l10n.t('Would you like {0} to [periodically run "git fetch"]({1})?', env.appName, 'https://go.microsoft.com/fwlink/?linkid=865294'), { notificationId: 'git.autoFetch' }, yes, no, askLater);
 
 		if (result === askLater) {
 			return;

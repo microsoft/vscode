@@ -28,6 +28,7 @@ export interface IMultiDiffSourceResolver {
 
 export interface IResolvedMultiDiffSource {
 	readonly resources: IValueWithChangeEvent<readonly MultiDiffEditorItem[]>;
+	readonly label?: IValueWithChangeEvent<string>;
 	readonly contextKeys?: Record<string, ContextKeyValue>;
 }
 
@@ -37,7 +38,9 @@ export class MultiDiffEditorItem {
 		readonly modifiedUri: URI | undefined,
 		readonly goToFileUri: URI | undefined,
 		readonly goToFileEditorTitle?: string | undefined,
-		readonly contextKeys?: Record<string, ContextKeyValue>
+		readonly contextKeys?: Record<string, ContextKeyValue>,
+		/** Identifies the diff while its URIs change, unlike {@link getKey}. */
+		readonly key?: string,
 	) {
 		if (!originalUri && !modifiedUri) {
 			throw new BugIndicatingError('Invalid arguments');
