@@ -84,6 +84,11 @@ describe('Notebook math', () => {
 	const transitions = [
 		{ source: `> <div>one\n>\n> ${probe}\n\n${probe}`, text: ['&lt;', '&amp;lt;'] },
 		{ source: `- <div>two\n- ${probe}\n\n${probe}`, text: ['&amp;lt;', '&amp;lt;'] },
+		{ source: `Before <span>one\n\n${probe}`, text: ['&amp;lt;'] },
+		{ source: `<div><span><div>one</span></div>\n\n${probe}\n\n</div>`, text: ['&lt;'] },
+		{ source: '<div>$a &lt b$ and $c &#60 d$</div>', text: ['a<b', 'c<d'] },
+		{ source: '<div><svg><p>$x$</p></svg> $y$</div>', text: ['x', 'y'] },
+		{ source: '<div><?note> $x$ <![CDATA[> $y$</div>\n\n$z$', text: ['x', 'y', 'z'] },
 		{ source: `# <span>title\n\n${probe}`, text: ['&amp;lt;'], heading: 'title' },
 		{ source: `| a | b |\n|---|---|\n| <span>one | ${probe} |`, text: ['&amp;lt;'] },
 		{ source: `Before <span class=a/>${probe}</span> ${probe}`, text: ['&lt;', '&amp;lt;'] },
@@ -191,7 +196,7 @@ describe('Notebook math', () => {
 				].join('\n'), 'text/markdown');
 				const unmatched = render('<code>\n\n\\begin{equation}\n</code>\n\n# After', 'text/markdown');
 				const label = render('[<b>$a<b>c$</b>](url)', 'text/markdown');
-				const split = render('Before <span>\n\n$a &lt; b$\n\n$$c &gt; d$$\n\n</span> after', 'text/markdown');
+				const split = render('<div>\n\n$a &lt; b$\n\n$$c &gt; d$$\n\n</div>', 'text/markdown');
 				return {
 					inline: html.querySelector('summary .katex-html')?.textContent,
 					display: html.querySelector('details .katex-display .katex-html')?.textContent,
@@ -207,6 +212,21 @@ describe('Notebook math', () => {
 				inline: 'x', display: 'x+y=z', title: '$title$', code: '$z$', prices: true,
 				heading: 'After', link: 'a<b>c', splitEntities: ['a<b', 'c>d'],
 			});
+		});
+
+		it(`keeps prose and following math in the same paragraph as a bare equation (${mode})`, async () => {
+			const renderer = await openNotebook();
+			const actual = await renderer.evaluate(render => {
+				const root = render('Before\n\\begin{equation}x\\end{equation} after $y$', 'text/markdown');
+				const display = root.querySelector('p > span.katex-block');
+				return {
+					paragraphs: root.querySelectorAll('p').length,
+					before: display?.previousSibling?.textContent,
+					after: display?.nextSibling?.textContent,
+					formulas: Array.from(root.querySelectorAll('p math'), node => node.querySelector('mi')?.textContent),
+				};
+			});
+			assert.deepStrictEqual(actual, { paragraphs: 1, before: 'Before', after: ' after ', formulas: ['x', 'y'] });
 		});
 
 		it(`renders IPython Latex matrices without treating all LaTeX or Markdown as math (${mode})`, async () => {
