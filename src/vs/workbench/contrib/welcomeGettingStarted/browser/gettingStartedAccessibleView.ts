@@ -126,7 +126,12 @@ export class GettingStartedAccessibleProvider extends Disposable implements IAcc
 
 	private _getContent(waltkrough: IResolvedWalkthrough, step: IResolvedWalkthroughStep, includeTitle?: boolean): string {
 
-		const description = step.description.map(lt => lt.toString()).join('\n');
+		const description = step.description.map(lt => lt.nodes.map(node => {
+			if (typeof node === 'string') {
+				return node;
+			}
+			return node.href.startsWith('command:') ? node.label : `${node.label} (${node.href})`;
+		}).join('')).join('\n');
 		const stepsContent =
 			localize('gettingStarted.step', '{0}\n{1}', step.title, description);
 

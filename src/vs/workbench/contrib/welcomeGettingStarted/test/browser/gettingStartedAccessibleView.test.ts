@@ -1,8 +1,7 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
- *--------------------------------------------------------------------------------------------
- */
+ *--------------------------------------------------------------------------------------------*/
 import assert from 'assert';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -42,7 +41,7 @@ suite('Getting started accessible view', () => {
 			'Description: Walkthrough description',
 			'Step title',
 			'Use Chat to generate code.',
-			'Read the docs',
+			'Read the docs (https://example.com)',
 		].join('\n'));
 	});
 });
