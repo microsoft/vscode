@@ -445,7 +445,7 @@ suite('CopilotShellTools', () => {
 		second.dispose();
 	});
 
-	test('getOrCreateShell disposes the terminal of a shell that exited', async () => {
+	test('keeps the terminal of a shell that exited until the shell manager is disposed', async () => {
 		const { instantiationService, terminalManager } = createServices();
 		const shellManager = disposables.add(instantiationService.createInstance(ShellManager, URI.parse('copilot:/session-1'), TEST_CHAT_URI, URI.parse('copilot:/session-1'), undefined));
 		const first = await shellManager.getOrCreateShell('bash', TEST_CHAT_URI, 'turn-1', 'tool-1');
@@ -453,9 +453,15 @@ suite('CopilotShellTools', () => {
 		terminalManager.existingTerminalUris.add(first.object.terminalUri);
 		terminalManager.getTerminalState = () => upcastPartial<TerminalState>({ lifecycle: { status: TerminalLifecycleStatus.Exited } });
 
-		await shellManager.getOrCreateShell('bash', TEST_CHAT_URI, 'turn-2', 'tool-2');
+		const second = await shellManager.getOrCreateShell('bash', TEST_CHAT_URI, 'turn-2', 'tool-2');
+		second.dispose();
+		const disposedBefore = [...terminalManager.disposedTerminalUris];
+		shellManager.dispose();
 
-		assert.deepStrictEqual({ created: terminalManager.created.length, disposed: terminalManager.disposedTerminalUris }, { created: 2, disposed: [first.object.terminalUri] });
+		assert.deepStrictEqual(
+			{ created: terminalManager.created.length, disposedBefore, disposed: terminalManager.disposedTerminalUris },
+			{ created: 2, disposedBefore: [], disposed: [first.object.terminalUri] }
+		);
 	});
 
 	test('getOrCreateShell creates a new shell when the existing reference is still held', async () => {
