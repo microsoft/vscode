@@ -23,16 +23,18 @@ suite('ExtensionFeaturesTab', () => {
 
 	test('runtime status disposes the previous content when it changes', () => {
 		const identifier = new ExtensionIdentifier('publisher.name');
+		let isRunning = true;
+		let failed = 0;
 		const onDidChangeExtensionsStatus = disposables.add(new Emitter<ExtensionIdentifier[]>());
-		const onDidChangeAccessData = disposables.add(new Emitter<{ extension: ExtensionIdentifier; featureId: string; accessData: IExtensionFeatureAccessData }>());
+		const onDidChangeAccessData = disposables.add(new Emitter<{ extension: ExtensionIdentifier; featureId: string; accessData: IExtensionFeatureAccessData }>({ onListenerError: () => { failed++; } }));
 		let rendered = 0;
 		const undisposed = new Set<number>();
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		instantiationService.stub(IThemeService, new TestThemeService(new TestColorTheme({ [PANEL_SECTION_BORDER]: '#000000' })));
 		instantiationService.stub(IExtensionService, upcastPartial<IExtensionService>({
-			extensions: [upcastPartial<IExtensionDescription>({ identifier })],
+			get extensions() { return isRunning ? [upcastPartial<IExtensionDescription>({ identifier })] : []; },
 			onDidChangeExtensionsStatus: onDidChangeExtensionsStatus.event,
-			getExtensionsStatus: () => ({ [identifier.value]: upcastPartial<IExtensionsStatus>({ messages: [], runtimeErrors: [] }) }),
+			getExtensionsStatus: (): Record<string, IExtensionsStatus> => isRunning ? { [identifier.value]: upcastPartial<IExtensionsStatus>({ messages: [], runtimeErrors: [] }) } : {},
 		}));
 		instantiationService.stub(IExtensionFeaturesManagementService, upcastPartial<IExtensionFeaturesManagementService>({
 			onDidChangeAccessData: onDidChangeAccessData.event,
@@ -43,20 +45,31 @@ suite('ExtensionFeaturesTab', () => {
 			render: () => {
 				const id = ++rendered;
 				undisposed.add(id);
-				return { element: $('div'), dispose: () => { undisposed.delete(id); } };
+				return { element: $('div', undefined, String(id)), dispose: () => { undisposed.delete(id); } };
 			},
 		}));
 
 		const manifest = upcastPartial<IExtensionManifest>({ publisher: 'publisher', name: 'name', main: 'main.js' });
 		const tab = instantiationService.createInstance(ExtensionFeaturesTab, manifest, undefined);
-		const contents = [[...undisposed]];
+		const read = () => ({ visible: tab.domNode.querySelector('.runtime-status')?.textContent, undisposed: [...undisposed] });
+		const initial = read();
 		onDidChangeExtensionsStatus.fire([identifier]);
-		contents.push([...undisposed]);
-		onDidChangeAccessData.fire({ extension: identifier, featureId: 'test', accessData: { accessTimes: [] } });
-		contents.push([...undisposed]);
+		const statusChanged = read();
+		const fireAccessData = () => onDidChangeAccessData.fire({ extension: identifier, featureId: 'test', accessData: { accessTimes: [] } });
+		fireAccessData();
+		const accessDataChanged = read();
+		isRunning = false; // the status of an extension that was disabled is gone
+		fireAccessData();
+		const afterFailure = read();
 		tab.dispose();
-		contents.push([...undisposed]);
 
-		assert.deepStrictEqual(contents, [[1], [2], [3], []]);
+		assert.deepStrictEqual({ initial, statusChanged, accessDataChanged, afterFailure, failed, disposed: [...undisposed] }, {
+			initial: { visible: '1', undisposed: [1] },
+			statusChanged: { visible: '2', undisposed: [2] },
+			accessDataChanged: { visible: '3', undisposed: [3] },
+			afterFailure: { visible: '3', undisposed: [3] },
+			failed: 1,
+			disposed: [],
+		});
 	});
 });

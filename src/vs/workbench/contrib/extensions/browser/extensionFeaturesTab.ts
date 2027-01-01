@@ -73,8 +73,15 @@ class RuntimeStatusMarkdownRenderer extends Disposable implements IExtensionFeat
 		const emitter = disposables.add(new Emitter<HTMLElement>());
 		const elementDisposables = disposables.add(new MutableDisposable<DisposableStore>());
 		const createElement = () => {
-			elementDisposables.value = new DisposableStore();
-			return this.createElement(manifest, elementDisposables.value);
+			const store = new DisposableStore();
+			try {
+				const element = this.createElement(manifest, store);
+				elementDisposables.value = store; // disposes the previous content, which stays visible if this one fails
+				return element;
+			} catch (error) {
+				store.dispose();
+				throw error;
+			}
 		};
 		disposables.add(this.extensionService.onDidChangeExtensionsStatus(e => {
 			if (e.some(extension => ExtensionIdentifier.equals(extension, extensionId))) {
