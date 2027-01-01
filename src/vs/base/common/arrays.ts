@@ -889,7 +889,7 @@ export class CallbackIterable<T> {
 		let result: T | undefined;
 		let first = true;
 		this.iterate(item => {
-			if (first || CompareResult.isGreaterThan(comparator(item, result!))) {
+			if (first || comparator(item, result!) >= 0) {
 				first = false;
 				result = item;
 			}

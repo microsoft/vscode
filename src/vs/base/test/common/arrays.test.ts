@@ -11,6 +11,18 @@ suite('Arrays', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('CallbackIterable.findLastMaxBy returns the last of equal maxima', () => {
+	    const items = ['one', 'a', 'two', 'ab'];
+	    const iterable = new arrays.CallbackIterable<string>(
+	        callback => items.every(callback)
+	    );
+
+	    assert.strictEqual(
+	        iterable.findLastMaxBy((a, b) => a.length - b.length),
+	        'two'
+	    );
+	});
+
 	test('removeFastWithoutKeepingOrder', () => {
 		const array = [1, 4, 5, 7, 55, 59, 60, 61, 64, 69];
 		arrays.removeFastWithoutKeepingOrder(array, 1);
