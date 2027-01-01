@@ -214,21 +214,14 @@ suite('ExtensionStatus', () => {
 	test('keeps a message that is reported again only once', () => {
 		const extensionId = new ExtensionIdentifier('test.extension');
 		const status = new ExtensionStatus(extensionId);
-		const report = (extensionPointId: string, message: string, type = Severity.Error) => status.addMessage({ type, message, extensionId, extensionPointId });
+		const first = { type: Severity.Error, extensionId, extensionPointId: 'menus', message: 'first' };
+		const messages = [first, { ...first, message: 'second' }, { ...first, extensionPointId: 'commands' }, { ...first, type: Severity.Warning }];
 
-		for (let i = 0; i < 3; i++) {
-			report('menus', 'first');
-			report('menus', 'second');
-			report('commands', 'first');
-			report('menus', 'first', Severity.Warning);
+		for (const message of [...messages, ...messages]) {
+			status.addMessage({ ...message });
 		}
 
-		assert.deepStrictEqual(status.messages.map(({ type, extensionPointId, message }) => [type, extensionPointId, message]), [
-			[Severity.Error, 'menus', 'first'],
-			[Severity.Error, 'menus', 'second'],
-			[Severity.Error, 'commands', 'first'],
-			[Severity.Warning, 'menus', 'first'],
-		]);
+		assert.deepStrictEqual(status.messages, messages);
 	});
 });
 
