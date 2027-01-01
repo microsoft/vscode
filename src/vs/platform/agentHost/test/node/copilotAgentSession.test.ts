@@ -15033,16 +15033,12 @@ suite('CopilotAgentSession', () => {
 		assert.strictEqual(meta?.copilotUsage?.totalNanoAiu, 5_100_000_000);
 	});
 
-	test('forwards account quota snapshots on usage metadata', async () => {
-		const { session, mockSession, signals } = await createAgentSession(disposables);
+	for (const source of ['legacy', 'copilot', 'copilot-without-reset']) {
+		test(`forwards ${source} account quota snapshots on usage metadata`, async () => {
+			const { session, mockSession, signals } = await createAgentSession(disposables);
 
-		session.resetTurnState('turn-quota');
-		mockSession.fire('assistant.usage', {
-			model: 'claude-sonnet-4.6',
-			inputTokens: 10,
-			outputTokens: 20,
-			// `quotaSnapshots` is marked `asInternal` in the SDK schema so it is not on the public type, but is present at runtime.
-			quotaSnapshots: {
+			session.resetTurnState('turn-quota');
+			const snapshots = {
 				premium_models: {
 					isUnlimitedEntitlement: false,
 					entitlementRequests: 300,
@@ -15052,32 +15048,64 @@ suite('CopilotAgentSession', () => {
 					overage: 1.5,
 					overageAllowedWithExhaustedQuota: true,
 					resetDate: '2026-07-01T00:00:00.000Z',
+					resetDateEpochMs: Date.parse('2026-07-01T00:00:00.000Z'),
 					tokenBasedBilling: true,
 					overageEntitlement: 5000,
 				},
-			},
-		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+			};
+			const copilotSnapshots = {
+				premium_models: {
+					...snapshots.premium_models,
+					resetDate: undefined,
+					resetDateEpochMs: source === 'copilot-without-reset' ? undefined : snapshots.premium_models.resetDateEpochMs,
+				},
+			};
+			const data: SessionEventPayload<'assistant.usage'>['data'] = {
+				model: 'claude-sonnet-4.6',
+				inputTokens: 10,
+				outputTokens: 20,
+				...(source !== 'legacy' ? { quota: { meters: [], details: { provider: 'copilot', snapshots: copilotSnapshots } } } : {}),
+			};
+			const event = source === 'legacy' ? { ...data, quotaSnapshots: snapshots } : data;
+			mockSession.fire('assistant.usage', event);
 
+			const usageActions = signals
+				.filter((s): s is IAgentActionSignal => s.kind === 'action')
+				.map(s => s.action)
+				.filter(a => a.type === ActionType.ChatUsage);
+
+			assert.deepStrictEqual(usageActions.map(a => a.usage._meta?.quotaSnapshots), [
+				{
+					premium_models: {
+						isUnlimitedEntitlement: false,
+						entitlementRequests: 300,
+						usedRequests: 75,
+						remainingPercentage: 75,
+						overage: 1.5,
+						overageAllowedWithExhaustedQuota: true,
+						resetDate: source === 'copilot-without-reset' ? undefined : '2026-07-01T00:00:00.000Z',
+						tokenBasedBilling: true,
+						overageEntitlement: 5000,
+					},
+				},
+			]);
+		});
+	}
+
+	test('does not interpret Microsoft quota readings as Copilot budget snapshots', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+		session.resetTurnState('turn-quota');
+		mockSession.fire('assistant.usage', {
+			model: 'claude-sonnet-4.6',
+			inputTokens: 10,
+			outputTokens: 20,
+			quota: { meters: [], details: { provider: 'm365', providerId: 'test-provider' } },
+		});
 		const usageActions = signals
 			.filter((s): s is IAgentActionSignal => s.kind === 'action')
 			.map(s => s.action)
 			.filter(a => a.type === ActionType.ChatUsage);
-
-		assert.deepStrictEqual(usageActions.map(a => a.usage._meta?.quotaSnapshots), [
-			{
-				premium_models: {
-					isUnlimitedEntitlement: false,
-					entitlementRequests: 300,
-					usedRequests: 75,
-					remainingPercentage: 75,
-					overage: 1.5,
-					overageAllowedWithExhaustedQuota: true,
-					resetDate: '2026-07-01T00:00:00.000Z',
-					tokenBasedBilling: true,
-					overageEntitlement: 5000,
-				},
-			},
-		]);
+		assert.deepStrictEqual(usageActions.map(a => a.usage._meta?.quotaSnapshots), [undefined]);
 	});
 
 	test('extracts selected text from file contents for different line endings and bounds', async () => {

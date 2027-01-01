@@ -14162,10 +14162,14 @@ export class CopilotAgentSession extends Disposable {
 			// `copilotUsage` is marked `asInternal` in the SDK schema so it is not exposed on the generated
 			// `AssistantUsageData` type, but it is present at runtime. Read it dynamically.
 			const copilotUsage = readCopilotUsage(e.data);
-			// `quotaSnapshots` is likewise `asInternal` in the SDK schema (not on the generated type) but is
-			// present at runtime. Forward the per-category snapshots on `_meta` so the client can keep the
-			// account quota UI current. Mirrors the extension-host CLI path, which feeds these into its quota service.
-			const quotaSnapshots = normalizeQuotaSnapshots((e.data as unknown as Record<string, unknown>).quotaSnapshots);
+			const usageData: typeof e.data & { readonly quotaSnapshots?: unknown } = e.data;
+			const quotaDetails = usageData.quota?.details;
+			const quotaSnapshots = normalizeQuotaSnapshots(quotaDetails?.provider === 'copilot'
+				? Object.fromEntries(Object.entries(quotaDetails.snapshots).map(([key, snapshot]) => {
+					const resetDate = snapshot?.resetDateEpochMs !== undefined ? new Date(snapshot.resetDateEpochMs) : undefined;
+					return [key, snapshot && { ...snapshot, resetDate: resetDate && !Number.isNaN(resetDate.getTime()) ? resetDate : undefined }];
+				}))
+				: usageData.quotaSnapshots);
 			const turn = isUnmappedSubagent ? this._currentTurn.value : this._owningRootTurn(parentToolCallId);
 
 			if (typeof e.data.model === 'string' && e.data.model) {
@@ -16801,9 +16805,8 @@ function toTokenCount(value: number | undefined): number {
 }
 
 /**
- * Normalizes the SDK's internal `quotaSnapshots` field — present on the `assistant.usage` event at
- * runtime but absent from the generated `AssistantUsageData` type — into the serializable shape
- * carried on {@link UsageInfoMeta.quotaSnapshots}. Returns `undefined` when no usable snapshot is present.
+ * Normalizes Copilot budget snapshots into {@link UsageInfoMeta.quotaSnapshots}.
+ * Returns `undefined` when no usable snapshot is present.
  */
 function normalizeQuotaSnapshots(raw: unknown): UsageInfoMeta['quotaSnapshots'] | undefined {
 	if (!raw || typeof raw !== 'object') {
