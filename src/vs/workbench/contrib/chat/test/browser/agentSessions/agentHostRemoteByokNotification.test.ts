@@ -599,6 +599,17 @@ suite('AgentHostRemoteByokNotification', () => {
 		assert.deepStrictEqual([reloaded.isVisible(), reloaded.isVisible(context({ sessionType: 'agent-host-copilotcli' }))], [true, true]);
 	});
 
+	test('losing the workspace connection does not persist a dismissal', () => {
+		const options = { models: [createModel()], remoteAuthority: 'codespaces+space' };
+		const fixture = createFixture(options);
+		const input = context({ sessionType: 'agent-host-copilotcli' });
+		fixture.show(input);
+		fixture.setWorkspaceConnection(new ConnectionLostEvent('test', 0));
+		fixture.contribution.dispose();
+		const reloaded = createFixture({ ...options, storageService: fixture.storageService });
+		assert.strictEqual(reloaded.isVisible(input), true);
+	});
+
 	test('never shows again after muting, including new models and a new instance', async () => {
 		const fixture = createFixture({ models: [createModel()] });
 		await fixture.mute();
