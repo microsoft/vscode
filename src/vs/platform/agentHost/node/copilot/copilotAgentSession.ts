@@ -3808,17 +3808,7 @@ export class CopilotAgentSession extends Disposable {
 
 	/** Root compaction records belong to one turn; child records are keyed by tool call or agent until they can be routed. */
 	private _peekPendingRootCompactionOwner(): { readonly attemptId?: string; readonly turnId?: string } | undefined {
-		// A cancelled compaction can remain queued while a replacement turn starts
-		// another one. Associate usage with the newest attempt owned by the active
-		// turn, rather than letting the late attempt claim the replacement's tokens.
-		const currentTurnId = this._currentTurn.value?.id;
-		for (let index = this._pendingRootCompactionOwners.length - 1; index >= 0; index--) {
-			const owner = this._pendingRootCompactionOwners[index];
-			if (owner.turnId === currentTurnId) {
-				return owner;
-			}
-		}
-		return this._pendingRootCompactionOwners.at(-1);
+		return this._pendingRootCompactionOwners.length === 1 ? this._pendingRootCompactionOwners[0] : undefined;
 	}
 
 	private _takePendingRootCompactionOwner(attemptId?: string): { readonly attemptId?: string; readonly turnId?: string } | undefined {
@@ -14348,6 +14338,10 @@ export class CopilotAgentSession extends Disposable {
 				// The completion event may omit token counters while still reporting credits.
 				// Keep the usage-event counters until that event arrives so the two payloads
 				// can be merged without counting the same summarization call twice.
+				if (!parentToolCallId && !e.agentId && this._pendingRootCompactionOwners.length > 1) {
+					this._logService.trace(`[Copilot:${sessionId}] Quarantining root compaction usage while multiple attempts are pending`);
+					return;
+				}
 				const copilotUsage = readCopilotUsage(e.data);
 				const pendingRootOwner = isCompactionUsage && !parentToolCallId && !e.agentId
 					? this._peekPendingRootCompactionOwner()

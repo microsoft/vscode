@@ -10855,7 +10855,7 @@ suite('CopilotAgentSession', () => {
 		assert.strictEqual(childMeta?.directCopilotUsage?.totalNanoAiu, 250_000_000);
 	});
 
-	test('late failed compaction completion preserves replacement-turn pending usage', async () => {
+	test('quarantines root compaction usage while cancelled and replacement attempts overlap', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 
 		session.resetTurnState('turn-before-late-compaction');
@@ -10864,14 +10864,19 @@ suite('CopilotAgentSession', () => {
 		session.resetTurnState('replacement-turn');
 		mockSession.fire('session.compaction_start', { compactionAttemptId: 'replacement-compaction' } as SessionEventPayload<'session.compaction_start'>['data']);
 		mockSession.fire('assistant.usage', {
-			model: 'replacement-summarizer',
-			inputTokens: 100,
-			outputTokens: 5,
+			model: 'replacement-model',
+			inputTokens: 10,
+			outputTokens: 2,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		// With no attempt id, this could be late usage from the cancelled compaction.
+		mockSession.fire('assistant.usage', {
+			model: 'cancelled-summarizer',
+			inputTokens: 40,
+			outputTokens: 2,
 			interactionType: 'conversation-compaction',
-		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { id: 'replacement-compaction-usage' });
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
 		mockSession.fire('session.compaction_complete', {
 			success: false,
-			compactionAttemptId: 'cancelled-compaction',
 			compactionTokensUsed: { model: 'cancelled-summarizer', inputTokens: 40, outputTokens: 2, copilotUsage: { totalNanoAiu: 250_000_000 } },
 		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
 		mockSession.fire('session.compaction_complete', {
@@ -10891,8 +10896,8 @@ suite('CopilotAgentSession', () => {
 			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
 		}, {
 			turnId: 'replacement-turn',
-			turnTokens: [{ model: 'replacement-summarizer', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }],
-			directTokens: [{ model: 'replacement-summarizer', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }],
+			turnTokens: [{ model: 'replacement-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 }],
+			directTokens: [{ model: 'replacement-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 }],
 			credits: 300_000_000,
 			directCredits: 300_000_000,
 		});
