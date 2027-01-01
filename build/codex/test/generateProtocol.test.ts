@@ -8,7 +8,52 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, suite, test } from 'node:test';
+import { bundleProtocol } from '../bundleProtocol.ts';
 import { normalizeCommentDashes, resolveCodexBinary } from '../generate-protocol.mjs';
+
+suite('codex protocol bundle', () => {
+	let root: string;
+
+	beforeEach(() => {
+		root = mkdtempSync(path.join(tmpdir(), 'codex-bundle-test-'));
+		mkdirSync(path.join(root, 'v2'));
+		writeFileSync(path.join(root, 'Action.ts'), 'export type Action = "legacy";');
+		writeFileSync(path.join(root, 'v2', 'Action.ts'), 'export type Action = "current";');
+	});
+
+	afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+	test('resolves namesakes by import target and preserves documentation and literals', () => {
+		writeFileSync(path.join(root, 'index.ts'), 'export type { Action } from "./Action";');
+		writeFileSync(path.join(root, 'Item.ts'), [
+			'import type { Action as Legacy } from "./Action";',
+			'import type { Action } from "./v2/Action";',
+			'/** Action from either protocol. */',
+			'export type Item = Action | Legacy | "Action";',
+		].join('\n'));
+
+		const bundle = bundleProtocol(root, '1.0.0');
+		assert.deepStrictEqual(bundle.split('\n').filter(line => line && !line.startsWith('//')), [
+			'export type Action = "legacy";',
+			'/** Action from either protocol. */',
+			'export type Item = V2Action | Action | "Action";',
+			'export type V2Action = "current";',
+		]);
+	});
+
+	test('a version-only bump changes just the provenance line', () => {
+		const before = bundleProtocol(root, '1.0.0').split('\n');
+		const after = bundleProtocol(root, '1.0.1').split('\n');
+		assert.deepStrictEqual(after.filter((line, i) => line !== before[i]), [
+			'// Generated from @openai/codex 1.0.1, licensed Apache-2.0.',
+		]);
+	});
+
+	test('rejects a name collision after qualifying v2 types', () => {
+		writeFileSync(path.join(root, 'V2Action.ts'), 'export type V2Action = "other";');
+		assert.throws(() => bundleProtocol(root, '1.0.0'), /Duplicate Codex type V2Action/);
+	});
+});
 
 suite('codex protocol binary resolution', () => {
 	let root: string;

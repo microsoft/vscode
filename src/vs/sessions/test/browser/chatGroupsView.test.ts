@@ -25,7 +25,7 @@ import { IMenu, IMenuService, MenuId, MenuItemAction } from '../../../platform/a
 import { Menus } from '../../../workbench/contrib/sessions/browser/menus.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { CommandsRegistry, ICommandService } from '../../../platform/commands/common/commands.js';
-import { CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { ADD_CHAT_TO_SESSION_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { LocalSelectionTransfer } from '../../../platform/dnd/browser/dnd.js';
 import { TestInstantiationService } from '../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ColorScheme } from '../../../platform/theme/common/theme.js';
@@ -1556,6 +1556,59 @@ suite('Sessions - ChatGroupsView', () => {
 		});
 	}
 
+	test('dragging the only chat of a group over that group offers no drop, unlike over another group', async () => {
+		const { configurationService, instantiationService, view } = createHarness(disposables);
+		const main = createChat('main');
+		const peer = createChat('peer');
+		const session = new TestActiveSession([main, peer], [main]);
+		view.setSession(paneContent(view, session), options);
+		await configurationService.setUserConfiguration(SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode.Multiple);
+		configurationService.onDidChangeConfigurationEmitter.fire({
+			source: ConfigurationTarget.USER,
+			affectedKeys: new Set([SESSIONS_CHAT_TABS_SETTING]),
+			change: { keys: [SESSIONS_CHAT_TABS_SETTING], overrides: [] },
+			affectsConfiguration: key => key === SESSIONS_CHAT_TABS_SETTING,
+		});
+		await view.openChatInNewGroup(peer.resource, main.resource);
+
+		const container = mainWindow.document.createElement('div');
+		disposables.add(toDisposable(() => container.remove()));
+		mainWindow.document.body.appendChild(container);
+		container.appendChild(view.element);
+		view.layout(1200, 600, 0, 0);
+		disposables.add(instantiationService.createInstance(SessionDropTarget, container, {
+			findTargetView: child => container.contains(child) ? { sessionId: session.sessionId, element: container } : undefined,
+		}));
+
+		const dragOverBottomEdge = (resource: string, dataTransfer: DataTransfer) => {
+			const group = view['_groups'].find(group => group.activeResourceId.get() === resource)!.view.element;
+			const bounds = group.getBoundingClientRect();
+			const clientX = bounds.left + bounds.width / 2;
+			const clientY = bounds.bottom - 1;
+			group.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer, clientX, clientY }));
+			const overlay = view.element.querySelector<HTMLElement>('#monaco-workbench-chat-group-drop-overlay');
+			overlay?.dispatchEvent(new DragEvent('dragover', { bubbles: true, dataTransfer, clientX, clientY }));
+			const indicator = overlay?.querySelector<HTMLElement>('.chat-group-drop-overlay-indicator');
+			const shown = indicator ? { opacity: indicator.style.opacity, top: indicator.style.top } : undefined;
+			view.element.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
+			return shown;
+		};
+		const peerDrag = new DataTransfer();
+		fillSessionChatDragData(new DragEvent('dragstart', { dataTransfer: peerDrag }), session.sessionId, peer.resource);
+		const mainDrag = new DataTransfer();
+		fillSessionChatDragData(new DragEvent('dragstart', { dataTransfer: mainDrag }), session.sessionId, main.resource);
+
+		assert.deepStrictEqual({
+			peerOverOwnGroup: dragOverBottomEdge(peer.resource.toString(), peerDrag),
+			peerOverMainGroup: dragOverBottomEdge(main.resource.toString(), peerDrag),
+			mainOverOwnGroup: dragOverBottomEdge(main.resource.toString(), mainDrag),
+		}, {
+			peerOverOwnGroup: { opacity: '0', top: '0px' },
+			peerOverMainGroup: { opacity: '1', top: '50%' },
+			mainOverOwnGroup: { opacity: '0', top: '0px' },
+		});
+	});
+
 	for (const mode of [SessionsChatTabsMode.Single, SessionsChatTabsMode.Multiple]) {
 		test(`split child panes show parent context and only multiple mode can merge them (${mode})`, async () => {
 			const { configurationService, view } = createHarness(disposables);
@@ -1646,6 +1699,39 @@ suite('Sessions - ChatGroupsView', () => {
 			parent: main.resource.toString(),
 			activeChat: child.resource.toString(),
 			closedSessions: [],
+		});
+	});
+
+	test('double-clicking the empty tab row of an inactive split group adds the chat to that group', async () => {
+		disposables.add(CommandsRegistry.registerCommand(ADD_CHAT_TO_SESSION_COMMAND_ID, () => { }));
+		const { commandService, sessionsService, view } = createHarness(disposables);
+		const main = createChat('main');
+		const secondary = createChat('secondary');
+		const next = createChat('next');
+		const session = new TestActiveSession([main, secondary, next], [main, secondary]);
+		view.setSession(paneContent(view, session), options);
+		view.splitChatToSide(secondary.resource);
+		await timeout(0);
+		// The command opens the new chat, as New Nested Session does.
+		commandService.handler = async id => {
+			if (id === ADD_CHAT_TO_SESSION_COMMAND_ID) {
+				await sessionsService.openChat(session, next.resource);
+			}
+		};
+		const activeBefore = view['_activeGroup']?.activeResourceId.get();
+
+		view['_groups'][0].view.element.querySelector<HTMLElement>('.chat-composite-bar-tabs-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			activeBefore,
+			groups: view['_groups'].map(group => group.resourceIds.get()),
+		}, {
+			activeBefore: secondary.resource.toString(),
+			groups: [
+				[main.resource.toString(), next.resource.toString()],
+				[secondary.resource.toString()],
+			],
 		});
 	});
 

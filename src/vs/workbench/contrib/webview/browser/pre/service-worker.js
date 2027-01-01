@@ -552,6 +552,7 @@ sw.addEventListener('fetch', (event) => {
 					path: requestUrl.pathname,
 					scheme: requestUrl.protocol.slice(0, requestUrl.protocol.length - 1),
 					authority: requestUrl.host,
+					isRawAuthority: true,
 					query: requestUrl.search.replace(/^\?/, ''),
 				}));
 			}
@@ -594,6 +595,7 @@ sw.addEventListener('activate', event => {
  * @typedef {Object} ResourceRequestUrlComponents
  * @property {string} scheme
  * @property {string} authority
+ * @property {boolean} [isRawAuthority]
  * @property {string} path
  * @property {string} query
  */
@@ -777,10 +779,7 @@ async function processResourceRequest(
 				parentClient.postMessage({
 					channel: 'load-resource',
 					id: requestId,
-					scheme: requestUrlComponents.scheme,
-					authority: requestUrlComponents.authority,
-					path: requestUrlComponents.path,
-					query: requestUrlComponents.query,
+					...requestUrlComponents,
 					ifNoneMatch: cached?.headers.get('ETag'),
 					range,
 				});

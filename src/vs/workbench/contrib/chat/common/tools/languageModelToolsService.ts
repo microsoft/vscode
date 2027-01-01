@@ -26,7 +26,7 @@ import { createDecorator } from '../../../../../platform/instantiation/common/in
 import { IProgress } from '../../../../../platform/progress/common/progress.js';
 import { ChatRequestToolReferenceEntry } from '../attachments/chatVariableEntries.js';
 import { IVariableReference } from '../chatModes.js';
-import { ConfirmedReason, IChatAgentFeedbackReviewConfirmationData, IChatAutomationConfigurationData, IChatAutomationConfiguredData, IChatConnectorSuggestionData, IChatExtensionsContent, IChatGeneratedImageData, IChatModifiedFilesConfirmationData, IChatSearchToolInvocationData, IChatSessionTargetData, IChatSimpleToolInvocationData, IChatSubagentToolInvocationData, IChatTodoListContent, IChatToolInputInvocationData, IChatToolInvocation, type IChatTerminalToolInvocationData } from '../chatService/chatService.js';
+import { ConfirmedReason, IChatAgentFeedbackReviewConfirmationData, IChatAutomationConfigurationData, IChatAutomationConfiguredData, IChatConnectorSuggestionData, IChatExtensionsContent, IChatGeneratedImageData, IChatModifiedFilesConfirmationData, IChatSearchToolInvocationData, IChatSessionTargetData, IChatSimpleToolInvocationData, IChatSubagentToolInvocationData, IChatTodoListContent, IChatToolInputInvocationData, IChatToolInvocation, ToolDeniedReason, type IChatTerminalToolInvocationData } from '../chatService/chatService.js';
 import { ILanguageModelChatMetadata, LanguageModelPartAudience } from '../languageModels.js';
 import { UserSelectedTools } from '../participants/chatAgents.js';
 import { PromptElementJSON, stringifyPromptElementJSON } from './promptTsxTypes.js';
@@ -210,6 +210,8 @@ export interface IToolInvocation {
 	 * Lets us add some nicer UI to toolcalls that came from a sub-agent, but in the long run, this should probably just be rendered in a similar way to thinking text + tool call groups
 	 */
 	subAgentInvocationId?: string;
+	/** The canonical URI established by preparation and approved for this invocation. */
+	resolvedReadPath?: URI;
 	toolSpecificData?: IChatTerminalToolInvocationData | IChatToolInputInvocationData | IChatExtensionsContent | IChatTodoListContent | IChatSubagentToolInvocationData | IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatModifiedFilesConfirmationData | IChatAgentFeedbackReviewConfirmationData | IChatSessionTargetData | IChatGeneratedImageData | IChatAutomationConfigurationData | IChatAutomationConfiguredData | IChatConnectorSuggestionData;
 	modelId?: string;
 	userSelectedTools?: UserSelectedTools;
@@ -386,6 +388,14 @@ export type IToolApprovalReason =
 		readonly safety: number;
 	};
 
+/** Filesystem identity established by the built-in read or list tool, not by its arguments. */
+export interface IExternalReadTarget {
+	/** The requested location with its parent folder resolved, so it differs from {@link resolved} only when the final path segment redirects. */
+	readonly requested: URI;
+	readonly resolved: URI;
+	readonly isDirectory: boolean;
+}
+
 export interface IToolConfirmationMessages {
 	/** Title for the confirmation. If set, the user will be asked to confirm execution of the tool */
 	title?: string | IMarkdownString;
@@ -396,6 +406,7 @@ export interface IToolConfirmationMessages {
 	approvalReason?: IToolApprovalReason;
 	/** Whether this confirmation is eligible for automatic approval. */
 	allowAutoConfirm?: boolean;
+	externalReadTarget?: IExternalReadTarget;
 	terminalCustomActions?: ToolConfirmationAction[];
 	/** If true, confirmation will be requested after the tool executes and before results are sent to the model */
 	confirmResults?: boolean;
@@ -470,6 +481,11 @@ export interface IToolImpl {
 	invoke(invocation: IToolInvocation, countTokens: CountTokensCallback, progress: ToolProgress, token: CancellationToken): Promise<IToolResult>;
 	prepareToolInvocation?(context: IToolInvocationPreparationContext, token: CancellationToken): Promise<IPreparedToolInvocation | undefined>;
 	handleToolStream?(context: IToolInvocationStreamContext, token: CancellationToken): Promise<IStreamedToolInvocation | undefined>;
+	/**
+	 * Called instead of {@link invoke} when the confirmation of a call that {@link prepareToolInvocation} prepared is
+	 * denied or skipped, e.g. by the user (`reason.source` is `'user'`) or because the request was cancelled.
+	 */
+	handleConfirmationDenied?(invocation: IToolInvocation, reason: ToolDeniedReason): void;
 }
 
 export interface IToolSet {

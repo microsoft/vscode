@@ -183,7 +183,7 @@ suite('WebviewElement', () => {
 	}
 
 	const mouseMove: FromWebviewMessage['did-mouse-move'] = {
-		screenX: 120, screenY: 80,
+		screenX: 120, screenY: 80, buttons: 0,
 	};
 
 	async function sendWebviewMessage<K extends keyof FromWebviewMessage>(webview: WebviewElement, port: MessagePort, channel: K, data: FromWebviewMessage[K]): Promise<void> {
@@ -220,6 +220,36 @@ suite('WebviewElement', () => {
 			{ menuId: MenuId.WebviewContext, actions: ['test.preview'] },
 			{ menuId: MenuId.WebviewContext, actions: undefined },
 		]);
+	});
+
+	test('only retains webview focus while a context menu is open, including overlapping menus', async () => {
+		const { webview, port, contextMenus } = await createWebview();
+		webview.setContextKeyService(store.add(new MockContextKeyService()));
+		const visibility: (boolean | 'still open')[] = [];
+		const drained = new DeferredPromise<void>();
+		store.add(addDisposableListener(port, 'message', (event: MessageEvent<WebviewMessage>) => {
+			const message = event.data;
+			if (message.channel === 'set-context-menu-visible') {
+				visibility.push(message.args.visible);
+			} else if (message.channel === 'message' && message.args.message === 'still open') {
+				visibility.push('still open');
+			} else if (message.channel === 'message' && message.args.message === 'done') {
+				drained.complete();
+			}
+		}));
+
+		await sendWebviewMessage(webview, port, 'did-context-menu', { clientX: 20, clientY: 30, context: { preventDefaultContextMenuItems: true } });
+		await sendWebviewMessage(webview, port, 'did-context-menu', { clientX: 20, clientY: 30, context: {} });
+		contextMenus[1].onShow?.();
+		await sendWebviewMessage(webview, port, 'did-context-menu', { clientX: 40, clientY: 50, context: {} });
+		contextMenus[2].onShow?.();
+		contextMenus[1].onHide?.(true);
+		await webview.postMessage('still open');
+		contextMenus[2].onHide?.(true);
+		await webview.postMessage('done');
+		await drained.p;
+
+		assert.deepStrictEqual(visibility, [true, 'still open', false]);
 	});
 
 	test('assigns the isolated shell URL before attaching or remounting its iframe', async () => {
@@ -556,12 +586,14 @@ suite('WebviewElement', () => {
 				}
 			}));
 			const url = new URL(asWebviewUri(resource).toString());
+			const isRawAuthority = !url.hostname.endsWith(`.${webviewRootResourceAuthority}`);
 			port.postMessage({
 				channel: 'load-resource',
 				data: {
 					id: 1,
 					scheme: resource.scheme,
-					authority: url.hostname.slice(resource.scheme.length + 1, -(webviewRootResourceAuthority.length + 1)),
+					authority: isRawAuthority ? url.host : url.hostname.slice(resource.scheme.length + 1, -(webviewRootResourceAuthority.length + 1)),
+					isRawAuthority,
 					path: url.pathname,
 					query: url.search.slice(1),
 				},
@@ -576,6 +608,17 @@ suite('WebviewElement', () => {
 				readResources: readFileStream.getCalls().map(call => call.args[0].toString()),
 			};
 		}
+
+		test('preserves a raw HTTPS authority containing a hyphen followed by four hex digits', async () => {
+			const root = URI.parse('https://tf-0f55.example.com:8443/media');
+			const resource = URI.joinPath(root, 'welcome.svg');
+
+			assert.deepStrictEqual(await loadRemoteResource(root.authority, null, root, resource), {
+				status: 200,
+				environmentRequests: 0,
+				readResources: [resource.toString()],
+			});
+		});
 
 		for (const { authority, os } of [
 			{ authority: 'wsl+Ubuntu', os: OperatingSystem.Linux },

@@ -921,6 +921,13 @@ export default [
 			]
 		}
 	},
+	// Common tests also run in the browser, sharing dom.ts's animation-frame scheduler.
+	{
+		files: ['src/vs/**/test/{browser,common,electron-browser}/**/*.ts'],
+		rules: {
+			'local/code-no-unrestricted-fake-timers': 'error',
+		},
+	},
 	// git extension - ban non-type imports from git.d.ts (use git.constants for runtime values)
 	{
 		files: [
@@ -2548,7 +2555,6 @@ export default [
 		ignores: [
 			// Existing violations; remove entries as they are fixed
 			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentCustomizationItemProvider.ts',
-			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostChatContribution.ts',
 			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostClientCustomizationsService.ts',
 			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostCustomizationService.ts',
 			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostMcpServerMigrationProvider.ts',

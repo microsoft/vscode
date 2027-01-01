@@ -8,9 +8,9 @@ import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.
 const persistentCommandIds = new Set<string>();
 
 /**
- * Registers a command whose action in the toolbar of the last complete response keeps that toolbar visible without
- * hover or focus, also when other rows follow the response. Other toolbars show only on hover or focus, except the last
- * row's.
+ * Registers a command whose action in the toolbar of the last complete response, also in one of its dropdowns, keeps
+ * that toolbar visible without hover or focus, also when other rows follow the response. Other toolbars show only on
+ * hover or focus, except the last row's.
  */
 export function registerPersistentChatResponseFooterCommand(commandId: string): IDisposable {
 	persistentCommandIds.add(commandId);

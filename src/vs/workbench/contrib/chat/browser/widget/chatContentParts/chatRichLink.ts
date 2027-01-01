@@ -210,7 +210,7 @@ const richLinkIcons: Readonly<Record<ChatLinkPresentationKind, string>> = {
 	commit: 'git-commit',
 	file: 'file',
 	folder: 'folder-compact',
-	session: 'agent',
+	session: 'agent-compact',
 	chat: 'comment-discussion',
 	repository: 'repo-compact',
 	branch: 'git-branch-compact',

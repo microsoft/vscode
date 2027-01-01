@@ -69,8 +69,8 @@ export interface IStringDiffChange {
 	readonly modifiedLength: number;
 }
 
-export function computePackageStringDiff(computer: IExternalDiffComputer, original: string, modified: string, maxComputationTimeMs: number): { changes: IStringDiffChange[]; hitTimeout: boolean } {
-	const result = computer.computeDiff(original, modified, { maxComputationTimeMs, computeMoves: false, extendToSubwords: false });
+export function computePackageStringDiff(computer: IExternalDiffComputer, original: string, modified: string, maxComputationTimeMs: number, pretty: boolean): { changes: IStringDiffChange[]; hitTimeout: boolean } {
+	const result = computer.computeDiff(original, modified, { maxComputationTimeMs, mode: pretty ? 'readable' : 'raw', computeMoves: false, extendToSubwords: false });
 	const changes: IStringDiffChange[] = [];
 	let delta = 0;
 	for (const r of result.edits.replacements) {

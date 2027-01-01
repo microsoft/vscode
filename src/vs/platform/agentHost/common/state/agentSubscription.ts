@@ -9,15 +9,15 @@ import { Disposable, IReference } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { IObservable, observableFromEvent } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
-import { ActionEnvelope, ActionType, type AutomationAction, type AutomationRunAction, ChangesetAction, ChatAction, AnnotationsAction, ClientAnnotationsAction, type ClientAutomationAction, type ClientAutomationRunAction, ClientChangesetAction, type ClientModelSourceAction, IRootConfigChangedAction, SessionAction, StateAction, isChangesetAction, isChatAction, isAnnotationsAction, isSessionAction } from './sessionActions.js';
-import { automationReducer, automationRunReducer, changesetReducer, chatReducer, annotationsReducer, rootReducer, sessionReducer } from './sessionReducers.js';
+import { ActionEnvelope, ActionType, type AutomationAction, type AutomationRunAction, ChangesetAction, ChatAction, AnnotationsAction, ClientAnnotationsAction, type ClientAutomationAction, type ClientAutomationRunAction, ClientChangesetAction, type ClientModelSourceAction, IRootConfigChangedAction, type ModelResponseAction, SessionAction, StateAction, type WireStateAction, isChangesetAction, isChatAction, isAnnotationsAction, isSessionAction } from './sessionActions.js';
+import { automationReducer, automationRunReducer, changesetReducer, chatReducer, annotationsReducer, modelResponseReducer, rootReducer, sessionReducer } from './sessionReducers.js';
 import { terminalReducer } from './protocol/reducers.js';
 import { canvasReducer } from './protocol/channels-canvas/reducer.js';
 import type { CanvasState } from './protocol/channels-canvas/state.js';
 import type { RootAction, SessionAction as IProtocolSessionAction, ChatAction as IProtocolChatAction, TerminalAction } from './protocol/action-origin.generated.js';
 import type { AnnotationsState, AutomationRunState, AutomationState, ChangesetState, ChatState, RootState, SessionState, TerminalState } from './protocol/state.js';
 import type { IStateSnapshot } from './sessionProtocol.js';
-import { isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, isAhpRootChannel, ROOT_STATE_URI, StateComponents } from './sessionState.js';
+import { isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, isAhpRootChannel, ROOT_STATE_URI, StateComponents, type ModelResponseState } from './sessionState.js';
 import { normalizeLegacyChatStateErrors } from './legacyProtocolCompatibility.js';
 
 // --- Public API --------------------------------------------------------------
@@ -243,7 +243,7 @@ abstract class BaseAgentSubscription<T> extends Disposable implements IAgentSubs
 	}
 
 	/** Apply the reducer to confirmed state. Subclasses must implement. */
-	protected abstract _applyReducer(state: T, action: StateAction): T;
+	protected abstract _applyReducer(state: T, action: WireStateAction): T;
 
 	/** Whether the given envelope targets this subscription. */
 	protected abstract _isRelevantEnvelope(envelope: ActionEnvelope): boolean;
@@ -368,7 +368,7 @@ export class SessionStateSubscription extends BaseAgentSubscription<SessionState
 		return this._optimisticState;
 	}
 
-	protected override _applyReducer(state: SessionState, action: StateAction): SessionState {
+	protected override _applyReducer(state: SessionState, action: WireStateAction): SessionState {
 		return sessionReducer(state, action as IProtocolSessionAction, this._log);
 	}
 
@@ -404,7 +404,7 @@ export class SessionStateSubscription extends BaseAgentSubscription<SessionState
 		this._recomputeOptimistic();
 	}
 
-	private _confirmedApply(action: StateAction): void {
+	private _confirmedApply(action: WireStateAction): void {
 		if (this._confirmedState) {
 			this._confirmedState = this._applyReducer(this._confirmedState, action);
 		}
@@ -530,7 +530,7 @@ export class ChatStateSubscription extends BaseAgentSubscription<ChatState> {
 		return this._optimisticState;
 	}
 
-	protected override _applyReducer(state: ChatState, action: StateAction): ChatState {
+	protected override _applyReducer(state: ChatState, action: WireStateAction): ChatState {
 		if (action.type === ActionType.SessionChatUpdated && action.chat === this._chatUri) {
 			const { resource: _resource, ...changes } = action.changes;
 			return { ...state, ...changes };
@@ -570,6 +570,23 @@ export class ChatStateSubscription extends BaseAgentSubscription<ChatState> {
 		return undefined;
 	}
 
+	/** Never restart a cancelled prompt. Retry Stop only if the host still has that turn running. */
+	retainPendingTurns(state: ChatState): void {
+		const cancelled = new Set<string>();
+		for (let i = this._pendingActions.length - 1; i >= 0; i--) {
+			const { action } = this._pendingActions[i];
+			if (action.type === ActionType.ChatTurnCancelled) {
+				cancelled.add(action.turnId);
+				if (state.activeTurn?.id === action.turnId) {
+					continue;
+				}
+			} else if (action.type === ActionType.ChatTurnStarted && !cancelled.has(action.turnId)) {
+				continue;
+			}
+			this._pendingActions.splice(i, 1);
+		}
+	}
+
 	protected override _reconcile(envelope: ActionEnvelope, isOwnAction: boolean): void {
 		// A rejected envelope must never mutate confirmed state — it only rolls
 		// back the originating client's matching optimistic action. Guarding all
@@ -595,7 +612,7 @@ export class ChatStateSubscription extends BaseAgentSubscription<ChatState> {
 		this._recomputeOptimistic();
 	}
 
-	private _promotePendingTurnStartIfTerminal(action: StateAction): void {
+	private _promotePendingTurnStartIfTerminal(action: WireStateAction): void {
 		// A backend-originated terminal turn action may arrive without the clientSeq
 		// that would normally confirm our optimistic turn start. Promote that start
 		// first so the terminal action can close it instead of leaving it pending.
@@ -615,7 +632,7 @@ export class ChatStateSubscription extends BaseAgentSubscription<ChatState> {
 		}
 	}
 
-	private _confirmedApply(action: StateAction): void {
+	private _confirmedApply(action: WireStateAction): void {
 		if (this._confirmedState) {
 			this._confirmedState = this._applyReducer(this._confirmedState, action);
 		}
@@ -761,6 +778,29 @@ export class CanvasStateSubscription extends BaseAgentSubscription<CanvasState> 
 }
 
 /**
+ * Subscription to a model response at its `x-model-response:` URI. The host dispatches every action on the channel,
+ * so there's no write-ahead.
+ */
+export class ModelResponseStateSubscription extends BaseAgentSubscription<ModelResponseState> {
+
+	constructor(
+		private readonly _resource: string,
+		clientId: string,
+		log: (msg: string) => void,
+	) {
+		super(clientId, log);
+	}
+
+	protected override _applyReducer(state: ModelResponseState, action: WireStateAction): ModelResponseState {
+		return modelResponseReducer(state, action as ModelResponseAction, this._log);
+	}
+
+	protected override _isRelevantEnvelope(envelope: ActionEnvelope): boolean {
+		return envelope.channel === this._resource && envelope.action.type.startsWith('x-modelResponse/');
+	}
+}
+
+/**
  * Subscription to a changeset at an expanded changeset URI (e.g.
  * `<sessionUri>/changeset/session`).
  *
@@ -798,7 +838,7 @@ export class ChangesetStateSubscription extends BaseAgentSubscription<ChangesetS
 		return this._optimisticState;
 	}
 
-	protected override _applyReducer(state: ChangesetState, action: StateAction): ChangesetState {
+	protected override _applyReducer(state: ChangesetState, action: WireStateAction): ChangesetState {
 		return changesetReducer(state, action as ChangesetAction, this._log);
 	}
 
@@ -828,7 +868,7 @@ export class ChangesetStateSubscription extends BaseAgentSubscription<ChangesetS
 		this._recomputeOptimistic();
 	}
 
-	private _confirmedApply(action: StateAction): void {
+	private _confirmedApply(action: WireStateAction): void {
 		if (this._confirmedState) {
 			this._confirmedState = this._applyReducer(this._confirmedState, action);
 		}
@@ -856,7 +896,7 @@ export class ChangesetStateSubscription extends BaseAgentSubscription<ChangesetS
 	}
 }
 
-type ManagedSubscription = SessionStateSubscription | ChatStateSubscription | TerminalStateSubscription | ChangesetStateSubscription | AnnotationsStateSubscription | AutomationCatalogSubscription | AutomationRunSubscription | CanvasStateSubscription;
+type ManagedSubscription = SessionStateSubscription | ChatStateSubscription | TerminalStateSubscription | ChangesetStateSubscription | AnnotationsStateSubscription | AutomationCatalogSubscription | AutomationRunSubscription | CanvasStateSubscription | ModelResponseStateSubscription;
 
 // --- Annotations State Subscription ------------------------------------------
 
@@ -908,7 +948,7 @@ export class AnnotationsStateSubscription extends BaseAgentSubscription<Annotati
 		return this._optimisticState;
 	}
 
-	protected override _applyReducer(state: AnnotationsState, action: StateAction): AnnotationsState {
+	protected override _applyReducer(state: AnnotationsState, action: WireStateAction): AnnotationsState {
 		return annotationsReducer(state, action as AnnotationsAction, this._log);
 	}
 
@@ -938,7 +978,7 @@ export class AnnotationsStateSubscription extends BaseAgentSubscription<Annotati
 		this._recomputeOptimistic();
 	}
 
-	private _confirmedApply(action: StateAction): void {
+	private _confirmedApply(action: WireStateAction): void {
 		if (this._confirmedState) {
 			this._confirmedState = this._applyReducer(this._confirmedState, action);
 		}
@@ -1357,7 +1397,7 @@ export class AgentSubscriptionManager extends Disposable {
 	 * subscription when {@link ROOT_STATE_URI} matches, otherwise reseats the
 	 * matching entry in {@link _subscriptions}. Unknown resources are ignored.
 	 */
-	applyReconnectSnapshot(resource: string, state: unknown, fromSeq: number, preservePending: boolean | 'turnStarts' = false): void {
+	applyReconnectSnapshot(resource: string, state: unknown, fromSeq: number, preservePending: boolean | 'turns' = false): void {
 		if (isAhpRootChannel(resource)) {
 			this._rootState.handleSnapshot(state as RootState, fromSeq);
 			return;
@@ -1372,12 +1412,8 @@ export class AgentSubscriptionManager extends Disposable {
 		// Clear any pending optimistic actions before reseating confirmed
 		// state \u2014 they were predicated on the pre-disconnect confirmed
 		// state and won't reconcile correctly against a fresh snapshot.
-		if (preservePending === 'turnStarts' && entry.sub instanceof ChatStateSubscription) {
-			for (const { clientSeq, action } of entry.sub.getPendingActions()) {
-				if (action.type !== ActionType.ChatTurnStarted) {
-					entry.sub.dropPendingByClientSeq(clientSeq);
-				}
-			}
+		if (preservePending === 'turns' && entry.sub instanceof ChatStateSubscription) {
+			entry.sub.retainPendingTurns(state as ChatState);
 		} else if (!preservePending && (entry.sub instanceof SessionStateSubscription || entry.sub instanceof ChatStateSubscription || entry.sub instanceof AnnotationsStateSubscription)) {
 			entry.sub.clearPending();
 		}
@@ -1446,6 +1482,8 @@ export class AgentSubscriptionManager extends Disposable {
 				return new AutomationRunSubscription(key, this._clientId, this._log);
 			case StateComponents.Canvas:
 				return new CanvasStateSubscription(key, this._clientId, this._log);
+			case StateComponents.ModelResponse:
+				return new ModelResponseStateSubscription(key, this._clientId, this._log);
 			case StateComponents.Root:
 				throw new Error('_createSubscription: root subscription is managed separately');
 			default:

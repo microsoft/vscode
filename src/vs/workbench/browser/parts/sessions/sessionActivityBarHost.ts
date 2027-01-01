@@ -115,8 +115,7 @@ export function observeSessionActivityBarSize(owner: object, storageService: ISt
 /**
  * The fixed-width column at the right of the main window's grid that the Session Activity Bar of the active chat shows
  * in, to the right of the side pane, or of the chat while the side pane is closed. The workbench shows it while a strip
- * is in it: see {@link occupied}. Its width includes the gap between it and the cards to its left, the same as the gap
- * between those cards; see {@link setGap}.
+ * is in it: see {@link occupied}. Its width includes the space between the strip and the cards to its left.
  */
 export class SessionActivityBarColumn implements ISerializableView, ISessionActivityBarExternalHost {
 
@@ -168,8 +167,7 @@ export class SessionActivityBarColumn implements ISerializableView, ISessionActi
 	}
 
 	/**
-	 * Sets the gap between the cards of the window, which the column keeps to the left of the strip, whether the window
-	 * has the compact layout density, and the size of the strip, which both set the strip's width.
+	 * Sets the space to the left of the strip, the window's layout density, and the strip's size.
 	 */
 	setLayout(gap: number, compactDensity: boolean, size: MenuActivityBarSize): void {
 		if (this.gap !== gap || this.compactDensity !== compactDensity || this.size !== size) {

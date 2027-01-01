@@ -65,6 +65,7 @@ const servicesMobileNeverCreates: Record<string, string> = {
 	IPinnedCanvasService: 'Used by a sessions list action whose when clause requires a pinned canvas, which the phone cannot create.',
 	IReplaceService: 'Used by the search view and its results, which the phone never shows.',
 	ISearchHistoryService: 'Used by the search view and its actions, which the phone never shows.',
+	ISessionPortsService: 'Used by the Sandbox Desktop pill, which shared chat only creates in native windows.',
 	IWorkbenchIssueService: 'Used by an extension install failure action, which the phone never shows.',
 };
 const chatBackgroundPresentation = [

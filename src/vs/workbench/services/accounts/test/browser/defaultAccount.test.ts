@@ -4,8 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { distinct } from '../../../../../base/common/arrays.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { bufferToStream, VSBuffer } from '../../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { isWeb } from '../../../../../base/common/platform.js';
@@ -13,7 +15,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
-import { AgentHostCopilotM365EnabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
+import { AgentHostCopilotM365EnabledSettingId, ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { Configuration, ConfigurationChangeEvent } from '../../../../../platform/configuration/common/configurationModels.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -21,6 +23,7 @@ import { IContextKeyService } from '../../../../../platform/contextkey/common/co
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
+import { copilotConnectorsScope } from '../../../../../platform/github/common/connectors/connectors.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { COPILOT_FORCE_REMOTE_SETTINGS_REFRESH_KEY, IFileManagedSettingsService, INativeManagedSettingsService, ManagedSettingsData, NullFileManagedSettingsService, NullNativeManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
@@ -32,7 +35,7 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IAuthenticationAccessService } from '../../../authentication/browser/authenticationAccessService.js';
 import { IAuthenticationUsageService } from '../../../authentication/browser/authenticationUsageService.js';
-import { AuthenticationSession, AuthenticationSessionsChangeEvent, IAuthenticationExtensionsService, IAuthenticationProvider, IAuthenticationService } from '../../../authentication/common/authentication.js';
+import { AuthenticationSession, AuthenticationSessionAccount, AuthenticationSessionsChangeEvent, IAuthenticationExtensionsService, IAuthenticationProvider, IAuthenticationService } from '../../../authentication/common/authentication.js';
 import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
 import { IExtensionService } from '../../../extensions/common/extensions.js';
 import { IHostService } from '../../../host/browser/host.js';
@@ -633,6 +636,7 @@ suite('DefaultAccountProvider', () => {
 			requestTimeouts: [5000, 5000],
 			defaultAccount: {
 				authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false },
+				accountId,
 				accountName: 'octocat',
 				sessionId: 'session',
 				enterprise: false,
@@ -1923,6 +1927,92 @@ suite('DefaultAccountProvider', () => {
 		});
 	});
 
+	test('MCP registry requests wait for AI features to be enabled, even on forced account refresh', async () => {
+		const configuration = enterpriseConfiguration();
+		await configuration.setUserConfiguration(ChatAIDisabledSettingId, true);
+		const requestService = new TestRequestService(enterpriseResponse);
+		const provider = await createProvider(requestService, {}, {}, undefined, { getSessions: async () => [enterpriseSession('b')] }, configuration);
+		await provider.refresh({ forceRefresh: true });
+
+		const registryRequests = () => requestService.requests.filter(request => request.callSite === 'defaultAccount.mcpRegistryProvider');
+		assert.deepStrictEqual({
+			requests: registryRequests().length,
+			mcp: provider.policyData?.mcp,
+			managedSettings: provider.policyData?.managedSettings,
+			fetchedAt: provider['_policyData']?.mcpRegistryDataFetchedAt,
+		}, { requests: 0, mcp: true, managedSettings: { model: 'api.b.ghe.com' }, fetchedAt: undefined });
+
+		const changed = Event.toPromise(provider.onDidChangePolicyData);
+		await changeConfiguration(configuration, ChatAIDisabledSettingId, false);
+		await changed;
+		assert.deepStrictEqual({
+			requests: registryRequests().map(request => request.url),
+			access: provider.policyData?.mcpAccess,
+		}, { requests: ['https://api.b.ghe.com/copilot/mcp_registry'], access: 'registry_only' });
+	});
+
+	test('enabling AI preserves a pending forced policy sync behind queued refreshes without a remote connection', () => runWithFakedTimers({}, async () => {
+		const configuration = enterpriseConfiguration();
+		await configuration.setUserConfiguration(ChatAIDisabledSettingId, true);
+		const requestService = new TestRequestService(enterpriseResponse);
+		let lookup: DeferredPromise<AuthenticationSession[]> | undefined;
+		const provider = await createProvider(requestService, {}, {}, undefined, {
+			getSessions: async () => lookup ? lookup.p : [enterpriseSession('b')],
+		}, configuration, { remoteAuthority: undefined });
+		await provider.refresh();
+
+		// Let one refresh queue behind a blocked lookup, then schedule the forced sync before the queue drains.
+		lookup = new DeferredPromise<AuthenticationSession[]>();
+		const running = provider.refresh();
+		await timeout(200);
+		const queued = provider.refresh();
+		await timeout(200);
+		const sync = provider.refresh({ forceRefresh: true, retryManagedSettings: true });
+		lookup.complete([enterpriseSession('b')]);
+		lookup = undefined;
+		await Promise.all([running, queued]);
+		const before = requestService.requests.length;
+		await changeConfiguration(configuration, ChatAIDisabledSettingId, false);
+		await sync;
+
+		assert.deepStrictEqual(requestService.requests.slice(before).map(request => request.callSite), [
+			'defaultAccount.entitlements',
+			'defaultAccount.tokenEntitlements',
+			'defaultAccount.managedSettings',
+			'defaultAccount.mcpRegistryProvider',
+		]);
+	}));
+
+	test('disabling AI cancels an MCP registry refresh without clearing cached restrictions', async () => {
+		const configuration = enterpriseConfiguration();
+		const started = new DeferredPromise<CancellationToken>();
+		const response = new DeferredPromise<IRequestContext>();
+		let registryRequests = 0;
+		const requestService = new TestRequestService(async (request, token) => {
+			if (request.callSite === 'defaultAccount.mcpRegistryProvider' && ++registryRequests === 2) {
+				started.complete(token);
+				return response.p;
+			}
+			return enterpriseResponse(request);
+		});
+		const provider = await createProvider(requestService, {}, {}, undefined, { getSessions: async () => [enterpriseSession('b')] }, configuration);
+		const fetchedAt = provider['_policyData']?.mcpRegistryDataFetchedAt;
+		const refresh = provider.refresh({ forceRefresh: true });
+		const token = await started.p;
+		await changeConfiguration(configuration, ChatAIDisabledSettingId, true);
+		response.complete(jsonResponse({}, 404));
+		await refresh;
+		await provider.refresh({ forceRefresh: true });
+
+		assert.deepStrictEqual({
+			cancelled: token.isCancellationRequested,
+			registryRequests,
+			url: provider.policyData?.mcpRegistryUrl,
+			access: provider.policyData?.mcpAccess,
+			fetchedAt: provider['_policyData']?.mcpRegistryDataFetchedAt,
+		}, { cancelled: true, registryRequests: 2, url: 'https://registry.example.test', access: 'registry_only', fetchedAt });
+	});
+
 	test('MCP registry policy survives failed refreshes and is cleared only by an affirmative answer', async () => {
 		const refreshWithRegistryResponse = async (registryResponse: () => IRequestContext) => {
 			let useRegistryResponse = false;
@@ -2044,7 +2134,7 @@ suite('DefaultAccountProvider', () => {
 		}
 	}
 
-	async function changeConfiguration(configuration: TestConfigurationService, key: string, value: string | undefined): Promise<void> {
+	async function changeConfiguration(configuration: TestConfigurationService, key: string, value: string | boolean | undefined): Promise<void> {
 		await configuration.setUserConfiguration(key, value);
 		configuration.onDidChangeConfigurationEmitter.fire({
 			source: ConfigurationTarget.USER,
@@ -2061,6 +2151,7 @@ suite('DefaultAccountProvider', () => {
 		managedSettingsUrl = 'https://api.github.com/copilot_internal/managed_settings',
 		authenticationServiceOverrides: Partial<IAuthenticationService> = {},
 		configurationService = new TestConfigurationService(),
+		environmentOverrides: Partial<IWorkbenchEnvironmentService> = {},
 	): Promise<DefaultAccountProvider> {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
@@ -2087,6 +2178,7 @@ suite('DefaultAccountProvider', () => {
 		instantiationService.stub(IWorkbenchEnvironmentService, {
 			remoteAuthority: isWeb ? 'test-remote' : undefined,
 			isSessionsWindow: false,
+			...environmentOverrides,
 		});
 		instantiationService.stub(IProductService, {
 			...TestProductService,
@@ -2171,18 +2263,34 @@ suite('DefaultAccountProvider sign in scopes', () => {
 		readonly options: Record<string, unknown>;
 	}
 
-	async function signIn(options?: Parameters<DefaultAccountProvider['signIn']>[0], configuration: Record<string, boolean | string> = {}): Promise<ICreateSessionCall[]> {
+	const octocat: AuthenticationSessionAccount = { id: 'octocat-id', label: 'octocat' };
+
+	/**
+	 * Sessions persist after sign-in, and the account preference follows the sign-in like in the product.
+	 * @param signInAccount The account the user signs in with in the browser.
+	 * @param lookupError Fails every session lookup before the sign-in.
+	 */
+	function createSignInProvider(configuration: Record<string, boolean | string> = {}, sessionsByProvider: Record<string, readonly AuthenticationSession[]> = {}, signInAccount = octocat, lookupError?: Error) {
 		const calls: ICreateSessionCall[] = [];
+		const sessions = new Map(Object.entries(sessionsByProvider).map(([providerId, providerSessions]) => [providerId, [...providerSessions]]));
+		let preferredAccountName: string | undefined;
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, new TestConfigurationService(configuration));
 		instantiationService.stub(IAuthenticationService, {
 			declaredProviders: [],
 			isAuthenticationProviderRegistered: () => true,
-			getAccounts: async () => [],
-			getSessions: async () => [],
-			createSession: async (_providerId: string, scopes: readonly string[], sessionOptions: Record<string, unknown>) => {
+			getAccounts: async (providerId: string) => distinct((sessions.get(providerId) ?? []).map(session => session.account), account => account.id),
+			getSessions: async (providerId: string, _scopes?: readonly string[], options?: { account?: AuthenticationSessionAccount }) => {
+				if (lookupError && calls.length === 0) {
+					throw lookupError;
+				}
+				return (sessions.get(providerId) ?? []).filter(session => !options?.account || session.account.id === options.account.id);
+			},
+			createSession: async (providerId: string, scopes: readonly string[], sessionOptions: Record<string, unknown>) => {
 				calls.push({ scopes: [...scopes], options: sessionOptions });
-				return { id: 'session', accessToken: 'token', account: { id: 'account', label: 'octocat' }, scopes: [...scopes] };
+				const session: AuthenticationSession = { id: `session-${calls.length}`, accessToken: 'token', account: signInAccount, scopes: [...scopes] };
+				sessions.set(providerId, [...(sessions.get(providerId) ?? []), session]);
+				return session;
 			},
 			onDidChangeDeclaredProviders: Event.None,
 			onDidChangeSessions: Event.None,
@@ -2190,8 +2298,8 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			onDidUnregisterAuthenticationProvider: Event.None,
 		});
 		instantiationService.stub(IAuthenticationExtensionsService, {
-			getAccountPreference: () => undefined,
-			updateAccountPreference: () => { },
+			getAccountPreference: () => preferredAccountName,
+			updateAccountPreference: (_extensionId: string, _providerId: string, account: AuthenticationSessionAccount) => { preferredAccountName = account.label; },
 			onDidChangeAccountPreference: Event.None,
 		});
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
@@ -2207,20 +2315,29 @@ suite('DefaultAccountProvider sign in scopes', () => {
 		instantiationService.stub(IFileManagedSettingsService, new NullFileManagedSettingsService());
 
 		const provider = disposables.add(instantiationService.createInstance(DefaultAccountProvider, {
-			preferredExtensions: [],
+			preferredExtensions: ['github.copilot-chat'],
 			authenticationProvider: {
 				default: { id: 'github', name: 'GitHub' },
 				enterprise: { id: 'github-enterprise', name: 'GitHub Enterprise' },
 				enterpriseProviderConfig: 'github.copilot.advanced.authProvider',
-				scopes: [['read:user', 'user:email', 'repo']],
+				scopes: [['read:user', 'user:email', 'repo'], ['user:email'], ['read:user']],
 			},
 			tokenEntitlementUrl: '',
 			entitlementUrl: 'https://api.github.com/copilot_internal/user',
 			mcpRegistryDataUrl: '',
 			managedSettingsUrl: '',
 		}));
+		return { provider, calls };
+	}
+
+	async function signIn(options?: Parameters<DefaultAccountProvider['signIn']>[0], configuration: Record<string, boolean | string> = {}, sessionsByProvider: Record<string, readonly AuthenticationSession[]> = {}): Promise<ICreateSessionCall[]> {
+		const { provider, calls } = createSignInProvider(configuration, sessionsByProvider);
 		await provider.signIn(options);
 		return calls;
+	}
+
+	function session(id: string, scopes: string[]): AuthenticationSession {
+		return { id, accessToken: `${id}-token`, account: octocat, scopes };
 	}
 
 	test('widens the default scopes and never forwards the scope option to the session', async () => {
@@ -2250,6 +2367,61 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			publicFeedOnly: [{ scopes: ['read:user', 'user:email', 'repo'], options: {} }],
 			enabled: [{ scopes: ['read:user', 'user:email', 'repo'], options: {} }],
 			enterprise: [{ scopes: ['read:user', 'user:email', 'repo'], options: {} }],
+		});
+	});
+
+	test('keeps a minimal sign-in minimal only when asked to', async () => {
+		const settingsSync = session('settings-sync', ['user:email']);
+		const copilot = session('copilot', ['read:user', 'user:email', 'repo']);
+		const agentHost = { additionalScopes: ['read:user', 'user:email'], keepMinimalSignIn: true };
+		assert.deepStrictEqual({
+			minimal: await signIn(agentHost, {}, { github: [settingsSync] }),
+			minimalWithoutOption: await signIn({ additionalScopes: agentHost.additionalScopes }, {}, { github: [settingsSync] }),
+			defaultScopesGranted: await signIn(agentHost, {}, { github: [settingsSync, session('profile', ['read:user', 'user:email']), copilot] }),
+			signedOut: await signIn(agentHost),
+			minimalOnAnotherProvider: await signIn(agentHost, { 'github.copilot.advanced.authProvider': 'github-enterprise' }, { github: [settingsSync] }),
+			minimalWithAnotherAcceptedScope: await signIn({ additionalScopes: ['repo'], keepMinimalSignIn: true }, {}, { github: [session('profile', ['read:user'])] }),
+			minimalWithoutRequestedScopes: await signIn({ additionalScopes: [], keepMinimalSignIn: true }, {}, { github: [settingsSync] }),
+			renewalOfCredentialWithOtherGrants: await signIn(agentHost, {}, { github: [settingsSync, session('older-sign-in', ['read:user', 'user:email', 'workflow'])] }),
+			renewalOfConnectorCredential: await signIn(agentHost, {}, { github: [settingsSync, session('connectors', ['read:user', 'user:email', 'workflow', copilotConnectorsScope])] }),
+			renewalBesideConnectorCredential: await signIn(agentHost, {}, { github: [session('gists', ['read:user', 'user:email', 'gist']), session('connectors', ['read:user', 'user:email', copilotConnectorsScope])] }),
+			credentialOfAnotherAccount: await signIn(agentHost, {}, { github: [settingsSync, { ...session('other-account', ['read:user', 'user:email', 'workflow']), account: { id: 'hubot-id', label: 'hubot' } }] }),
+		}, {
+			// Signed in without the default scopes, for example through Settings Sync: that sign-in's scopes and the requested ones.
+			minimal: [{ scopes: ['user:email', 'read:user'], options: {} }],
+			minimalWithoutOption: [{ scopes: ['read:user', 'user:email', 'repo'], options: {} }],
+			defaultScopesGranted: [{ scopes: ['read:user', 'user:email', 'repo'], options: {} }],
+			signedOut: [{ scopes: ['read:user', 'user:email', 'repo'], options: {} }],
+			// A sign-in to a provider without a session is a new sign-in, which asks for the default scopes.
+			minimalOnAnotherProvider: [{ scopes: ['read:user', 'user:email', 'repo'], options: {} }],
+			// The scopes kept are those the existing sign-in was accepted for, not the first minimal set.
+			minimalWithAnotherAcceptedScope: [{ scopes: ['read:user', 'repo'], options: {} }],
+			// Nothing more to ask for, as when a resource without scopes renews a rejected token: still no default scopes.
+			minimalWithoutRequestedScopes: [{ scopes: ['user:email'], options: {} }],
+			// A sign-in that already grants the requested scopes is being renewed: it keeps what it grants beyond them.
+			renewalOfCredentialWithOtherGrants: [{ scopes: ['read:user', 'user:email', 'workflow'], options: {} }],
+			// With no other credential, a Connector-authorized one is renewed without its Connector scope, which only an explicit Connector action requests.
+			renewalOfConnectorCredential: [{ scopes: ['read:user', 'user:email', 'workflow'], options: {} }],
+			// A credential without Connector authorization is the one renewed, whatever a Connector-authorized one grants.
+			renewalBesideConnectorCredential: [{ scopes: ['read:user', 'user:email', 'gist'], options: {} }],
+			// Another account's credential is not the one renewed: nobody is asked for what only that account granted.
+			credentialOfAnotherAccount: [{ scopes: ['user:email', 'read:user'], options: {} }],
+		});
+	});
+
+	test('asks for the default scopes when the existing sign-in cannot be checked', () => runWithFakedTimers({}, async () => {
+		const { provider, calls } = createSignInProvider({}, { github: [session('settings-sync', ['user:email'])] }, octocat, new Error('Sessions unavailable'));
+		await provider.signIn({ additionalScopes: ['read:user', 'user:email'], keepMinimalSignIn: true });
+		assert.deepStrictEqual(calls, [{ scopes: ['read:user', 'user:email', 'repo'], options: {} }]);
+	}));
+
+	test('keeps a default account when a minimal sign-in is authorized with another account', async () => {
+		const { provider, calls } = createSignInProvider({}, { github: [session('settings-sync', ['user:email'])] }, { id: 'hubot-id', label: 'hubot' });
+		const account = await provider.signIn({ additionalScopes: ['repo'], keepMinimalSignIn: true });
+		assert.deepStrictEqual({ calls, account: account?.accountName }, {
+			// The scopes of the existing sign-in make the new session usable as the default account's, whichever account signs in.
+			calls: [{ scopes: ['user:email', 'repo'], options: {} }],
+			account: 'hubot',
 		});
 	});
 
@@ -3021,7 +3193,7 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		enterprise: false,
 		copilotService: 'github',
 		entitlementsData: { chat_enabled: true },
-		linkedGitHubAccount: { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, accountName: 'octocat', sessionId: 'github-octocat', enterprise: false },
+		linkedGitHubAccount: { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, accountId: 'id-octocat', accountName: 'octocat', sessionId: 'github-octocat', enterprise: false },
 	};
 	const linkedPolicyData = { cloud_session_storage_enabled: undefined, managedSettings: { 'permissions.disableBypassPermissionsMode': 'disable' } };
 
@@ -3190,12 +3362,12 @@ class TestRequestService implements IRequestService {
 	requestCount = 0;
 	readonly requests: IRequestOptions[] = [];
 
-	constructor(private readonly requestHandler: (options: IRequestOptions) => Promise<IRequestContext>) { }
+	constructor(private readonly requestHandler: (options: IRequestOptions, token: CancellationToken) => Promise<IRequestContext>) { }
 
-	request(options: IRequestOptions): Promise<IRequestContext> {
+	request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext> {
 		this.requestCount++;
 		this.requests.push(options);
-		return this.requestHandler(options);
+		return this.requestHandler(options, token);
 	}
 
 	async resolveProxy(): Promise<string | undefined> {

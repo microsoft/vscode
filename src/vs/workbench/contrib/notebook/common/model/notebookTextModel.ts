@@ -8,7 +8,7 @@ import { Emitter, Event, PauseableEmitter } from '../../../../../base/common/eve
 import { hash } from '../../../../../base/common/hash.js';
 import { Disposable, dispose, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { filter } from '../../../../../base/common/objects.js';
+import { equals, filter } from '../../../../../base/common/objects.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { hasKey, isDefined } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -194,6 +194,8 @@ class NotebookEventEmitter extends PauseableEmitter<NotebookTextModelChangedEven
 
 export class NotebookTextModel extends Disposable implements INotebookTextModel {
 
+	private static _nextLogId = 0;
+	private readonly _logId = NotebookTextModel._nextLogId++;
 	private _isDisposed = false;
 	private readonly _onWillDispose: Emitter<void> = this._register(new Emitter<void>());
 	private readonly _onWillAddRemoveCells = this._register(new Emitter<NotebookTextModelWillAddRemoveEvent>());
@@ -312,7 +314,7 @@ export class NotebookTextModel extends Disposable implements INotebookTextModel 
 			}
 		);
 
-		this._notebookLoggingService.trace('notebookTextModel', `Initialized notebook text model for ${uri.toString()}`);
+		this.traceLifecycle('initialized');
 	}
 
 	setCellCollapseDefault(collapseConfig: NotebookCellDefaultCollapseConfig | undefined) {
@@ -409,6 +411,10 @@ export class NotebookTextModel extends Disposable implements INotebookTextModel 
 		return `${this._notebookSpecificAlternativeId}_` + this.cells.map(cell => cell.handle + ',' + cell.alternativeId).join(';');
 	}
 
+	traceLifecycle(message: string): void {
+		this._notebookLoggingService.trace('notebookLifecycle', `model=${this._logId} ${message}`);
+	}
+
 	override dispose() {
 		if (this._isDisposed) {
 			// NotebookEditorModel can be disposed twice, don't fire onWillDispose again
@@ -416,6 +422,7 @@ export class NotebookTextModel extends Disposable implements INotebookTextModel 
 		}
 
 		this._isDisposed = true;
+		this.traceLifecycle('dispose notebook');
 		this._onWillDispose.fire();
 		this._undoService.removeElements(this.uri);
 
@@ -458,6 +465,7 @@ export class NotebookTextModel extends Disposable implements INotebookTextModel 
 		this.transientOptions = transientOptions;
 		const executions = this._notebookExecutionStateService.getCellExecutionsForNotebook(this.uri);
 		const executingCellHandles = executions.filter(exe => exe.state === NotebookCellExecutionState.Executing).map(exe => exe.cellHandle);
+		this.traceLifecycle(`reset cells=${this.cells.length}->${cells.length} executing=[${executingCellHandles}]`);
 		const edits = NotebookTextModel.computeEdits(this, cells, executingCellHandles);
 
 		this.applyEdits(
@@ -516,21 +524,19 @@ export class NotebookTextModel extends Disposable implements INotebookTextModel 
 
 	static computeEdits(model: NotebookTextModel, cells: ICellDto2[], executingHandles: number[] = []): ICellEditOperation[] {
 		const edits: ICellEditOperation[] = [];
-		const isExecuting = (cell: NotebookCellTextModel) => executingHandles.includes(cell.handle);
+		const executing = new Set(executingHandles);
+		const isExecuting = (cell: NotebookCellTextModel) => executing.has(cell.handle);
+		const updateCell = (index: number, cell: ICellDto2) => {
+			edits.push(
+				{ editType: CellEditType.Metadata, index, metadata: cell.metadata ?? {} },
+				...this._computeOutputEdit(index, model.cells[index].outputs, cell.outputs)
+			);
+		};
 
 		const commonPrefix = this._commonPrefix(model.cells, model.cells.length, 0, cells, cells.length, 0, isExecuting);
 
-		if (commonPrefix > 0) {
-			for (let i = 0; i < commonPrefix; i++) {
-				edits.push(
-					{
-						editType: CellEditType.Metadata,
-						index: i,
-						metadata: cells[i].metadata ?? {}
-					},
-					...this._computeOutputEdit(i, model.cells[i].outputs, cells[i].outputs)
-				);
-			}
+		for (let i = 0; i < commonPrefix; i++) {
+			updateCell(i, cells[i]);
 		}
 
 		if (model.cells.length === cells.length && commonPrefix === model.cells.length) {
@@ -539,38 +545,45 @@ export class NotebookTextModel extends Disposable implements INotebookTextModel 
 
 		const commonSuffix = this._commonSuffix(model.cells, model.cells.length - commonPrefix, commonPrefix, cells, cells.length - commonPrefix, commonPrefix, isExecuting);
 
-		if (commonSuffix > 0) {
-			edits.push({ editType: CellEditType.Replace, index: commonPrefix, count: model.cells.length - commonPrefix - commonSuffix, cells: cells.slice(commonPrefix, cells.length - commonSuffix) });
-		} else if (commonPrefix > 0) {
-			edits.push({ editType: CellEditType.Replace, index: commonPrefix, count: model.cells.length - commonPrefix, cells: cells.slice(commonPrefix) });
-		} else {
-			edits.push({ editType: CellEditType.Replace, index: 0, count: model.cells.length, cells });
-		}
-
-		if (commonSuffix > 0) {
-			// has same suffix
-			for (let i = commonSuffix; i > 0; i--) {
-				edits.push(
-					{
-						editType: CellEditType.Metadata,
-						index: model.cells.length - i,
-						metadata: cells[cells.length - i].metadata ?? {}
-					},
-					...this._computeOutputEdit(model.cells.length - i, model.cells[model.cells.length - i].outputs, cells[cells.length - i].outputs)
-				);
+		// Changes on both sides of an unchanged running cell must not replace it and cancel execution.
+		let start = commonPrefix;
+		if (executing.size && model.cells.length === cells.length) {
+			for (let i = commonPrefix; i < cells.length - commonSuffix; i++) {
+				const cell = model.cells[i];
+				if (!isExecuting(cell) || !cell.fastEqual(cells[i], true)) {
+					continue;
+				}
+				const oldId = cell.metadata.id;
+				const newId = cells[i].metadata?.id;
+				if (typeof oldId === 'string' && typeof newId === 'string' && oldId !== newId) {
+					continue;
+				}
+				if (start < i) {
+					edits.push({ editType: CellEditType.Replace, index: start, count: i - start, cells: cells.slice(start, i) });
+				}
+				model.traceLifecycle(`preserve unchanged executing cell handle=${cell.handle} index=${i}`);
+				updateCell(i, cells[i]);
+				start = i + 1;
 			}
+		}
+		edits.push({ editType: CellEditType.Replace, index: start, count: model.cells.length - commonSuffix - start, cells: cells.slice(start, cells.length - commonSuffix) });
+
+		for (let i = commonSuffix; i > 0; i--) {
+			updateCell(model.cells.length - i, cells[cells.length - i]);
 		}
 
 		return edits;
 	}
 
 	private static _computeOutputEdit(index: number, a: ICellOutput[], b: IOutputDto[]): ICellEditOperation[] {
-		if (a.length !== b.length) {
+		const sameLength = a.length === b.length;
+		if (!sameLength || b.some((output, i) => !equals(output.metadata, a[i].metadata))) {
+			// OutputItems cannot carry metadata. Keep the live IDs for subsequent execution updates.
 			return [
 				{
 					editType: CellEditType.Output,
 					index: index,
-					outputs: b,
+					outputs: sameLength ? b.map((output, i) => ({ ...output, outputId: a[i].outputId })) : b,
 					append: false
 				}
 			];
@@ -851,8 +864,12 @@ export class NotebookTextModel extends Disposable implements INotebookTextModel 
 		});
 
 		// prepare remove
+		const executions = count > 0 ? this._notebookExecutionStateService.getCellExecutionsByHandleForNotebook(this.uri) : undefined;
 		for (let i = index; i < Math.min(index + count, this._cells.length); i++) {
 			const cell = this._cells[i];
+			if (executions?.get(cell.handle)?.state === NotebookCellExecutionState.Executing) {
+				this.traceLifecycle(`replace executing cell handle=${cell.handle} index=${index} delete=${count} insert=${cellDtos.length}`);
+			}
 			this._cellListeners.get(cell.handle)?.dispose();
 			this._cellListeners.delete(cell.handle);
 		}
@@ -1202,7 +1219,8 @@ export class NotebookTextModel extends Disposable implements INotebookTextModel 
 			return;
 		}
 
-		if (outputs.length <= 1) {
+		// The content diff ignores metadata. Outputs already aligned by ID can be updated in place.
+		if (outputs.length <= 1 || (outputs.length === cell.outputs.length && outputs.every((output, i) => output.outputId === cell.outputs[i].outputId))) {
 			this._spliceNotebookCellOutputs(cell, { start: 0, deleteCount: cell.outputs.length, newOutputs: outputs.map(op => new NotebookCellOutputTextModel(op)) }, false, computeUndoRedo);
 			return;
 		}

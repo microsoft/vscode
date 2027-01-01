@@ -41,6 +41,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { Link } from '../../../../../platform/opener/browser/link.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
@@ -74,7 +75,8 @@ import '../media/automationsCards.css';
 
 
 import { AutomationHeaderButtonActionViewItem, AutomationHeaderSplitButtonActionViewItem } from '../../../automations/browser/automationActionViewItems.js';
-import { AutomationCommands, getErrorMessage, registerAutomationCatalogueRefresh, showAutomationEditDialog, showAutomationsDisabled } from '../../../automations/browser/automationCommands.js';
+import { AutomationCommands, getErrorMessage, handOffAutomationCatalogueRefresh, registerAutomationCatalogueRefresh, showAutomationEditDialog, showAutomationsDisabled } from '../../../automations/browser/automationCommands.js';
+import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { AutomationImportDropTarget } from '../../../automations/browser/automationImportDropTarget.js';
 
 import { AutomationHistorySection, resolveAutomationRunSessions } from '../../../automations/browser/automationRunHistory.js';
@@ -296,7 +298,7 @@ export class AutomationsCardsWidget extends Disposable {
 			this.historySection.render(allRuns, sessions, reader);
 			this.cardsSection.setPresentedRunIds(sessions.keys());
 		}));
-		registerAutomationCatalogueRefresh(this._store, this.automationService, this.logService);
+		registerAutomationCatalogueRefresh(this._store, this.automationService, this.logService, undefined, 'cards');
 	}
 
 	layout(width: number, height: number): void {
@@ -1679,6 +1681,7 @@ export class AutomationsCustomViewContribution extends Disposable {
 		@IConfigurationService configurationService: IConfigurationService,
 		@ICommandService commandService: ICommandService,
 		@IStorageService storageService: IStorageService,
+		@ITelemetryService telemetryService: ITelemetryService,
 	) {
 		super();
 
@@ -1701,10 +1704,17 @@ export class AutomationsCustomViewContribution extends Disposable {
 
 		const updateRegistration = () => {
 			if (configurationService.getValue<boolean>(AUTOMATIONS_MODAL_SETTING) === true) {
-				if (customViewService.activeCustomView.get()?.id === AUTOMATIONS_CUSTOM_VIEW_ID) {
+				const showing = customViewService.activeCustomView.get()?.id === AUTOMATIONS_CUSTOM_VIEW_ID;
+				if (showing) {
 					customViewService.hideCustomView();
 				}
 				this.viewRegistration.clear();
+				// Turning the modal on while this view shows opens the modal in its place, with the catalogue this view kept
+				// current. The modal can only open while automations are on and AI features aren't turned off.
+				if (showing && configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) === true && !configurationService.getValue<boolean>(ChatAIDisabledSettingId)) {
+					status(localize('automationsSwitchedToModal', "Switched to the Automations modal."));
+					void handOffAutomationCatalogueRefresh(automationService, 'modal', () => commandService.executeCommand('sessionsView.manageAutomations'));
+				}
 			} else if (!this.viewRegistration.value) {
 				this.viewRegistration.value = customViewService.registerCustomView({
 					id: AUTOMATIONS_CUSTOM_VIEW_ID,
@@ -1715,6 +1725,11 @@ export class AutomationsCustomViewContribution extends Disposable {
 				});
 			}
 		};
+		// A window that closed with Automations open decides here, in every arm, whether the cards view comes back; with the
+		// modal on, nothing reopens on its own.
+		if (customViewService.desiredCustomViewId === AUTOMATIONS_CUSTOM_VIEW_ID && contextKeyService.getContextKeyValue<boolean>(ChatAutomationsEnabledContext.key) === true) {
+			logUnconfiguredSettingExperimentTrigger(telemetryService, configurationService, AUTOMATIONS_MODAL_SETTING);
+		}
 		updateRegistration();
 		this._register(configurationService.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration(AUTOMATIONS_MODAL_SETTING)) {

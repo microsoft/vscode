@@ -10,10 +10,13 @@ import { AgentSessionsAccessibilityProvider } from '../../../browser/agentSessio
 import { AgentSessionSection, IAgentSession, IAgentSessionSection } from '../../../browser/agentSessions/agentSessionsModel.js';
 import { ChatSessionStatus } from '../../../common/chatSessionsService.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
+import { autorun } from '../../../../../../base/common/observable.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { ChatSessionAttentionService } from '../../../browser/sessionObserver/chatSessionAttentionService.js';
 
 suite('AgentSessionsAccessibilityProvider', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	let accessibilityProvider: AgentSessionsAccessibilityProvider;
 
@@ -61,9 +64,17 @@ suite('AgentSessionsAccessibilityProvider', () => {
 		};
 	}
 
+	let attention: ChatSessionAttentionService;
+
 	setup(() => {
-		accessibilityProvider = new AgentSessionsAccessibilityProvider();
+		attention = store.add(new ChatSessionAttentionService(upcastPartial({}), upcastPartial({}), upcastPartial({}), upcastPartial({})));
+		accessibilityProvider = new AgentSessionsAccessibilityProvider(attention);
 	});
+
+	function labelOf(element: IAgentSession | IAgentSessionSection): string | null {
+		const label = accessibilityProvider.getAriaLabel(element);
+		return typeof label === 'string' || label === null ? label : label.get();
+	}
 
 	test('getWidgetRole returns tree', () => {
 		assert.strictEqual(accessibilityProvider.getWidgetRole(), 'tree');
@@ -90,7 +101,7 @@ suite('AgentSessionsAccessibilityProvider', () => {
 			providerLabel: 'Agent'
 		});
 
-		const ariaLabel = accessibilityProvider.getAriaLabel(session);
+		const ariaLabel = labelOf(session);
 
 		assert.ok(ariaLabel);
 		assert.ok(ariaLabel.includes('Test Session Title'), 'Aria label should include the session title');
@@ -111,8 +122,8 @@ suite('AgentSessionsAccessibilityProvider', () => {
 		});
 
 		assert.deepStrictEqual({
-			parent: accessibilityProvider.getAriaLabel(parent),
-			child: accessibilityProvider.getAriaLabel(child),
+			parent: labelOf(parent),
+			child: labelOf(child),
 		}, {
 			parent: `${parent.providerLabel} session Parent session, 1 peer chat (Completed), created ${new Date(parent.timing.created).toLocaleString()}`,
 			child: 'Peer chat, chat in session Parent session',
@@ -121,7 +132,7 @@ suite('AgentSessionsAccessibilityProvider', () => {
 
 	test('getAriaLabel returns singular label for section with 1 session', () => {
 		const section = createMockSection(AgentSessionSection.Today, [createMockSession({ id: 'a' })]);
-		const ariaLabel = accessibilityProvider.getAriaLabel(section);
+		const ariaLabel = labelOf(section);
 
 		assert.ok(ariaLabel);
 		assert.ok(ariaLabel.includes('sessions section'), 'Aria label should indicate it is a section');
@@ -131,10 +142,25 @@ suite('AgentSessionsAccessibilityProvider', () => {
 
 	test('getAriaLabel returns plural label for section with multiple sessions', () => {
 		const section = createMockSection(AgentSessionSection.Today, [createMockSession({ id: 'a' }), createMockSession({ id: 'b' })]);
-		const ariaLabel = accessibilityProvider.getAriaLabel(section);
+		const ariaLabel = labelOf(section);
 
 		assert.ok(ariaLabel);
 		assert.ok(ariaLabel.includes('sessions section'), 'Aria label should indicate it is a section');
 		assert.ok(ariaLabel.includes('2 sessions'), 'Aria label should include session count with plural form');
+	});
+
+	test('announces peer attention on the chat and its parent as it changes', () => {
+		const child = createMockSession({ id: 'peer', parentSession: { resource: URI.parse('test://session/parent'), label: 'Parent' } });
+		const parent = createMockSession({ id: 'parent', children: [child] });
+		const parentLabel = accessibilityProvider.getAriaLabel(parent);
+		const childLabel = accessibilityProvider.getAriaLabel(child);
+		assert.ok(parentLabel && typeof parentLabel !== 'string');
+		assert.ok(childLabel && typeof childLabel !== 'string');
+		const labels: string[][] = [];
+		store.add(autorun(reader => labels.push([parentLabel.read(reader), childLabel.read(reader)])));
+		attention.setAttention(child.resource, { icon: Codicon.sparkle, tooltip: 'Review the steer' });
+		assert.ok(labels.at(-1)?.every(label => label.includes('suggested action: Review the steer')));
+		attention.setAttention(child.resource, undefined);
+		assert.ok(labels.at(-1)?.every(label => !label.includes('suggested action')));
 	});
 });

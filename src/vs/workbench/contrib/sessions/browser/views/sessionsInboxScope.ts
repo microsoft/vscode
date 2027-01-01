@@ -14,8 +14,9 @@ import { localize } from '../../../../../nls.js';
 import { ActionListItemKind, IActionListItem, IActionListOptions } from '../../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { getCompactCodicon } from '../../../../../platform/theme/common/iconRegistry.js';
 import { ISession, ISessionEnvironment } from '../../../../services/sessions/common/session.js';
-import { getCompactCodicon } from '../../../chat/browser/chatIcons.js';
+import { DEFAULT_SESSION_WORKSPACE_ICON } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { getNoWorkspaceChoicePresentation } from '../chat/noWorkspaceChoice.js';
 import { ENVIRONMENT_PICKER_LIST_OPTIONS } from '../chat/sessionEnvironmentPicker.js';
 import { createSessionPickerToolbar } from '../chat/sessionPickerToolbar.js';
@@ -167,7 +168,7 @@ export class SessionsInboxScope extends Disposable {
 			workspace.trigger.setAttribute('aria-label', inInbox ? localize('workspaceScopeLabel', "Filter Inbox by Workspace: {0}", workspaceText) : localize('sessionsWorkspaceScopeLabel', "Scope Sessions to Workspace: {0}", workspaceText));
 			environment.trigger.setAttribute('aria-label', inInbox ? localize('environmentScopeLabel', "Filter Inbox by Environment: {0}", environmentText) : localize('sessionsEnvironmentScopeLabel', "Filter Sessions by Environment: {0}", environmentText));
 			const scope = options.read(reader).scope;
-			workspaceIcon.className = ThemeIcon.asClassName(getCompactCodicon(scope.workspace === 'none' ? getNoWorkspaceChoicePresentation(undefined).icon : Codicon.folder));
+			workspaceIcon.className = ThemeIcon.asClassName(getCompactCodicon(scope.workspace === 'none' ? getNoWorkspaceChoicePresentation(undefined).icon : scope.workspace?.workspaceRow ? DEFAULT_SESSION_WORKSPACE_ICON : Codicon.folder));
 			environmentIcon.className = ThemeIcon.asClassName(getCompactCodicon(scope.environment ? getEnvironmentIcon(scope.environment.id) : Codicon.globe));
 			const workspaceTooltip = scope.workspace && scope.workspace !== 'none'
 				? localize('workspaceScopeDescription', "{0}: {1}", workspaceText, scope.workspace.description ?? scope.workspace.resource)
@@ -210,7 +211,7 @@ export class SessionsInboxScope extends Disposable {
 					kind: ActionListItemKind.Action,
 					label: workspace.label,
 					description: localize('workspaceLocation', "{0} - {1}", workspace.description ?? workspace.resource, environments.find(environment => environment.id === workspace.environment)?.label ?? workspace.environment),
-					group: { title: '', icon: Codicon.folder },
+					group: { title: '', icon: workspace.workspaceRow ? DEFAULT_SESSION_WORKSPACE_ICON : Codicon.folder },
 					item: {
 						checked: !!scope.workspace && scope.workspace !== 'none' && filters.isSameInboxWorkspace(scope.workspace, workspace),
 						run: () => filters.setInboxWorkspace(workspace),

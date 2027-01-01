@@ -91,28 +91,72 @@ suite('chatAttachmentContext', () => {
 		assert.deepStrictEqual(resolved.range, range);
 	});
 
-	test('resolveChatAttachment keeps only the tail of a long transcript', () => {
-		// A long assistant reply forces truncation; only the most recent
-		// characters (the tail) survive, and the earlier content is dropped.
-		const longReply = 'x'.repeat(MAX_CHAT_ATTACHMENT_EXCERPT_CHARS * 2);
-		const turns = [turn('t1', 'oldest question', 'ANCIENT'), turn('t2', 'recent question', longReply)];
-		const attachment: MessageChatAttachment = { type: MessageAttachmentKind.Chat, resource: 'ahp-chat://c/src', endTurn: 't2', label: 'Long chat' };
-		const resolved = resolveChatAttachment(attachment, turns, OPEN_LINK);
-		const rep = resolved.modelRepresentation!;
-		const excerpt = rep.slice(rep.lastIndexOf('\n\n') + 2);
-		assert.deepStrictEqual({
-			label: resolved.label,
-			mentionsTailNote: rep.includes(`about the last ${MAX_CHAT_ATTACHMENT_EXCERPT_CHARS} characters`),
-			excerptLength: excerpt.length,
-			droppedOldest: !rep.includes('ANCIENT'),
-			keptRecentTail: excerpt === 'x'.repeat(MAX_CHAT_ATTACHMENT_EXCERPT_CHARS),
-		}, {
-			label: 'Long chat',
-			mentionsTailNote: true,
-			excerptLength: MAX_CHAT_ATTACHMENT_EXCERPT_CHARS,
-			droppedOldest: true,
-			keptRecentTail: true,
+	suite('attachment excerpt matches the full formatter', () => {
+		const limit = MAX_CHAT_ATTACHMENT_EXCERPT_CHARS;
+		const whitespace = '\u00a0\r\n\t'.repeat(limit);
+		const splitReply = (firstPart: string): Turn => ({
+			...turn('selected', '  a question \t', ''),
+			responseParts: [
+				{ kind: ResponsePartKind.Markdown, id: 'first', content: firstPart },
+				{ kind: ResponsePartKind.Markdown, id: 'space', content: whitespace },
+				{ kind: ResponsePartKind.Reasoning, id: 'ignored', content: 'not rendered' },
+				{ kind: ResponsePartKind.Markdown, id: 'start', content: ' first line\n' },
+				{ kind: ResponsePartKind.Markdown, id: 'end', content: '\nsecond line  ' },
+				{ kind: ResponsePartKind.Markdown, id: 'trailing', content: whitespace },
+			],
 		});
+		const cases: [string, Turn[]][] = [
+			['exactly at the limit', [turn('selected', '', 'x'.repeat(limit - 'Assistant: '.length))]],
+			['one past the limit, cutting inside a label', [turn('selected', '', 'x'.repeat(limit - 'Assistant: '.length + 1))]],
+			['cutting inside a block separator', [turn('selected', 'question', 'x'.repeat(limit - 'Assistant: '.length - 1))]],
+			['cutting inside a large assistant part', [turn('older', 'old question', 'old reply'), turn('selected', 'recent question', `prefix\u{1F600}${'x'.repeat(limit - 1)} \t`)]],
+			['cutting inside a large user message before a short reply', [turn('selected', `\t ${'u'.repeat(limit)}\n\n  end \t`, ' answer ')]],
+			['leading whitespace in a single markdown part exceeds the excerpt limit', [turn('selected', '', `${' '.repeat(limit + 1)}answer`)]],
+			['whitespace between joined markdown parts', [splitReply(' start ')]],
+			['whitespace at the edges of joined markdown parts', [splitReply(' \t')]],
+			['only whitespace inside the selected boundary', [turn('selected', whitespace, whitespace)]],
+			['a blank selected turn after a nonempty turn', [turn('older', ' question ', ' answer '), turn('selected', whitespace, whitespace)]],
+		];
+
+		for (const [name, turns] of cases) {
+			test(name, () => {
+				const attachment: MessageChatAttachment = { type: MessageAttachmentKind.Chat, resource: 'ahp-chat://c/src', endTurn: 'selected', label: 'Earlier chat' };
+				const full = formatChatTranscript(turns);
+				const expected = !full
+					? 'The referenced chat has no transcript content up to the selected turn.'
+					: full.length > limit
+						? `The excerpt below is only the tail end of that transcript up to the selected turn (about the last ${limit} characters; the earlier part was omitted to keep the most recent content):\n\n${full.slice(-limit)}`
+						: `The excerpt below is that chat's full transcript up to the selected turn:\n\n${full}`;
+				const resolved = resolveChatAttachment(attachment, [...turns, turn('later', 'not included', 'not included')], undefined);
+				assert.strictEqual(resolved.modelRepresentation, `The user referenced another chat, "Earlier chat", identified by ahp-chat://c/src.\n\n${expected}`);
+			});
+		}
+	});
+
+	test('resolveChatAttachment does not read discarded turns or markdown content', () => {
+		const reads: string[] = [];
+		const older: Turn = {
+			...turn('older', '', ''),
+			get responseParts() {
+				reads.push('older response');
+				return [];
+			},
+		};
+		const selected: Turn = {
+			...turn('selected', '', ''),
+			responseParts: [
+				{
+					kind: ResponsePartKind.Markdown, id: 'discarded',
+					get content() {
+						reads.push('earlier markdown');
+						return 'discarded';
+					},
+				},
+				{ kind: ResponsePartKind.Markdown, id: 'kept', content: 'x'.repeat(MAX_CHAT_ATTACHMENT_EXCERPT_CHARS + 1) },
+			],
+		};
+		resolveChatAttachment({ type: MessageAttachmentKind.Chat, resource: 'ahp-chat://c/src', endTurn: 'selected', label: 'Earlier chat' }, [older, selected], OPEN_LINK);
+		assert.deepStrictEqual(reads, []);
 	});
 
 	test('resolveChatAttachment describes an empty transcript without an excerpt', () => {

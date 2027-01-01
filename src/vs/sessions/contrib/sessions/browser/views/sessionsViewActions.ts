@@ -17,10 +17,10 @@ import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID } from '../../../../browser/work
 import { EditorsVisibleContext, EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { SessionsCategories } from '../../../../../workbench/contrib/sessions/common/categories.js';
 import { IsNewChatSessionContext, IsPhoneLayoutContext, SessionItemIsMultiSelectionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { SessionGroupToolbarMenuId, SessionGroupIsComparisonContext, ISessionGroupItem } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { SessionGroupToolbarMenuId, SessionGroupIsComparisonContext, ISessionGroupItem, NEW_SESSION_IN_GROUP_ACTION_ID, NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID, SessionsListFocusedGroupContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
-import { SessionsViewId, SessionsView } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
+import { SessionsViewId, SessionsView, getActiveSessionsView, SessionsViewFocusedContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -33,8 +33,10 @@ import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../w
 import { IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { INewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { AICustomizationManagementCommands } from '../../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
+import { WorkbenchListFocusContextKey } from '../../../../../platform/list/browser/listService.js';
+import { AppearanceCustomizationEnabledContext } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 
-import { SessionsArchiveActionsContribution, registerSessionsListActions, registerSessionsListReadStateActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
+import { SessionsArchiveActionsContribution, openNewSessionLikeLatest, registerSessionsListActions, registerSessionsListReadStateActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 
 registerSessionsListActions();
 registerSessionsListReadStateActions();
@@ -246,10 +248,43 @@ KeybindingsRegistry.registerKeybindingRule({
 	primary: KeyMod.CtrlCmd | KeyCode.KeyO,
 });
 
+/**
+ * Opens a new session that will be added to the given group. It starts like the group's most recently created session, in
+ * the workspace that session was created in, as New Session on a workspace row does; an empty group keeps the composer's choice.
+ */
+async function openNewSessionInGroup(accessor: ServicesAccessor, context: ISessionGroupItem | undefined): Promise<void> {
+	if (!context || context.comparison) {
+		return;
+	}
+	const sessionsService = accessor.get(ISessionsService);
+	const sessionGroupsService = accessor.get(ISessionGroupsService);
+	const commandService = accessor.get(ICommandService);
+
+	const openedLike = openNewSessionLikeLatest(accessor, context.subtreeSessions);
+	if (openedLike) {
+		await openedLike;
+		// After the new session opened, as opening it can discard the previous draft, which drops a pending group
+		sessionGroupsService.setPendingNewSessionGroup(context.group.id);
+		return;
+	}
+
+	accessor.get(INewSessionComposerService).notifyUserNavigation();
+	sessionsService.openNewSession();
+	sessionGroupsService.setPendingNewSessionGroup(context.group.id);
+
+	// On mobile web, the sidebar drawer covers the viewport; close it so
+	// the new session view becomes visible after creation.
+	if (isWeb && isMobile) {
+		commandService.executeCommand(CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID);
+	}
+
+	sessionsService.focusActiveSession();
+}
+
 registerAction2(class NewSessionInGroupAction extends Action2 {
 	constructor() {
 		super({
-			id: 'sessionsView.newSessionInGroup',
+			id: NEW_SESSION_IN_GROUP_ACTION_ID,
 			title: localize2('newSessionInGroup', "New Session"),
 			icon: Codicon.plus,
 			menu: [SessionGroupToolbarMenuId, Menus.SessionGroupContext].map(id => ({
@@ -260,25 +295,25 @@ registerAction2(class NewSessionInGroupAction extends Action2 {
 			}))
 		});
 	}
-	run(accessor: ServicesAccessor, context?: ISessionGroupItem): void {
-		if (!context || context.comparison) {
-			return;
-		}
-		const sessionsService = accessor.get(ISessionsService);
-		const sessionGroupsService = accessor.get(ISessionGroupsService);
-		const commandService = accessor.get(ICommandService);
+	run(accessor: ServicesAccessor, context?: ISessionGroupItem): Promise<void> {
+		return openNewSessionInGroup(accessor, context);
+	}
+});
 
-		accessor.get(INewSessionComposerService).notifyUserNavigation();
-		sessionsService.openNewSession();
-		sessionGroupsService.setPendingNewSessionGroup(context.group.id);
-
-		// On mobile web, the sidebar drawer covers the viewport; close it so
-		// the new session view becomes visible after creation.
-		if (isWeb && isMobile) {
-			commandService.executeCommand(CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID);
-		}
-
-		sessionsService.focusActiveSession();
+registerAction2(class NewSessionInFocusedGroupAction extends Action2 {
+	constructor() {
+		super({
+			id: NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID,
+			title: localize2('newSessionInFocusedGroup', "New Session in Focused Group"),
+			keybinding: {
+				primary: KeyMod.CtrlCmd | KeyCode.KeyN,
+				weight: KeybindingWeight.SessionsContrib + 1,
+				when: ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled, SessionsViewFocusedContext, WorkbenchListFocusContextKey, SessionsListFocusedGroupContext, AppearanceCustomizationEnabledContext),
+			},
+		});
+	}
+	run(accessor: ServicesAccessor): Promise<void> {
+		return openNewSessionInGroup(accessor, getActiveSessionsView(accessor)?.sessionsControl?.getFocusedGroup());
 	}
 });
 

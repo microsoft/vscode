@@ -9,7 +9,6 @@ import { COPILOT_AGENT_HOST_LARGE_OUTPUT_TOOL_INSTRUCTION, COPILOT_AGENT_HOST_SU
 import type { SchemaValues } from '../../common/agentHostSchema.js';
 import { copilotCliConfigSchema } from '../../common/copilotCliConfig.js';
 import { CopilotConnectorToolName } from '../../common/copilotConnectorToolNames.js';
-import { CLIENT_TOOL_SEARCH_REFERENCE_NAME } from '../../common/toolSearchConstants.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 
 /** Builds a line context exposing the given tool names and host settings. */
@@ -119,38 +118,30 @@ suite('toolInstructions', () => {
 		});
 	});
 
-	// The tool-search line is the model-facing instruction gated on BOTH
-	// `toolSearchActive` (via `toolSearchInstructionLines`) and the client
-	// exposing the tool-search tool. These lock its content, gating, and
-	// composition so neither the instruction nor its gate can silently regress.
+	// The tool-search line is the model-facing instruction gated on `toolSearchActive`.
+	// These lock its content, gating, and composition.
 	suite('toolSearchInstructionLines', () => {
 		const TOOL_SEARCH_LINE = `Most tools are deferred and hidden until you search for them. Before calling a tool that has not already been loaded, ALWAYS use tool search first with a short description of the capability you need, then call the specific tool it returns; tools it returns are immediately available and must not be searched for again.`;
 
-		test('active tool search contributes the tool-search line only when the client exposes the tool-search tool', () => {
-			assert.deepStrictEqual([
-				universalToolInstructions(hasTools(CLIENT_TOOL_SEARCH_REFERENCE_NAME), toolSearchInstructionLines(true)),
-				universalToolInstructions(hasTools('other'), toolSearchInstructionLines(true)),
-			], [
-				`${UNCONDITIONAL_TOOL_INSTRUCTIONS}\n${TOOL_SEARCH_LINE}`,
-				UNCONDITIONAL_TOOL_INSTRUCTIONS,
-			]);
+		test('active tool search contributes the tool-search line without a client tool', () => {
+			assert.strictEqual(universalToolInstructions(hasTools('other'), toolSearchInstructionLines(true)), `${UNCONDITIONAL_TOOL_INSTRUCTIONS}\n${TOOL_SEARCH_LINE}`);
 		});
 
 		test('inactive tool search never contributes the tool-search line', () => {
-			assert.strictEqual(universalToolInstructions(hasTools(CLIENT_TOOL_SEARCH_REFERENCE_NAME), toolSearchInstructionLines(false)), UNCONDITIONAL_TOOL_INSTRUCTIONS);
+			assert.strictEqual(universalToolInstructions(hasTools(), toolSearchInstructionLines(false)), UNCONDITIONAL_TOOL_INSTRUCTIONS);
 		});
 
 		test('composes the tool-search line after the registered large-output and browser lines', () => {
 			assert.strictEqual(
-				universalToolInstructions(hasTools('openBrowserPage', 'readPage', CLIENT_TOOL_SEARCH_REFERENCE_NAME), toolSearchInstructionLines(true)),
+				universalToolInstructions(hasTools('openBrowserPage', 'readPage'), toolSearchInstructionLines(true)),
 				`${UNCONDITIONAL_TOOL_INSTRUCTIONS}\nUse the browser tools (openBrowserPage, readPage, etc.) when beneficial for front-end tasks, such as when visualizing or validating UI changes.\n${TOOL_SEARCH_LINE}`
 			);
 		});
 
 		test('folds the tool-search line into an existing per-model override only while active', () => {
 			assert.deepStrictEqual([
-				resolveToolInstructionsOverride(hasTools(CLIENT_TOOL_SEARCH_REFERENCE_NAME), { action: 'append', content: 'A' }, toolSearchInstructionLines(true)),
-				resolveToolInstructionsOverride(hasTools(CLIENT_TOOL_SEARCH_REFERENCE_NAME), { action: 'append', content: 'A' }, toolSearchInstructionLines(false)),
+				resolveToolInstructionsOverride(hasTools(), { action: 'append', content: 'A' }, toolSearchInstructionLines(true)),
+				resolveToolInstructionsOverride(hasTools(), { action: 'append', content: 'A' }, toolSearchInstructionLines(false)),
 			], [
 				{ action: 'append', content: `\nA\n${UNCONDITIONAL_TOOL_INSTRUCTIONS}\n${TOOL_SEARCH_LINE}` },
 				{ action: 'append', content: `\nA\n${UNCONDITIONAL_TOOL_INSTRUCTIONS}` },

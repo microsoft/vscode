@@ -382,6 +382,15 @@ export function getRevealScrollTop(code: { top: number; bottom: number }, widget
 }
 
 /**
+ * How far up within the viewport a widget must go to show its bottom, without its top going out of view, such as when
+ * its reply grows past the bottom of the viewport.
+ * @param top The distance from the top of the viewport to the top of the widget.
+ */
+export function getRiseToShowBottom(top: number, height: number, viewportHeight: number): number {
+	return clamp(top + height - (viewportHeight - EDGE_MARGIN), 0, Math.max(0, top - EDGE_MARGIN));
+}
+
+/**
  * Whether two areas overlap.
  */
 export function rectsIntersect(a: IRect, b: IRect): boolean {
@@ -537,11 +546,18 @@ export interface IFloatingWidgetContentHeights {
  * The editor size is captured when the widget is shown, reset or resized by the user, so that resizing the editor
  * doesn't resize a widget that is shown. When the reply or additional actions below the comments grow, such as when
  * a reply is expanded, the widget grows down by as much, so that the reply stays in place. When that would take the
- * widget past the bottom of the editor, the widget moves up instead.
+ * widget past the bottom of the editor, the widget moves up instead. The widget grows no taller than the editor, also
+ * one that became shorter after its size was captured, and the reply grows no taller than the widget at its tallest
+ * has room for, so that the reply stays in view while it's being written.
  */
 export class FloatingWidgetSizeModel {
 
 	private _editorSize: ISize = { width: 0, height: 0 };
+	/**
+	 * The height of an editor that became shorter after its size was captured, which the widget is kept within while its
+	 * reply and additional actions are grown.
+	 */
+	private _shorterEditorHeight: number | undefined;
 	/** The fixed height of the content when the widget's size and placement were chosen. */
 	private _fixedHeightBase: number | undefined;
 	private _growth = 0;
@@ -564,6 +580,7 @@ export class FloatingWidgetSizeModel {
 
 	captureEditorSize(editorSize: ISize): void {
 		this._editorSize = editorSize;
+		this._shorterEditorHeight = undefined;
 	}
 
 	/**
@@ -572,6 +589,16 @@ export class FloatingWidgetSizeModel {
 	 */
 	growEditorSize(editorSize: ISize): void {
 		this._editorSize = { width: Math.max(this._editorSize.width, editorSize.width), height: Math.max(this._editorSize.height, editorSize.height) };
+		this._shorterEditorHeight = undefined;
+	}
+
+	/**
+	 * Keeps the widget within the editor's current height when the editor became shorter after its size was captured,
+	 * such as while the widget's reply grows, so that the reply at the widget's bottom can stay in view. The widget
+	 * otherwise keeps sizing itself to the captured size.
+	 */
+	fitEditorHeight(editorHeight: number): void {
+		this._shorterEditorHeight = editorHeight > 0 && editorHeight < this._editorSize.height ? editorHeight : undefined;
 	}
 
 	/**
@@ -582,6 +609,7 @@ export class FloatingWidgetSizeModel {
 		this._fixedHeightBase = undefined;
 		this._growth = 0;
 		this._upwardShift = 0;
+		this._shorterEditorHeight = undefined;
 	}
 
 	/**
@@ -592,6 +620,13 @@ export class FloatingWidgetSizeModel {
 	}
 
 	/**
+	 * Whether the reply and additional actions are taller than when they were last measured.
+	 */
+	isGrowing(content: IFloatingWidgetContentHeights): boolean {
+		return this._fixedHeightBase !== undefined && content.fixed - this._fixedHeightBase > this._growth;
+	}
+
+	/**
 	 * Measures how much the reply and additional actions have grown, and returns whether that changed.
 	 */
 	updateGrowth(content: IFloatingWidgetContentHeights): boolean {
@@ -599,6 +634,10 @@ export class FloatingWidgetSizeModel {
 		const growth = content.fixed - this._fixedHeightBase;
 		const changed = growth !== this._growth;
 		this._growth = growth;
+		if (growth <= 0) {
+			// The widget only needs to fit a shorter editor to show its grown reply.
+			this._shorterEditorHeight = undefined;
+		}
 		return changed;
 	}
 
@@ -626,8 +665,16 @@ export class FloatingWidgetSizeModel {
 	 * comments, and no taller than its content or the editor.
 	 */
 	getHeightRange(content: IFloatingWidgetContentHeights): ISizeRange {
-		const max = Math.min(content.fixed + content.comments, Math.max(MIN_HEIGHT, this._editorSize.height - 2 * EDGE_MARGIN));
+		const max = Math.min(content.fixed + content.comments, this._getTallestHeight());
 		return { min: Math.min(content.fixed + Math.min(content.comments, MIN_COMMENTS_HEIGHT), max), max };
+	}
+
+	/**
+	 * How much taller the reply and additional actions can grow before the widget, at its tallest, no longer shows them
+	 * in full along with some of the comments. Negative when they are already taller than that.
+	 */
+	getRoomBelowComments(content: IFloatingWidgetContentHeights): number {
+		return this._getTallestHeight() - content.fixed - Math.min(content.comments, MIN_COMMENTS_HEIGHT);
 	}
 
 	/**
@@ -694,9 +741,16 @@ export class FloatingWidgetSizeModel {
 			// The widget is out of view, so its reply isn't being shown.
 			return;
 		}
-		const overflow = top + height - (viewportHeight - EDGE_MARGIN);
-		const roomAbove = Math.max(0, top - EDGE_MARGIN);
-		this._upwardShift = Math.max(this._upwardShift, clamp(overflow, 0, roomAbove));
+		this._upwardShift = Math.max(this._upwardShift, getRiseToShowBottom(top, height, viewportHeight));
+	}
+
+	/**
+	 * The tallest that the widget can be: as tall as the editor, without its margins. It's in whole pixels, though the
+	 * part of the multi diff editor that is in view can be a fraction of a pixel tall. The reply's comment editor lays
+	 * itself out in whole pixels, so the room that a fraction left for it would keep changing its height.
+	 */
+	private _getTallestHeight(): number {
+		return Math.max(MIN_HEIGHT, Math.floor(this._shorterEditorHeight ?? this._editorSize.height) - 2 * EDGE_MARGIN);
 	}
 
 	private _getUnshiftedTop(offsetTop: number | undefined, code: { top: number; bottom: number }, height: number): number {

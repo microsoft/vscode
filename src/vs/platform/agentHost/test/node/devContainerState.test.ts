@@ -219,6 +219,8 @@ suite('DevContainerState', () => {
 		assert.strictEqual(getDevContainerStateLinkSkippedMessage(parseLinkDevContainerStateOutput('vscode-state:step:home\nvscode-state:missing:CAP_DAC_OVERRIDE\nvscode-state:missing:CAP_DAC_READ_SEARCH\nvscode-state:skipped:missingCapabilities\n')), 'root lacks capabilities it needs to enter the home folder (CAP_DAC_OVERRIDE or CAP_DAC_READ_SEARCH), e.g., because of cap_drop');
 		assert.strictEqual(getDevContainerStateLinkSkippedMessage(parseLinkDevContainerStateOutput('vscode-state:step:folders\nvscode-state:missing:CAP_FOWNER\nvscode-state:skipped:missingCapabilities\n')), 'root lacks capabilities it needs to copy the container user\'s folders to the volume (CAP_FOWNER), e.g., because of cap_drop');
 		assert.strictEqual(getDevContainerStateLinkSkippedMessage(parseLinkDevContainerStateOutput('vscode-state:step:stateFolder\nvscode-state:skipped:untrustedState\n')), 'another user can change the state folder or the volume\'s root folder');
+		assert.deepStrictEqual(parseLinkDevContainerStateOutput('vscode-state:step:volume\nvscode-state:skipped:readOnlyVolume\n'), { step: 'volume', homeFound: true, skipped: 'readOnlyVolume', ...folders });
+		assert.strictEqual(getDevContainerStateLinkSkippedMessage(parseLinkDevContainerStateOutput('vscode-state:step:volume\nvscode-state:skipped:readOnlyVolume\n')), 'the volume is read-only');
 		assert.strictEqual(getDevContainerStateLinkSkippedMessage(parseLinkDevContainerStateOutput('vscode-state:step:stateFolder\nvscode-state:stateOwner:user\nvscode-state:skipped:stateNotRootOwned\n')), 'the volume\'s .vscode-state folder, or the container user\'s folder in it, is not owned by root, e.g., after a lifecycle command ran `chown -R` on the volume. To keep its state, give it and its contents back to root if you trust them, or remove it to start fresh');
 	});
 
@@ -313,6 +315,7 @@ suite('DevContainerState', () => {
 		const cases: [Parameters<typeof getDevContainerUpErrorCause>, DevContainerUpErrorCause][] = [
 			[[{ description: setup, message: 'Command failed: docker run -a STDOUT --mount type=volume,src=s,dst=/workspaces image' }, '[2 ms] docker: Error response from daemon: Duplicate mount point: /workspaces.'], 'duplicateMount'],
 			[[undefined, '\x1b[31mCannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\x1b[0m'], 'daemon'],
+			[[undefined, 'request returned 500 Internal Server Error for API route and version http://%2F%2F.%2Fpipe%2FdockerDesktopLinuxEngine/v1.47/containers/json, check if the server supports the requested API version'], 'daemon'],
 			[[{ description: 'The postStartCommand in the devcontainer.json failed.' }, 'Error response from daemon: invalid mount config'], 'lifecycle'],
 			[[{ description: '`setup` of initializeCommand from devcontainer.json failed.' }], 'lifecycle'],
 			[[{ description: 'Dev container config (/home/me/project/.devcontainer/devcontainer.json) not found.' }], 'config'],

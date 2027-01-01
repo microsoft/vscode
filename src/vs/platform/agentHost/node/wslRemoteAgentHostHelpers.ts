@@ -5,9 +5,10 @@
 
 import * as cp from 'child_process';
 import { join } from '../../../base/common/path.js';
+import { localize } from '../../../nls.js';
 import { TelemetryConfiguration } from '../../telemetry/common/telemetry.js';
 import { AgentHostTelemetryLevelEnvKey } from '../common/agentHostTelemetryEnv.js';
-import { WSL_MUSL_SERVER_LIBRARIES, type IWSLDistro } from '../common/wslRemoteAgentHost.js';
+import { formatWSLServerLibraryError, WSL_MUSL_SERVER_LIBRARIES, type IWSLDistro, type IWSLServerLibraryError } from '../common/wslRemoteAgentHost.js';
 import {
 	buildAgentHostBaseCommand,
 	buildCleanupOldCLIsCommand,
@@ -311,6 +312,55 @@ export function parseDistroProbe(output: string): IWSLDistroProbe {
 		missingLibraries,
 		hasApk: values.get('apk') === 'yes',
 	};
+}
+
+const serverLibraryErrorPatterns: readonly (readonly [RegExp, IWSLServerLibraryError['kind']])[] = [
+	// glibc: `node: error while loading shared libraries: libstdc++.so.6: cannot open shared object file: No such file or directory`
+	[/error while loading shared libraries: (?<detail>[^\s:]+): cannot open shared object file: No such file or directory/, 'missing'],
+	// musl: `Error loading shared library libstdc++.so.6: No such file or directory (needed by node)`
+	[/Error loading shared library (?<detail>[^\s:]+): No such file or directory/, 'missing'],
+	// glibc: `node: /lib/x86_64-linux-gnu/libstdc++.so.6: version `GLIBCXX_3.4.30' not found (required by node)`
+	[/(?<file>[^\s:]+): version [`'](?<detail>[^\s`']+)' not found/, 'outdated'],
+	// glibc: `node: symbol lookup error: node: undefined symbol: _ZNSt...`
+	[/symbol lookup error: .*: undefined symbol: (?<detail>\S+)/, 'outdated'],
+	// musl: `Error relocating node: _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm: symbol not found`
+	[/Error relocating [^\n]*?: (?<detail>[^\s:]+): symbol not found/, 'outdated'],
+];
+
+/**
+ * Find the dynamic loader's error in the output of a server that couldn't
+ * start, which tells that a system library it needs is missing or too old.
+ */
+export function parseServerLibraryError(output: string): IWSLServerLibraryError | undefined {
+	for (const [pattern, kind] of serverLibraryErrorPatterns) {
+		const groups = pattern.exec(output)?.groups;
+		if (groups) {
+			const text = `${groups.file ?? ''} ${groups.detail}`;
+			// Itanium-mangled C++ standard library symbols, such as `_ZNSt...`, are libstdc++'s.
+			const library = /libstdc\+\+|\b(?:GLIBCXX|CXXABI)_|\b_Z(?:T[ISV])?N?K?S[tabsiod]/.test(text) ? 'libstdc++'
+				: /libgcc_s|\bGCC_\d/.test(text) ? 'libgcc'
+					: /\blibc\.so|\bGLIBC_\d/.test(text) ? 'glibc'
+						: undefined;
+			return { kind, library, detail: groups.detail };
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Explain a response other than the WebSocket upgrade from the agent host in
+ * a distribution. When the server couldn't start, the body has its error
+ * output, which may tell that a system library it needs is missing or too old.
+ */
+export function getAgentHostResponseErrorMessage(distro: string, statusCode: number | undefined, body: string): string {
+	const libraryError = parseServerLibraryError(body);
+	if (libraryError) {
+		return formatWSLServerLibraryError(distro, libraryError);
+	}
+	const output = body.trim();
+	return output
+		? localize('wslAgentHostResponse', "The agent host in '{0}' responded with HTTP {1}: {2}", distro, statusCode, output)
+		: localize('wslAgentHostEmptyResponse', "The agent host in '{0}' responded with HTTP {1}.", distro, statusCode);
 }
 
 /**

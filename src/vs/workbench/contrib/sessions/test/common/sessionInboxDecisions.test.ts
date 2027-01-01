@@ -50,7 +50,7 @@ suite('SessionInboxDecisions', () => {
 			],
 		}, areas);
 		const questionNames = (needsYou: boolean, withAreas: readonly typeof areas[number][]) =>
-			buildInboxDecisionsRequest({ title: 'Fix list', lastMessage: 'Done.' }, { needsYou, areas: withAreas })?.questions.map(question => question.name);
+			buildInboxDecisionsRequest({ title: 'Fix list', lastMessage: 'Which branch?' }, { needsYou, areas: withAreas })?.questions.map(question => question.name);
 		assert.deepStrictEqual({
 			questions: request?.questions.map(question => question.kind === 'choice' ? question.options.map(option => [option.value, option.description]) : question.name),
 			needsYouOnly: questionNames(true, []),
@@ -69,6 +69,30 @@ suite('SessionInboxDecisions', () => {
 			unsure: { needsYou: false },
 			tied: { needsYou: false },
 			none: { needsYou: false },
+		});
+	});
+
+	test('asks needs-you only when the response ends in a question, without skipping priorities', () => {
+		const messages = [
+			'Implemented the fix. Tests passed.',
+			'Please review and test the changes.',
+			'Which branch should I use?\n\nI used main and finished the fix.',
+			'Example:\n```text\nWhich branch?\n```',
+			'Which branch should I use?',
+			'Implemented the fix.\n\n**Should I also update the tests?**\n',
+			'_Which option?_\n',
+			'Use the new API (or keep the old one?)',
+			'要更新测试吗？',
+			'هل أتابع؟',
+			'',
+		];
+		const context = (lastMessage: string) => ({ title: 'Which branch?', lastMessage });
+		assert.deepStrictEqual({
+			needsYouOnly: messages.map(lastMessage => buildInboxDecisionsRequest(context(lastMessage), { needsYou: true, areas: [] })?.questions.map(question => question.name)),
+			withPriorities: buildInboxDecisionsRequest(context(messages[0]), { needsYou: true, areas: [{ name: 'Tests', description: '' }] })?.questions.map(question => question.name),
+		}, {
+			needsYouOnly: [undefined, undefined, undefined, undefined, ['needsYou'], ['needsYou'], ['needsYou'], ['needsYou'], ['needsYou'], ['needsYou'], undefined],
+			withPriorities: ['focusArea'],
 		});
 	});
 });

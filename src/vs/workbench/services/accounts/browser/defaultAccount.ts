@@ -5,12 +5,13 @@
 
 import { distinct } from '../../../../base/common/arrays.js';
 import { Barrier, RunOnceScheduler, ThrottledDelayer, timeout } from '../../../../base/common/async.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { CopilotServiceKind, ICopilotTokenInfo, IDefaultAccount, IDefaultAccountAuthenticationProvider, IEntitlementsData, IPolicyData, MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID, asGitHubAccount } from '../../../../base/common/defaultAccount.js';
+import { CancellationToken, cancelOnDispose } from '../../../../base/common/cancellation.js';
+import { CopilotServiceKind, ICopilotTokenInfo, IDefaultAccount, IDefaultAccountAuthenticationProvider, IEntitlementsData, IPolicyData, MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID, asGitHubAccount, parseCopilotTokenFields } from '../../../../base/common/defaultAccount.js';
 import { getErrorMessage } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { equals } from '../../../../base/common/objects.js';
+import { derived, IObservable, runOnChange } from '../../../../base/common/observable.js';
 import { isWeb } from '../../../../base/common/platform.js';
 import { IDefaultChatAgent } from '../../../../base/common/product.js';
 import { extUri } from '../../../../base/common/resources.js';
@@ -19,12 +20,14 @@ import { URI } from '../../../../base/common/uri.js';
 import { IRequestContext } from '../../../../base/parts/request/common/request.js';
 import { localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
-import { AgentHostCopilotM365EnabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
+import { AgentHostCopilotM365EnabledSettingId, ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDefaultAccountProvider, IDefaultAccountRefreshOptions, IDefaultAccountService, IManagedSettingsCompatibilityError, MANAGED_SETTINGS_UPDATE_REQUIRED_ERROR_CODE, ManagedSettingsFetchStatus } from '../../../../platform/defaultAccount/common/defaultAccount.js';
+import { copilotConnectorsScope, copilotCredentialBaselineScopes } from '../../../../platform/github/common/connectors/connectors.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IFileManagedSettingsService, INativeManagedSettingsService, ManagedSettingsChannel, ManagedSettingsData, resolveForceRemoteSettingsRefresh } from '../../../../platform/policy/common/copilotManagedSettings.js';
 import { IManagedSettingsFreshness, IManagedSettingsFreshnessScope, isManagedSettingsFreshnessBlocking, isManagedSettingsFreshnessSatisfiedFor, MANAGED_SETTINGS_FRESHNESS_NOT_REQUIRED, ManagedSettingsFreshnessFailure, ManagedSettingsFreshnessState } from '../../../../platform/policy/common/managedSettingsFreshness.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
@@ -212,7 +215,7 @@ export class DefaultAccountService extends Disposable implements IDefaultAccount
 		return this.defaultAccount;
 	}
 
-	async signIn(options?: { additionalScopes?: readonly string[];[key: string]: unknown }): Promise<IDefaultAccount | null> {
+	async signIn(options?: { additionalScopes?: readonly string[]; keepMinimalSignIn?: boolean;[key: string]: unknown }): Promise<IDefaultAccount | null> {
 		await this.initBarrier.wait();
 		return this.defaultAccountProvider?.signIn(options) ?? null;
 	}
@@ -368,7 +371,9 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 	private initialized = false;
 	private readonly initPromise: Promise<void>;
 	private readonly updateThrottler = this._register(new ThrottledDelayer(100));
+	private pendingAccountUpdate: (() => Promise<void>) | undefined;
 	private readonly accountDataPollScheduler = this._register(new RunOnceScheduler(() => this.refetchDefaultAccount(), ACCOUNT_DATA_POLL_INTERVAL_MS));
+	private readonly mcpRegistryToken: IObservable<CancellationToken>;
 	private readonly failedManagedSettingsFreshness = new Map<string, ManagedSettingsBlockedFreshness>();
 
 	constructor(
@@ -392,6 +397,8 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 	) {
 		super();
 		this.accountStatusContext = CONTEXT_DEFAULT_ACCOUNT_STATE.bindTo(contextKeyService);
+		const aiDisabled = observableConfigValue<boolean>(ChatAIDisabledSettingId, false, configurationService);
+		this.mcpRegistryToken = derived(this, reader => aiDisabled.read(reader) ? CancellationToken.Cancelled : cancelOnDispose(reader.store));
 		const cachedAccountData = this.getCachedAccountData();
 		this._policyData = cachedAccountData?.accountPolicyData ?? null;
 		this._copilotTokenInfo = cachedAccountData?.copilotTokenInfo ?? null;
@@ -408,6 +415,13 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 				this.telemetryService.publicLog2<DefaultAccountStatusTelemetry, DefaultAccountStatusTelemetryClassification>('defaultaccount:status', { status: this.defaultAccount ? 'available' : 'unavailable', initial: true });
 				this.initialized = true;
 			});
+		this._register(runOnChange(this.mcpRegistryToken, async token => {
+			await this.initPromise;
+			// A pending update will see the new token. Replacing it would lose explicit refresh options.
+			if (!token.isCancellationRequested && this.defaultAccount && this.policyData?.mcp && !this.pendingAccountUpdate) {
+				await this.updateDefaultAccount();
+			}
+		}));
 	}
 
 	private getCachedAccountData(): ICachedAccountData | null {
@@ -618,7 +632,14 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 	}
 
 	private async updateDefaultAccount(options?: IDefaultAccountRefreshOptions): Promise<void> {
-		await this.updateThrottler.trigger(() => this.doUpdateDefaultAccount(options));
+		const update = () => {
+			if (this.pendingAccountUpdate === update) {
+				this.pendingAccountUpdate = undefined;
+			}
+			return this.doUpdateDefaultAccount(options);
+		};
+		this.pendingAccountUpdate = update;
+		await this.updateThrottler.trigger(update);
 	}
 
 	private async doUpdateDefaultAccount(options?: IDefaultAccountRefreshOptions): Promise<void> {
@@ -699,7 +720,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 			const linked = sessions.length ? await this.getDefaultAccountFromAuthenticatedSessions(provider, [...sessions], options, managedSettingsSources) : null;
 			if (linked) {
 				const { authenticationProvider, accountName, sessionId, enterprise, entitlementsData } = linked.defaultAccount;
-				return { ...linked, defaultAccount: { ...microsoftAccount.defaultAccount, entitlementsData, linkedGitHubAccount: { authenticationProvider, accountName, sessionId, enterprise } } };
+				return { ...linked, defaultAccount: { ...microsoftAccount.defaultAccount, entitlementsData, linkedGitHubAccount: { authenticationProvider, accountId: linked.accountId, accountName, sessionId, enterprise } } };
 			}
 			const kept = this._defaultAccount;
 			if (kept?.defaultAccount.sessionId === microsoftAccount.defaultAccount.sessionId && asGitHubAccount(kept.defaultAccount)) {
@@ -892,13 +913,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 	}
 
 	private extractFromToken(token: string): Map<string, string> {
-		const result = new Map<string, string>();
-		const firstPart = token?.split(':')[0];
-		const fields = firstPart?.split(';');
-		for (const field of fields) {
-			const [key, value] = field.split('=');
-			result.set(key, value);
-		}
+		const result = parseCopilotTokenFields(token);
 		this.logService.debug(`[DefaultAccount] extractFromToken: ${JSON.stringify(Object.fromEntries(result))}`);
 		return result;
 	}
@@ -1002,9 +1017,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 						policyData.mcpRegistryUrl = mcpRegistryResult.data?.url;
 						policyData.mcpAccess = mcpRegistryResult.data?.registry_access;
 					} else {
-						// A failed fetch is not evidence that the registry policy was withdrawn: keep the last known
-						// registry URL and access level (already copied from the same account's cached policy) and its
-						// original timestamp, so the failure does not count as a refresh and the next refresh retries.
+						// A skipped or failed fetch neither withdraws the cached registry policy nor refreshes its timestamp.
 						mcpRegistryDataFetchedAt = accountPolicyData?.mcpRegistryDataFetchedAt;
 					}
 				} else {
@@ -1018,6 +1031,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 
 			const defaultAccount: IDefaultAccount = {
 				authenticationProvider,
+				accountId,
 				accountName: sessions[0].account.label,
 				sessionId: sessions[0].id,
 				enterprise: authenticationProvider.enterprise || sessions[0].account.label.includes('_'),
@@ -1192,16 +1206,20 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 	}
 
 	private async getMcpRegistryProvider(sessions: AuthenticationSession[], accountPolicyData: IAccountPolicyData | undefined, options?: IDefaultAccountRefreshOptions, sessionContext = this.getAccountSessionContext(sessions[0])): Promise<{ data: IMcpRegistryProvider | null; fetchedAt: number } | undefined> {
+		const token = this.mcpRegistryToken.get();
+		if (token.isCancellationRequested) {
+			return undefined;
+		}
 		if (!options?.forceRefresh && accountPolicyData?.mcpRegistryDataFetchedAt && !this.isDataStale(accountPolicyData.mcpRegistryDataFetchedAt)) {
 			this.logService.debug('[DefaultAccount] Using last fetched MCP registry data');
 			const data = accountPolicyData.policyData.mcpRegistryUrl && accountPolicyData.policyData.mcpAccess ? { url: accountPolicyData.policyData.mcpRegistryUrl, registry_access: accountPolicyData.policyData.mcpAccess } : null;
 			return { data, fetchedAt: accountPolicyData.mcpRegistryDataFetchedAt };
 		}
-		const data = await this.requestMcpRegistryProvider(sessions, sessionContext);
-		return !isUndefined(data) ? { data, fetchedAt: Date.now() } : undefined;
+		const data = await this.requestMcpRegistryProvider(sessions, token, sessionContext);
+		return !token.isCancellationRequested && !isUndefined(data) ? { data, fetchedAt: Date.now() } : undefined;
 	}
 
-	private async requestMcpRegistryProvider(sessions: AuthenticationSession[], sessionContext = this.getAccountSessionContext(sessions[0])): Promise<IMcpRegistryProvider | null | undefined> {
+	private async requestMcpRegistryProvider(sessions: AuthenticationSession[], token: CancellationToken, sessionContext = this.getAccountSessionContext(sessions[0])): Promise<IMcpRegistryProvider | null | undefined> {
 		const mcpRegistryDataUrl = this.getMcpRegistryDataUrl(sessionContext);
 		if (!mcpRegistryDataUrl) {
 			this.logService.debug('[DefaultAccount] No MCP registry data URL found');
@@ -1209,7 +1227,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 		}
 
 		this.logService.debug('[DefaultAccount] Fetching MCP registry data from:', mcpRegistryDataUrl);
-		const response = await this.request(mcpRegistryDataUrl, 'GET', undefined, sessions, CancellationToken.None, 'defaultAccount.mcpRegistryProvider', { sessionContext });
+		const response = await this.request(mcpRegistryDataUrl, 'GET', undefined, sessions, token, 'defaultAccount.mcpRegistryProvider', { sessionContext });
 		if (!response) {
 			return undefined;
 		}
@@ -1726,20 +1744,54 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 		return `https://github.com/${path}`;
 	}
 
-	async signIn(options?: { additionalScopes?: readonly string[];[key: string]: unknown }): Promise<IDefaultAccount | null> {
+	async signIn(options?: { additionalScopes?: readonly string[]; keepMinimalSignIn?: boolean;[key: string]: unknown }): Promise<IDefaultAccount | null> {
 		const authProvider = this.getDefaultAccountAuthenticationProvider();
 		if (!authProvider) {
 			throw new Error('No default account provider configured');
 		}
-		const { additionalScopes, ...sessionOptions } = options ?? {};
+		const { additionalScopes, keepMinimalSignIn, ...sessionOptions } = options ?? {};
 		const defaultAccountScopes = this.defaultAccountConfig.authenticationProvider.scopes[0];
-		const scopes = additionalScopes ? distinct([...defaultAccountScopes, ...additionalScopes]) : defaultAccountScopes;
+		let scopes = additionalScopes ? distinct([...defaultAccountScopes, ...additionalScopes]) : defaultAccountScopes;
+		if (keepMinimalSignIn) {
+			const minimalScopes = await this.getMinimalSignInScopes(authProvider.id, additionalScopes ?? []);
+			if (minimalScopes) {
+				this.logService.info('[DefaultAccount] Requesting the scopes of the existing sign-in instead of the default scopes because it was signed in without them');
+				// Unlike the additional scopes alone, these keep the new session usable as the default account's, whichever account signs in.
+				scopes = distinct([...minimalScopes, ...(additionalScopes ?? [])]);
+			}
+		}
 		const session = await this.authenticationService.createSession(authProvider.id, scopes, sessionOptions);
 		for (const preferredExtension of this.defaultAccountConfig.preferredExtensions) {
 			this.authenticationExtensionsService.updateAccountPreference(preferredExtension, authProvider.id, session.account);
 		}
 		await this.updateDefaultAccount();
 		return this.defaultAccount;
+	}
+
+	/**
+	 * The scopes to keep from an existing sign-in the default account can use, when the provider has no session that grants
+	 * the default scopes, as after signing in through Settings Sync: those of the credential that already grants the
+	 * requested scopes, so that renewing it does not narrow it, and otherwise the accepted scopes of the sign-in.
+	 */
+	private async getMinimalSignInScopes(authProviderId: string, requestedScopes: readonly string[]): Promise<readonly string[] | undefined> {
+		const allScopes = this.defaultAccountConfig.authenticationProvider.scopes;
+		const [defaultScopes, ...minimalScopeSets] = allScopes;
+		try {
+			const sessions = await this.findMatchingProviderSession(authProviderId, allScopes);
+			if (!sessions || sessions.some(session => this.scopesMatch(session.scopes, defaultScopes))) {
+				return undefined;
+			}
+			// The first session decides the account, as it does for the default account, so that nothing only another account granted is kept.
+			const accountSessions = sessions.filter(session => session.account.id === sessions[0].account.id);
+			// Only without another credential is a Connector-authorized one renewed, and then without its Connector scope, which only an explicit Connector action requests.
+			const withoutConnectorScope = accountSessions.map(session => ({ scopes: session.scopes.filter(scope => scope !== copilotConnectorsScope) }));
+			return copilotCredentialBaselineScopes(accountSessions, requestedScopes)
+				?? copilotCredentialBaselineScopes(withoutConnectorScope, requestedScopes)
+				?? minimalScopeSets.find(minimalScopes => accountSessions.some(session => this.scopesMatch(session.scopes, minimalScopes)));
+		} catch (error) {
+			this.logService.warn('[DefaultAccount] Unable to check the scopes of the existing sign-in; requesting the default scopes', getErrorMessage(error));
+			return undefined;
+		}
 	}
 
 	async signOut(): Promise<void> {

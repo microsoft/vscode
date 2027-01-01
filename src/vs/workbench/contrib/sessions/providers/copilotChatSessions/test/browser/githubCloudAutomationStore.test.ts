@@ -566,7 +566,7 @@ suite('GitHubCloudAutomationStore', () => {
 	});
 
 	test('temporarily suppresses repeated failed capability checks and retries after expiry', async () => {
-		const clock = useFakeTimers();
+		const clock = useFakeTimers({ toFake: ['Date'] });
 		const { store, api } = setup();
 		disposables.add(toDisposable(() => clock.restore()));
 		api.manageability.set(repository.repo, new Error('Offline'));

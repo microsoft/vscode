@@ -629,6 +629,19 @@ suite('ChatEntitlementService', () => {
 		));
 	}
 
+	test('distinguishes a resolved account without access from an unresolved one', async () => {
+		const keys = store.add(new ChangeEmittingContextKeyService());
+		const service = createService(keys);
+		const context = store.add(new ChatEntitlementContext(keys, store.add(new TestStorageService()), new NullLogService(), new TestConfigurationService(), NullTelemetryService));
+		const seen: ChatEntitlement[] = [];
+		store.add(service.onDidChangeEntitlement(() => seen.push(service.entitlement)));
+		for (const entitlement of [ChatEntitlement.Unresolved, ChatEntitlement.Unavailable, ChatEntitlement.Unresolved]) {
+			await context.update({ entitlement, organisations: undefined, isStaff: undefined, sku: undefined, copilotTrackingId: undefined });
+			keys.fireChange(ChatEntitlementContextKeys.Entitlement.unavailable.key);
+		}
+		assert.deepStrictEqual(seen, [ChatEntitlement.Unresolved, ChatEntitlement.Unavailable, ChatEntitlement.Unresolved]);
+	});
+
 	test('signals sentiment changes for every setup key that sentiment reads', () => {
 		const contextKeyService = store.add(new ChangeEmittingContextKeyService());
 		const service = createService(contextKeyService);

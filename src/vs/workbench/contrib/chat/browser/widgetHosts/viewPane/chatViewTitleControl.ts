@@ -7,9 +7,10 @@ import './media/chatViewTitleControl.css';
 import { addDisposableListener, DisposableResizeObserver, EventType, getWindow, h } from '../../../../../../base/browser/dom.js';
 import { renderAsPlaintext } from '../../../../../../base/browser/markdownRenderer.js';
 import { Gesture, EventType as TouchEventType } from '../../../../../../base/browser/touch.js';
+import { cancelOnDispose } from '../../../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
-import { Disposable, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { MarshalledId } from '../../../../../../base/common/marshallingIds.js';
 import { derived, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -46,6 +47,7 @@ export class ChatViewTitleControl extends Disposable {
 
 	private titleContainer: HTMLElement | undefined;
 	private titleLabel = this._register(new MutableDisposable<ChatViewTitleLabel>());
+	private readonly sessionPickerDisposables = this._register(new DisposableStore());
 
 	private readonly model = observableValue<IChatModel | undefined>(this, undefined);
 	private modelDisposables = this._register(new MutableDisposable());
@@ -102,8 +104,9 @@ export class ChatViewTitleControl extends Disposable {
 			async run(accessor: ServicesAccessor): Promise<void> {
 				const instantiationService = accessor.get(IInstantiationService);
 
+				that.sessionPickerDisposables.clear();
 				const agentSessionsPicker = instantiationService.createInstance(AgentSessionsPicker, that.titleLabel.value?.element, undefined);
-				await agentSessionsPicker.pickAgentSession();
+				await agentSessionsPicker.pickAgentSession(cancelOnDispose(that.sessionPickerDisposables));
 			}
 		}));
 	}
@@ -211,7 +214,11 @@ export class ChatViewTitleControl extends Disposable {
 			return;
 		}
 
-		this.titleContainer.classList.toggle('visible', this.shouldRender());
+		const visible = this.shouldRender();
+		if (!visible) {
+			this.sessionPickerDisposables.clear();
+		}
+		this.titleContainer.classList.toggle('visible', visible);
 		this.titleLabel.value?.updateTitle(title, harnessLabel);
 	}
 

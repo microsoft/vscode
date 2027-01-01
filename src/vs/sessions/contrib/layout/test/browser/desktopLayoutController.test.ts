@@ -1791,7 +1791,7 @@ suite('DesktopLayoutController', () => {
 		});
 	}
 
-	async function enterNoWorkspaceFromDetailsOnlyDraft(chatLayoutMode: 'session-shared' | 'chat-shared' | 'chat'): Promise<ISession> {
+	async function enterNoWorkspaceFromDetailsOnlyDraft(chatLayoutMode: 'session-shared' | 'chat-shared' | 'chat'): Promise<ITestSessionWithChat> {
 		createDesktopController({ desktopLayout: true, activateAux: true, chatLayoutMode, workspaceFolders: [{ uri: URI.file('/repo') }] });
 		const workspace = makeSession(URI.parse('session:workspace'), { isCreated: false, status: SessionStatus.Untitled });
 		const quickChat = makeSession(URI.parse('session:quick'), { isQuickChat: true, isCreated: false, status: SessionStatus.Untitled });
@@ -1835,6 +1835,18 @@ suite('DesktopLayoutController', () => {
 			assert.deepStrictEqual(await chooseWorkspace(quickChat), { editor: true, auxiliaryBar: false });
 		});
 	}
+
+	test('[desktop] chat: closing the side pane in No workspace beside another pane still restores a Details-only draft when a workspace is chosen alone', async () => {
+		const quickChat = await enterNoWorkspaceFromDetailsOnlyDraft('chat');
+		harness.visibleSessionsObs.set([quickChat, makeSession(URI.parse('session:other'))], undefined);
+		await timeout(0);
+		harness.layoutService.toggleSidePane();
+		harness.layoutService.toggleSidePane();
+		harness.visibleSessionsObs.set([quickChat], undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual(await chooseWorkspace(quickChat), { editor: false, auxiliaryBar: true });
+	});
 
 	test('[desktop] does not reveal the existing-session side pane profile after leaving a quick chat', async () => {
 		createDesktopController({ desktopLayout: true, activateAux: true });

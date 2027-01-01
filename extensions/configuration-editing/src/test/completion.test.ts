@@ -8,7 +8,6 @@ import * as assert from 'assert';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import 'mocha';
 
 
 const testFolder = fs.mkdtemp(path.join(os.tmpdir(), 'conf-editing-'));

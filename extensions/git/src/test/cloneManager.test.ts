@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -29,6 +28,19 @@ const tryOpenExistingRepository = Reflect.get(CloneManager.prototype, 'tryOpenEx
 
 suite('CloneManager', () => {
 	teardown(() => sinon.restore());
+
+	test('rejects empty and option-like clone sources after normalization', async () => {
+		const harness = {
+			repositoryCache: { get: sinon.stub().returns([]) },
+			cloneRepository: async () => undefined
+		};
+
+		for (const url of ['   ', '  -example', 'git clone --example']) {
+			await assert.rejects(CloneManager.prototype.clone.call(harness, url), { message: 'Invalid repository URL.' });
+		}
+
+		sinon.assert.notCalled(harness.repositoryCache.get);
+	});
 
 	test('notification progress does not interpret clone URLs as links', async () => {
 		const cloneRepository = Reflect.get(CloneManager.prototype, 'cloneRepository') as (

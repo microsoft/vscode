@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IContextMenuProvider } from '../../contextmenu.js';
+import { IContextMenuDelegate, IContextMenuProvider } from '../../contextmenu.js';
 import { $, addDisposableListener, append, EventHelper, EventType, isMouseEvent } from '../../dom.js';
 import { StandardKeyboardEvent } from '../../keyboardEvent.js';
 import { EventType as GestureEventType, Gesture } from '../../touch.js';
@@ -183,7 +183,7 @@ export interface IDropdownMenuOptions extends IBaseDropdownOptions {
 	closeAnimation?: IContextViewCloseAnimation;
 	getAnchor?: () => HTMLElement;
 	menuAsChild?: boolean; // scope down for #99448
-	menuAsPopover?: boolean; // host the menu as a popover inside the dropdown element
+	menuAsPopover?: IContextMenuDelegate['hostAsPopover'];
 	readonly skipTelemetry?: boolean;
 }
 
@@ -224,11 +224,19 @@ export class DropdownMenu extends BaseDropdown {
 
 		super.show();
 
+		// Resolved after showing, so that visibility listeners can still provide the actions
+		const actions = this.actions;
+		if (actions.length === 0) {
+			// Context menu services neither show an empty menu nor call `onHide` for it
+			this.hide();
+			return;
+		}
+
 		this.element.classList.add('active');
 
 		this._options.contextMenuProvider.showContextMenu({
 			getAnchor: () => this._options.getAnchor?.() ?? this.element,
-			getActions: () => this.actions,
+			getActions: () => actions,
 			getActionsContext: () => this.menuOptions ? this.menuOptions.context : null,
 			getActionViewItem: (action, options) => this.menuOptions && this.menuOptions.actionViewItemProvider ? this.menuOptions.actionViewItemProvider(action, options) : undefined,
 			getKeyBinding: action => this.menuOptions && this.menuOptions.getKeyBinding ? this.menuOptions.getKeyBinding(action) : undefined,

@@ -40,7 +40,7 @@ export interface IDropdownMenuActionViewItemOptions extends IBaseActionViewItemO
 	readonly getAnchor?: () => HTMLElement;
 	readonly anchorAlignmentProvider?: IAnchorAlignmentProvider;
 	readonly menuAsChild?: boolean;
-	readonly menuAsPopover?: boolean;
+	readonly menuAsPopover?: IDropdownMenuOptions['menuAsPopover'];
 	readonly skipTelemetry?: boolean;
 }
 

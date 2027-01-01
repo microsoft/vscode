@@ -5,8 +5,6 @@
 
 import './media/chatCustomizations.css';
 import { IManagedHoverContent, IManagedHoverOptions, IManagedHoverTooltipMarkdownString } from '../../../../../base/browser/ui/hover/hover.js';
-import { reset } from '../../../../../base/browser/dom.js';
-import { renderLabelWithIcons } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { raceCancellation } from '../../../../../base/common/async.js';
@@ -282,7 +280,6 @@ export class ChatCustomizationsActionViewItem extends MenuEntryActionViewItem {
 		private readonly hover: ChatCustomizationsHover,
 		private readonly location: ChatCustomizationsLocation,
 		migrationAvailable: IObservable<boolean> | undefined,
-		private readonly showLabel = false,
 		private readonly badge: IObservable<string | undefined> = constObservable(undefined),
 		@IKeybindingService keybindingService: IKeybindingService,
 		@INotificationService notificationService: INotificationService,
@@ -294,7 +291,7 @@ export class ChatCustomizationsActionViewItem extends MenuEntryActionViewItem {
 	) {
 		super(action, options, keybindingService, notificationService, contextKeyService, themeService, contextMenuService, accessibilityService);
 		this.disabledReason = options?.disabledReason;
-		this.options.label = showLabel;
+		this.options.label = false;
 		this.migrationAvailable = migrationAvailable ?? this._register(instantiationService.createInstance(CustomizationMigrationState, derived(this, reader => {
 			this.contextChanged.read(reader);
 			const sessionResource = this.hover.getSessionResource(this._context, reader);
@@ -315,22 +312,10 @@ export class ChatCustomizationsActionViewItem extends MenuEntryActionViewItem {
 			}
 		}));
 		container.classList.add('chat-customizations-action-item');
-		if (this.showLabel) {
-			container.classList.add('customization-link-widget');
-			this.label?.classList.add('monaco-button', 'monaco-text-button', 'sidebar-action-button');
-		}
 		this._register(autorun(reader => {
 			container.classList.toggle('migration-available', this.migrationAvailable.read(reader) || this.badge.read(reader) !== undefined);
 			this.updateTooltip();
 		}));
-	}
-
-	protected override updateLabel(): void {
-		if (this.showLabel && this.label) {
-			reset(this.label, ...renderLabelWithIcons(`$(${Codicon.extensions.id}) ${this._commandAction.label}`));
-		} else {
-			super.updateLabel();
-		}
 	}
 
 	protected override getTooltip(): string {

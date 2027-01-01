@@ -472,11 +472,19 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 
 		this.menubar = append(this.leftContent, $('div.menubar'));
 		this.menubar.setAttribute('role', 'menubar');
+		this.updateMenubarBackground();
 
 		this.customMenubarDisposables.add(customMenubar.onVisibilityChange(e => this.onMenubarVisibilityChanged(e)));
 		this.customMenubarDisposables.add(customMenubar.onFocusStateChange(focused => this.element.classList.toggle('menubar-focused', focused)));
 
 		customMenubar.create(this.menubar);
+	}
+
+	private updateMenubarBackground(): void {
+		// Chromium needs an opaque background on the menu's own layer for LCD text.
+		if (this.menubar && !this.installedCompactMenubar) {
+			this.menubar.style.backgroundColor = this.element.style.backgroundColor;
+		}
 	}
 
 	private uninstallMenubar(): void {
@@ -838,7 +846,8 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 			this.layoutToolbarMenuDisposables.clear();
 
 			if (this.layoutControlEnabled) {
-				this.layoutToolbarMenu = this.menuService.createMenu(MenuId.LayoutControlMenu, this.contextKeyService);
+				// Submenus of the layout control, such as the layouts menu of named layouts, change while the title bar keeps the menu
+				this.layoutToolbarMenu = this.menuService.createMenu(MenuId.LayoutControlMenu, this.contextKeyService, { emitEventsForSubmenuChanges: true });
 
 				this.layoutToolbarMenuDisposables.add(this.layoutToolbarMenu);
 				this.layoutToolbarMenuDisposables.add(this.layoutToolbarMenu.onDidChange(() => updateToolBarActions()));
@@ -893,6 +902,7 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 			const titleBackground = this.getColor(isInactive ? TITLE_BAR_INACTIVE_BACKGROUND : TITLE_BAR_ACTIVE_BACKGROUND, makeOpaque) || this.getColor(TITLE_BAR_ACTIVE_BACKGROUND, makeOpaque) || '';
 			const shellBackground = getModernUIShellBackground(this.theme, isInactive)?.toString() ?? '';
 			this.element.style.backgroundColor = titleBackground;
+			this.updateMenubarBackground();
 			this.layoutService.getContainer(getWindow(this.element)).style.setProperty('--modern-ui-shell-background', shellBackground);
 
 			if (this.appIconBadge) {

@@ -106,7 +106,7 @@ suite('Workbench - Terminal Typeahead', () => {
 
 		test('creates sane data', () => {
 			const stubs = createPredictionStubs(5);
-			const clock = useFakeTimers();
+			const clock = useFakeTimers({ toFake: ['Date'] });
 			ds.add(toDisposable(() => clock.restore()));
 			for (const s of stubs) { add.fire(s); }
 
@@ -127,7 +127,7 @@ suite('Workbench - Terminal Typeahead', () => {
 
 		test('sorts latencies numerically', () => {
 			const stubs = createPredictionStubs(3);
-			const clock = useFakeTimers();
+			const clock = useFakeTimers({ toFake: ['Date'] });
 			ds.add(toDisposable(() => clock.restore()));
 			for (const s of stubs) { add.fire(s); }
 
@@ -226,7 +226,7 @@ suite('Workbench - Terminal Typeahead', () => {
 		});
 
 		test('clears multi-character predictions without a server response', () => {
-			const clock = useFakeTimers();
+			const clock = useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 			ds.add(toDisposable(() => clock.restore()));
 			const t = ds.add(createMockTerminal({ lines: ['hello|'] }));
 			addon.activate(t.terminal);
@@ -237,7 +237,7 @@ suite('Workbench - Terminal Typeahead', () => {
 		});
 
 		test('does not run scheduled work after disposal', () => {
-			const clock = useFakeTimers();
+			const clock = useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 			ds.add(toDisposable(() => clock.restore()));
 			const t = ds.add(createMockTerminal({ lines: ['hello|'] }));
 			addon.activate(t.terminal);

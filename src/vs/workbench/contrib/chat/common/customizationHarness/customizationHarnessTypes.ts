@@ -36,6 +36,8 @@ export interface ICustomizationEnablement {
 	readonly inactiveReason?: string;
 	/** Localized explanation when enablement cannot be changed, for example because policy requires the item. */
 	readonly lockedReason?: string;
+	/** The enabled state the user's organization requires, when it manages the item's enablement. */
+	readonly organizationRequiredEnabled?: boolean;
 }
 
 /**

@@ -15,6 +15,8 @@ import { IKeybindingService } from '../../../../../../platform/keybinding/common
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../common/contributions.js';
 import { CHANGE_CELL_LANGUAGE, DETECT_CELL_LANGUAGE } from '../../notebookBrowser.js';
 import { INotebookCellStatusBarService } from '../../../common/notebookCellStatusBarService.js';
+import { NotebookCellTextModel } from '../../../common/model/notebookCellTextModel.js';
+import { NotebookTextModel } from '../../../common/model/notebookTextModel.js';
 import { CellKind, CellStatusbarAlignment, INotebookCellStatusBarItem, INotebookCellStatusBarItemList, INotebookCellStatusBarItemProvider } from '../../../common/notebookCommon.js';
 import { INotebookKernelService } from '../../../common/notebookKernelService.js';
 import { INotebookService } from '../../../common/notebookService.js';
@@ -70,11 +72,13 @@ class CellStatusBarLanguagePickerProvider implements INotebookCellStatusBarItemP
 	}
 }
 
-class CellStatusBarLanguageDetectionProvider implements INotebookCellStatusBarItemProvider {
+export class CellStatusBarLanguageDetectionProvider extends Disposable implements INotebookCellStatusBarItemProvider {
 
 	readonly viewType = '*';
 
-	private cache = new ResourceMap<{
+	private readonly cache = new ResourceMap<{
+		notebook: NotebookTextModel;
+		cell: NotebookCellTextModel;
 		contentVersion: number;
 		updateTimestamp: number;
 		cellLanguage: string;
@@ -89,7 +93,16 @@ class CellStatusBarLanguageDetectionProvider implements INotebookCellStatusBarIt
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ILanguageDetectionService private readonly _languageDetectionService: ILanguageDetectionService,
 		@IKeybindingService private readonly _keybindingService: IKeybindingService,
-	) { }
+	) {
+		super();
+		this._register(this._notebookService.onWillRemoveNotebookDocument(notebook => {
+			for (const [cellUri, cached] of this.cache) {
+				if (cached.notebook === notebook) {
+					this.cache.delete(cellUri);
+				}
+			}
+		}));
+	}
 
 	async provideCellStatusBarItems(uri: URI, index: number, token: CancellationToken): Promise<INotebookCellStatusBarItemList | undefined> {
 		const doc = this._notebookService.getNotebookTextModel(uri);
@@ -111,15 +124,19 @@ class CellStatusBarLanguageDetectionProvider implements INotebookCellStatusBarIt
 			'markdown' :
 			(this._languageService.getLanguageIdByLanguageName(cell.language) || cell.language);
 
-		if (!this.cache.has(cellUri)) {
-			this.cache.set(cellUri, {
+		let cached = this.cache.get(cellUri);
+		if (cached?.cell !== cell) {
+			// a different cell instance (e.g. after reopening the notebook) must not reuse a previous guess
+			cached = {
+				notebook: doc,
+				cell,
 				cellLanguage: currentLanguageId, // force a re-compute upon a change in configured language
 				updateTimestamp: 0, // facilitates a disposable-free debounce operation
 				contentVersion: 1, // dont run for the initial contents, only on update
-			});
+			};
+			this.cache.set(cellUri, cached);
 		}
 
-		const cached = this.cache.get(cellUri)!;
 		if (cached.cellLanguage !== currentLanguageId || (cached.updateTimestamp < Date.now() - 1000 && cached.contentVersion !== contentVersion)) {
 			cached.updateTimestamp = Date.now();
 			cached.cellLanguage = currentLanguageId;
@@ -161,13 +178,9 @@ class BuiltinCellStatusBarProviders extends Disposable {
 		@INotebookCellStatusBarService notebookCellStatusBarService: INotebookCellStatusBarService) {
 		super();
 
-		const builtinProviders = [
-			CellStatusBarLanguagePickerProvider,
-			CellStatusBarLanguageDetectionProvider,
-		];
-		builtinProviders.forEach(p => {
-			this._register(notebookCellStatusBarService.registerCellStatusBarItemProvider(instantiationService.createInstance(p)));
-		});
+		this._register(notebookCellStatusBarService.registerCellStatusBarItemProvider(instantiationService.createInstance(CellStatusBarLanguagePickerProvider)));
+		const languageDetectionProvider = this._register(instantiationService.createInstance(CellStatusBarLanguageDetectionProvider));
+		this._register(notebookCellStatusBarService.registerCellStatusBarItemProvider(languageDetectionProvider));
 	}
 }
 

@@ -89,13 +89,13 @@ export type EditorWindowSessionsHeader = 'title' | 'section';
 
 /**
  * The options of the Sessions view in an editor window, wherever it shows: the actions of its header in its title or in its
- * section header (`header`), without the customizations, listing the sessions of the window's folders only while it has some (`scoped`), and grouped as
+ * section header (`header`), without the navigation rows above the sessions header, listing the sessions of the window's folders only while it has some (`scoped`), and grouped as
  * `groupings` says, such as {@link CHAT_VIEW_SESSIONS_GROUPINGS}, with the "Chats" section also under time grouping. With `inbox`,
  * as the Chat view's sessions list, whose `groupings` then offer Inbox too, it remembers its grouping apart from the Agents window
  * ({@link ChatViewSessionsGroupingState}) and keeps replies and approvals in the current chat.
  */
 export function createEditorWindowSessionsViewOptions(options: IViewletViewOptions, scoped: IObservable<boolean>, groupings: IObservable<ISessionsViewGroupings>, header: EditorWindowSessionsHeader = 'title', inbox = false): IViewletViewOptions & ISessionsViewOptions {
-	const view: IViewletViewOptions & ISessionsViewOptions = { ...options, headerInTitle: header === 'title', showCustomizations: false, scoped, groupings, quickChatsInTimeGrouping: true };
+	const view: IViewletViewOptions & ISessionsViewOptions = { ...options, headerInTitle: header === 'title', showNavigation: false, scoped, groupings, quickChatsInTimeGrouping: true };
 	return inbox ? { ...view, groupingState: new SyncDescriptor(ChatViewSessionsGroupingState), inboxAutoAdvance: false, leaveInboxWithoutChat: true } : view;
 }
 

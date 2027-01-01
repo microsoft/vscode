@@ -71,6 +71,19 @@ export function omitsReasoningSummary(modelId: string | undefined, config: { rea
 	return !!model && config.providers?.find(candidate => candidate.name === model.provider)?.wireApi === 'responses';
 }
 
+/**
+ * The reasoning effort a session on `modelId` asks for when the user chose none: `high` for a registered model
+ * source's model in `config` that thinks adaptively and offers no efforts to choose from, as VS Code's BYOK
+ * provider asks it for. The runtime would otherwise use its own default for a model ID it knows.
+ */
+export function getModelSourceDefaultReasoningEffort(modelId: string | undefined, config: { readonly models?: readonly ProviderModelConfig[] }): 'high' | undefined {
+	if (!modelId || !isModelSourceModelId(modelId)) {
+		return undefined;
+	}
+	const supports = config.models?.find(candidate => `${candidate.provider}/${candidate.id}` === modelId)?.capabilities?.supports;
+	return supports?.adaptive_thinking === 'required' && !supports.reasoningEffort ? 'high' : undefined;
+}
+
 /** One model of a registered model source, as the Copilot agent lists it and the runtime calls it. */
 export interface ICopilotModelSourceModel {
 	/** The registration's `id`. */
@@ -125,6 +138,8 @@ export function getCopilotModelSourceModels(source: IAgentModelSource): readonly
 			...(model.vision !== undefined ? { vision: model.vision } : {}),
 			...(model.toolCalling !== undefined ? { toolCalls: model.toolCalling } : {}),
 			...(model.reasoningEfforts?.length ? { reasoningEffort: true } : {}),
+			// `required` rather than `optional`, so the runtime thinks adaptively even for an id it knows with a fixed budget.
+			...(model.adaptiveThinking ? { adaptive_thinking: 'required' as const } : {}),
 		};
 		return {
 			modelSourceId: source.id,

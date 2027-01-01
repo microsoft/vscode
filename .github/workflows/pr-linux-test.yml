@@ -100,6 +100,7 @@ jobs:
       - name: Download the workspace image scripts
         id: image-scripts
         continue-on-error: true
+        timeout-minutes: 3
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,7 +115,7 @@ jobs:
           for file in "${files[@]}"; do
             args+=(-o "$dir/${file#.github/workflows/workspace_image/}" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA")
           done
-          curl -fsSL --retry 3 --parallel --create-dirs -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "${args[@]}"
+          curl -fsSL --fail-early --retry 3 --connect-timeout 10 --max-time 30 --create-dirs -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "${args[@]}"
           for file in "${files[@]}"; do
             [ -s "$dir/${file#.github/workflows/workspace_image/}" ]
           done
@@ -207,8 +208,6 @@ jobs:
             fi
             echo "pnpm install failed $i, trying again..."
           done
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # On a workspace image, pnpm installs only what changed since the commit of the image, and
       # setup-env.sh reuses the sysroots and compilers in its .build folder

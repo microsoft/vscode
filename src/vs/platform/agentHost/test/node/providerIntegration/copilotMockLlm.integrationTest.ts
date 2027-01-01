@@ -683,8 +683,6 @@ await joinSession({
 			dispatchTurn(client, sessionUri, 'turn-env-canvas', `[scenario:${ENV_CANVAS_SCENARIO_ID}] Open the env canvas.`, clientSeq++);
 			const openCanvasReady = await waitForConfirmation('open_canvas');
 			confirm(chat, openCanvasReady);
-			const launchReady = await waitForConfirmation('extension_permission_consent');
-			confirm(chat, launchReady, 'allow-once');
 			const consentReady = await waitForConfirmation('extension_env_consent');
 			confirm(chat, consentReady, 'allow-once');
 			const openCanvasComplete = getActionEnvelope(await client.waitForNotification(n =>
@@ -701,12 +699,10 @@ await joinSession({
 			assert.ok(state && hasKey(state, { uri: true }));
 			await client.waitForNotification(n => isActionNotification(n, ActionType.ChatTurnComplete) && (getActionEnvelope(n).action as ChatTurnCompleteAction).turnId === 'turn-env-canvas', 90_000);
 			assert.deepStrictEqual({
-				launch: launchReady.invocationMessage,
 				consent: { title: consentReady.confirmationTitle, message: consentReady.invocationMessage, options: consentReady.options?.map(option => option.id) },
 				openCanvasSucceeded: openCanvasComplete.result.success,
 				uri: (state as CanvasState).uri,
 			}, {
-				launch: `Extension 'env-canvas' (project:env-canvas) wants to start. Its code runs with access to this session.`,
 				consent: {
 					title: 'Allow env-canvas to Read Sensitive Environment Variables?',
 					message: `Extension 'env-canvas' (project:env-canvas) wants to read these sensitive environment variables: ${SENSITIVE_VARIABLE}. Their values may be credentials, which the extension could send anywhere or pass to processes it starts.`,

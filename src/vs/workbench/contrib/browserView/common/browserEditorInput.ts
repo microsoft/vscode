@@ -273,7 +273,8 @@ export class BrowserEditorInput extends EditorInput {
 	}
 
 	override get capabilities(): EditorInputCapabilities {
-		return EditorInputCapabilities.ForceReveal | EditorInputCapabilities.Readonly;
+		// Drags dropped into the editor, as while Shift is held over its drop overlay, go to the page.
+		return EditorInputCapabilities.ForceReveal | EditorInputCapabilities.Readonly | EditorInputCapabilities.CanDropIntoEditor;
 	}
 
 	override get resource(): URI {

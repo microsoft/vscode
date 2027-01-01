@@ -78,7 +78,6 @@ export const AGENT_HOST_SKILL_BUTTONS: readonly IAgentHostSkillButtonSpec[] = [
 		extraWhen: ContextKeyExpr.and(
 			ContextKeyExpr.false(),
 			ActiveSessionContextKeys.IsolationMode.isEqualTo(IsolationMode.Worktree),
-			ActiveSessionContextKeys.IsMergeBaseBranchProtected.negate(),
 			ActiveSessionContextKeys.HasPullRequest.negate(),
 			ContextKeyExpr.or(ActiveSessionContextKeys.HasUncommittedChanges, ActiveSessionContextKeys.HasOutgoingChanges),
 		),

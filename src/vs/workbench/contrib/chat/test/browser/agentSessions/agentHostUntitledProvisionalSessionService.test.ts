@@ -1893,6 +1893,114 @@ suite('AgentHostUntitledProvisionalSessionService', () => {
 		assert.strictEqual(provisional.get(ui), undefined);
 	});
 
+	suite('multi-root draft trust', () => {
+		const primary = URI.file('/workspace/one');
+		const secondary = URI.file('/workspace/two');
+		const ui = URI.parse('agent-host-codex:/untitled-workspace-trust');
+		const create = () => provisional.getOrCreate(ui, 'codex', primary);
+
+		setup(() => {
+			workspaceFolders = [primary, secondary];
+			workbenchState = WorkbenchState.WORKSPACE;
+			agentHost.rootStateAgents = [agentInfo('codex', true)];
+		});
+
+		test('waits for trust in the workspace and every folder', async () => {
+			workspaceTrusted = false;
+			const restricted = await create();
+			workspaceTrusted = true;
+			untrustedFolders.add(secondary.toString());
+			const partial = await create();
+			const beforeGrant = agentHost.createCalls.length;
+			untrustedFolders.clear();
+			const trusted = await create();
+
+			assert.deepStrictEqual({
+				restricted: restricted?.scheme,
+				partial: partial?.scheme,
+				beforeGrant,
+				trusted: trusted?.scheme,
+				creates: agentHost.createCalls.length,
+			}, {
+				restricted: undefined,
+				partial: undefined,
+				beforeGrant: 0,
+				trusted: 'codex',
+				creates: 1,
+			});
+		});
+
+		test('rechecks folder trust after resolving approvals', async () => {
+			legacyApprovalRestricted = true;
+			const gate = new DeferredPromise<ResolveSessionConfigResult>();
+			cleanup.add({ dispose: () => gate.cancel() });
+			agentHost.resolveQueue.push(gate.p);
+			const pending = create();
+			await timeout(0);
+			untrustedFolders.add(secondary.toString());
+			onDidChangeTrustedFolders.fire();
+			gate.complete({ schema: makeSchema(false), values: {} });
+
+			assert.deepStrictEqual({ result: (await pending)?.scheme, approvals: agentHost.resolveCalls.length, creates: agentHost.createCalls.length }, {
+				result: undefined, approvals: 1, creates: 0,
+			});
+		});
+
+		test('disposes a candidate that loses workspace trust during creation', async () => {
+			const gate = new DeferredPromise<void>();
+			cleanup.add({ dispose: () => gate.cancel() });
+			agentHost.createGate = gate;
+			const pending = create();
+			await timeout(0);
+			workspaceTrusted = false;
+			onDidChangeTrust.fire(false);
+			gate.complete();
+
+			assert.deepStrictEqual({ result: (await pending)?.scheme, published: provisional.get(ui)?.scheme, disposed: agentHost.disposed.map(uri => uri.scheme) }, {
+				result: undefined, published: undefined, disposed: ['codex'],
+			});
+		});
+
+		test('does not rebind a draft after folder trust is withdrawn', async () => {
+			await create();
+			untrustedFolders.add(secondary.toString());
+			onDidChangeTrustedFolders.fire();
+			const published = await provisional.waitForPending(ui);
+			const real = ui.with({ path: '/bound' });
+			const rebound = await provisional.tryRebind(ui, real, 'codex');
+
+			assert.deepStrictEqual({
+				published: published?.scheme,
+				rebound: rebound?.scheme,
+				creates: agentHost.createCalls.length,
+				disposed: agentHost.disposed.map(uri => uri.scheme),
+			}, {
+				published: undefined, rebound: undefined, creates: 1, disposed: ['codex'],
+			});
+		});
+
+		test('rechecks folders added during a pending rebind trust check', async () => {
+			await create();
+			const gate = new DeferredPromise<boolean>();
+			cleanup.add({ dispose: () => gate.cancel() });
+			trustCheck = gate;
+			const pending = provisional.tryRebind(ui, ui.with({ path: '/bound' }), 'codex');
+			await timeout(0);
+			const added = URI.file('/workspace/three');
+			workspaceFolders.push(added);
+			untrustedFolders.add(added.toString());
+			onDidChangeWorkspaceFolders.fire({ added: [workspaceFolder(added, 2)], removed: [], changed: [] });
+			trustCheck = undefined;
+			gate.complete(true);
+
+			const rebound = await pending;
+			await provisional.waitForPending(ui);
+			assert.deepStrictEqual({ rebound: rebound?.scheme, creates: agentHost.createCalls.length }, {
+				rebound: undefined, creates: 1,
+			});
+		});
+	});
+
 	test('getOrCreate does not spawn a backend provisional in an untrusted working directory folder', async () => {
 		// Workspace is trusted, but the target working directory is a
 		// standalone untrusted folder (e.g. a per-session folder outside the

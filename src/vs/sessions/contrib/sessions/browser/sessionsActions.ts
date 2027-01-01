@@ -14,7 +14,8 @@ import { autorun, IObservable, IReader, observableSignalFromEvent, observableVal
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { IExtUri } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { hasKey } from '../../../../base/common/types.js';
+import { hasKey, isDefined } from '../../../../base/common/types.js';
+import { IMatch } from '../../../../base/common/filters.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuRegistry, MenuId, registerAction2, MenuItemAction, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
@@ -35,16 +36,16 @@ import { observableConfigValue } from '../../../../platform/observable/common/pl
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
 import { IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../../../platform/quickinput/common/quickInput.js';
-import { ActiveEditorContext, EditorAreaFocusContext, FocusedViewContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, LayoutModeContext } from '../../../../workbench/common/contextkeys.js';
+import { ActiveEditorContext, ChordRepeatContext, EditorAreaFocusContext, FocusedViewContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, LayoutModeContext } from '../../../../workbench/common/contextkeys.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { IViewsService } from '../../../../workbench/services/views/common/viewsService.js';
 import { getQuickNavigateHandler, inQuickPickContext } from '../../../../workbench/browser/quickaccess.js';
 import { Menus, SessionHeaderMenus } from '../../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
 import { SessionsCategories } from '../../../../workbench/contrib/sessions/common/categories.js';
-import { CanGoBackContext, CanGoForwardContext, MultipleSessionsVisibleContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionHasSplitChatsContext, SessionIsMaximizedContext, SessionIsStickyContext, SessionsFocusContext, SessionSupportsMultipleChatsContext, SessionSupportsRenameContext, SessionsWelcomeVisibleContext, SessionIdContext, SessionHasMultipleCommittedChatsContext, SessionHasMultipleOpenChatsContext, SessionsPickerVisibleContext, SessionActiveChatIsClosableContext, SessionFocusedChatIsRenameTargetContext, SessionActiveChatIsDeletableContext, SessionActiveChatIsUntitledContext, SessionChatsPickerVisibleContext, SessionActiveChatHasSideChatsContext, SessionActiveChatResourceContext, SessionsEditorScopeContext, SessionsHasClosedItemContext, IsNewChatSessionContext, SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext, SessionHeaderActiveChatIsPinnedContext, SessionHeaderShowsChatContext, SessionHeaderTargetsChatContext, SessionInChatEditorContext, SessionItemIsMultiSelectionContext, IsPhoneLayoutContext, SessionToolbarShowsSessionContext, SessionsListRearrangeContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { CanGoBackContext, CanGoForwardContext, MultipleSessionsVisibleContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionHasSplitChatsContext, SessionIsMaximizedContext, SessionIsStickyContext, SessionsFocusContext, SessionSupportsMultipleChatsContext, SessionSupportsRenameContext, SessionsWelcomeVisibleContext, SessionIdContext, SessionHasMultipleCommittedChatsContext, SessionHasMultipleOpenChatsContext, SessionsPickerVisibleContext, SessionActiveChatIsClosableContext, SessionFocusedChatIsRenameTargetContext, SessionActiveChatIsDeletableContext, SessionActiveChatIsUntitledContext, SessionChatsPickerVisibleContext, SessionActiveChatHasSideChatsContext, SessionActiveChatResourceContext, SessionsEditorScopeContext, SessionsHasClosedItemContext, IsNewChatSessionContext, SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext, SessionHeaderActiveChatIsPinnedContext, SessionHeaderShowsChatContext, SessionHeaderTargetsChatContext, SessionInChatEditorContext, SessionItemIsMultiSelectionContext, IsPhoneLayoutContext, SessionToolbarShowsSessionContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { SessionsTitleBarNewSessionEnabledContext } from '../../../common/agentsWindowContextKeys.js';
-import { ARRANGE_SESSIONS_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, CLOSE_SESSION_COMMAND_ID, DETACH_CHAT_COMMAND_ID, EVEN_SESSION_SIZES_COMMAND_ID, FOCUS_ACTIVE_SESSION_COMMAND_ID, FOCUS_NEXT_CHAT_GROUP_COMMAND_ID, FOCUS_PREVIOUS_CHAT_GROUP_COMMAND_ID, MOVE_CHAT_TO_NEXT_GROUP_COMMAND_ID, MOVE_CHAT_TO_PREVIOUS_GROUP_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, SESSION_GRID_DOCK_COMMANDS, SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SPLIT_CHAT_GROUP_DOWN_COMMAND_ID, SPLIT_CHAT_GROUP_RIGHT_COMMAND_ID, TOGGLE_MAXIMIZE_SESSION_COMMAND_ID, TOGGLE_PIN_CHAT_COMMAND_ID, TOGGLE_PIN_SESSION_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { ADD_CHAT_TO_SESSION_COMMAND_ID, ARRANGE_SESSIONS_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, CLOSE_SESSION_COMMAND_ID, DETACH_CHAT_COMMAND_ID, EVEN_SESSION_SIZES_COMMAND_ID, FOCUS_ACTIVE_SESSION_COMMAND_ID, FOCUS_NEXT_CHAT_GROUP_COMMAND_ID, FOCUS_PREVIOUS_CHAT_GROUP_COMMAND_ID, MOVE_CHAT_TO_NEXT_GROUP_COMMAND_ID, MOVE_CHAT_TO_PREVIOUS_GROUP_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, SESSION_GRID_DOCK_COMMANDS, SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SPLIT_CHAT_GROUP_DOWN_COMMAND_ID, SPLIT_CHAT_GROUP_RIGHT_COMMAND_ID, TOGGLE_MAXIMIZE_SESSION_COMMAND_ID, TOGGLE_PIN_CHAT_COMMAND_ID, TOGGLE_PIN_SESSION_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISideChatPlacementService } from '../../../../workbench/contrib/sessions/browser/sideChatPlacement.js';
 import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -79,6 +80,8 @@ import { logSessionsInteraction, SessionsInteractionSource } from '../../../../w
 import { NEW_SESSION_ACTION_ID, NEW_SESSION_IN_CHAT_WINDOW_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { IWindowCommandContext } from '../../../../workbench/common/windowCommandContext.js';
 import { groupSessionsForPicker } from './sessionsPicker.js';
+import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { SessionSearchModel } from '../../../../workbench/contrib/sessions/common/sessionSearch.js';
 import { getSessionConversationActionId, SESSION_CONVERSATION_SIDE_CHATS_GROUP } from '../../../../workbench/contrib/sessions/browser/sessionConversationGroups.js';
 import { SessionsList } from '../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
 import { ISessionChatItem, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemCanRenameContext, SessionChatItemHasMoveDestinationContext, SessionChatItemIsUntitledContext, SessionItemHasMoveDestinationContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionsGrouping, SessionsListFocusedChatItemContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
@@ -89,7 +92,7 @@ import { SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode } from '../../../../wo
 import { Direction } from '../../../../base/browser/ui/grid/grid.js';
 import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ChatMoveSettingId } from '../../../../platform/agentHost/common/agentHostChatMove.js';
-import { IChatEntitlementService } from '../../../../workbench/services/chat/common/chatEntitlementService.js';
+import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { getChatMoveDestinations, getSessionMoveDestinations, isChatMoveDndEnabled, isCrossAgentChatMoveEnabled, ISessionsListMoveDestination, runSessionsListMove, SessionsListMove } from '../../../../workbench/contrib/sessions/browser/views/sessionsListChatMove.js';
 
@@ -157,6 +160,7 @@ registerAction2(class ShowSessionsPickerAction extends Action2 {
 		const quickInputService = accessor.get(IQuickInputService);
 		const sessionsListModelService = accessor.get(ISessionsListModelService);
 		const sessionsManagementService = accessor.get(ISessionsManagementService);
+		const sessionsProvidersService = accessor.get(ISessionsProvidersService);
 		const contextKeyService = accessor.get(IContextKeyService);
 		const composerService = accessor.get(INewSessionComposerService);
 
@@ -211,7 +215,11 @@ registerAction2(class ShowSessionsPickerAction extends Action2 {
 		};
 
 		const picker = quickInputService.createQuickPick<ISessionPickItem>({ useSeparators: true });
-		picker.placeholder = localize('searchSessions', "Search sessions by name or folder");
+		// Hosts that can search also find sessions by their messages, which matching on labels and details cannot.
+		const providerSearches = sessionsProvidersService.getProviders().map(provider => provider.createSessionSearch?.()).filter(isDefined);
+		picker.placeholder = providerSearches.length
+			? localize('searchSessionsWithMessages', "Search sessions by name, folder, or message")
+			: localize('searchSessions', "Search sessions by name or folder");
 		picker.canAcceptInBackground = true;
 		// Match on the detail row too so sessions can be found by their folder.
 		picker.matchOnDetail = true;
@@ -220,6 +228,8 @@ registerAction2(class ShowSessionsPickerAction extends Action2 {
 
 		const disposables = new DisposableStore();
 		disposables.add(picker);
+		const search = disposables.add(new SessionSearchModel(providerSearches));
+		disposables.add(picker.onDidChangeValue(value => search.setQuery(value)));
 		const sessionsChanged = observableSignalFromEvent('sessionsPickerSessionsChanged', sessionsManagementService.onDidChangeSessions);
 		disposables.add(autorun(reader => {
 			sessionsChanged.read(reader);
@@ -230,24 +240,50 @@ registerAction2(class ShowSessionsPickerAction extends Action2 {
 				label: `$(add) ${localize('newSession', "New Session")}`,
 				session: undefined,
 			}];
+			// The hosts' matches: those in a session's title show in its usual place, those only in a message after the rest.
+			const searchResults = search.results.read(reader) ?? [];
+			const titleMatches = new Map<string, IMatch[]>();
+			const messageMatches = searchResults.filter(result => {
+				if (result.matchInTitle || result.match === result.session.title.read(reader)) {
+					titleMatches.set(result.session.sessionId, [...result.highlights]);
+					return false;
+				}
+				return true;
+			});
 			let firstSessionItem: ISessionPickItem | undefined;
+			const shownSessions = new Set<string>();
 			const appendSessions = (label: string, sessions: readonly ISession[]): void => {
 				if (sessions.length === 0) {
 					return;
 				}
 				items.push({ type: 'separator', label });
 				for (const session of sessions) {
-					const item = toPickItem(session, reader);
+					const highlights = titleMatches.get(session.sessionId);
+					// Always shown when the host matched its title, which the picker's own filter may not match.
+					const item: ISessionPickItem = highlights ? { ...toPickItem(session, reader), alwaysShow: true, highlights: { label: highlights } } : toPickItem(session, reader);
+					shownSessions.add(session.sessionId);
 					firstSessionItem ??= item;
 					items.push(item);
 				}
 			};
 
-			appendSessions(localize('sessionsPickerNeedsInput', "needs attention"), sessionGroups.needsInput);
+			appendSessions(localize('sessionsPickerNeedsInput', "needs input"), sessionGroups.needsInput);
 			appendSessions(localize('sessionsPickerUnread', "unread"), sessionGroups.unread);
 			appendSessions(localize('recentlyOpened', "recently opened"), sessionGroups.recent);
 			appendSessions(localize('otherSessions', "other sessions"), sessionGroups.other);
 
+			// Matches the groups above do not show, such as done sessions, and sessions found only by a message.
+			const otherMatches = searchResults.filter(result => !shownSessions.has(result.session.sessionId) || messageMatches.includes(result));
+			if (otherMatches.length) {
+				items.push({ type: 'separator', label: localize('sessionsPickerOtherMatches', "other matches") });
+				for (const result of otherMatches) {
+					const highlights = titleMatches.get(result.session.sessionId);
+					// Always shown: the picker's own filter may not match the query as the host did.
+					items.push(highlights
+						? { ...toPickItem(result.session, reader), id: `match:${result.session.sessionId}`, alwaysShow: true, highlights: { label: highlights } }
+						: { ...toPickItem(result.session, reader), id: `message:${result.session.sessionId}`, detail: `$(${Codicon.blank.id}) $(${Codicon.comment.id}) ${result.match}`, alwaysShow: true });
+				}
+			}
 			const activeItemId = picker.activeItems[0]?.id;
 			picker.items = items;
 			const activeItem = activeItemId
@@ -1047,12 +1083,11 @@ registerAction2(class DeleteSessionListChatAction extends Action2 {
 });
 
 // "New Nested Session" starts a nested session from the Sessions list.
-const ADD_CHAT_TO_SESSION_ACTION_ID = 'sessions.chatCompositeBar.addChat';
 
 registerAction2(class AddChatToSessionAction extends Action2 {
 	constructor() {
 		super({
-			id: ADD_CHAT_TO_SESSION_ACTION_ID,
+			id: ADD_CHAT_TO_SESSION_COMMAND_ID,
 			title: localize2('chatCompositeBar.addChat', "New Nested Session"),
 			icon: Codicon.add,
 			precondition: SessionItemIsMultiSelectionContext.negate(),
@@ -1956,14 +1991,15 @@ export class NewSessionSplitButtonActionViewItem extends NewSplitButtonActionVie
 	}
 }
 
-// The New menu of the sessions sidebar header, which shows as the New split button.
+// The New menu of the sessions sidebar header, which shows as the New split button where the sidebar shows no New Session row
+// above the Sessions header: on phones and while AI features are disabled or hidden.
 MenuRegistry.appendMenuItem(Menus.SidebarSessionsHeader, {
 	submenu: Menus.SidebarSessionsNew,
 	title: localize2('sessions.newMenu', "New"),
 	icon: Codicon.add,
 	group: 'navigation',
 	order: 0,
-	when: SessionsListRearrangeContext.negate(),
+	when: ContextKeyExpr.or(IsPhoneLayoutContext, ChatContextKeys.enabled.negate(), ChatEntitlementContextKeys.Setup.hidden),
 });
 
 /**
@@ -2561,11 +2597,13 @@ for (const item of sessionGridActions) {
 						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | item.key),
 						weight: KeybindingWeight.SessionsContrib,
 						when: SessionsFocusContext,
+						repeat: ChordRepeatContext,
 					} : operation !== 'resize' ? {
 						// Move: the chords of Move Editor Group, which take precedence while a session pane has focus. Dock adds Shift.
 						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, (operation === 'dock' ? KeyMod.Shift : 0) | item.key),
 						weight: KeybindingWeight.SessionsContrib,
 						when: ContextKeyExpr.and(SessionsFocusContext, notInPlainTextFieldWhen),
+						repeat: ChordRepeatContext,
 					} : undefined,
 				});
 			}

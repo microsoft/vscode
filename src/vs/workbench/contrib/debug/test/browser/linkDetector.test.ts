@@ -13,6 +13,11 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ITunnelService } from '../../../../../platform/tunnel/common/tunnel.js';
 import { WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
+import { IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
+import { IResourceEditorInput } from '../../../../../platform/editor/common/editor.js';
+import { timeout } from '../../../../../base/common/async.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { DebugLinkHoverBehavior, fileLinkToUri, LinkDetector } from '../../browser/linkDetector.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { IHighlight } from '../../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
@@ -398,5 +403,62 @@ suite('Debug - Link Detector - fileLinkToUri', () => {
 
 		assert.strictEqual(actual.scheme, Schemas.file);
 		assert.strictEqual(actual.path, isWindows ? '/c:/foo/bar.js' : '/Users/foo/bar.js');
+	});
+});
+
+suite('Debug - Link Detector - remote', () => {
+
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const localFile = URI.file(isWindows ? 'C:\\foo\\bar.js' : '/foo/bar.js');
+	const remoteFile = localFile.with({ scheme: Schemas.vscodeRemote, authority: 'test+test' });
+
+	/**
+	 * Ctrl+clicks each link in a remote window where only xisting files can be
+	 * stat'ed, and returns the resources that got opened.
+	 */
+	async function openLinks(inputs: string[], existing: URI[]): Promise<string[]> {
+		const instantiationService = <TestInstantiationService>workbenchInstantiationService(undefined, disposables);
+		instantiationService.stub(ITunnelService, { canTunnel: () => false });
+		instantiationService.stub(IWorkbenchEnvironmentService, { remoteAuthority: 'test+test' });
+		instantiationService.stub(IFileService, {
+			stat: async (resource: URI) => existing.some(e => e.toString() === resource.toString()) ? { isDirectory: false } as IFileStatWithMetadata : Promise.reject(new Error('not found'))
+		});
+		const opened: string[] = [];
+		instantiationService.stub(IEditorService, 'openEditor', async (editor: IResourceEditorInput) => { opened.push(editor.resource.toString()); return undefined; });
+		const linkDetector = instantiationService.createInstance(LinkDetector);
+
+		const store = disposables.add(new DisposableStore());
+		for (const input of inputs) {
+			const output = linkDetector.linkify(input, { type: DebugLinkHoverBehavior.None, store });
+			await timeout(0);
+			output.firstElementChild!.dispatchEvent(new MouseEvent('click', { ctrlKey: true, metaKey: true }));
+			await timeout(0);
+		}
+		return opened;
+	}
+
+	test('prefers the remote file and falls back to the local one (#111143)', async () => {
+		const inputs = [localFile.fsPath, localFile.toString()];
+		assert.deepStrictEqual({
+			remoteExists: await openLinks(inputs, [remoteFile, localFile]),
+			onlyLocalExists: await openLinks(inputs, [localFile]),
+		}, {
+			remoteExists: [remoteFile.toString(), remoteFile.toString()],
+			onlyLocalExists: [localFile.toString(), localFile.toString()],
+		});
+	});
+
+	test('preserves explicit file authorities', async () => {
+		if (!isWindows) {
+			return;
+		}
+
+		const uncFile = URI.parse('file://fileserver/share/foo.js');
+		const remoteUncFile = uncFile.with({ scheme: Schemas.vscodeRemote, authority: 'test+test' });
+		assert.deepStrictEqual(
+			await openLinks([uncFile.toString()], [remoteUncFile, uncFile]),
+			[uncFile.toString()]
+		);
 	});
 });

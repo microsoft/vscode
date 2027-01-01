@@ -46,7 +46,8 @@ export function registerEdgeScrollbar(container: HTMLElement): IDisposable {
 			const bounds = part.getBoundingClientRect();
 			const cellBounds = part.parentElement?.getBoundingClientRect();
 			const scale = bounds.width / part.offsetWidth;
-			const contentRight = bounds.left + (part.clientLeft + part.clientWidth) * scale;
+			const borderRight = Number.parseFloat(window.getComputedStyle(part).borderRightWidth);
+			const contentRight = bounds.right - borderRight * scale;
 			if (!cellBounds || Math.abs(containerBounds.right - cellBounds.right) > 1 || event.clientY < bounds.top || event.clientY >= bounds.bottom) {
 				continue;
 			}

@@ -17,7 +17,7 @@ import { ISessionDraftConfiguration } from './sessionsProvider.js';
 
 export interface ISavedSessionDraftTarget {
 	readonly folderUri?: URI;
-	/** The workspace the draft's session was picked in, of the Workspaces group. */
+	/** The workspace the draft's session was picked in, of those the workspace picker lists. */
 	readonly sessionWorkspaceUri?: URI;
 	/** The folders of the draft's session, its folder first, when the user added folders to it. */
 	readonly sessionFolders?: readonly URI[];

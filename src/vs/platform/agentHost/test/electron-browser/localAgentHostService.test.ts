@@ -10,10 +10,13 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { constObservable, autorun, observableValue, waitForState } from '../../../../base/common/observable.js';
+import { IAgentHostEnablementService } from '../../common/agentHostEnablementService.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ChannelClient, ChannelServer, IChannel, IChannelClient, IChannelServer, IServerChannel, ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
+import type { IpcRenderer } from '../../../../base/parts/sandbox/electron-browser/electronTypes.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { IEnvironmentService } from '../../../environment/common/environment.js';
@@ -24,23 +27,26 @@ import { INotificationService } from '../../../notification/common/notification.
 import { TestNotificationService } from '../../../notification/test/common/testNotificationService.js';
 import { ITelemetryData } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryServiceShape } from '../../../telemetry/common/telemetryUtils.js';
+import { IWorkspaceContextService, Workspace, WorkspaceFolder } from '../../../workspace/common/workspace.js';
 import { AgentHostClientState, AgentHostProtocolClient } from '../../browser/agentHostProtocolClient.js';
-import { IMcpNotification, isFatalAgentHostStartError, toFatalAgentHostStartError } from '../../common/agent.js';
+import { type IAgentCreateSessionConfig, IMcpNotification, isFatalAgentHostStartError, toFatalAgentHostStartError } from '../../common/agent.js';
 import { AGENT_HOST_CLIENT_PROXY_CHANNEL } from '../../common/agentHostClientProxyChannel.js';
 import { AGENT_HOST_CLIENT_COMMANDS_CHANNEL } from '../../common/agentHostClientCommandsChannel.js';
 import { AGENT_HOST_CLIENT_BYOK_LM_CHANNEL, AgentHostClientByokLmChannel } from '../../common/agentHostClientByokLmChannel.js';
 import { AgentHostClientType, editorWindowAgentHostClientInfo } from '../../common/agentHostClientInfo.js';
+import { SYNCED_CUSTOMIZATION_SCHEME } from '../../common/agentHostCustomizationUri.js';
 import { AgentHostStartupTelemetry } from '../../common/agentHostStartupTelemetry.js';
 import { AgentHostClientConnectionKind } from '../../common/agentHostTelemetry.js';
-import { AgentHostOTelEnabledSettingId, AgentHostOTelOtlpEndpointSettingId, AgentHostOTelPolicyState, IAgentCreateChatRequestOptions, IAgentHostManagementService, IAgentHostOTelPolicyReadiness, IAgentHostOTelSettings } from '../../common/agentService.js';
+import { AgentHostGetMissionControlEnvironmentIdIpcChannel, AgentHostOTelEnabledSettingId, AgentHostOTelOtlpEndpointSettingId, AgentHostOTelPolicyState, AgentHostWithdrawMissionControlIpcChannel, IAgentCreateChatRequestOptions, IAgentHostDevTunnelRequest, IAgentHostManagementService, IAgentHostOTelPolicyReadiness, IAgentHostOTelSettings } from '../../common/agentService.js';
 import { ActionEnvelope, ActionType, INotification, NotificationType } from '../../common/state/sessionActions.js';
 import type { OtlpExportLogsParams } from '../../common/state/protocol/channels-otlp/notifications.js';
 import { ProtocolError } from '../../common/state/sessionProtocol.js';
-import { MessageAttachmentKind, MessageKind, ROOT_STATE_URI } from '../../common/state/sessionState.js';
+import { customizationId, CustomizationType, MessageAttachmentKind, MessageKind, ROOT_STATE_URI } from '../../common/state/sessionState.js';
 import { LocalAgentHostManagementConnection, LocalAgentHostServiceClient, registerAgentHostClientChannels } from '../../electron-browser/localAgentHostService.js';
 import { getConnectionDiagnosticError } from '../../common/connectionDiagnostics.js';
 import { getConnectionTelemetryError } from '../../common/connectionTelemetry.js';
 import { AgentHostPluginManagementCapability, AgentHostCatalogManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { AgentHostNativeImplementationMetaKey, AgentHostSessionUrisCapabilityMetaKey } from '../../common/meta/agentHostSessionUrisMeta.js';
 import type { IAgentHostCatalogManagementService } from '../../common/agentHostCatalogManagement.js';
 import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostCustomizationManagementService } from '../../common/agentHostCustomizationManagement.js';
@@ -82,6 +88,8 @@ suite('LocalAgentHostServiceClient events', () => {
 		readiness: IAgentHostOTelPolicyReadiness = { isReady: () => true, onDidChange: Event.None },
 		sendOTelPolicy?: (policy: IAgentHostOTelSettings, ready: boolean) => void,
 		protocolOverrides?: Partial<AgentHostProtocolClient>,
+		workspace = new Workspace('test', [], false, null, () => false),
+		enabled = constObservable(true),
 	) {
 		const onDidAction = disposables.add(new Emitter<ActionEnvelope>());
 		const onDidNotification = disposables.add(new Emitter<INotification>());
@@ -119,15 +127,21 @@ suite('LocalAgentHostServiceClient events', () => {
 				createdChats.push({ session, chat, options });
 			},
 			prepareSessionWorktreeCleanup,
+			trackSessionCreate: () => { },
 			dispose: () => { },
 			...protocolOverrides,
 		};
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IAgentHostEnablementService, { enabled });
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
 		instantiationService.stub(IEnvironmentService, { logsHome: URI.file('/logs') } as Partial<IEnvironmentService>);
 		instantiationService.stub(INotificationService, new TestNotificationService());
+		instantiationService.stub(IWorkspaceContextService, {
+			getWorkspace: () => workspace,
+			getWorkspaceFolder: (directory: URI) => workspace.getFolder(directory),
+		});
 		instantiationService.stubInstance(AgentHostProtocolClient, protocolClient);
 		instantiationService.stubInstance(AgentHostStartupTelemetry, {
 			protocolConnected: () => { },
@@ -135,7 +149,13 @@ suite('LocalAgentHostServiceClient events', () => {
 			dispose: () => { },
 		});
 		instantiationService.set(IInstantiationService, instantiationService);
-		const service = disposables.add(instantiationService.createInstance(LocalAgentHostServiceClient, editorWindowAgentHostClientInfo, readiness, sendOTelPolicy));
+		const ipc = new class extends mock<IpcRenderer>() {
+			override on() { return this; }
+			override removeListener() { return this; }
+			override send(_channel: string, policy: IAgentHostOTelSettings, ready: boolean) { sendOTelPolicy?.(policy, ready); }
+			override invoke = sinon.stub<Parameters<IpcRenderer['invoke']>, ReturnType<IpcRenderer['invoke']>>();
+		}();
+		const service = disposables.add(instantiationService.createInstance(LocalAgentHostServiceClient, editorWindowAgentHostClientInfo, readiness, ipc));
 		const received: (ActionEnvelope | INotification | IMcpNotification | OtlpExportLogsParams)[] = [];
 		const listen = () => {
 			const listeners = disposables.add(new DisposableStore());
@@ -146,7 +166,7 @@ suite('LocalAgentHostServiceClient events', () => {
 			return listeners;
 		};
 		return {
-			service, received, listen, fire, onDidChangeConnectionState, createdChats, prepareSessionWorktreeCleanup,
+			service, ipc, received, listen, fire, onDidChangeConnectionState, createdChats, prepareSessionWorktreeCleanup,
 			setConnectionState: (state: AgentHostClientState) => {
 				connectionState = state;
 				connectionAvailable.set(state === AgentHostClientState.Connected, undefined);
@@ -164,6 +184,132 @@ suite('LocalAgentHostServiceClient events', () => {
 		const beforeStart = service.clientConnectionKind;
 		service.startAgentHost();
 		assert.deepStrictEqual([beforeStart, service.clientConnectionKind], [AgentHostClientConnectionKind.Local, AgentHostClientConnectionKind.Local]);
+	});
+
+	test('blocks startup and plugin inventory requests while the agent host is disabled', async () => {
+		const enabled = observableValue('agent host enabled', false);
+		const { service, connectCount } = createService(undefined, undefined, undefined, undefined, undefined, enabled);
+
+		service.startAgentHost();
+		await assert.rejects(service.listPluginInstallations('copilotcli'), /local agent host is disabled/);
+		await assert.rejects(service.restartAgentHost(), /local agent host is disabled/);
+		const connectsWhileDisabled = connectCount();
+
+		enabled.set(true, undefined);
+		service.startAgentHost();
+		assert.deepStrictEqual([connectsWhileDisabled, connectCount()], [0, 1]);
+	});
+
+	test('cancels pending plugin inventory when AI is disabled during startup', async () => {
+		const enabled = observableValue('agent host enabled', true);
+		const { service, setConnectionState } = createService(undefined, undefined, undefined, {
+			disconnect: () => setConnectionState(AgentHostClientState.Closed),
+			reconnectFromClosed: () => {
+				setConnectionState(AgentHostClientState.Connected);
+				return true;
+			},
+		}, undefined, enabled);
+		const inventory = service.listPluginInstallations('copilotcli');
+		enabled.set(false, undefined);
+		await assert.rejects(inventory, /local agent host is disabled/);
+		enabled.set(true, undefined);
+		assert.strictEqual(service.connectionAvailable.get(), true);
+	});
+
+	test('withdraws Mission Control for its owner after disabling AI closes the window connection', async () => {
+		const enabled = observableValue('agent host enabled', true);
+		const { service, ipc, setConnectionState, connectCount } = createService(undefined, undefined, undefined, {
+			disconnect: () => setConnectionState(AgentHostClientState.Closed),
+		}, undefined, enabled);
+		ipc.invoke.withArgs(AgentHostGetMissionControlEnvironmentIdIpcChannel).resolves('environment');
+		ipc.invoke.withArgs(AgentHostWithdrawMissionControlIpcChannel, 'owner').resolves();
+		service.startAgentHost();
+		setConnectionState(AgentHostClientState.Connected);
+		enabled.set(false, undefined);
+
+		const environment = await service.getMissionControlEnvironmentId();
+		await service.configureMissionControl(undefined, 'owner');
+		assert.deepStrictEqual({ environment, connected: service.connectionAvailable.get(), connects: connectCount(), calls: ipc.invoke.args }, {
+			environment: 'environment', connected: false, connects: 1,
+			calls: [[AgentHostGetMissionControlEnvironmentIdIpcChannel], [AgentHostWithdrawMissionControlIpcChannel, 'owner']],
+		});
+	});
+
+	test('disabled Mission Control cleanup cannot register, withdraw unbound or hide an owner mismatch', async () => {
+		const { service, ipc, connectCount } = createService(undefined, undefined, undefined, undefined, undefined, constObservable(false));
+		ipc.invoke.resolves(getConnectionDiagnosticError(new Error('Not the owner')));
+		await assert.rejects(service.configureMissionControl({ baseUrl: 'https://example.com', accountId: 'account', credential: 'test', roots: [] }), /local agent host is disabled/);
+		await assert.rejects(service.configureMissionControl(undefined), /local agent host is disabled/);
+		await assert.rejects(service.configureMissionControl(undefined, 'other'), /Not the owner/);
+		assert.deepStrictEqual({ connects: connectCount(), calls: ipc.invoke.args }, {
+			connects: 0, calls: [[AgentHostWithdrawMissionControlIpcChannel, 'other']],
+		});
+	});
+
+	test('sends the owning workspace and negotiates the session URI for local management creation', async () => {
+		const folder = URI.file('/workspace/source');
+		const configPath = URI.file('/workspace/team.code-workspace');
+		const workspace = new Workspace('test', [new WorkspaceFolder({ uri: folder, name: 'source', index: 0 })], false, configPath, () => false);
+		const tracked: URI[] = [];
+		const { service } = createService(undefined, undefined, undefined, {
+			rootState: { value: undefined, verifiedValue: undefined, onDidChange: Event.None, onWillApplyAction: Event.None, onDidApplyAction: Event.None },
+			initializeResult: constObservable({
+				protocolVersion: '1.0.0', serverSeq: 0, snapshots: [],
+				_meta: { [AgentHostNativeImplementationMetaKey]: true, [AgentHostSessionUrisCapabilityMetaKey]: true },
+			}),
+			trackSessionCreate: session => { tracked.push(session); },
+		}, workspace);
+		const requests: IAgentCreateSessionConfig[] = [];
+		const managementService = new class extends mock<IAgentHostManagementService>() {
+			override async createSessionWithExtensions(config: IAgentCreateSessionConfig): Promise<URI> {
+				requests.push(config);
+				return config.session!;
+			}
+		}();
+		sinon.stub(Object.getPrototypeOf(service), '_getManagementService').returns(managementService);
+		service.startAgentHost();
+
+		const created = await service.createSession({ provider: 'copilotcli', workingDirectories: [URI.file('/workspace/source/subdirectory')] });
+		const quickChat = await service.createSession({ provider: 'copilotcli' });
+
+		assert.deepStrictEqual({
+			schemes: [created.scheme, quickChat.scheme],
+			requests: requests.map(request => ({ session: request.session, workspace: request.sessionSyncWorkspace })),
+			tracked,
+		}, {
+			schemes: ['ahp-session', 'ahp-session'],
+			requests: [
+				{ session: created, workspace: { kind: 'workspace', uri: configPath } },
+				{ session: quickChat, workspace: { kind: 'workspaceless' } },
+			],
+			tracked: [created, quickChat],
+		});
+	});
+
+	test('retains active-client bundles before sending local management creates', async () => {
+		const events: string[] = [];
+		const { service } = createService(undefined, undefined, undefined, {
+			rootState: { value: undefined, verifiedValue: undefined, onDidChange: Event.None, onWillApplyAction: Event.None, onDidApplyAction: Event.None },
+			retainManagementCustomizations: refs => events.push(...refs.map(ref => ref.uri)),
+		});
+		const management = new class extends mock<IAgentHostManagementService>() {
+			override async createSessionWithExtensions(config: IAgentCreateSessionConfig): Promise<URI> {
+				events.push('session');
+				return config.session!;
+			}
+			override async createChatWithExtensions(): Promise<void> {
+				events.push('chat');
+			}
+		}();
+		sinon.stub(Object.getPrototypeOf(service), '_getManagementService').returns(management);
+		service.startAgentHost();
+		const session = URI.parse('ahp-session:/test');
+		const uri = URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: '/test' }).toString();
+		const activeClient = { clientId: service.clientId, tools: [], customizations: [{ type: CustomizationType.Plugin as const, id: customizationId(uri), uri, name: 'Test' }] };
+		const model = { id: 'model' };
+		await service.createSession({ session, provider: 'copilotcli', model, activeClient });
+		await service.createChat(session, URI.parse('ahp-chat:/test'), { model, activeClient });
+		assert.deepStrictEqual(events, [uri, 'session', uri, 'chat']);
 	});
 
 	test('waits for cold startup and routes all nine plugin operations through AHP', async () => {
@@ -343,6 +489,53 @@ suite('LocalAgentHostServiceClient events', () => {
 
 		assert.deepStrictEqual({ counts, listening: onDidChangeRemoteDeviceCount.hasListeners() }, { counts: [0, 2, 3, 0], listening: false });
 	});
+
+	test('a window that already asks its user to sign in to Dev Tunnels claims the next request first', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const onDidRequestDevTunnel = disposables.add(new Emitter<IAgentHostDevTunnelRequest>());
+		const claimed = new Set<string>();
+		const completed: string[] = [];
+		const managementService = new class extends mock<IAgentHostManagementService>() {
+			override readonly onDidRequestDevTunnel = onDidRequestDevTunnel.event;
+			override async claimDevTunnelRequest(id: string) {
+				const first = !claimed.has(id);
+				claimed.add(id);
+				return first;
+			}
+			override async completeDevTunnelRequest(id: string) { completed.push(id); }
+		}();
+		const signIns: string[] = [];
+		const windows = ['first', 'second'].map(name => {
+			const { service, setConnectionState } = createService();
+			const window = { name, asking: false };
+			disposables.add(service.registerDevTunnelSharingHandler({
+				share: async () => assert.fail('Only sign-in is requested'),
+				stop: async () => assert.fail('Only sign-in is requested'),
+				requestSignIn: async () => {
+					signIns.push(`${name} window asked for ${window.asking ? 'the shown' : 'a new'} sign-in`);
+					window.asking = true;
+				},
+				isRequestingSignIn: () => window.asking,
+			}));
+			return { window, service, setConnectionState };
+		});
+		sinon.stub(Object.getPrototypeOf(windows[0].service), '_getManagementService').returns(managementService);
+		for (const { service, setConnectionState } of windows) {
+			service.startAgentHost();
+			setConnectionState(AgentHostClientState.Connected);
+		}
+		windows[1].window.asking = true;
+
+		onDidRequestDevTunnel.fire({ id: 'shown', action: 'signIn', accountId: 'account' });
+		await timeout(2000);
+		windows[1].window.asking = false;
+		onDidRequestDevTunnel.fire({ id: 'closed', action: 'signIn', accountId: 'account' });
+		await timeout(2000);
+
+		assert.deepStrictEqual({ signIns, completed }, {
+			signIns: ['second window asked for the shown sign-in', 'first window asked for a new sign-in'],
+			completed: ['shown', 'closed'],
+		});
+	}));
 
 	test('forwards worktree cleanup preparation to the protocol client and propagates failures', async () => {
 		const { service, prepareSessionWorktreeCleanup } = createService();
@@ -679,6 +872,8 @@ suite('registerAgentHostClientChannels', () => {
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		instantiationService.stub(IEnvironmentService, { logsHome: URI.file('/logs') } as Partial<IEnvironmentService>);
 		instantiationService.stub(INotificationService, notifications);
+		instantiationService.stub(IAgentHostEnablementService, { enabled: constObservable(true) });
+		instantiationService.stub(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() { }());
 		instantiationService.stubInstance(AgentHostProtocolClient, protocolClient);
 		instantiationService.stubInstance(AgentHostStartupTelemetry, startupTelemetry);
 		instantiationService.set(IInstantiationService, instantiationService);

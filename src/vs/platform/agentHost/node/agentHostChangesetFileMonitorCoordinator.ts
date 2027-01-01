@@ -333,7 +333,7 @@ export class ChangesetFileMonitorCoordinator extends Disposable {
 	 */
 	private async _onRootChanged(rootStr: string, repositoryRoot: URI, changedResources: readonly URI[] | undefined): Promise<void> {
 		let relevant: boolean | undefined;
-		if (changedResources?.length && this._gitService.hasUnignoredPaths) {
+		if (changedResources?.length) {
 			try {
 				relevant = await this._gitService.hasUnignoredPaths(repositoryRoot, changedResources);
 			} catch (err) {

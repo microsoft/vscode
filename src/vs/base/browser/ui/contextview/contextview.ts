@@ -84,6 +84,7 @@ export interface IDelegate {
 	onDOMEvent?(e: Event, activeElement: HTMLElement): void;
 	onHide?(data?: unknown): void;
 	closeAnimation?: IContextViewCloseAnimation;
+	hostAsPopover?: boolean | 'allow-keybindings';
 
 	/**
 	 * context views with higher layers are rendered higher in z-index order
@@ -456,7 +457,11 @@ export class ContextView extends Disposable {
 				// window-level keybinding listeners while the view is hosted.
 				const popoverElement = this.getPopoverElement();
 				ContextView.ISOLATED_KEY_EVENTS.forEach(event => {
-					toDisposeOnSetContainer.add(DOM.addDisposableListener(popoverElement, event, e => e.stopPropagation()));
+					toDisposeOnSetContainer.add(DOM.addDisposableListener(popoverElement, event, e => {
+						if (this.delegate?.hostAsPopover !== 'allow-keybindings') {
+							e.stopPropagation();
+						}
+					}));
 				});
 			}
 

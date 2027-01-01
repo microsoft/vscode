@@ -62,6 +62,8 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 	// Policy-owned allow-lists constrain native Domain permissions without enabling sandboxing.
 	// Browser controls remain unchanged; runtime-native browser policy integration is deferred.
 	ChatAgentAllowedNetworkDomains: { status: 'partial' },
+	// Native Domain rules do not share the workbench filter's local-address deny equivalence;
+	// matching that class in the Copilot runtime requires SDK support.
 	ChatAgentDeniedNetworkDomains: { status: 'partial' },
 
 	// #endregion
@@ -70,9 +72,10 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 
 	// Workbench filtering covers MCP collections and MCP-policy-disabled extension tools, not independent runtime discovery. #328241
 	ChatMCP: { status: 'partial' },
-	// Workbench server starts apply these restrictions, but VS Code-only values are not reverse-
-	// forwarded to runtime discovery. Runtime-native managed-setting enforcement, including
-	// host-supplied servers and built-in exemptions, still needs execution verification. #328241
+	// Workbench server starts and client-forwarded servers (including extension-contributed ones)
+	// are filtered by the workbench, while runtime-discovered servers are not (VS Code-only values
+	// are not reverse-forwarded to runtime discovery). Runtime-native managed-setting enforcement,
+	// including host-supplied servers and built-in exemptions, still needs execution verification. #328241
 	ChatAllowedMcpServers: { status: 'partial' },
 	ChatDeniedMcpServers: { status: 'partial' },
 	ChatAllowManagedMcpServersOnly: { status: 'partial' },
@@ -125,6 +128,8 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 	// Disables all AI features in the workbench, including Agent Host sessions.
 	ChatApprovedAccountOrganizations: { status: 'enforced' },
 	ChatDefaultModel: { status: 'enforced' },
+	// Provisions the workbench's gateway list, without authorizing a host or restricting other BYOK providers.
+	ChatModelGateways: { status: 'enforced' },
 	// New Copilot sessions in both windows seed their mode and approvals from the effective value; the runtime still applies its own managed default.
 	ChatDefaultConfiguration: { status: 'enforced' },
 	ChatEditorPreferCopilotHarness: { status: 'enforced' },
@@ -142,8 +147,8 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 
 	// #region Agent Host process configuration
 
-	// Other-provider availability is outside this Copilot-only inventory. These are not certified
-	// process-denial controls: inherited environment/root configuration can still register a provider.
+	// These client policies are outside this Copilot-only inventory and are separate from the
+	// host's managed-settings check for third-party harness availability.
 	Claude3PIntegration: { status: 'notApplicable' },
 	Codex3PIntegration: { status: 'notApplicable' },
 	// Directly controls Copilot's custom-shell creation.

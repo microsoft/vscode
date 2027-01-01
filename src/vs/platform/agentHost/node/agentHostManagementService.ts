@@ -4,12 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Promises, raceTimeout } from '../../../base/common/async.js';
-import type { Event } from '../../../base/common/event.js';
+import { Event } from '../../../base/common/event.js';
 import { URI } from '../../../base/common/uri.js';
 import { ILogService } from '../../log/common/log.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { type AuthenticateParams, type IAgentHostShutdownOptions, type AgentCanvasDefinitionSnapshot, type AgentProvider, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, IAgentCreateChatRequestOptions, IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentManagedPluginRetryEntry } from '../common/agent.js';
-import { IAgentHostInspectInfo, IAgentHostManagedSettingsDiagnostics, IAgentHostManagementService, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, IAgentHostProviderSessionActivity, IAgentHostSocketInfo, IAgentService, IConnectionTrackerService, type AgentHostDebugLogsArtifactKind, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, type IMissionControlOptions, type IMissionControlCredentialSealingRequest } from '../common/agentService.js';
+import { IAgentHostInspectInfo, IAgentHostManagedSettingsDiagnostics, IAgentHostManagementService, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, IAgentHostProviderSessionActivity, IAgentHostSocketInfo, IAgentService, IConnectionTrackerService, type AgentHostDebugLogsArtifactKind, type AgentHostDevTunnelResponse, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, type IAgentHostDevTunnelRequest, type IMissionControlOptions, type IMissionControlCredentialSealingRequest } from '../common/agentService.js';
+import type { IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
+import type { AgentHostDevTunnelSharing } from './agentHostDevTunnelSharing.js';
 import { sealMissionControlCredential } from './missionControl/missionControlAuthentication.js';
 import { MissionControlEnvironment } from './missionControl/missionControlEnvironment.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
@@ -27,6 +29,7 @@ const SHUTDOWN_FLUSH_TIMEOUT_MS = 2500;
 export class AgentHostManagementService implements IAgentHostManagementService {
 	declare readonly _serviceBrand: undefined;
 	private _missionControl: MissionControlEnvironment | undefined;
+	private _devTunnelSharing: AgentHostDevTunnelSharing | undefined;
 
 	private _shutdownPromise: Promise<void> | undefined;
 	private _shuttingDown = false;
@@ -86,6 +89,27 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 
 	getRemoteDeviceCount(): Promise<number> {
 		return this._connectionTrackerService.getRemoteDeviceCount();
+	}
+
+	setDevTunnelSharing(sharing: AgentHostDevTunnelSharing | undefined): void {
+		this._devTunnelSharing = sharing;
+	}
+
+	// Not enumerable either, so requests are not buffered for windows that never listen.
+	get onDidRequestDevTunnel(): Event<IAgentHostDevTunnelRequest> {
+		return this._devTunnelSharing?.onDidRequest ?? Event.None;
+	}
+
+	async claimDevTunnelRequest(id: string): Promise<boolean> {
+		return this._devTunnelSharing?.claim(id) ?? false;
+	}
+
+	async completeDevTunnelRequest(id: string, response: AgentHostDevTunnelResponse): Promise<void> {
+		this._devTunnelSharing?.complete(id, response);
+	}
+
+	async setDevTunnelStatus(status: IAgentHostDevTunnelStatus): Promise<void> {
+		this._devTunnelSharing?.setStatus(status);
 	}
 
 	createSessionWithExtensions(config: IAgentCreateSessionConfig): Promise<URI> {
@@ -231,6 +255,27 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 			throw new Error('Agent Host managed plugin retry is unavailable');
 		}
 		return this._runMutation(() => this._agentService.retryManagedPlugins!(provider, session, chat));
+	}
+
+	checkPluginUpdates(provider: AgentProvider, session: URI, chat?: URI) {
+		if (!this._agentService.checkPluginUpdates) {
+			throw new Error('Agent Host plugin update checks are unavailable');
+		}
+		return this._runMutation(() => this._agentService.checkPluginUpdates!(provider, session, chat));
+	}
+
+	updatePlugins(provider: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI) {
+		if (!this._agentService.updatePlugins) {
+			throw new Error('Agent Host plugin updates are unavailable');
+		}
+		return this._runMutation(() => this._agentService.updatePlugins!(provider, plugins, session, chat));
+	}
+
+	setPluginMarketplaceAutoUpdate(provider: AgentProvider, name: string, enabled: boolean) {
+		if (!this._agentService.setPluginMarketplaceAutoUpdate) {
+			throw new Error('Agent Host plugin marketplace auto-update is unavailable');
+		}
+		return this._runMutation(() => this._agentService.setPluginMarketplaceAutoUpdate!(provider, name, enabled));
 	}
 
 	async setSystemFullyAwake(fullyAwake: boolean): Promise<void> {

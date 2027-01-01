@@ -13,6 +13,7 @@ import { BaseActionViewItem } from '../../../../browser/ui/actionbar/actionViewI
 import { ActionWithDropdownActionViewItem, DropdownMenuActionViewItem } from '../../../../browser/ui/dropdown/dropdownActionViewItem.js';
 import { ToggleMenuAction, ToolBar } from '../../../../browser/ui/toolbar/toolbar.js';
 import { Action, IAction, Separator, SubmenuAction } from '../../../../common/actions.js';
+import { runWithFakedTimers } from '../../../common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
 class FixedWidthActionViewItem extends BaseActionViewItem {
@@ -38,6 +39,16 @@ class TestToolBar extends ToolBar {
 	}
 }
 
+/** Renders an action of its own instead of the one it was created for, like the kernel picker of notebooks. */
+class OtherActionViewItem extends FixedWidthActionViewItem {
+
+	constructor(action: IAction) {
+		const rendered = new Action(`rendered.${action.id}`, action.label);
+		super(rendered, 22);
+		this._register(rendered);
+	}
+}
+
 const contextMenuProvider: IContextMenuProvider = {
 	showContextMenu: () => { }
 };
@@ -56,6 +67,28 @@ suite('ToolBar', () => {
 	teardown(() => {
 		sinon.restore();
 		container.remove();
+	});
+
+	test('can opt in to skipping disabled actions during keyboard navigation', () => {
+		const results = [false, true].map(focusOnlyEnabledItems => {
+			const toolbar = store.add(new ToolBar(container, contextMenuProvider, { focusOnlyEnabledItems }));
+			const actions = [
+				store.add(new Action('first', 'First', undefined, false)),
+				store.add(new Action('second', 'Second')),
+				store.add(new Action('third', 'Third', undefined, false)),
+				store.add(new Action('fourth', 'Fourth')),
+			];
+			toolbar.setActions(actions);
+			const labels = [...toolbar.getElement().querySelectorAll<HTMLElement>('.action-label')];
+			const tabStops = labels.map(label => label.tabIndex);
+			toolbar.focus(1);
+			labels[1].dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+			return { tabStops, focused: labels.indexOf(mainWindow.document.activeElement as HTMLElement) };
+		});
+		assert.deepStrictEqual(results, [
+			{ tabStops: [0, -1, -1, -1], focused: 2 },
+			{ tabStops: [-1, 0, -1, -1], focused: 3 },
+		]);
 	});
 
 	test('only updates current dropdown contexts after repeated responsive overflow', () => {
@@ -559,6 +592,36 @@ suite('ToolBar', () => {
 		});
 	});
 
+	test('restores actions in order when a view item renders another action than it was created for', () => {
+		let availableWidth = 200;
+		const toolbar = store.add(new TestToolBar(container, contextMenuProvider, {
+			responsiveBehavior: {
+				enabled: true,
+				kind: 'all',
+				actionMinWidth: 22,
+				reserveMinWidth: false,
+				getAvailableWidth: () => availableWidth,
+			},
+			actionViewItemProvider: action => action.id === 'picker' ? new OtherActionViewItem(action) : new FixedWidthActionViewItem(action, 22),
+		}));
+		toolbar.setActions(['picker', 'a', 'b', 'c', 'd'].map(id => store.add(new Action(id, id.toUpperCase()))));
+
+		const shown = () => Array.from({ length: toolbar.getItemsLength() }, (_, index) => toolbar.getItemAction(index)?.id);
+		const results = [shown()];
+		availableWidth = 4 * 26;
+		toolbar.relayout();
+		results.push(shown());
+		availableWidth = 200;
+		toolbar.relayout();
+		results.push(shown());
+
+		assert.deepStrictEqual(results, [
+			['rendered.picker', 'a', 'b', 'c', 'd'],
+			['rendered.picker', 'a', 'b', ToggleMenuAction.ID],
+			['rendered.picker', 'a', 'b', 'c', 'd'],
+		]);
+	});
+
 	test('can keep compact actions visible instead of overflowing', () => {
 		const toolbar = store.add(new TestToolBar(container, contextMenuProvider, {
 			responsiveBehavior: {
@@ -736,6 +799,99 @@ suite('ToolBar', () => {
 		}, {
 			runs: ['overflow:b'],
 			usesOverflowButton: true,
+		});
+	});
+
+	test('defers setActions while a dropdown is open and applies the latest actions once it closes', () => runWithFakedTimers({}, async () => {
+		let onHide: (() => void) | undefined;
+		const toolbar = store.add(new ToolBar(container, {
+			showContextMenu: delegate => { onHide = () => delegate.onHide?.(false); }
+		}));
+		const action = (id: string) => store.add(new Action(id, id));
+		const snapshot = () => ({
+			primary: [...toolbar.getElement().querySelectorAll('.action-label')].map(label => label.getAttribute('aria-label')),
+			menu: (toolbar.getItemAction(toolbar.getItemsLength() - 1) as ToggleMenuAction).menuActions.map(a => a.id),
+		});
+
+		toolbar.setActions([action('a')], [action('one')]);
+		const overflow = toolbar.getItemViewItem(toolbar.getItemsLength() - 1);
+		assert.ok(overflow instanceof DropdownMenuActionViewItem);
+		overflow.show();
+
+		toolbar.setActions([action('b')], [action('two')]);
+		toolbar.setActions([action('c')], [action('three')]);
+		const whileOpen = { ...snapshot(), sameOverflow: toolbar.getItemViewItem(toolbar.getItemsLength() - 1) === overflow };
+
+		onHide?.();
+		const rightAfterClose = snapshot();
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		assert.deepStrictEqual({ whileOpen, rightAfterClose, afterClose: snapshot() }, {
+			whileOpen: { primary: ['a', 'More Actions...'], menu: ['one'], sameOverflow: true },
+			rightAfterClose: { primary: ['a', 'More Actions...'], menu: ['one'] },
+			afterClose: { primary: ['c', 'More Actions...'], menu: ['three'] },
+		});
+	}));
+
+	test('defers setActions while a dropdown from the action view item provider is open', () => runWithFakedTimers({}, async () => {
+		let onHide: (() => void) | undefined;
+		const contextMenuProvider: IContextMenuProvider = {
+			showContextMenu: delegate => { onHide = () => delegate.onHide?.(false); }
+		};
+		const toolbar = store.add(new ToolBar(container, contextMenuProvider, {
+			actionViewItemProvider: (action, options) => action instanceof SubmenuAction ? new DropdownMenuActionViewItem(action, action.actions, contextMenuProvider, options) : undefined
+		}));
+		const visibility: boolean[] = [];
+		store.add(toolbar.onDidChangeDropdownVisibility(visible => visibility.push(visible)));
+		const submenu = (id: string) => new SubmenuAction(id, id, [store.add(new Action(`${id}.child`, `${id}.child`))]);
+		const primary = () => [...toolbar.getElement().querySelectorAll('.action-label')].map(label => label.getAttribute('aria-label'));
+
+		toolbar.setActions([submenu('first')]);
+		const dropdown = toolbar.getItemViewItem(0);
+		assert.ok(dropdown instanceof DropdownMenuActionViewItem);
+		dropdown.show();
+
+		toolbar.setActions([submenu('second')]);
+		toolbar.setActions([submenu('third')]);
+		const whileOpen = { primary: primary(), sameItem: toolbar.getItemViewItem(0) === dropdown };
+
+		onHide?.();
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		assert.deepStrictEqual({ whileOpen, afterClose: primary(), visibility }, {
+			whileOpen: { primary: ['first'], sameItem: true },
+			afterClose: ['third'],
+			visibility: [true, false],
+		});
+	}));
+
+	test('does not defer setActions after an empty submenu fails to open', () => {
+		let shownMenus = 0;
+		const toolbar = store.add(new ToolBar(container, {
+			// Like the context menu services, which neither show an empty menu nor call `onHide` for it
+			showContextMenu: delegate => { if (delegate.getActions().length) { shownMenus++; } }
+		}));
+		const visibility: boolean[] = [];
+		store.add(toolbar.onDidChangeDropdownVisibility(visible => visibility.push(visible)));
+
+		toolbar.setActions([new SubmenuAction('empty', 'Empty', [])]);
+		const dropdown = toolbar.getItemViewItem(0);
+		assert.ok(dropdown instanceof DropdownMenuActionViewItem);
+		dropdown.show();
+		const ariaExpanded = toolbar.getElement().querySelector('[aria-expanded]')?.getAttribute('aria-expanded');
+
+		toolbar.setActions([store.add(new Action('next', 'next'))]);
+
+		assert.deepStrictEqual({
+			visibility,
+			ariaExpanded,
+			shownMenus,
+			primary: [...toolbar.getElement().querySelectorAll('.action-label')].map(label => label.getAttribute('aria-label')),
+		}, {
+			visibility: [true, false],
+			ariaExpanded: 'false',
+			shownMenus: 0,
+			primary: ['next'],
 		});
 	});
 

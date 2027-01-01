@@ -353,6 +353,7 @@ export class ChatGroupView extends Disposable implements ISerializableView {
 			showSessionActions: context.showSessionActions,
 			showParentContext: context.showParentContext,
 			openChat: resource => context.openChat(resource),
+			activate: () => context.activate(),
 			onTabDragStart: resource => context.onTabDragStart(resource),
 			onTabDragEnd: () => context.onTabDragEnd(),
 		};

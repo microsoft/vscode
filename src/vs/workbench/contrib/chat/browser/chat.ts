@@ -239,6 +239,9 @@ export interface IChatFileTreeInfo {
 
 export type ChatTreeItem = ChatViewModelItem;
 
+/** The actions of a suggested request's row in the chat list. */
+export const ChatSuggestedRequestMenu = new MenuId('ChatSuggestedRequest');
+
 export interface IChatContextMenuActionContext {
 	readonly $chatContextMenu: true;
 	readonly item: ChatTreeItem | null;
@@ -291,6 +294,8 @@ export interface IChatListItemRendererOptions {
 	readonly progressMessageAction?: IObservable<{ readonly label: string; readonly run: () => void } | undefined>;
 	readonly backgroundActivityPillSections?: IChatBackgroundActivityPillSections;
 	readonly contentHorizontalPadding?: number;
+	/** Horizontal padding that queued and steering messages have on top of {@link contentHorizontalPadding}. */
+	readonly pendingRequestExtraHorizontalPadding?: number;
 	/** Whether the list shows a session chat, which behaves as in the Agents window, in whatever window. */
 	readonly isSessionsChat?: boolean;
 	/** Collapses the first request under this label without changing its message or attachments. */
@@ -411,6 +416,8 @@ export interface IChatWidgetViewOptions {
 	inputPartHorizontalPadding?: number;
 	/** Model selection owned by the host instead of the input; see {@link IChatInputHostModelSelection}. */
 	hostModelSelection?: IChatInputHostModelSelection;
+	/** Attachment kinds accepted by a composer that sends to its own target rather than the widget's model. */
+	readonly draftAttachmentCapabilities?: IObservable<IChatAgentAttachmentCapabilities | undefined>;
 	/** Whether deferred notifications, such as promotions, may show in the input. Defaults to the input's own rule. */
 	deferredNotificationsEnabled?: IObservable<boolean>;
 	/**
@@ -494,6 +501,7 @@ export interface IChatAcceptInputOptions {
 	 * If Steering, also sets yieldRequested on any active request to signal it should wrap up.
 	 */
 	queue?: ChatRequestQueueKind;
+	suggestedRequestId?: string;
 	/**
 	 * Cancels the current request before sending this message instead of falling back to queueing.
 	 */
@@ -556,6 +564,8 @@ export interface IChatWidget {
 	readonly onDidChangeParsedInput: Event<void>;
 	readonly onDidChangeActiveInputEditor: Event<void>;
 	readonly onDidFocus: Event<void>;
+	/** Fires when the user types or pastes into the main input or attaches context, but not when the input is restored or set programmatically. */
+	readonly onDidChangeDraft: Event<void>;
 	readonly onDidScroll: Event<void>;
 	readonly location: ChatAgentLocation;
 	readonly viewContext: IChatWidgetViewContext;
@@ -572,6 +582,8 @@ export interface IChatWidget {
 	readonly rendersInputOnTop: boolean;
 	readonly attachmentCapabilities: IChatAgentAttachmentCapabilities;
 	readonly parsedInput: IParsedChatRequest;
+	readonly isReadOnly: boolean;
+	readonly isLockedToCodingAgent: boolean;
 	readonly lockedAgentId: string | undefined;
 	lastSelectedAgent: IChatAgentData | undefined;
 	readonly scopedContextKeyService: IContextKeyService;
@@ -594,7 +606,8 @@ export interface IChatWidget {
 	focus(item: ChatTreeItem): void;
 	getSibling(item: ChatTreeItem, type: 'next' | 'previous'): ChatTreeItem | undefined;
 	getFocus(): ChatTreeItem | undefined;
-	setInput(query?: string): void;
+	/** Replaces the input, optionally keeping the existing draft in the undo history. */
+	setInput(query?: string, options?: { undoable: boolean }): void;
 	getInput(): string;
 	refreshParsedInput(): void;
 	/** Floats persistent input content and reserves matching space below the transcript. */
@@ -605,6 +618,7 @@ export interface IChatWidget {
 	acceptInput(query?: string, options?: IChatAcceptInputOptions): Promise<IChatResponseModel | undefined>;
 	getSelectedModelRequestOptions(): Pick<IChatSendRequestOptions, 'userSelectedModelId' | 'userSelectedModelConfiguration'>;
 	startEditing(requestId: string): void;
+	takeSuggestedRequestIntoInput(id: string): void;
 	/** Reveals and focuses the active inline editor for a scheduler-owned request ID. */
 	revealScheduledRequest(requestId: string): void;
 	cancelEditing(): Promise<void>;

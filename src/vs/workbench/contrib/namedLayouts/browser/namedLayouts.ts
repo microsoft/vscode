@@ -7,8 +7,9 @@ import { Event } from '../../../../base/common/event.js';
 import { localize } from '../../../../nls.js';
 import { ContextKeyExpr, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { LayoutSettings } from '../../../services/layout/browser/layoutService.js';
 
-export const NAMED_LAYOUTS_ENABLED_SETTING = 'workbench.namedLayouts.enabled';
+export const NAMED_LAYOUTS_ENABLED_SETTING: string = LayoutSettings.NAMED_LAYOUTS;
 
 export const NamedLayoutsEnabledContext = ContextKeyExpr.equals(`config.${NAMED_LAYOUTS_ENABLED_SETTING}`, true);
 
@@ -29,18 +30,20 @@ export const INamedLayoutsService = createDecorator<INamedLayoutsService>('named
 
 /**
  * Named layouts are arrangements of the side bars, the panel and the editor groups of the main window,
- * with the view containers pinned to the bars of the side bars and the panel, that a window can switch
- * between. Changes made while a named layout is active belong to that layout: they are saved into it
- * when the window switches to another layout, when it closes, and on {@link saveLayout}, and the pinned
- * view containers as they change. While a named layout is active, pinning a view container changes
- * neither the other windows of the profile nor the profile. A window that starts with a named layout
- * active applies the layout as it is stored, as other windows can have changed it. The default layout
- * is the window's own layout while no named layout is active, with the pinned view containers of the
- * profile. While named layouts are disabled, the layouts don't change, and the window has the pinned
- * view containers of the profile. Named layouts are the same in all profiles. A layout keeps the view
- * containers that a window doesn't have, such as those of extensions that are not installed in its
- * profile, until the window opens another view container in their part: they show where a window has
- * them when the layout applies, and so do those pinned to the bars, in their place.
+ * with the view containers pinned to the bars of the side bars and the panel, and the parts and view
+ * containers that view containers and views were moved to, that a window can switch between. Changes
+ * made while a named layout is active belong to that layout: they are saved into it periodically while
+ * the window is idle, when the window switches to another layout, when it closes, and on {@link saveLayout},
+ * and the pinned view containers and the moved view containers and views as they change. While a named
+ * layout is active, pinning or moving a view container, or moving a view, changes neither the other windows
+ * of the profile nor the profile. A window that starts with a named layout active applies the layout as it
+ * is stored, as other windows can have changed it. The default layout is the window's own layout while no
+ * named layout is active, with the pinned view containers and the locations of view containers and views
+ * of the profile. While named layouts are disabled, the layouts don't change, and the window has those of
+ * the profile. Named layouts are the same in all profiles. A layout keeps the view containers and views
+ * that a window doesn't have, such as those of extensions that are not installed in its profile, until the
+ * window opens another view container in their part: they show where a window has them when the layout
+ * applies, and so do those pinned to the bars, in their place, and they move where the layout has them.
  */
 export interface INamedLayoutsService {
 
@@ -75,6 +78,8 @@ export interface INamedLayoutsService {
 
 	/**
 	 * Saves the active layout and applies the given layout to this window. Zen mode ends and a maximized editor group is restored first.
+	 * The editors of the main window that are still open move back into the editor groups that they were in when the window of this
+	 * workspace left the given layout last, if its editor grid applies.
 	 * @returns whether the layout is active, which it is not when another window deleted it or named layouts are disabled.
 	 */
 	switchLayout(layout: INamedLayout): Promise<boolean>;
@@ -91,7 +96,7 @@ export interface INamedLayoutsService {
 	renameLayout(layout: INamedLayout, name: string): Promise<boolean>;
 
 	/**
-	 * Deletes a named layout. When it is active, the default layout is applied first.
+	 * Deletes a named layout. When it is active, the default layout is applied first, as when switching to it.
 	 * @returns false while named layouts are disabled.
 	 */
 	deleteLayout(layout: INamedLayout): Promise<boolean>;

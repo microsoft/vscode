@@ -39,7 +39,7 @@ export function createSessionIsolationToolGroup(accessor?: ISessionIsolationTool
 	return {
 		definitions: [{
 			name: SessionServerToolName.IsolateSession,
-			description: 'Move folders of the current chat into new Git worktrees of their own, so that its changes do not touch the user\'s checkouts. Pass only the folders you are about to change that the working directories list as shared Git checkouts, before any tool that creates, edits or deletes files or runs commands that change files there, or the chat\'s folder when the user asks to continue this task in a new worktree. Moving the chat\'s main folder moves the chat to a new worktree; its other folders stay unless you pass them too. Not needed for reading, or for folders that are already in a worktree or not in a Git repository. Only this chat changes: other chats and the original checkouts are left unchanged, and uncommitted edits are not copied except configured worktree include-files. Folders in the same checkout share one worktree. Follow the tool confirmation flow; if the user skips it, nothing moves and you continue where you are. Make this the final tool call and end the turn after it succeeds; the host then moves the folders and continues the task automatically, telling you the new paths. Do not poll or repeat the request.',
+			description: 'Move folders of the current chat into new Git worktrees of their own, so that its changes do not touch the user\'s checkouts. Pass only the folders you are about to change that the working directories list as shared Git checkouts, before any tool that creates, edits or deletes files or runs commands that change files there, or the chat\'s folder when the user asks to continue this task in a new worktree. Moving the chat\'s main folder moves the chat to a new worktree; its other folders stay unless you pass them too. Not needed for reading, or for folders that are already in a worktree or not in a Git repository. Only this chat changes: other chats and the original checkouts are left unchanged, and uncommitted edits are not copied except configured worktree include-files. Folders in the same checkout share one worktree. Follow the tool confirmation flow; if the user skips it, nothing moves and the result tells you to continue the task where you are. Once the move is scheduled, make this the final tool call and end the turn; the host then moves the folders and continues the task automatically, telling you the new paths. Do not poll or repeat the request.',
 			inputSchema: {
 				type: 'object',
 				properties: {
@@ -60,8 +60,20 @@ export function createSessionIsolationToolGroup(accessor?: ISessionIsolationTool
 			|| accessor?.supportsFolderIsolation?.(URI.parse(session)) === true,
 		canRequireConfirmation: () => true,
 		getDisplay: (_tool, args) => isolateDisplay(readFoldersArgument(args)),
+		getSkippedResult: (_tool, args) => skippedResult(readFoldersArgument(args)),
 		execute: (_stateManager, context, _tool, args) => isolate(accessor, context, args),
 	};
+}
+
+/** What the agent is told when the user skips the move: a successful result, so that it continues the task in place. */
+function skippedResult(folders: readonly string[] | undefined): string {
+	if (!folders) {
+		return 'The user skipped moving folders to new worktrees: nothing was moved. This is not a denial. Continue the task now and make its changes in place, where the folders are.';
+	}
+	const paths = folders.map(folder => JSON.stringify(folder)).join(', ');
+	return folders.length === 1
+		? `The user skipped moving ${paths} to a new worktree: nothing was moved. This is not a denial. Continue the task now and make its changes in place at ${paths}, the user's own checkout. Do not call ${SessionServerToolName.IsolateSession} for it again unless the user asks to move it.`
+		: `The user skipped moving ${paths} to new worktrees: nothing was moved. This is not a denial. Continue the task now and make its changes in place at ${paths}, the user's own checkouts. Do not call ${SessionServerToolName.IsolateSession} for them again unless the user asks to move them.`;
 }
 
 async function isolate(accessor: ISessionIsolationToolAccessor | undefined, context: IServerToolExecutionContext, args: unknown): Promise<string> {

@@ -7,7 +7,7 @@ import { Event } from '../../../../base/common/event.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IFilesConfiguration, ISortOrderConfiguration, SortOrder, LexicographicOptions, SESSIONS_FILES_VIEW_ID, VIEW_ID } from '../common/files.js';
-import { ExplorerItem, ExplorerModel, NewExplorerItem } from '../common/explorerModel.js';
+import { ExplorerItem, ExplorerModel, LargeFolderExplorerItem, NewExplorerItem } from '../common/explorerModel.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileOperationEvent, FileOperation, IFileService, FileChangesEvent, FileChangeType, IResolveFileOptions, FileSystemProviderCapabilities } from '../../../../platform/files/common/files.js';
 import { dirname, basename } from '../../../../base/common/resources.js';
@@ -254,9 +254,8 @@ export class ExplorerService implements IExplorerService {
 			}
 		});
 
-		// The placeholder of a new file or folder has no name and thus resolves to its parent folder.
-		// It must never become the target of a command, for example deleting it would delete the parent.
-		return [...items].filter(item => !(item instanceof NewExplorerItem));
+		// Placeholders resolve to their parent folder and must never become the target of a file command.
+		return [...items].filter(item => !(item instanceof NewExplorerItem || item instanceof LargeFolderExplorerItem));
 	}
 
 	async applyBulkEdit(edit: ResourceFileEdit[], options: { undoLabel: string; progressLabel: string; confirmBeforeUndo?: boolean; progressLocation?: ProgressLocation.Explorer | ProgressLocation.Window; token?: CancellationToken }): Promise<void> {
@@ -359,6 +358,12 @@ export class ExplorerService implements IExplorerService {
 		try {
 			await this.view.setEditable(stat, isEditing);
 		} catch {
+			// The view could not show the input box, for example because the parent of the item is no longer in the tree.
+			// Cancel the edit session, otherwise the explorer keeps ignoring opened files and file changes until a reload.
+			const editableData = isEditing ? this.getEditableData(stat) : undefined;
+			if (editableData) {
+				await editableData.onFinish(stat.name, false);
+			}
 			return;
 		}
 
@@ -415,22 +420,31 @@ export class ExplorerService implements IExplorerService {
 			return Promise.resolve(undefined);
 		}
 
-		// Stat needs to be resolved first and then revealed
-		const options: IResolveFileOptions = { resolveTo: [resource], resolveMetadata: this.config.sortOrder === SortOrder.Modified };
 		const root = this.findClosestRoot(resource);
 		if (!root) {
 			return undefined;
 		}
 
+		// Don't reapply the limit to already expanded ancestors on the way to the target.
+		let parent = root;
+		for (const name of this.uriIdentityService.extUri.relativePath(root.resource, resource)?.split('/') ?? []) {
+			const child = parent.getChild(name);
+			if (!child?.isDirectory) {
+				break;
+			}
+			parent = child;
+		}
+
+		const options: IResolveFileOptions = { resolveTo: [resource], resolveMetadata: this.config.sortOrder === SortOrder.Modified, maxChildren: ExplorerItem.MAX_CHILDREN };
 		try {
-			const stat = await this.fileService.resolve(root.resource, options);
+			const stat = await this.fileService.resolve(parent.resource, options);
 
 			// Convert to model
-			const modelStat = ExplorerItem.create(this.fileService, this.configurationService, this.filesConfigurationService, stat, undefined, options.resolveTo);
+			const modelStat = ExplorerItem.create(this.fileService, this.configurationService, this.filesConfigurationService, stat, parent.parent, options.resolveTo);
 			// Update Input with disk Stat
-			ExplorerItem.mergeLocalWithDisk(modelStat, root);
-			const item = root.find(resource);
-			await this.view.refresh(true, root);
+			ExplorerItem.mergeLocalWithDisk(modelStat, parent);
+			const item = parent.find(resource);
+			await this.view.refresh(true, parent);
 
 			// Once item is resolved, check again if folder should be expanded
 			if (item && !this.shouldAutoRevealItem(item, ignoreRevealExcludes)) {
@@ -438,8 +452,8 @@ export class ExplorerService implements IExplorerService {
 			}
 			await this.view.selectResource(item ? item.resource : undefined, reveal);
 		} catch (error) {
-			root.error = error;
-			await this.view.refresh(false, root);
+			parent.error = error;
+			await this.view.refresh(false, parent);
 		}
 	}
 
@@ -556,12 +570,16 @@ export class ExplorerService implements IExplorerService {
 				await Promise.all(parents.map(async p => {
 					// We have to check if the parent is resolved #29177
 					const resolveMetadata = this.config.sortOrder === `modified`;
-					if (!p.isDirectoryResolved) {
-						const stat = await this.fileService.resolve(p.resource, { resolveMetadata });
+					if (!p.isDirectoryResolved && !p.childrenLimitExceeded) {
+						const stat = await this.fileService.resolve(p.resource, { resolveMetadata, maxChildren: ExplorerItem.MAX_CHILDREN });
 						if (stat) {
 							const modelStat = ExplorerItem.create(this.fileService, this.configurationService, this.filesConfigurationService, stat, p.parent);
 							ExplorerItem.mergeLocalWithDisk(modelStat, p);
 						}
+					}
+
+					if (p.childrenLimitExceeded) {
+						return;
 					}
 
 					const childElement = ExplorerItem.create(this.fileService, this.configurationService, this.filesConfigurationService, addedElement, p.parent);

@@ -507,6 +507,91 @@ suite('toISCMHistoryItemViewModelArray', () => {
 	});
 
 	/**
+	 *	* a(b,c)
+	 *	* d(e,c)
+	 *	* c(b)
+	 *	* b(f)
+	 *	* e(f)
+	 */
+	test('merge commit with a parent that is already in a swimlane', () => {
+		const models = [
+			toSCMHistoryItem('a', ['b', 'c']),
+			toSCMHistoryItem('d', ['e', 'c']),
+			toSCMHistoryItem('c', ['b']),
+			toSCMHistoryItem('b', ['f']),
+			toSCMHistoryItem('e', ['f']),
+		];
+
+		const viewModels = toISCMHistoryItemViewModelArray(models);
+
+		assert.deepStrictEqual(viewModels.map(viewModel => ({
+			id: viewModel.historyItem.id,
+			inputSwimlanes: viewModel.inputSwimlanes,
+			outputSwimlanes: viewModel.outputSwimlanes
+		})), [
+			{
+				id: 'a',
+				inputSwimlanes: [],
+				outputSwimlanes: [
+					{ id: 'b', color: colorRegistry[0] },
+					{ id: 'c', color: colorRegistry[1] }
+				]
+			},
+			{
+				// The swimlane to parent c uses the color of the existing swimlane of c
+				id: 'd',
+				inputSwimlanes: [
+					{ id: 'b', color: colorRegistry[0] },
+					{ id: 'c', color: colorRegistry[1] }
+				],
+				outputSwimlanes: [
+					{ id: 'b', color: colorRegistry[0] },
+					{ id: 'c', color: colorRegistry[1] },
+					{ id: 'e', color: colorRegistry[2] },
+					{ id: 'c', color: colorRegistry[1] }
+				]
+			},
+			{
+				id: 'c',
+				inputSwimlanes: [
+					{ id: 'b', color: colorRegistry[0] },
+					{ id: 'c', color: colorRegistry[1] },
+					{ id: 'e', color: colorRegistry[2] },
+					{ id: 'c', color: colorRegistry[1] }
+				],
+				outputSwimlanes: [
+					{ id: 'b', color: colorRegistry[0] },
+					{ id: 'b', color: colorRegistry[1] },
+					{ id: 'e', color: colorRegistry[2] }
+				]
+			},
+			{
+				id: 'b',
+				inputSwimlanes: [
+					{ id: 'b', color: colorRegistry[0] },
+					{ id: 'b', color: colorRegistry[1] },
+					{ id: 'e', color: colorRegistry[2] }
+				],
+				outputSwimlanes: [
+					{ id: 'f', color: colorRegistry[0] },
+					{ id: 'e', color: colorRegistry[2] }
+				]
+			},
+			{
+				id: 'e',
+				inputSwimlanes: [
+					{ id: 'f', color: colorRegistry[0] },
+					{ id: 'e', color: colorRegistry[2] }
+				],
+				outputSwimlanes: [
+					{ id: 'f', color: colorRegistry[0] },
+					{ id: 'f', color: colorRegistry[2] }
+				]
+			}
+		]);
+	});
+
+	/**
 	 * 	* a(b) [topic]
 	 * 	* b(c)
 	 * 	* c(d) [origin/topic]

@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
-import { isCancellationError } from '../../../../../../base/common/errors.js';
+import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -77,6 +77,7 @@ suite('PluginInstallService', () => {
 		/** Whether the terminal resolves the command completion at all */
 		terminalCompletes: boolean;
 		pullRepositoryCalls: { marketplace: IMarketplaceReference; options?: IPullRepositoryOptions }[];
+		onPullRepository?: () => Promise<boolean>;
 		updatePluginSourceCalls: { plugin: IMarketplacePlugin; options?: IPullRepositoryOptions }[];
 		updatePluginSourceResult: boolean;
 		onUpdatePluginSource?: () => Promise<boolean>;
@@ -318,6 +319,7 @@ suite('PluginInstallService', () => {
 			},
 			pullRepository: async (marketplace: IMarketplaceReference, options?: IPullRepositoryOptions) => {
 				state.pullRepositoryCalls.push({ marketplace, options });
+				return state.onPullRepository ? state.onPullRepository() : false;
 			},
 			getPluginSourceInstallUri: (descriptor: IPluginSourceDescriptor) => {
 				const key = descriptor.kind;
@@ -669,6 +671,25 @@ suite('PluginInstallService', () => {
 	// =========================================================================
 	// installPlugin — npm
 	// =========================================================================
+
+	suite('archive plugins', () => {
+		for (const operation of ['installPlugin', 'updatePlugin'] as const) {
+			test(`${operation} explains that archive plugins require the Copilot harness without installing`, async () => {
+				const { service, state } = createService({ marketplaceTrusted: false });
+				const plugin = createPlugin({ sourceDescriptor: { kind: PluginSourceKind.Archive } });
+
+				await assert.rejects(service[operation](plugin), /Archive-based plugins cannot be installed by the Local harness\. Switch to the Copilot harness/);
+
+				assert.deepStrictEqual({
+					addedPlugins: state.addedPlugins,
+					trustedMarketplaces: state.trustedMarketplaces,
+					sources: state.ensurePluginSourceDescriptors,
+					updates: state.updatePluginSourceCalls,
+					terminalCommands: state.terminalCommands,
+				}, { addedPlugins: [], trustedMarketplaces: [], sources: [], updates: [], terminalCommands: [] });
+			});
+		}
+	});
 
 	suite('installPlugin — npm', () => {
 
@@ -1232,6 +1253,22 @@ suite('PluginInstallService', () => {
 			}
 		}
 
+		test('keeps an installed plugin whose marketplace entry became an archive', async () => {
+			const plugin = createPlugin({ sourceDescriptor: { kind: PluginSourceKind.GitHub, repo: 'owner/repo', ref: 'main' } });
+			const { service, state } = createService({
+				installedPlugins: [{ pluginUri: URI.file('/cache/agentPlugins/github/default'), plugin }],
+				fetchedMarketplacePlugins: [createPlugin({ sourceDescriptor: { kind: PluginSourceKind.Archive } })],
+			});
+
+			const result = await service.updateAllPlugins({ silent: true }, CancellationToken.None);
+
+			assert.deepStrictEqual({
+				result,
+				updates: state.updatePluginSourceCalls,
+				notifications: state.notifications,
+			}, { result: { updatedNames: [], failedNames: [] }, updates: [], notifications: [] });
+		});
+
 		test('reports a Git update failure without replacing the installed entry', async () => {
 			const plugin = createPlugin({ sourceDescriptor: { kind: PluginSourceKind.GitHub, repo: 'owner/repo', ref: 'main' } });
 			const installed = { pluginUri: URI.file('/cache/agentPlugins/github/default'), plugin };
@@ -1291,6 +1328,38 @@ suite('PluginInstallService', () => {
 			});
 			return { pluginUri: URI.file(`/plugins/${name}`), plugin };
 		}
+
+		test('cancelling one marketplace pull does not mark plugins as up to date', async () => {
+			const installed = installedPlugin('first', 'microsoft/first');
+			const { service, state } = createService({
+				installedPlugins: [installed],
+				onPullRepository: async () => { throw new CancellationError(); },
+			});
+
+			const result = await service.updateAllPlugins({}, CancellationToken.None);
+
+			assert.deepStrictEqual({ result, cleared: state.clearUpdatesAvailableCalls }, {
+				result: { updatedNames: [], failedNames: [installed.plugin.marketplaceReference.displayLabel] },
+				cleared: 0,
+			});
+		});
+
+		test('cancelling the whole automatic update stops after the pull without reporting failure', async () => {
+			const cancellation = store.add(new CancellationTokenSource());
+			const { service, state } = createService({
+				installedPlugins: [installedPlugin('first', 'microsoft/first')],
+				onPullRepository: async () => {
+					cancellation.cancel();
+					throw new CancellationError();
+				},
+			});
+
+			const result = await service.updateAllPlugins({ silent: true, automatic: true }, cancellation.token);
+
+			assert.deepStrictEqual({ result, fetched: state.fetchMarketplaceCalls, notifications: state.notifications }, {
+				result: { updatedNames: [], failedNames: [] }, fetched: [], notifications: [],
+			});
+		});
 
 		test('updates only the targeted marketplace', async () => {
 			const first = installedPlugin('first', 'microsoft/first');

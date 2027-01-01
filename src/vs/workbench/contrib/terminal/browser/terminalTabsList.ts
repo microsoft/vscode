@@ -338,6 +338,7 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
 	}
 
 	renderElement(instance: ITerminalInstance, index: number, template: ITerminalTabEntryTemplate): void {
+		template.element.dataset.terminalInstanceId = String(instance.instanceId);
 		const hasText = this._getVisibilityState.getHasText();
 		const hasActionBar = this._getVisibilityState.getHasActionBar();
 

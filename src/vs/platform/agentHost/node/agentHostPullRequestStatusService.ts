@@ -9,15 +9,16 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, type IDisposable } from '../../../base/common/lifecycle.js';
 import { autorun } from '../../../base/common/observable.js';
 import type { PullRequestRef, PullRequestSnapshot, PullRequestSubscription, PullRequestSubscriptionOptions } from '../../github/common/githubPullRequestService.js';
-import { parsePullRequestUrl } from '../../github/common/githubUrls.js';
+import { getPullRequestUrlKey, parsePullRequestUrl } from '../../github/common/githubUrls.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ILogService } from '../../log/common/log.js';
 import { IAgentHostChangesetSubscriptionService } from '../common/agentHostChangesetSubscriptionService.js';
 import { isAuthRequiredError, type IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
-import { AgentHostGitHubArtifactIgnoredChecksConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
+import { AgentHostArtifactIntegrationsConfigKey, AgentHostGitHubArtifactIgnoredChecksConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
 import { isAgentMergePullRequestReadyForReview, readAgentMergeFolderState } from '../common/agentMerge.js';
 import { buildFolderChangesetOwnerUri, parseFolderChangesetOwnerUri } from '../common/changesetUri.js';
+import { readSessionArtifacts, SessionArtifactType } from '../common/sessionArtifacts.js';
 import { ActionType } from '../common/state/sessionActions.js';
 import { getSessionRelatedPullRequestUrls, hasSessionPullRequestForBranch, isAhpChatChannel, isSessionStatusArchived, readFolderGitHubState, readSessionGitState, type URI as ProtocolURI } from '../common/state/sessionState.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
@@ -26,6 +27,7 @@ import { getWorkingDirectoryScopeId } from '../common/agentHostWorkingDirectorie
 import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import { IAgentHostGitHubService } from './agentHostGitHubService.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
+import { IAgentHostTelemetryReporter, type AgentHostPullRequestStateSource, type AgentHostTelemetryReporter, type IAgentHostPullRequestStateChangedReport } from './agentHostTelemetryReporter.js';
 
 /**
  * Merge states GitHub reports for a pull request that can still be merged
@@ -148,6 +150,7 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostChatOwnershipService private readonly _chatOwnership: IAgentHostChatOwnershipService,
 		@IAgentConfigurationService private readonly _configurationService: IAgentConfigurationService,
+		@IAgentHostTelemetryReporter private readonly _telemetryReporter: Pick<AgentHostTelemetryReporter, 'pullRequestStateChanged'>,
 	) {
 		super();
 		this._register(this._changesetSubscriptions.onDidChangeSessionSubscriptions(owner => this._sync(this._containingSession(owner))));
@@ -218,7 +221,7 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 		const watch = this._watches.get(folderWatchKey);
 		const status = watch?.status;
 		if (!watch || !status || !sameRefAndHost(watch.ref, mergedPullRequest)) {
-			this._publishPullRequestState(folder, pullRequestUrl, 'merged');
+			this._publishPullRequestState(folder, pullRequestUrl, 'merged', 'mergeAction');
 			this._onDidChangePullRequestStatus.fire(folder.sessionUri);
 			return;
 		}
@@ -229,7 +232,7 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 			mergeReady: false,
 			viewerCanEnableAutoMerge: false,
 			autoMergeEnabled: false,
-		});
+		}, 'mergeAction');
 	}
 
 	async refresh(key: string, source?: IAgentHostCredentialSource): Promise<void> {
@@ -590,7 +593,7 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 		this._setStatus(key, watch, toPullRequestStatus(snapshot, agentMerge?.enabled ? agentMerge.target?.commentWatermark : undefined, ignoredChecks));
 	}
 
-	private _setStatus(key: string, watch: IWatch, status: IAgentHostPullRequestStatus | undefined): void {
+	private _setStatus(key: string, watch: IWatch, status: IAgentHostPullRequestStatus | undefined, source?: AgentHostPullRequestStateSource): void {
 		if (structuralEquals(watch.status, status)) {
 			return;
 		}
@@ -603,20 +606,35 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 		// action: it names every flag the operation provider branches on.
 		this._logService.debug(`[AgentHostPullRequestStatusService] Status changed: session=${watch.sessionUri}, pr=${describeRef(watch.ref)}, from=[${describeStatus(previous)}], to=[${describeStatus(status)}]`);
 		if (status) {
-			this._publishPullRequestState(watch.folder, status.url, status.state);
+			this._publishPullRequestState(watch.folder, status.url, status.state, source ?? (this._isShown(watch.folder) ? 'visibleWatch' : 'backgroundWatch'));
 		}
 		this._onDidChangePullRequestStatus.fire(watch.sessionUri);
 	}
 
-	private _publishPullRequestState(folder: IWatchedFolder, pullRequestUrl: string, state: IAgentHostPullRequestStatus['state']): void {
-		const gitHubState = readFolderGitHubState(this._stateManager.getSessionState(folder.sessionUri)?._meta, folder.folderKey);
+	private _publishPullRequestState(folder: IWatchedFolder, pullRequestUrl: string, state: IAgentHostPullRequestStatus['state'], source: AgentHostPullRequestStateSource): void {
+		const sessionState = this._stateManager.getSessionState(folder.sessionUri);
+		const gitHubState = readFolderGitHubState(sessionState?._meta, folder.folderKey);
 		if (gitHubState?.pullRequestState === state && gitHubState.pullRequestStateUrl === pullRequestUrl) {
 			return;
 		}
+		const report: IAgentHostPullRequestStateChangedReport = {
+			provider: sessionState?.provider,
+			session: folder.sessionUri,
+			state,
+			previousState: gitHubState?.pullRequestStateUrl === pullRequestUrl ? gitHubState.pullRequestState ?? 'unknown' : 'unknown',
+			source,
+			recordedAs: getPullRequestRecording(sessionState?._meta, pullRequestUrl),
+			artifactIntegrationsEnabled: this._configurationService.getRootValue(platformRootSchema, AgentHostArtifactIntegrationsConfigKey) === true,
+			agentMergeEnabled: this._isAgentMergeEnabled(folder),
+		};
 		void this._gitStateService.setSessionGitHubState(folder.stateKey, {
 			pullRequestState: state,
 			pullRequestStateUrl: pullRequestUrl,
-		}).catch(error => this._logService.warn(`[AgentHostPullRequestStatusService] Failed to publish pull request state: session=${folder.sessionUri}, pr=${pullRequestUrl}, state=${state}, error=${error}`));
+		}, { requirePersisted: true }).then(
+			// Reported once the state is persisted, which keeps a state from being reported again after a restart.
+			() => this._telemetryReporter.pullRequestStateChanged(report),
+			error => this._logService.warn(`[AgentHostPullRequestStatusService] Failed to publish pull request state: session=${folder.sessionUri}, pr=${pullRequestUrl}, state=${state}, error=${error}`),
+		);
 	}
 
 	private _stopSessionWatches(sessionKey: string): void {
@@ -734,4 +752,19 @@ function sameParsedRef(left: ParsedPullRequestUrl, right: ParsedPullRequestUrl):
 
 function sameRefAndHost(left: PullRequestRef, right: ParsedPullRequestUrl): boolean {
 	return left.host.toLowerCase() === right.apiHost.toLowerCase() && sameRef(left, right);
+}
+
+/** How a session's chats recorded a pull request: as an artifact in any chat, else as a reference, else not at all. */
+function getPullRequestRecording(meta: Parameters<typeof readSessionArtifacts>[0], pullRequestUrl: string): IAgentHostPullRequestStateChangedReport['recordedAs'] {
+	const key = getPullRequestUrlKey(pullRequestUrl);
+	let recordedAs: IAgentHostPullRequestStateChangedReport['recordedAs'] = 'none';
+	for (const artifact of readSessionArtifacts(meta)) {
+		if (artifact.type === SessionArtifactType.PullRequest && artifact.link && getPullRequestUrlKey(artifact.link) === key) {
+			if (artifact.isArtifact) {
+				return 'artifact';
+			}
+			recordedAs = 'reference';
+		}
+	}
+	return recordedAs;
 }

@@ -4,15 +4,32 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
-import { IContextViewProvider } from '../../../../../base/browser/ui/contextview/contextview.js';
-import { AbstractFindController, AbstractTree, IFindFilter, IFindWidgetStyles } from '../../../../../base/browser/ui/tree/abstractTree.js';
-import { Emitter, Event } from '../../../../../base/common/event.js';
+import { AbstractFindController, IFindFilter } from '../../../../../base/browser/ui/tree/abstractTree.js';
+import { ObjectTree } from '../../../../../base/browser/ui/tree/objectTree.js';
+import { ITreeNode, TreeFilterResult, TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
+import { Event } from '../../../../../base/common/event.js';
 import { FuzzyScore, IMatch } from '../../../../../base/common/filters.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { LRUCache } from '../../../../../base/common/map.js';
+import { autorun, disposableObservableValue } from '../../../../../base/common/observable.js';
 import { nextCharLength } from '../../../../../base/common/strings.js';
+import { isDefined } from '../../../../../base/common/types.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
+import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { parseGitHubPullRequestUrl } from '../../../../../platform/github/common/githubUrls.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { defaultFindWidgetStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
+import { getGitHubPullRequestRefs, IChat, ISession, SessionArtifactKind } from '../../../../services/sessions/common/session.js';
+import { ISessionComparisonService } from '../../common/sessionComparison.js';
+import { SessionSearchModel } from '../../common/sessionSearch.js';
+import type { ISessionSearchResult } from '../../common/sessionsProvider.js';
+import { ISessionGroupsService } from '../sessionGroupsService.js';
+import { ISessionsProvidersService } from '../sessionsProvidersService.js';
+import { IPendingSessionItem, isPendingSessionItem } from './pendingSessions.js';
+import { ISessionChatItem, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionSection, SessionListItem } from './sessionsListCommon.js';
+import { getChatTitle, getSessionRepository } from './sessionsListHelpers.js';
+import { getSessionListItemId, ISessionsListModelInput, ISessionsListSearchContext } from './sessionsListModel.js';
 
 /**
  * Text of a session that a search matches besides its title and the titles of its chats:
@@ -23,10 +40,13 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
  * - `pullRequest`: a pull request's number and title
  * - `host`: the remote host the session runs on
  */
-export type SessionSearchFieldKind = 'folder' | 'repository' | 'group' | 'branch' | 'pullRequest' | 'host';
+type SessionSearchFieldKind = 'folder' | 'repository' | 'group' | 'branch' | 'pullRequest' | 'host';
 
-/** The fields a search hint can name: group headers always show the names of the groups a row is in. */
-export type SessionSearchHintKind = Exclude<SessionSearchFieldKind, 'group'>;
+/**
+ * The fields a search hint can name: group headers always show the names of the groups a row is in. A `message` hint
+ * shows an excerpt of a chat message that a host's session search matched.
+ */
+type SessionSearchHintKind = Exclude<SessionSearchFieldKind, 'group'> | 'message';
 
 export interface ISessionSearchField {
 	readonly kind: SessionSearchFieldKind;
@@ -51,12 +71,12 @@ export interface ISessionSearchHint {
 }
 
 /** A word of the query that only a session's fields contain, and those fields. */
-export interface ISessionSearchFieldWord {
+interface ISessionSearchFieldWord {
 	readonly word: string;
 	readonly fields: readonly ISessionSearchField[];
 }
 
-export interface ISessionSearchMatch {
+interface ISessionSearchMatch {
 	/** The words of the query. */
 	readonly words: readonly string[];
 	/** The occurrences of the query's words in the title. */
@@ -65,6 +85,8 @@ export interface ISessionSearchMatch {
 	readonly matchesBeyondTitle: boolean;
 	/** The words that neither the title nor a chat title contains. */
 	readonly fieldWords: readonly ISessionSearchFieldWord[];
+	/** Why a host's search matched the session, such as a message, when its own text does not match. */
+	readonly hint?: ISessionSearchHint;
 }
 
 const COMBINING_DIACRITICAL_MARKS = /[\u0300-\u036f]/g;
@@ -163,7 +185,7 @@ export function findSearchWords(words: readonly string[], text: string): IMatch[
 	return merged;
 }
 
-function isHintField(kind: SessionSearchFieldKind): kind is SessionSearchHintKind {
+function isHintField(kind: SessionSearchFieldKind): kind is Exclude<SessionSearchFieldKind, 'group'> {
 	return kind !== 'group';
 }
 
@@ -203,6 +225,9 @@ export function matchSessionSearch(query: SessionsListSearchQuery, document: ISe
  * the other texts that its row and the section headers above it show: names the first field that contains such a word.
  */
 export function getSessionSearchHint(match: ISessionSearchMatch, shownTexts: readonly string[]): ISessionSearchHint | undefined {
+	if (match.hint) {
+		return match.hint;
+	}
 	let shown: readonly string[] | undefined;
 	for (const { word, fields } of match.fieldWords) {
 		shown ??= shownTexts.map(text => foldSearchText(text));
@@ -233,107 +258,384 @@ export function toSearchFilterData(matches: readonly IMatch[]): FuzzyScore {
 	return score;
 }
 
+/** The pull requests of a session, as `#number` followed by the title when it is known. */
+function getSessionPullRequestSearchTexts(session: ISession): string[] {
+	// Pull request numbers are only unique within a repository.
+	const pullRequests = new Map<string, { readonly number: number; readonly title: string | undefined }>();
+	const add = (owner: string, repo: string, number: number, title: string | undefined) => {
+		const key = `${owner}/${repo}#${number}`.toLowerCase();
+		pullRequests.set(key, { number, title: pullRequests.get(key)?.title ?? title });
+	};
+	for (const folder of session.workspace.get()?.folders ?? []) {
+		for (const pullRequest of getGitHubPullRequestRefs(folder.gitRepository?.gitHubInfo.get())) {
+			add(pullRequest.owner, pullRequest.repo, pullRequest.number, pullRequest.title);
+		}
+	}
+	for (const artifact of session.artifacts?.get() ?? []) {
+		const pullRequest = artifact.kind === SessionArtifactKind.PullRequest && artifact.isGitHub !== false && artifact.link
+			? parseGitHubPullRequestUrl(artifact.link.toString(true))
+			: undefined;
+		if (pullRequest) {
+			add(pullRequest.owner, pullRequest.repo, pullRequest.number, undefined);
+		}
+	}
+	return [...pullRequests.values()].map(({ number, title }) => title ? `#${number} ${title}` : `#${number}`);
+}
+
+interface ISessionsListSearchRows {
+	getContext(): ISessionsListSearchContext;
+	getChats(session: ISession): readonly IChat[];
+	getComparisonAttemptLabel(session: ISession, chat: IChat | undefined, labels: ReadonlyMap<string, string>): string | undefined;
+	getGroupId(session: ISession, context: ISessionsListSearchContext): string | undefined;
+	getSectionParentId(sectionId: string): string | undefined;
+}
+
+/** The model, tree filter, row hints and result counts share one match per row and render. */
+export class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
+
+	private query = SessionsListSearchQuery.empty;
+	/** The match of each session and standalone chat that the current query has matched, or `null` for a mismatch. */
+	private readonly matches = new Map<ISession | ISessionChatItem | IPendingSessionItem, ISessionSearchMatch | null>();
+	private hostResults: ReadonlyMap<string, ISessionSearchResult> = new Map();
+
+	constructor(
+		private readonly rows: ISessionsListSearchRows,
+		@ISessionsProvidersService private readonly providers: ISessionsProvidersService,
+		@ISessionGroupsService private readonly groups: ISessionGroupsService,
+		@ISessionComparisonService private readonly comparisonService: ISessionComparisonService,
+	) { }
+
+	private getDocument(element: ISession | ISessionChatItem | IPendingSessionItem, context: ISessionsListSearchContext): ISessionSearchDocument {
+		if (isPendingSessionItem(element)) {
+			return {
+				title: element.title,
+				chatTitles: [element.description],
+				fields: element.folderUri ? [{ kind: 'folder', text: element.folderUri.path }] : [],
+			};
+		}
+		const session = isSessionChatItem(element) ? element.session : element;
+		const fields: ISessionSearchField[] = [];
+		const add = (kind: SessionSearchFieldKind, text: string | undefined) => {
+			if (text) {
+				fields.push({ kind, text });
+			}
+		};
+		const workspace = session.workspace.get();
+		add('folder', workspace?.label);
+		// The name of the workspace file it was created in, which Group by Workspace lists it under, and its name now
+		add('folder', workspace?.workspaceConfig?.name);
+		const workspaceFile = workspace?.workspaceConfig?.uri;
+		add('folder', workspaceFile && context.labelWorkspaces?.getWorkspace(workspaceFile)?.name);
+		for (const folder of workspace?.folders ?? []) {
+			add('folder', folder.name);
+		}
+		const repository = getSessionRepository(session);
+		if (repository) {
+			add('repository', `${repository.owner}/${repository.name}`);
+		}
+		// A standalone archived chat matches only its own title and its session's location.
+		if (isSessionChatItem(element)) {
+			return { title: getChatTitle(element.chat), chatTitles: [], fields };
+		}
+
+		let groupId = this.rows.getGroupId(session, context);
+		const visited = new Set<string>();
+		while (groupId !== undefined && !visited.has(groupId)) {
+			visited.add(groupId);
+			const group = this.groups.getGroup(groupId);
+			if (!group) {
+				break;
+			}
+			add('group', this.comparisonService.comparisons.get().find(comparison => comparison.groupId === group.id)?.title ?? group.name);
+			const sectionId = context.comparisonSectionIds.get(group.id);
+			groupId = group.parentId ?? (sectionId === undefined ? undefined : this.rows.getSectionParentId(sectionId));
+		}
+		for (const folder of workspace?.folders ?? []) {
+			add('branch', folder.gitRepository?.branchName);
+		}
+		add('branch', session.branch?.get());
+		for (const pullRequest of getSessionPullRequestSearchTexts(session)) {
+			add('pullRequest', pullRequest);
+		}
+		if (session.environment !== 'local' && session.environment !== 'cloud') {
+			add('host', this.providers.getProvider(session.providerId, session.sessionId)?.environment.label);
+		}
+		return {
+			title: this.rows.getComparisonAttemptLabel(session, undefined, context.comparisonAttemptLabels) ?? session.title.get(),
+			chatTitles: this.rows.getChats(session).map(chat => this.rows.getComparisonAttemptLabel(session, chat, context.comparisonAttemptLabels) ?? getChatTitle(chat)),
+			fields,
+		};
+	}
+
+	getSearchHint(tree: ObjectTree<SessionListItem, FuzzyScore>, element: ISession | ISessionChatItem, shownTexts: readonly string[]): ISessionSearchHint | undefined {
+		const match = this.getMatch(element);
+		if (!match?.fieldWords.length && !match?.hint) {
+			return undefined;
+		}
+		const headerLabels: string[] = [];
+		if (tree.hasElement(element)) {
+			for (let parent = tree.getParentElement(element); parent; parent = tree.getParentElement(parent)) {
+				if (isSessionGroupItem(parent)) {
+					headerLabels.push(parent.comparison?.title ?? parent.group.name);
+				} else if (isSessionSection(parent)) {
+					headerLabels.push(parent.label);
+				}
+			}
+		}
+		return getSessionSearchHint(match, [...shownTexts, ...headerLabels]);
+	}
+
+	set pattern(pattern: string) {
+		this.query = new SessionsListSearchQuery(pattern);
+		this.matches.clear();
+	}
+
+	/** Sets the sessions that the hosts' searches matched for the current query. */
+	setHostResults(results: readonly ISessionSearchResult[] | undefined): void {
+		this.hostResults = new Map(results?.map(result => [result.session.sessionId, result]));
+	}
+
+	/** How a host's search matched a session, which the session's own text does not match. */
+	private getHostMatch(session: ISession): ISessionSearchMatch | undefined {
+		const result = this.hostResults.get(session.sessionId);
+		return result && {
+			words: this.query.words,
+			titleMatches: result.matchInTitle ? result.highlights : [],
+			matchesBeyondTitle: !result.matchInTitle,
+			fieldWords: [],
+			hint: result.matchInTitle ? undefined : { kind: 'message', text: result.match, matches: result.highlights },
+		};
+	}
+
+	get wordCount(): number {
+		return this.query.words.length;
+	}
+
+	/** Forgets the matches of the current query, as the text of sessions may have changed since. */
+	invalidate(): void {
+		this.matches.clear();
+	}
+
+	/** How a session or a standalone chat matches the search, or `undefined` when it does not or there is none. */
+	getMatch(element: ISession | ISessionChatItem | IPendingSessionItem, context?: ISessionsListSearchContext): ISessionSearchMatch | undefined {
+		if (this.query.isEmpty) {
+			return undefined;
+		}
+		let match = this.matches.get(element);
+		if (match === undefined) {
+			match = matchSessionSearch(this.query, this.getDocument(element, context ?? this.rows.getContext())) ?? null;
+			this.matches.set(element, match);
+		}
+		return match ?? (isSessionItem(element) ? this.getHostMatch(element) : undefined);
+	}
+
+	filter(element: SessionListItem): TreeFilterResult<FuzzyScore> {
+		if (this.query.isEmpty) {
+			return TreeVisibility.Visible;
+		}
+		if (isSessionChatItem(element) && !element.standalone) {
+			if (!this.getMatch(element.session)) {
+				return TreeVisibility.Hidden;
+			}
+			const titleMatches = findSearchWords(this.query.words, getChatTitle(element.chat));
+			return titleMatches.length > 0 ? { data: toSearchFilterData(titleMatches), visibility: TreeVisibility.Visible } : TreeVisibility.Hidden;
+		}
+		if (isSessionItem(element) || isSessionChatItem(element) || isPendingSessionItem(element)) {
+			const match = this.getMatch(element);
+			return match ? { data: toSearchFilterData(match.titleMatches), visibility: TreeVisibility.Visible } : TreeVisibility.Hidden;
+		}
+		return isSessionSection(element) || isSessionGroupItem(element) ? TreeVisibility.Recurse : TreeVisibility.Hidden;
+	}
+}
+
 /** What a search of the Sessions list shows. */
-export interface ISessionsListSearchResults {
+interface ISessionsListSearchResults {
 	/** How many sessions and chats it shows. */
 	readonly count: number;
 	/** How many of them matched a word outside their title. */
 	readonly beyondTitleCount: number;
 }
 
-export interface ISessionsListFindControllerDelegate {
-	/** Whether the pattern has words to search for. */
-	isSearching(): boolean;
-	/** Called after the tree filtered its rows by a changed pattern. */
-	didFilter(): void;
-	/** What the search shows. */
-	getResults(): ISessionsListSearchResults;
-	/** Updates the inline empty state and returns whether it replaces the input warning. */
-	renderInlineMessage(message: string): boolean;
-}
-
-export interface ISessionsListFindControllerOptions<T> {
+interface ISessionsListFindHost {
 	readonly findWidgetContainer?: HTMLElement;
-	readonly ariaDescribedBy?: string;
-	readonly styles?: IFindWidgetStyles;
-	readonly additionalTrees?: readonly AbstractTree<T, FuzzyScore, unknown>[];
+	readonly searchMessage: HTMLElement;
+	readonly onDidOpenSession: Event<URI>;
+	isPhone(): boolean;
+	filterAffectsModel(): boolean;
+	update(): void;
+	withProgrammaticCollapseChange(run: () => void): void;
+	didFilter(): void;
 }
 
-/**
- * The find widget of the Sessions list. It uses the tree's find widget, but the list's filter searches instead of the
- * tree's fuzzy matching of row labels.
- */
-export class SessionsListFindController<T> extends AbstractFindController<T, FuzzyScore> {
+/** Coordinates the list's find widget with the model, tree and hosts searching the same pattern. */
+export class SessionsListFindController extends AbstractFindController<SessionListItem | null, FuzzyScore> {
 
-	private readonly _onDidSearch = new Emitter<ISessionsListSearchResults | undefined>();
-	/** Fires what the search shows after its pattern changes; `undefined` when the pattern has no words. */
-	readonly onDidSearch: Event<ISessionsListSearchResults | undefined> = this._onDidSearch.event;
-
-	private readonly _onDidChangeResults = new Emitter<ISessionsListSearchResults>();
-	/** Fires what the search shows after the rows changed while its pattern stayed the same. */
-	readonly onDidChangeResults: Event<ISessionsListSearchResults> = this._onDidChangeResults.event;
+	private readonly hostSearch = this.disposables.add(disposableObservableValue<SessionSearchModel | undefined>(this, undefined));
+	private readonly telemetry: SessionsListSearchTelemetry;
+	private collapseState: Map<string, boolean> | undefined;
 
 	constructor(
-		tree: AbstractTree<T, FuzzyScore, unknown>,
-		filter: IFindFilter<T>,
-		contextViewProvider: IContextViewProvider,
-		private readonly delegate: ISessionsListFindControllerDelegate,
-		private readonly findOptions: ISessionsListFindControllerOptions<T>,
+		tree: ObjectTree<SessionListItem, FuzzyScore>,
+		private readonly search: SessionsListSearchFilter,
+		private readonly host: ISessionsListFindHost,
+		@IContextViewService contextViewService: IContextViewService,
+		@ISessionsProvidersService private readonly providers: ISessionsProvidersService,
+		@ITelemetryService telemetryService: ITelemetryService,
 	) {
-		super(tree, filter, contextViewProvider, { ...findOptions, placeholder: localize('sessionsList.searchPlaceholder', "Search sessions"), focusTree: () => this.focusedTree.domFocus() });
-		this.disposables.add(this._onDidSearch);
-		this.disposables.add(this._onDidChangeResults);
-		// Sessions change while the widget is open: keep its "no sessions found" message current.
-		this.disposables.add(Event.any(...this.trees.map(tree => tree.onDidChangeModel))(() => {
+		super(tree, search, contextViewService, {
+			findWidgetContainer: host.findWidgetContainer,
+			styles: defaultFindWidgetStyles,
+			placeholder: localize('sessionsList.searchPlaceholder', "Search sessions"),
+		});
+		this.telemetry = this.disposables.add(new SessionsListSearchTelemetry(telemetryService));
+		this.disposables.add(host.onDidOpenSession(() => this.telemetry.resultOpened()));
+		this.disposables.add(tree.onDidChangeModel(() => {
 			if (this.isOpened()) {
-				const results = this.renderResults(false);
-				if (results) {
-					this._onDidChangeResults.fire(results);
-				}
+				this.renderResults('refresh');
 			}
+		}));
+		this.disposables.add(autorun(reader => {
+			const model = this.hostSearch.read(reader);
+			const results = model?.results.read(reader);
+			if (!model || !results) {
+				return;
+			}
+			const complete = model.complete.read(reader);
+			search.setHostResults(results);
+			// Inbox membership and attached comparisons must update before the tree filters again.
+			host.update();
+			host.withProgrammaticCollapseChange(() => {
+				this.refilter();
+				this.renderResults(complete ? 'complete' : 'refresh');
+			});
 		}));
 	}
 
-	private get trees(): readonly AbstractTree<T, FuzzyScore, unknown>[] {
-		return [this.tree, ...this.findOptions.additionalTrees ?? []];
+	get isSearching(): boolean {
+		return this.search.wordCount > 0;
 	}
 
-	private get focusedTree(): AbstractTree<T, FuzzyScore, unknown> {
-		return this.trees.find(tree => tree.getFocus().length > 0) ?? this.tree;
-	}
-
-	protected applyPattern(): void {
-		for (const tree of this.trees) {
-			tree.refilter();
+	/** Only the first word expands rows. Clearing the last word restores the original collapse state. */
+	beginUpdate(): Pick<ISessionsListModelInput, 'hasFindPattern' | 'expandForSearch' | 'collapseStateToRestore' | 'matchesSearch'> {
+		this.search.invalidate();
+		const hasFindPattern = this.isSearching;
+		const expandForSearch = hasFindPattern && !this.collapseState;
+		const collapseStateToRestore = hasFindPattern ? undefined : this.collapseState;
+		if (expandForSearch) {
+			this.collapseState = this.captureCollapseState();
+		} else if (!hasFindPattern) {
+			this.collapseState = undefined;
 		}
-		this.delegate.didFilter();
-		const searching = this.delegate.isSearching();
-		if (searching) {
-			for (const tree of this.trees) {
-				tree.focusNext(0, true, undefined, node => node.filterData !== undefined);
-				const [focus] = tree.getFocus();
-				if (focus !== undefined && tree.getNode(focus).filterData !== undefined) {
-					if (tree.getRelativeTop(focus) === null) {
-						tree.reveal(focus, 0.5);
-					}
-					break;
+		return {
+			hasFindPattern,
+			expandForSearch,
+			collapseStateToRestore,
+			matchesSearch: hasFindPattern ? (session, context) => !!this.search.getMatch(session, context) : undefined,
+		};
+	}
+
+	protected applyPattern(pattern: string): void {
+		this.updateHostSearch(pattern);
+		if (this.isSearching !== !!this.collapseState || this.host.filterAffectsModel()) {
+			this.host.update();
+		}
+		this.host.withProgrammaticCollapseChange(() => {
+			this.refilter();
+			if (this.isSearching) {
+				this.tree.focusNext(0, true, undefined, node => node.filterData !== undefined);
+				const [focus] = this.tree.getFocus();
+				if (focus !== undefined && this.tree.getNode(focus).filterData !== undefined && this.tree.getRelativeTop(focus) === null) {
+					this.tree.reveal(focus, 0.5);
 				}
 			}
-		}
-		this._onDidSearch.fire(this.renderResults(searching));
+			this.renderResults('pattern');
+		});
 	}
 
-	private renderResults(announce: boolean): ISessionsListSearchResults | undefined {
-		const results = this.delegate.isSearching() ? this.delegate.getResults() : undefined;
-		const message = results?.count === 0 ? localize('sessionsList.noResults', "No sessions found") : '';
-		const inline = this.delegate.renderInlineMessage(message);
+	private updateHostSearch(pattern: string): void {
+		let model = this.hostSearch.get();
+		if (!this.isSearching) {
+			if (model) {
+				this.hostSearch.set(undefined, undefined);
+				this.search.setHostResults(undefined);
+			}
+			return;
+		}
+		if (!model) {
+			const searches = this.providers.getProviders().map(provider => provider.createSessionSearch?.()).filter(isDefined);
+			if (!searches.length) {
+				return;
+			}
+			model = new SessionSearchModel(searches);
+			this.hostSearch.set(model, undefined);
+		}
+		model.setQuery(pattern);
+	}
+
+	private refilter(): void {
+		this.tree.refilter();
+		this.host.didFilter();
+	}
+
+	private renderResults(reason: 'pattern' | 'refresh' | 'complete'): void {
+		const results = this.isSearching ? this.getSearchResults() : undefined;
+		const settled = this.hostSearch.get()?.complete.get() ?? true;
+		const message = results?.count === 0 && settled ? localize('sessionsList.noResults', "No sessions found") : '';
+		const inline = this.host.isPhone();
+		const text = inline ? message : '';
+		// Replacing unchanged status text makes screen readers announce it again on every refresh.
+		if (this.host.searchMessage.textContent !== text) {
+			this.host.searchMessage.textContent = text;
+		}
 		this.renderMessage(!inline && !!message, message);
-		if (announce && results && results.count > 0) {
+		if (reason !== 'refresh' && settled && results && results.count > 0) {
 			status(results.count === 1
 				? localize('sessionsList.oneResult', "1 session found")
 				: localize('sessionsList.results', "{0} sessions found", results.count));
 		}
-		return results;
+		if (reason === 'pattern') {
+			this.telemetry.queryChanged(this.search.wordCount, results?.count ?? 0, results?.beyondTitleCount ?? 0);
+		} else if (results) {
+			this.telemetry.resultsChanged(results.count, results.beyondTitleCount);
+		}
+	}
+
+	private getSearchResults(): ISessionsListSearchResults {
+		let count = 0;
+		let beyondTitleCount = 0;
+		const visit = (node: ITreeNode<SessionListItem | null, FuzzyScore | undefined>): void => {
+			for (const child of node.children) {
+				const element = child.element;
+				if (!child.visible || !element) {
+					continue;
+				}
+				const match = isSessionItem(element) || isPendingSessionItem(element) || (isSessionChatItem(element) && element.standalone) ? this.search.getMatch(element) : undefined;
+				if (match) {
+					count++;
+					if (match.matchesBeyondTitle) {
+						beyondTitleCount++;
+					}
+				}
+				visit(child);
+			}
+		};
+		visit(this.tree.getNode());
+		return { count, beyondTitleCount };
+	}
+
+	/** The collapse state of the rows that can collapse, by row identity. */
+	private captureCollapseState(): Map<string, boolean> {
+		const state = new Map<string, boolean>();
+		const visit = (node: ITreeNode<SessionListItem | null, FuzzyScore | undefined>): void => {
+			for (const child of node.children) {
+				if (child.element && child.collapsible) {
+					state.set(getSessionListItemId(child.element), child.collapsed);
+				}
+				visit(child);
+			}
+		};
+		visit(this.tree.getNode());
+		return state;
 	}
 }
 
