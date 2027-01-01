@@ -14,6 +14,7 @@ interface IAiSettingsSearch {
 	readonly token: CancellationToken;
 	readonly embeddingsResults: DeferredPromise<string[]>;
 	readonly llmRankedResults: DeferredPromise<string[]>;
+	llmRankedResultsRequested: boolean;
 }
 
 export class AiSettingsSearchService extends Disposable implements IAiSettingsSearchService {
@@ -48,13 +49,14 @@ export class AiSettingsSearchService extends Disposable implements IAiSettingsSe
 			throw new Error('No settings search providers registered');
 		}
 
-		// Forget cancelled searches and searches that have all their results
+		// Forget cancelled searches and finished searches. The ranked results are requested
+		// last, so a search is only finished when they were requested.
 		for (const [otherQuery, search] of this._searches) {
-			if (search.token.isCancellationRequested || (search.embeddingsResults.isSettled && search.llmRankedResults.isSettled)) {
+			if (search.token.isCancellationRequested || (search.llmRankedResultsRequested && search.embeddingsResults.isSettled && search.llmRankedResults.isSettled)) {
 				this._searches.delete(otherQuery);
 			}
 		}
-		this._searches.set(query, { token, embeddingsResults: new DeferredPromise(), llmRankedResults: new DeferredPromise() });
+		this._searches.set(query, { token, embeddingsResults: new DeferredPromise(), llmRankedResults: new DeferredPromise(), llmRankedResultsRequested: false });
 
 		this._providers.forEach(provider => provider.searchSettings(query, { limit: AiSettingsSearchService.MAX_PICKS, embeddingsOnly: false }, token));
 	}
@@ -83,6 +85,7 @@ export class AiSettingsSearchService extends Disposable implements IAiSettingsSe
 			return null;
 		}
 
+		search.llmRankedResultsRequested = true;
 		const result = await raceCancellation(search.llmRankedResults.p, token);
 		return result ?? null;
 	}

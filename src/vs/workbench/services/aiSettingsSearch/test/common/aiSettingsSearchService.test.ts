@@ -45,8 +45,19 @@ suite('AiSettingsSearchService', () => {
 		service.startSearch('first', CancellationToken.None);
 		sendEmbeddings('first');
 		sendRanked('first');
+		await getResults('first');
 		service.startSearch('second', CancellationToken.None);
 		assert.deepStrictEqual(await getResults('first'), [null, null]);
+	});
+
+	test('keeps the ranked results until they are requested when another search starts', async () => {
+		service.startSearch('first', CancellationToken.None);
+		sendEmbeddings('first');
+		sendRanked('first');
+		const embeddings = await service.getEmbeddingsResults('first', CancellationToken.None);
+		service.startSearch('second', CancellationToken.None);
+		const ranked = await service.getLLMRankedResults('first', CancellationToken.None);
+		assert.deepStrictEqual([embeddings, ranked], [['embedded'], ['ranked']]);
 	});
 
 	test('does not keep late results of cancelled searches', async () => {
