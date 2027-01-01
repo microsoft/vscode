@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
-import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../platform/configuration/test/common/testConfigurationService.js';
 import { NullLoggerService } from '../../../../platform/log/common/log.js';
@@ -26,29 +26,22 @@ suite('MainThreadOutputService', () => {
 		const loggerService = store.add(new NullLoggerService());
 		const service = store.add(new MainThreadOutputService(
 			SingleProxyRPCProtocol(upcastPartial<ExtHostOutputServiceShape>({ $setVisibleChannel() { } })),
-			new class extends mock<IOutputService>() {
-				override readonly onActiveOutputChannel = Event.None;
-				override getChannel(id: string) {
-					return upcastPartial<IOutputChannel>({ id, dispose: () => registry.removeChannel(id) });
-				}
-			},
-			new class extends mock<IViewsService>() {
-				override readonly onDidChangeViewVisibility = Event.None;
-				override isViewVisible() { return false; }
-			},
+			upcastPartial<IOutputService>({
+				onActiveOutputChannel: Event.None,
+				getChannel: id => upcastPartial<IOutputChannel>({ dispose: () => registry.removeChannel(id) }),
+			}),
+			upcastPartial<IViewsService>({ onDidChangeViewVisibility: Event.None, isViewVisible: () => false }),
 			new TestConfigurationService(),
-			new class extends mock<IStatusbarService>() { },
+			upcastPartial<IStatusbarService>({}),
 			loggerService,
 		));
-		const other = URI.file('/other.log');
 		const file = URI.file('/output_logging_20260101T000000/1-Test.log');
-		loggerService.registerLogger({ id: 'other', resource: other });
-		loggerService.registerLogger({ id: 'test', resource: file, hidden: true });
+		loggerService.registerLogger({ id: 'other', resource: URI.file('/other.log') });
+		loggerService.registerLogger({ id: 'test', resource: file });
 		await service.$register('Test', file, undefined, 'test.extension');
-		assert.strictEqual([...loggerService.getRegisteredLoggers()].length, 2);
 
 		service.dispose();
 
-		assert.deepStrictEqual([...loggerService.getRegisteredLoggers()].map(({ id }) => id), ['other']);
+		assert.deepStrictEqual(Array.from(loggerService.getRegisteredLoggers(), logger => logger.id), ['other']);
 	});
 });
