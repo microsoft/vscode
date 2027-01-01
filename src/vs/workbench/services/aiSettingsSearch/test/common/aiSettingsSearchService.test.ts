@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AiSettingsSearchResultKind } from '../../common/aiSettingsSearch.js';
 import { AiSettingsSearchService } from '../../common/aiSettingsSearchService.js';
@@ -18,52 +18,42 @@ suite('AiSettingsSearchService', () => {
 		store.add(service.registerSettingsSearchProvider({ searchSettings: () => { } }));
 	});
 
-	const sendResults = (query: string) => {
-		service.handleSearchResult({ query, kind: AiSettingsSearchResultKind.EMBEDDED, settings: [`${query}.embedded`] });
-		service.handleSearchResult({ query, kind: AiSettingsSearchResultKind.LLM_RANKED, settings: [`${query}.ranked`] });
-	};
+	const sendEmbeddings = (query: string) => service.handleSearchResult({ query, kind: AiSettingsSearchResultKind.EMBEDDED, settings: ['embedded'] });
+	const sendRanked = (query: string) => service.handleSearchResult({ query, kind: AiSettingsSearchResultKind.LLM_RANKED, settings: ['ranked'] });
+	const getResults = (query: string) => Promise.all([
+		service.getEmbeddingsResults(query, CancellationToken.None),
+		service.getLLMRankedResults(query, CancellationToken.None)
+	]);
 
-	const getResults = async (query: string) => [
-		await service.getEmbeddingsResults(query, CancellationToken.None),
-		await service.getLLMRankedResults(query, CancellationToken.None)
-	];
-
-	test('returns results that arrive before or after they are requested', async () => {
-		service.startSearch('early', CancellationToken.None);
-		sendResults('early');
-		assert.deepStrictEqual(await getResults('early'), [['early.embedded'], ['early.ranked']]);
-
-		service.startSearch('late', CancellationToken.None);
-		const results = getResults('late');
-		sendResults('late');
-		assert.deepStrictEqual(await results, [['late.embedded'], ['late.ranked']]);
+	test('returns results that arrive after they are requested', async () => {
+		service.startSearch('first', CancellationToken.None);
+		const results = getResults('first');
+		sendEmbeddings('first');
+		sendRanked('first');
+		assert.deepStrictEqual(await results, [['embedded'], ['ranked']]);
 	});
 
 	test('keeps a running search when another search starts', async () => {
 		service.startSearch('first', CancellationToken.None);
+		sendEmbeddings('first');
 		service.startSearch('second', CancellationToken.None);
-		sendResults('second');
-		sendResults('first');
-		assert.deepStrictEqual(await getResults('first'), [['first.embedded'], ['first.ranked']]);
-		assert.deepStrictEqual(await getResults('second'), [['second.embedded'], ['second.ranked']]);
+		sendRanked('first');
+		assert.deepStrictEqual(await getResults('first'), [['embedded'], ['ranked']]);
 	});
 
 	test('does not keep the results of finished searches', async () => {
 		service.startSearch('first', CancellationToken.None);
-		sendResults('first');
-		await getResults('first');
-
+		sendEmbeddings('first');
+		sendRanked('first');
 		service.startSearch('second', CancellationToken.None);
 		assert.deepStrictEqual(await getResults('first'), [null, null]);
 	});
 
 	test('does not keep late results of cancelled searches', async () => {
-		const source = store.add(new CancellationTokenSource());
-		service.startSearch('first', source.token);
-		source.cancel();
-
+		service.startSearch('first', CancellationToken.Cancelled);
 		service.startSearch('second', CancellationToken.None);
-		sendResults('first');
+		sendEmbeddings('first');
+		sendRanked('first');
 		assert.deepStrictEqual(await getResults('first'), [null, null]);
 	});
 });

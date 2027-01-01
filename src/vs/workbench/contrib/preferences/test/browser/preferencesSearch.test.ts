@@ -12,6 +12,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { AiSettingsSearchResultKind, IAiSettingsSearchService } from '../../../../services/aiSettingsSearch/common/aiSettingsSearch.js';
+import { AiSettingsSearchService } from '../../../../services/aiSettingsSearch/common/aiSettingsSearchService.js';
 import { ISetting, ISettingsEditorModel, ISettingsGroup } from '../../../../services/preferences/common/preferences.js';
 import { nullRange } from '../../../../services/preferences/common/preferencesModels.js';
 import { PreferencesSearchService } from '../../browser/preferencesSearch.js';
@@ -60,5 +62,27 @@ suite('PreferencesSearchService', () => {
 			results: [['zebra.stripes'], ['giraffe.neck'], ['zebra.mane']],
 			indexBuilds: 2,
 		});
+	});
+
+	test('AI search asks for both lists with the same text', async () => {
+		const aiSettingsSearchService = store.add(new AiSettingsSearchService());
+		store.add(aiSettingsSearchService.registerSettingsSearchProvider({
+			searchSettings: query => {
+				aiSettingsSearchService.handleSearchResult({ query, kind: AiSettingsSearchResultKind.EMBEDDED, settings: ['zebra.stripes'] });
+				aiSettingsSearchService.handleSearchResult({ query, kind: AiSettingsSearchResultKind.LLM_RANKED, settings: ['zebra.mane'] });
+			}
+		}));
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ workbench: { settings: { enableNaturalLanguageSearch: true } } }));
+		instantiationService.stub(IAiSettingsSearchService, aiSettingsSearchService);
+		const service = store.add(instantiationService.createInstance(PreferencesSearchService));
+		const provider = service.getAiSearchProvider('zebra: mane')!;
+
+		const results = [
+			await provider.searchModel(createModel({ 'zebra.stripes': '', 'zebra.mane': '' }), CancellationToken.None),
+			await provider.getLLMRankedResults(CancellationToken.None)
+		];
+
+		assert.deepStrictEqual(results.map(result => result?.filterMatches.map(match => match.setting.key)), [['zebra.stripes'], ['zebra.mane']]);
 	});
 });
