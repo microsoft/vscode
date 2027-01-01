@@ -8,6 +8,7 @@ import { timeout } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -25,7 +26,7 @@ import { ITestResultService } from '../../../testing/common/testResultService.js
 import { ITestService } from '../../../testing/common/testService.js';
 import { DebugService } from '../../browser/debugService.js';
 import { DebugSession } from '../../browser/debugSession.js';
-import { IDebugService } from '../../common/debug.js';
+import { IDebugService, State } from '../../common/debug.js';
 import { DebugModel } from '../../common/debugModel.js';
 import { Debugger } from '../../common/debugger.js';
 import { MockDebugAdapter } from '../common/mockDebug.js';
@@ -35,7 +36,7 @@ suite('DebugService - restart', () => {
 
 	/** An adapter that responds to `terminate` right away, and takes a while to shut down. */
 	class SlowToStopAdapter extends MockDebugAdapter {
-		constructor(private readonly sendsTerminated: boolean, private readonly stopDelay: number) {
+		constructor(private readonly sendsTerminated: boolean, private readonly stopped: () => Promise<void>) {
 			super();
 		}
 
@@ -52,11 +53,11 @@ suite('DebugService - restart', () => {
 		}
 
 		override stopSession(): Promise<void> {
-			return timeout(this.stopDelay);
+			return this.stopped();
 		}
 	}
 
-	async function getEventsOfRestartAndStop(sendsTerminated: boolean, stopDelay: number): Promise<string[]> {
+	async function startAndRestart(createAdapter: () => MockDebugAdapter) {
 		const instantiationService = workbenchInstantiationService({
 			configurationService: () => new TestConfigurationService({ debug: { saveBeforeStart: 'none' } }),
 		}, ds);
@@ -73,14 +74,14 @@ suite('DebugService - restart', () => {
 		instantiationService.stub(IViewDescriptorService, upcastPartial<IViewDescriptorService>({ getViewContainerByViewId: () => null }));
 		instantiationService.stub(IViewsService, upcastPartial<IViewsService>({}));
 		instantiationService.stub(IWorkspaceEditingService, upcastPartial<IWorkspaceEditingService>({ onWillRemoveFolders: Event.None }));
-		instantiationService.stub(ITaskService, upcastPartial<ITaskService>({ onDidChangeTaskConfig: Event.None, onDidChangeTaskProviders: Event.None }));
+		instantiationService.stub(ITaskService, upcastPartial<ITaskService>({ onDidChangeTaskConfig: Event.None, onDidChangeTaskProviders: Event.None, getKnownTasks: async () => [] }));
 		instantiationService.stub(ITestService, upcastPartial<ITestService>({}));
 		instantiationService.stub(ITestResultService, upcastPartial<ITestResultService>({}));
 		const debugService = ds.add(instantiationService.createInstance(DebugService));
 		const model = ds.add(debugService.getModel() as DebugModel);
 		instantiationService.stub(IDebugService, debugService);
 		debugService.getAdapterManager().getDebugger = () => upcastPartial<Debugger>({
-			createDebugAdapter: async () => ds.add(new SlowToStopAdapter(sendsTerminated, stopDelay)),
+			createDebugAdapter: async () => ds.add(createAdapter()),
 			getMainExtensionDescriptor: () => nullExtensionDescription,
 		});
 
@@ -94,10 +95,18 @@ suite('DebugService - restart', () => {
 		await debugService.restartSession(session); // nothing runs yet, so this starts the session
 		await debugService.restartSession(session);
 
-		const ended = Event.toPromise(debugService.onDidEndSession);
-		await debugService.stopSession(session);
-		await debugService.stopSession(session); // disconnects the adapter in case it does not end after terminate
-		await ended;
+		const stop = async () => {
+			const ended = Event.toPromise(debugService.onDidEndSession);
+			await debugService.stopSession(session);
+			await debugService.stopSession(session); // disconnects the adapter in case it does not end after terminate
+			await ended;
+		};
+		return { session, events, stop };
+	}
+
+	async function getEventsOfRestartAndStop(sendsTerminated: boolean, stopDelay: number): Promise<string[]> {
+		const { events, stop } = await startAndRestart(() => new SlowToStopAdapter(sendsTerminated, () => timeout(stopDelay)));
+		await stop();
 		return events;
 	}
 
@@ -108,4 +117,15 @@ suite('DebugService - restart', () => {
 	test('reports the end of the session when the adapter does not end after terminate', async () => {
 		assert.deepStrictEqual(await getEventsOfRestartAndStop(false, 0), ['start', 'end (restart)', 'start', 'end']);
 	});
+
+	test('starts the session again when the adapter never stops', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const stopResults = [new Promise<void>(() => { }), Promise.resolve()];
+		const { session, events, stop } = await startAndRestart(() => {
+			const stopped = stopResults.shift()!;
+			return new SlowToStopAdapter(false, () => stopped);
+		});
+
+		assert.deepStrictEqual([events, session.state], [['start', 'start'], State.Running]);
+		await stop();
+	}));
 });

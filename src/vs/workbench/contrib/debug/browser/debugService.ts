@@ -61,7 +61,7 @@ import { DebugMemoryFileSystemProvider } from './debugMemory.js';
 import { DebugSession } from './debugSession.js';
 import { DebugTaskRunner, TaskRunResult } from './debugTaskRunner.js';
 
-/** How long a restart waits for the old adapter to end once it was asked to disconnect. Longer than the timeout of the 'disconnect' request. */
+/** How long a restart waits for the old adapter to disconnect and end. Longer than the timeout of the 'disconnect' request. */
 const RESTART_STOP_TIMEOUT = 5000;
 
 export class DebugService implements IDebugService {
@@ -977,8 +977,8 @@ export class DebugService implements IDebugService {
 					if (session.state !== State.Inactive) {
 						const ended = Event.toPromise(session.onDidEndAdapter);
 						try {
-							await stop(); // terminating a second time disconnects the adapter
-							await raceTimeout(ended, RESTART_STOP_TIMEOUT);
+							// Terminating a second time disconnects the adapter, which might never finish
+							await raceTimeout(Promise.all([stop(), ended]), RESTART_STOP_TIMEOUT);
 						} catch (error) {
 							return e(error);
 						} finally {
