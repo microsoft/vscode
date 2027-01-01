@@ -108,6 +108,25 @@ suite('LanguageConfigurationFileHandler', () => {
 		assert.deepStrictEqual([stateDuringLoading, getState()], [expected, expected]);
 	});
 
+	test('ignores an outdated result when the same configuration files are loaded again', async () => {
+		const reads: DeferredPromise<string>[] = [];
+		const { getState, setFiles } = setup(() => {
+			const read = new DeferredPromise<string>();
+			reads.push(read);
+			return read.p;
+		});
+
+		await setFiles([builtinFile]);
+		await setFiles([]);
+		await setFiles([builtinFile]);
+		await reads[1].complete(JSON.stringify({ comments: { lineComment: '//' } }));
+		await timeout(0);
+		await reads[0].complete(JSON.stringify({ comments: { lineComment: '#' } }));
+		await timeout(0);
+
+		assert.deepStrictEqual({ reads: reads.length, ...getState() }, { reads: 2, registrations: 1, lineComment: '//', brackets: undefined });
+	});
+
 	test('ignores a result that arrives after disposal', async () => {
 		const contents = new DeferredPromise<string>();
 		const { getState, handler, setFiles } = setup(() => contents.p);

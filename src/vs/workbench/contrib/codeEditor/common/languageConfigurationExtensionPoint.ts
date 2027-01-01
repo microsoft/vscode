@@ -94,9 +94,9 @@ function isCharacterPair(something: CharacterPair | null): boolean {
 export class LanguageConfigurationFileHandler extends Disposable {
 
 	/**
-	 * A map from language id to a hash computed from the config files locations.
+	 * A map from language id to its latest load, with a hash computed from the config files locations.
 	 */
-	private readonly _done = new Map<string, number>();
+	private readonly _done = new Map<string, { readonly hash: number }>();
 
 	/**
 	 * A map from language id to the registrations of its loaded configurations.
@@ -129,13 +129,14 @@ export class LanguageConfigurationFileHandler extends Disposable {
 		const configurationFiles = this._languageService.getConfigurationFiles(languageId);
 		const configurationHash = hash(configurationFiles.map(uri => uri.toString()));
 
-		if (this._done.get(languageId) === configurationHash) {
+		if (this._done.get(languageId)?.hash === configurationHash) {
 			return;
 		}
-		this._done.set(languageId, configurationHash);
+		const load = { hash: configurationHash };
+		this._done.set(languageId, load);
 
 		const configs = await Promise.all(configurationFiles.map(configFile => this._readConfigFile(configFile)));
-		if (this._store.isDisposed || this._done.get(languageId) !== configurationHash) {
+		if (this._store.isDisposed || this._done.get(languageId) !== load) {
 			return; // the configuration files have changed in the meantime
 		}
 
