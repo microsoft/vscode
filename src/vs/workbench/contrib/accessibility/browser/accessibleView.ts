@@ -880,7 +880,8 @@ export class AccessibleView extends Disposable {
 		);
 		lastProvider.original = provider;
 		if (transferDisposal && currentProvider instanceof AccessibleContentProvider && lastProvider instanceof AccessibleContentProvider) {
-			lastProvider.onDispose = currentProvider.onDispose;
+			// A copy already has the callback that is bound to the original provider
+			lastProvider.onDispose = currentProvider.original ? currentProvider.onDispose : currentProvider.onDispose?.bind(currentProvider);
 			currentProvider.onDispose = undefined;
 		}
 		return lastProvider;

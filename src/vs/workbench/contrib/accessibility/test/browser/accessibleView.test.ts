@@ -314,7 +314,7 @@ suite('AccessibleView', () => {
 		disposables.add(toDisposable(() => modelService.getModels().forEach(model => model.dispose())));
 		const getCurrentProvider = () => (accessibleView as unknown as { _currentProvider: AccessibleContentProvider })._currentProvider;
 
-		let disposeCount = 0;
+		const disposedOnProvider: boolean[] = [];
 		const provider = new AccessibleContentProvider(
 			AccessibleViewProviderId.Editor,
 			{ type: AccessibleViewType.View },
@@ -322,7 +322,7 @@ suite('AccessibleView', () => {
 			() => { },
 			'test.verbosity',
 		);
-		provider.onDispose = function onDispose() { disposeCount++; };
+		provider.onDispose = function onDispose(this: unknown) { disposedOnProvider.push(this === provider); };
 		accessibleView.show(provider);
 		const names: (string | undefined)[][] = [];
 		for (let i = 0; i < 3; i++) {
@@ -336,9 +336,9 @@ suite('AccessibleView', () => {
 		contextViewService.hideContextView();
 
 		// Binding a bound function again adds another 'bound' to its name
-		assert.deepStrictEqual({ names, disposeCount }, {
-			names: Array(3).fill(['bound provideContent', 'onDispose']),
-			disposeCount: 1,
+		assert.deepStrictEqual({ names, disposedOnProvider }, {
+			names: Array(3).fill(['bound provideContent', 'bound onDispose']),
+			disposedOnProvider: [true],
 		});
 	});
 
