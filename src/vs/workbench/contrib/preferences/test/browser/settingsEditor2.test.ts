@@ -9,7 +9,7 @@ import * as DOM from '../../../../../base/browser/dom.js';
 import { setARIAContainer } from '../../../../../base/browser/ui/aria/aria.js';
 import { SplitView } from '../../../../../base/browser/ui/splitview/splitview.js';
 import { ITreeElement, TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
-import { Delayer, timeout } from '../../../../../base/common/async.js';
+import { createCancelablePromise, Delayer, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -363,6 +363,19 @@ suite('SettingsEditor2', () => {
 				});
 			});
 		}
+
+		test('cancels the running AI search when the editor is disposed', () => {
+			const { editor } = createEditor();
+			let isCancelled = false;
+			const search = createCancelablePromise<void>(token => {
+				store.add(token.onCancellationRequested(() => { isCancelled = true; }));
+				return new Promise(() => { });
+			});
+			search.catch(() => { }); // rejected with a cancellation error
+			editor['aiSearchPromise'] = search;
+			editor.dispose();
+			assert.strictEqual(isCancelled, true);
+		});
 
 		test('configuration changes do not rebuild assignment-filtered results', async () => {
 			const { assignments, changeConfiguration, rebuild, searchModel } = createEditor();
