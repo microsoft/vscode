@@ -71,6 +71,14 @@ suite('markdown.engine', () => {
 			}, { formulas: [String.raw`\text{\&amp;lt;}`], literalCode: true, literalPlaintext: true, literalDisplay: true });
 		});
 
+		test('Restores Markdown math after HTML in a quote or list item', async () => {
+			const probe = String.raw`$\text{\&amp;lt;}$`;
+			const markdown = `> <div>one\n\n${probe}\n\n- <div>two\n- ${probe}\n\n${probe}`;
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			const literal = String.raw`\text{\&amp;amp;lt;}`;
+			assert.deepStrictEqual(mathAnnotations(html), [literal, literal, literal]);
+		});
+
 		test('Renders comparisons inside formatted link labels', async () => {
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '[<b>$a<b>c$</b>](url)');
 			assert.deepStrictEqual({

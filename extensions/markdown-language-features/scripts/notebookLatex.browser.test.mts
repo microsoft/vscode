@@ -80,6 +80,17 @@ describe('Notebook math', () => {
 	].map(source => ({ source, expected: plain.render(source), preview: previewParser.render(source) }));
 	const afterHtml = '<ul><li>one</ul>\n\n$\\text{\\&lt;}$\n\n<p>one<p>two</p>\n\n$\\text{\\&gt;}$\n\nBefore $$a<br>b$$ then $$z$$';
 	const previewAfterHtml = previewParser.render(afterHtml);
+	const probe = String.raw`$\text{\&amp;lt;}$`;
+	const transitions = [
+		{ source: `> <div>one\n>\n> ${probe}\n\n${probe}`, text: ['&lt;', '&amp;lt;'] },
+		{ source: `- <div>two\n- ${probe}\n\n${probe}`, text: ['&amp;lt;', '&amp;lt;'] },
+		{ source: `# <span>title\n\n${probe}`, text: ['&amp;lt;'], heading: 'title' },
+		{ source: `| a | b |\n|---|---|\n| <span>one | ${probe} |`, text: ['&amp;lt;'] },
+		{ source: `Before <span class=a/>${probe}</span> ${probe}`, text: ['&lt;', '&amp;lt;'] },
+		{ source: '<div><textarea>$x$</textarea/> $y$</div>\n\n$z$', text: ['y', 'z'] },
+		{ source: '<div><pre>\n\n$$\nliteral\n</div>\n\n# After\n\n$z$', text: ['z'], heading: 'After' },
+		{ source: 'What is $ x $? Next $ y $.', text: ['x', 'y'] },
+	].map(test => ({ ...test, preview: previewParser.render(test.source) }));
 
 	for (const trusted of [true, false]) {
 		const mode = trusted ? 'trusted' : 'untrusted';
@@ -124,6 +135,24 @@ describe('Notebook math', () => {
 				boundaries: contextCases.map(() => ({ preview: true, notebookText: true, title: true, script: true })),
 				afterHtml: [['&lt;', '&gt;', 'z'], ['&lt;', '&gt;', 'z']],
 			});
+		});
+
+		it(`preserves math across HTML, Markdown containers and punctuation (${mode})`, async () => {
+			const renderer = await openNotebook();
+			const actual = await renderer.evaluate((render, transitions) => transitions.map(({ source, preview }) => {
+				const read = (root: HTMLElement) => ({
+					text: Array.from(root.querySelectorAll('.katex-html'), node => node.textContent),
+					heading: root.querySelector('h1')?.textContent,
+				});
+				return {
+					preview: read(new DOMParser().parseFromString(preview, 'text/html').body),
+					notebook: read(render(source, 'text/markdown')),
+				};
+			}), transitions);
+			assert.deepStrictEqual(actual, transitions.map(({ text, heading }) => {
+				const expected = { text, heading };
+				return { preview: expected, notebook: expected };
+			}));
 		});
 
 		it(`preserves SVG geometry, MathML and image labels in the browser DOM (${mode})`, async () => {
