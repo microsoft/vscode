@@ -22,7 +22,7 @@ import { SingleProxyRPCProtocol } from '../common/testRPCProtocol.js';
 suite('MainThreadNotebookDocuments', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function createNotebookWithContent() {
+	async function createNotebookWithContent(isDirty = false) {
 		const references = { acquired: 0, released: 0 };
 		const onWillDispose = store.add(new Emitter<void>());
 		const service = store.add(new MainThreadNotebookDocuments(
@@ -40,7 +40,9 @@ suite('MainThreadNotebookDocuments', () => {
 						}),
 						dispose: createSingleCallFunction(() => {
 							references.released++;
-							onWillDispose.fire(); // the last reference disposes the notebook
+							if (!isDirty) {
+								onWillDispose.fire(); // the last reference disposes the notebook
+							}
 						})
 					};
 				}
@@ -57,6 +59,12 @@ suite('MainThreadNotebookDocuments', () => {
 
 		await timeout(1000 * 60 * 4);
 		assert.deepStrictEqual(references, { acquired: 1, released: 1 });
+	}));
+
+	test('stops listening to a notebook with unsaved changes when its reference is released', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { references, onWillDispose } = await createNotebookWithContent(true);
+		await timeout(1000 * 60 * 4);
+		assert.deepStrictEqual({ references, hasListeners: onWillDispose.hasListeners() }, { references: { acquired: 1, released: 1 }, hasListeners: false });
 	}));
 
 	test('releases a notebook created with content when it is disposed', async () => {
