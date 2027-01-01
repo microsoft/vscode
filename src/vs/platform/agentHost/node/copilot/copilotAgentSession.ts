@@ -14692,6 +14692,14 @@ export class CopilotAgentSession extends Disposable {
 				if (matchingIndex < 0) {
 					matchingIndex = accountingUsageContexts.findIndex(candidate => candidate.model === undefined && restatesCall(candidate));
 				}
+				if (matchingIndex < 0 && completionModel === undefined) {
+					const matchingIndices = accountingUsageContexts
+						.map((candidate, index) => restatesCall(candidate) ? index : -1)
+						.filter(index => index >= 0);
+					if (matchingIndices.length === 1) {
+						matchingIndex = matchingIndices[0];
+					}
+				}
 				if (matchingIndex < 0) {
 					matchingIndex = accountingUsageContexts.findIndex(candidate => candidate.model === completionModel);
 				}
