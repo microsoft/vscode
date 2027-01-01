@@ -14678,6 +14678,7 @@ export class CopilotAgentSession extends Disposable {
 				accountingUsageContexts[0] = { ...accountingUsageContexts[0], model: compactionTokens.model };
 			}
 			let completionUsage: UsageContext | undefined;
+			let observedCompletionModel: string | undefined;
 			if (hasValidTokenCounter(compactionTokens ?? {})) {
 				// Reconcile completion counters with the matching model only. Pending
 				// calls from other models remain separate instead of being relabelled.
@@ -14696,14 +14697,23 @@ export class CopilotAgentSession extends Disposable {
 					const matchingIndices = accountingUsageContexts
 						.map((candidate, index) => restatesCall(candidate) ? index : -1)
 						.filter(index => index >= 0);
-					if (matchingIndices.length === 1) {
+					if (matchingIndices.length > 0) {
+						// Several pending calls can share the completion's counters; the
+						// completion still restates one of them. Reconcile with the first
+						// match so the existing model attribution is preserved instead of
+						// appending a duplicate token row that inflates the totals.
 						matchingIndex = matchingIndices[0];
 					}
 				}
 				if (matchingIndex < 0) {
-					matchingIndex = accountingUsageContexts.findIndex(candidate => candidate.model === completionModel);
+					// Model-only fallback: a partial completion merges into a pending call on
+					// the same model only when none of that call's known counters contradict
+					// the completion's. A conflicting shared counter means a different call,
+					// which stays a separate row instead of having its counters overwritten.
+					matchingIndex = accountingUsageContexts.findIndex(candidate => candidate.model === completionModel && !hasConflictingTokenCounters(candidate, compactionTokens ?? {}));
 				}
 				const previous = matchingIndex >= 0 ? accountingUsageContexts[matchingIndex] : undefined;
+				observedCompletionModel = compactionTokens?.model ?? previous?.model;
 				completionUsage = {
 					model: completionModel ?? previous?.model,
 					inputTokens: preferTokenCounter(compactionTokens?.inputTokens, previous?.inputTokens),
@@ -14731,7 +14741,7 @@ export class CopilotAgentSession extends Disposable {
 						// A display fallback is not evidence of the model that actually
 						// performed a model-less compaction.
 						const observedModel = context === completionUsage
-							? compactionTokens?.model
+							? observedCompletionModel
 							: accountingUsageContexts.length > 0
 								? context.model
 								: compactionTokens?.model ?? (pendingModelUsages.length === 1 ? pendingModelUsages[0].model : undefined);
@@ -17152,6 +17162,12 @@ function hasSameTokenCounters(first: UsageContext, second: UsageContext): boolea
 	const isShared = (counter: 'inputTokens' | 'outputTokens' | 'cacheReadTokens') => isValidTokenCounter(first[counter]) && isValidTokenCounter(second[counter]);
 	return (isShared('inputTokens') || isShared('outputTokens'))
 		&& (['inputTokens', 'outputTokens', 'cacheReadTokens'] as const).every(counter => !isShared(counter) || first[counter] === second[counter]);
+}
+
+/** Whether two reports carry the same counter with different values, so they cannot describe one call. */
+function hasConflictingTokenCounters(first: UsageContext, second: UsageContext): boolean {
+	return (['inputTokens', 'outputTokens', 'cacheReadTokens'] as const)
+		.some(counter => isValidTokenCounter(first[counter]) && isValidTokenCounter(second[counter]) && first[counter] !== second[counter]);
 }
 
 function preferTokenCounter(primary: number | undefined, fallback: number | undefined): number | undefined {

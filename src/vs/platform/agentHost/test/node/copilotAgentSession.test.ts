@@ -9738,7 +9738,7 @@ suite('CopilotAgentSession', () => {
 		} as SessionEventPayload<'assistant.usage'>['data'], { id: 'compaction-call-usage' });
 		mockSession.fire('session.compaction_complete', {
 			success: true,
-			compactionTokensUsed: { model: 'summarizer', inputTokens: 100 },
+			compactionTokensUsed: { inputTokens: 100 },
 		} as SessionEventPayload<'session.compaction_complete'>['data'], { id: 'compaction-1' });
 		const before = session.getTurnTokenUsage('observed-turn');
 		session.failActiveTurn({ errorType: 'test', message: 'failure' });
@@ -10551,8 +10551,82 @@ suite('CopilotAgentSession', () => {
 			turnTokens: meta?.turnTokenTotals,
 			directTokens: meta?.directTurnTokenTotals,
 		}, {
-			turnTokens: [{ inputTokens: 10, cachedTokens: 0, outputTokens: 1 }, { model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
-			directTokens: [{ inputTokens: 10, cachedTokens: 0, outputTokens: 1 }, { model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+			turnTokens: [{ model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }, { inputTokens: 10, cachedTokens: 0, outputTokens: 1 }],
+			directTokens: [{ model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }, { inputTokens: 10, cachedTokens: 0, outputTokens: 1 }],
+		});
+	});
+
+	test('reconciles a model-less completion that restates calls on different models with identical counters', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-compaction-ambiguous-restatement');
+		mockSession.fire('assistant.usage', {
+			model: 'model-a',
+			inputTokens: 40,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-ambiguous-first',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('assistant.usage', {
+			model: 'model-b',
+			inputTokens: 40,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-ambiguous-second',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { inputTokens: 40, outputTokens: 5 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+		}, {
+			turnTokens: [{ model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }, { model: 'model-b', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+			directTokens: [{ model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }, { model: 'model-b', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+		});
+		const observed = session.getTurnTokenUsage('turn-compaction-ambiguous-restatement')?.summaries.filter(row => row.usageScope === 'compaction');
+		assert.deepStrictEqual(observed?.map(row => [row.model, row.usageRecordCount, row.knownInputTokens, row.knownOutputTokens]), [
+			['model-a', 1, 40, 5],
+			['model-b', 1, 40, 5],
+		]);
+	});
+
+	test('merges a partial completion into the counter-compatible call instead of overwriting a conflicting one', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-compaction-partial-completion');
+		mockSession.fire('assistant.usage', {
+			model: 'model-a',
+			inputTokens: 10,
+			outputTokens: 2,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-partial-first',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('assistant.usage', {
+			model: 'model-a',
+			inputTokens: 40,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-partial-second',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { outputTokens: 5 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+		}, {
+			turnTokens: [{ model: 'model-a', inputTokens: 50, cachedTokens: 0, outputTokens: 7 }],
+			directTokens: [{ model: 'model-a', inputTokens: 50, cachedTokens: 0, outputTokens: 7 }],
 		});
 	});
 
