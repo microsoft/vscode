@@ -91,6 +91,30 @@ export class ChatEditingNotebookEditorIntegration extends Disposable implements 
 	}
 }
 
+/** Several integrations can make the same notebook editor read-only. The last one that releases it restores the original state. */
+const readOnlyLocks = new WeakMap<INotebookEditor, { owners: number; readonly wasReadOnly: boolean }>();
+
+function acquireReadOnly(editor: INotebookEditor): void {
+	const lock = readOnlyLocks.get(editor) ?? { owners: 0, wasReadOnly: editor.isReadOnly };
+	lock.owners++;
+	readOnlyLocks.set(editor, lock);
+	editor.setOptions({ isReadOnly: true });
+}
+
+/** Returns whether the editor was made editable again. */
+function releaseReadOnly(editor: INotebookEditor): boolean {
+	const lock = readOnlyLocks.get(editor);
+	if (!lock || --lock.owners > 0) {
+		return false;
+	}
+	readOnlyLocks.delete(editor);
+	if (lock.wasReadOnly || editor.isDisposed) {
+		return false;
+	}
+	editor.setOptions({ isReadOnly: false });
+	return true;
+}
+
 class ChatEditingNotebookEditorWidgetIntegration extends Disposable implements IModifiedFileEntryEditorIntegration {
 	private readonly _currentIndex = observableValue(this, -1);
 	readonly currentIndex: IObservable<number> = this._currentIndex;
@@ -108,6 +132,8 @@ class ChatEditingNotebookEditorWidgetIntegration extends Disposable implements I
 
 	private sortedCellChanges: ICellDiffInfo[] = [];
 	private changeIndexComputer: PrefixSumComputer = new PrefixSumComputer(new Uint32Array(0));
+
+	private readOnlyEditor: INotebookEditor | undefined;
 
 	constructor(
 		private readonly _entry: ChatEditingModifiedNotebookEntry,
@@ -129,19 +155,19 @@ class ChatEditingNotebookEditorWidgetIntegration extends Disposable implements I
 			this.markupCellListeners.forEach((v) => v.dispose());
 		}));
 
-		let originalReadonly: boolean | undefined = undefined;
 		const shouldBeReadonly = _entry.isCurrentlyBeingModifiedBy.map(value => !!value);
 		this._register(autorun(r => {
 			const isReadOnly = shouldBeReadonly.read(r);
-			const notebookEditor = notebookEditorService.retrieveExistingWidgetFromURI(_entry.modifiedURI)?.value;
-			if (!notebookEditor) {
+			if (isReadOnly) {
+				this.readOnlyEditor = notebookEditorService.retrieveExistingWidgetFromURI(_entry.modifiedURI)?.value;
+				if (this.readOnlyEditor) {
+					acquireReadOnly(this.readOnlyEditor);
+				}
 				return;
 			}
-			if (isReadOnly) {
-				originalReadonly = notebookEditor.isReadOnly;
-				notebookEditor.setOptions({ isReadOnly: true });
-			} else if (originalReadonly === false) {
-				notebookEditor.setOptions({ isReadOnly: false });
+			const notebookEditor = this.readOnlyEditor;
+			this.readOnlyEditor = undefined;
+			if (notebookEditor && releaseReadOnly(notebookEditor)) {
 				// Ensure all cells area editable.
 				// We make use of chatEditingCodeEditorIntegration to handle cell diffing and navigation.
 				// However that also makes the cell read-only. We need to ensure that the cell is editable.
@@ -310,6 +336,15 @@ class ChatEditingNotebookEditorWidgetIntegration extends Disposable implements I
 				this.overlayToolbarDecorator?.decorate(changes.filter(c => c.type === 'insert' || c.type === 'modified'));
 			}
 		}));
+	}
+
+	public override dispose(): void {
+		super.dispose();
+		// After the cell integrations are disposed, as they restore the read-only state of their cells
+		if (this.readOnlyEditor) {
+			releaseReadOnly(this.readOnlyEditor);
+			this.readOnlyEditor = undefined;
+		}
 	}
 
 	private getCurrentChange() {

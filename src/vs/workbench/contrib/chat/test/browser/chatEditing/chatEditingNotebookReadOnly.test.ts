@@ -23,7 +23,7 @@ suite('ChatEditingNotebookEditorIntegration - read-only state', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('notebook is editable after an edit when the integration of another group was disposed', () => {
+	function setup() {
 		const model = upcastPartial<NotebookTextModel>({});
 		let isReadOnly = false;
 		const editor = upcastPartial<INotebookEditor>({
@@ -47,17 +47,43 @@ suite('ChatEditingNotebookEditorIntegration - read-only state', () => {
 			model,
 			constObservable<ICellDiffInfo[]>([])
 		));
-		const edit = () => {
-			isCurrentlyBeingModifiedBy.set({ responseModel: undefined, undoStopId: undefined }, undefined);
-			isCurrentlyBeingModifiedBy.set(undefined, undefined);
-		};
+		const startEdit = () => isCurrentlyBeingModifiedBy.set({ responseModel: undefined, undoStopId: undefined }, undefined);
+		const endEdit = () => isCurrentlyBeingModifiedBy.set(undefined, undefined);
+		return { createIntegration, startEdit, endEdit, isReadOnly: () => isReadOnly };
+	}
 
+	test('notebook is editable after an edit when the integration of another group was disposed', () => {
+		const { createIntegration, startEdit, endEdit, isReadOnly } = setup();
 		const first = createIntegration();
 		createIntegration();
-		edit();
+		startEdit();
+		endEdit();
 		first.dispose(); // as when its group is closed
-		edit();
+		startEdit();
+		endEdit();
 
-		assert.strictEqual(isReadOnly, false);
+		assert.strictEqual(isReadOnly(), false);
+	});
+
+	test('notebook stays read-only until the edit ends when the integration of another group is disposed during the edit', () => {
+		const { createIntegration, startEdit, endEdit, isReadOnly } = setup();
+		const first = createIntegration();
+		createIntegration();
+		startEdit();
+		first.dispose();
+		const duringEdit = isReadOnly();
+		endEdit();
+
+		assert.deepStrictEqual({ duringEdit, afterEdit: isReadOnly() }, { duringEdit: true, afterEdit: false });
+	});
+
+	test('notebook is editable again when its only integration is disposed during an edit', () => {
+		const { createIntegration, startEdit, isReadOnly } = setup();
+		const integration = createIntegration();
+		startEdit();
+		const duringEdit = isReadOnly();
+		integration.dispose();
+
+		assert.deepStrictEqual({ duringEdit, afterDispose: isReadOnly() }, { duringEdit: true, afterDispose: false });
 	});
 });
