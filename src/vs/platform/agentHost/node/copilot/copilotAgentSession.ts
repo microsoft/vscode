@@ -14634,10 +14634,10 @@ export class CopilotAgentSession extends Disposable {
 		// only, rather than being carried onto whatever runs next and inflating an unrelated
 		// response footer by what is often the session's single most expensive call.
 		store.add(wrapper.onSessionCompactionComplete(async e => {
-			if (!e.agentId && this._shouldDropLateRootTurnEvent('session.compaction_complete', true)) {
-				// Consume the matching start so a completion dropped during the
-				// cancellation quarantine cannot steal the next compaction's owner.
-				this._takePendingRootCompactionOwner(e.data.compactionAttemptId);
+			if ((!e.agentId || !this._parentToolCallIdForSubagentEvent(e)) && this._shouldDropLateRootTurnEvent('session.compaction_complete', true)) {
+				if (!e.agentId) {
+					this._takePendingRootCompactionOwner(e.data.compactionAttemptId);
+				}
 				await this._refreshSessionUsageMetrics();
 				return;
 			}
