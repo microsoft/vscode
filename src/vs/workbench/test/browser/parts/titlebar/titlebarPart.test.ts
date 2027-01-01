@@ -4,13 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import { $, append } from '../../../../../base/browser/dom.js';
 import { setFullscreen } from '../../../../../base/browser/browser.js';
 import { getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
+import { MenuBar, MenuBarMenu } from '../../../../../base/browser/ui/menu/menubar.js';
 import { CodeWindow, mainWindow } from '../../../../../base/browser/window.js';
-import { toAction } from '../../../../../base/common/actions.js';
+import { IAction, SubmenuAction, toAction } from '../../../../../base/common/actions.js';
+import { asArray } from '../../../../../base/common/arrays.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, isDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -19,7 +22,8 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { IMenu, IMenuCreateOptions, IMenuService, MenuId, MenuRegistry, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { WorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
-import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { timeout } from '../../../../../base/common/async.js';
@@ -58,6 +62,66 @@ function stubMenubarServices(instantiationService: TestInstantiationService): vo
 		override get state() { return { type: StateType.Uninitialized as const }; }
 	}());
 }
+
+suite('CustomMenubarControl actions', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	teardown(() => sinon.restore());
+
+	test('refreshes lightweight nested command snapshots when the menu context changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		stubMenubarServices(instantiationService);
+		const context = store.add(new ContextKeyService(instantiationService.get(IConfigurationService)));
+		instantiationService.stub(IContextKeyService, context);
+		const commands: string[][] = [];
+		instantiationService.stub(ICommandService, {
+			executeCommand: async (id: string, ...args: string[]) => { commands.push([id, ...args]); }
+		});
+		const main = MenuId.for('TestMenubarMain');
+		const file = MenuId.for('TestMenubarFile');
+		const nested = MenuId.for('TestMenubarNested');
+		const enabled = context.createKey<boolean>('testMenuEnabled', false);
+		store.add(MenuRegistry.appendMenuItem(main, { submenu: file, title: { original: 'File', value: 'File' } }));
+		store.add(MenuRegistry.appendMenuItem(file, { submenu: nested, title: 'Nested' }));
+		store.add(MenuRegistry.appendMenuItem(nested, {
+			command: {
+				id: 'test.command',
+				title: 'Test Command',
+				precondition: ContextKeyExpr.has('testMenuEnabled'),
+				toggled: ContextKeyExpr.not('testMenuEnabled')
+			}
+		}));
+		const menuService = store.add(instantiationService.createInstance(MenuService));
+		instantiationService.stub(IMenuService, new class extends TestMenuService {
+			override createMenu(id: MenuId, contextKeyService: IContextKeyService, options?: IMenuCreateOptions): IMenu {
+				return menuService.createMenu(id === MenuId.MenubarMainMenu ? main : id, contextKeyService, options);
+			}
+		}());
+		const command = (menu: MenuBarMenu) => {
+			const submenu = menu.actions[0];
+			assert.ok(submenu instanceof SubmenuAction);
+			return submenu.actions[0];
+		};
+		const push = sinon.spy(MenuBar.prototype, 'push');
+		const update = sinon.spy(MenuBar.prototype, 'updateMenu');
+		const control = store.add(instantiationService.createInstance(CustomMenubarControl));
+		control.create($('.menubar'));
+		const before = command(asArray(push.firstCall.args[0])[0]);
+		await timeout(250);
+		update.resetHistory();
+		enabled.set(true);
+		await timeout(100);
+		const after = command(update.lastCall.args[0]);
+		await after.run('menu event');
+		control.dispose();
+
+		const snapshot = (action: IAction) => ({ label: action.label, enabled: action.enabled, checked: action.checked, disposable: isDisposable(action) });
+		assert.deepStrictEqual({ before: snapshot(before), after: snapshot(after), commands }, {
+			before: { label: 'Test Command', enabled: false, checked: true, disposable: false },
+			after: { label: 'Test Command', enabled: true, checked: false, disposable: false },
+			commands: [['test.command']]
+		});
+	}));
+});
 
 // On web, the first CustomMenubarControl lazily registers a global focus action that is never
 // unregistered. Create one before the suite snapshots the registries so it is not reported as a leak.
