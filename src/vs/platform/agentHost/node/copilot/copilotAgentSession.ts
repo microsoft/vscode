@@ -3847,6 +3847,12 @@ export class CopilotAgentSession extends Disposable {
 
 	private _takePendingCompactionUsage(parentToolCallId: string | undefined, turnId: string | undefined, agentId?: string, allowStaleChildOwner = true): PendingCompactionUsage | undefined {
 		const matchingRecords: PendingCompactionUsage[] = [];
+		const ownerTurnIds = new Set(matchingRecords.map(r => r.turnId));
+		if (matchingRecords.length > 1 && ownerTurnIds.size > 1 && compactionAttemptId === undefined) {
+			// Ambiguous ownership: do not charge any turn. Quarantine until a completion
+			// arrives that identifies its attempt.
+			return { records: [], quarantined: matchingRecords };
+		}
 		const seenIdentities = new Set<string>();
 		const takeMatching = <TKey extends string | undefined>(recordsById: Map<TKey, PendingCompactionUsage[]>, id: TKey): void => {
 			const records = recordsById.get(id);
@@ -14542,7 +14548,7 @@ export class CopilotAgentSession extends Disposable {
 					: undefined;
 				const subagentUsage = {
 					...buildUsage(eventContext, subagentCopilotUsage, false, parentToolCallId),
-					model: eventContext.model ?? previousSubagentUsage?.model,
+					model: eventContext.model || previousSubagentUsage?.model,
 				};
 				this._lastSubagentUsageByToolCallId.set(parentToolCallId, subagentUsage);
 				this._emitAction({
