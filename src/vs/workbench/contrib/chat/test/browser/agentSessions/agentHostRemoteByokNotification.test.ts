@@ -561,13 +561,42 @@ suite('AgentHostRemoteByokNotification', () => {
 		], [false, false]);
 	});
 
-	test('a new instance can show again after ordinary dismissal', () => {
-		const fixture = createFixture({ models: [createModel()] });
+	test('dismissing the warning in a Codespace keeps it hidden in new chats after reload only for that Codespace', async () => {
+		const options = { models: [createModel()], remoteAuthority: 'codespaces+first' };
+		const fixture = createFixture(options);
+		const instantiationService = store.add(workbenchInstantiationService(undefined, store));
+		instantiationService.stub(IChatInputNotificationService, fixture.notificationService);
+		const sessionType = 'agent-host-copilotcli';
+		const widget = store.add(instantiationService.createInstance(ChatInputNotificationWidget, {
+			inputUri: context().inputUri,
+			modelTargetChatSessionType: constObservable(sessionType),
+			sessionResource: constObservable(URI.parse(`${sessionType}:/first`)),
+		}));
+		const dismiss = widget.domNode.querySelector<HTMLElement>('.chat-input-notification-dismiss');
+		assert.ok(dismiss);
+		dismiss.click();
+		await Promise.resolve();
+		const dismissed = !widget.domNode.querySelector('.chat-input-notification-header');
+		fixture.contribution.dispose();
+
+		const nextChat = context({ sessionType, sessionResource: URI.parse(`${sessionType}:/second`) });
+		const reloaded = createFixture({ ...options, storageService: fixture.storageService });
+		const sameSpace = reloaded.isVisible(nextChat);
+		const externalHost = reloaded.isVisible();
+		reloaded.contribution.dispose();
+		const other = createFixture({ ...options, remoteAuthority: 'codespaces+other', storageService: fixture.storageService });
+		assert.deepStrictEqual({ dismissed, sameSpace, externalHost, otherSpace: other.isVisible(nextChat) },
+			{ dismissed: true, sameSpace: false, externalHost: true, otherSpace: true });
+	});
+
+	test('a new instance can show again after ordinary dismissal on a separately selected host', () => {
+		const options = { models: [createModel()], remoteAuthority: 'codespaces+space' };
+		const fixture = createFixture(options);
 		fixture.show();
 		fixture.dismiss();
 		fixture.contribution.dispose();
-		const reloaded = createFixture({ models: [createModel()], storageService: fixture.storageService });
-		assert.strictEqual(reloaded.isVisible(), true);
+		const reloaded = createFixture({ ...options, storageService: fixture.storageService });
+		assert.deepStrictEqual([reloaded.isVisible(), reloaded.isVisible(context({ sessionType: 'agent-host-copilotcli' }))], [true, true]);
 	});
 
 	test('never shows again after muting, including new models and a new instance', async () => {
