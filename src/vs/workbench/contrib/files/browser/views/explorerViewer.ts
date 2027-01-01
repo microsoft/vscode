@@ -279,7 +279,7 @@ class ExplorerFindHighlightTree implements IExplorerFindHighlightTree {
 export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 
 	private sessionId: number = 0;
-	private filterSessionStartState: { viewState: IAsyncDataTreeViewState; input: ExplorerItem[] | ExplorerItem; rootsWithProviders: Set<ExplorerItem> } | undefined;
+	private filterSessionStartState: { viewState: IAsyncDataTreeViewState; expandedIds: ReadonlySet<string>; input: ExplorerItem[] | ExplorerItem; rootsWithProviders: Set<ExplorerItem> } | undefined;
 	private highlightSessionStartState: { rootsWithProviders: Set<ExplorerItem> } | undefined;
 	private explorerFindActiveContextKey: IContextKey<boolean>;
 	private phantomParents = new Set<ExplorerItem>();
@@ -308,7 +308,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 
 	/** Filter results are added to the tree expanded, all other items in the state they had before the filter session. */
 	isCollapsedByDefault(element: ExplorerItem): boolean {
-		return !element.isMarkedAsFiltered() && !this.filterSessionStartState?.viewState.expanded?.includes(element.getId());
+		return !element.isMarkedAsFiltered() && !this.filterSessionStartState?.expandedIds.has(element.getId());
 	}
 
 	isVisible(element: ExplorerItem): boolean {
@@ -381,7 +381,8 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		}
 
 		const roots = this.explorerService.roots.filter(root => this.searchSupportsScheme(root.resource.scheme));
-		this.filterSessionStartState = { viewState: tree.getViewState(), input, rootsWithProviders: new Set(roots) };
+		const viewState = tree.getViewState();
+		this.filterSessionStartState = { viewState, expandedIds: new Set(viewState.expanded), input, rootsWithProviders: new Set(roots) };
 
 		this.explorerFindActiveContextKey.set(true);
 	}
