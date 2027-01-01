@@ -124,6 +124,53 @@ suite('Multicursor', () => {
 		});
 	});
 
+	test('adding a view cursor keeps distinct model positions inside a fold', () => {
+		withTestCodeEditor(Array(5).fill('abc'), { multiCursorLimit: 4 }, (editor, viewModel) => {
+			viewModel.setHiddenAreas([new Range(2, 1, 3, 1)]);
+			editor.setSelections([new Selection(2, 1, 2, 1), new Selection(3, 1, 3, 1), new Selection(4, 4, 4, 4)]);
+			new InsertCursorBelow().run(null!, editor, { logicalLine: false });
+			assert.deepStrictEqual(viewModel.getSelections().map(s => [s.positionLineNumber, s.positionColumn]), [
+				[2, 1], [4, 4], [3, 1], [5, 4]
+			]);
+			viewModel.type('x', 'keyboard');
+			assert.deepStrictEqual(editor.getModel()!.getLinesContent(), ['abc', 'xabc', 'xabc', 'abcx', 'abcx']);
+		});
+	});
+
+	test('a folded cursor does not suppress a new cursor on the fold header', () => {
+		withTestCodeEditor(Array(4).fill('abc'), { multiCursorMergeOverlapping: false }, (editor, viewModel) => {
+			viewModel.setHiddenAreas([new Range(2, 1, 3, 1)]);
+			editor.setSelections([new Selection(2, 1, 2, 1), new Selection(4, 4, 4, 4)]);
+			new InsertCursorAbove().run(null!, editor, { logicalLine: false });
+			assert.deepStrictEqual(viewModel.getSelections().map(s => [s.positionLineNumber, s.positionColumn]), [
+				[2, 1], [4, 4], [1, 4]
+			]);
+		});
+	});
+
+	test('overlapping translations do not consume the remaining cursor slots', () => {
+		withTestCodeEditor(Array(4).fill('abcdef'), { multiCursorLimit: 4 }, (editor, viewModel) => {
+			editor.setSelections([new Selection(1, 1, 1, 3), new Selection(2, 1, 2, 5), new Selection(3, 1, 3, 3)]);
+			const below = new InsertCursorBelow();
+			below.run(null!, editor, {});
+			assert.deepStrictEqual(viewModel.getSelections(), [
+				new Selection(1, 1, 1, 3), new Selection(2, 1, 2, 5), new Selection(3, 1, 3, 5), new Selection(4, 1, 4, 3)
+			]);
+			below.run(null!, editor, {});
+			assert.deepStrictEqual(viewModel.getSelections()[3], new Selection(4, 1, 4, 5));
+		});
+	});
+
+	test('merging at the limit keeps the primary cursor and the last added selection direction', () => {
+		withTestCodeEditor(Array(4).fill('abcdef'), { multiCursorLimit: 4 }, (editor, viewModel) => {
+			editor.setSelections([new Selection(3, 3, 3, 1), new Selection(1, 1, 1, 3), new Selection(2, 1, 2, 5)]);
+			new InsertCursorBelow().run(null!, editor, {});
+			assert.deepStrictEqual(viewModel.getSelections(), [
+				new Selection(3, 1, 3, 5), new Selection(4, 3, 4, 1), new Selection(1, 1, 1, 3), new Selection(2, 1, 2, 5)
+			]);
+		});
+	});
+
 	test('keep the preferred column of the first cursor when merging on a short line', () => {
 		withTestCodeEditor(['abcdef', 'a', 'abcdef'], {}, (editor, viewModel) => {
 			editor.setSelections([new Selection(1, 6, 1, 6), new Selection(2, 2, 2, 2)]);
