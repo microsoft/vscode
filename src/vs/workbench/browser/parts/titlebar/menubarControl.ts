@@ -8,7 +8,7 @@ import { localize, localize2 } from '../../../../nls.js';
 import { IMenuService, MenuId, IMenu, SubmenuItemAction, registerAction2, Action2, MenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { MenuBarVisibility, IWindowOpenable, getMenuBarVisibility, MenuSettings, hasNativeMenu } from '../../../../platform/window/common/window.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
-import { IAction, Action, SubmenuAction, Separator, IActionRunner, ActionRunner, WorkbenchActionExecutedEvent, WorkbenchActionExecutedClassification, toAction } from '../../../../base/common/actions.js';
+import { IAction, SubmenuAction, Separator, IActionRunner, ActionRunner, WorkbenchActionExecutedEvent, WorkbenchActionExecutedClassification, toAction } from '../../../../base/common/actions.js';
 import { addDisposableListener, Dimension, EventType } from '../../../../base/browser/dom.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { isMacintosh, isWeb, isIOS, isNative } from '../../../../base/common/platform.js';
@@ -509,7 +509,6 @@ export class CustomMenubarControl extends MenubarControl {
 	}
 
 	private readonly reinstallDisposables = this._register(new DisposableStore());
-	private readonly updateActionsDisposables = this._register(new DisposableStore());
 	private setupCustomMenubar(firstTime: boolean): void {
 		// If there is no container, we cannot setup the menubar
 		if (!this.container) {
@@ -565,8 +564,8 @@ export class CustomMenubarControl extends MenubarControl {
 		}
 
 		// Update the menu actions
-		const updateActions = (menuActions: readonly IAction[], target: IAction[], topLevelTitle: string, store: DisposableStore) => {
-			target.splice(0);
+		const createActions = (menuActions: readonly IAction[], topLevelTitle: string): IAction[] => {
+			const target: IAction[] = [];
 
 			for (const menuItem of menuActions) {
 				this.insertActionsBefore(menuItem, target);
@@ -580,8 +579,7 @@ export class CustomMenubarControl extends MenubarControl {
 						: menuItem.item.title.mnemonicTitle ?? menuItem.item.title.value;
 
 					if (menuItem instanceof SubmenuItemAction) {
-						const submenuActions: SubmenuAction[] = [];
-						updateActions(menuItem.actions, submenuActions, topLevelTitle, store);
+						const submenuActions = createActions(menuItem.actions, topLevelTitle);
 
 						if (submenuActions.length > 0) {
 							target.push(new SubmenuAction(menuItem.id, mnemonicMenuLabel(title), submenuActions));
@@ -591,10 +589,11 @@ export class CustomMenubarControl extends MenubarControl {
 							title = menuItem.item.toggled.mnemonicTitle ?? menuItem.item.toggled.title ?? title;
 						}
 
-						const newAction = store.add(new Action(menuItem.id, mnemonicMenuLabel(title), menuItem.class, menuItem.enabled, () => this.commandService.executeCommand(menuItem.id)));
-						newAction.tooltip = menuItem.tooltip;
-						newAction.checked = menuItem.checked;
-						target.push(newAction);
+						const { id, tooltip, enabled, checked } = menuItem;
+						target.push(toAction({
+							id, label: mnemonicMenuLabel(title), class: menuItem.class, tooltip, enabled, checked,
+							run: () => this.commandService.executeCommand(id)
+						}));
 					}
 				}
 
@@ -607,40 +606,28 @@ export class CustomMenubarControl extends MenubarControl {
 					target.push(...webActions);
 				}
 			}
+
+			return target;
 		};
 
 		for (const title of Object.keys(this.topLevelTitles)) {
 			const menu = this.menus[title];
 			if (firstTime && menu) {
-				const menuChangedDisposable = this.reinstallDisposables.add(new DisposableStore());
-				this.reinstallDisposables.add(menu.onDidChange(() => {
+				const updateMenu = () => {
 					if (!this.focusInsideMenubar) {
-						const actions: IAction[] = [];
-						menuChangedDisposable.clear();
-						updateActions(this.toActionsArray(menu), actions, title, menuChangedDisposable);
+						const actions = createActions(this.toActionsArray(menu), title);
 						this.menubar?.updateMenu({ actions, label: mnemonicMenuLabel(this.topLevelTitles[title]) });
 					}
-				}));
+				};
+				this.reinstallDisposables.add(menu.onDidChange(updateMenu));
 
 				// For the file menu, we need to update if the web nav menu updates as well
 				if (menu === this.menus.File) {
-					const webMenuChangedDisposable = this.reinstallDisposables.add(new DisposableStore());
-					this.reinstallDisposables.add(this.webNavigationMenu.onDidChange(() => {
-						if (!this.focusInsideMenubar) {
-							const actions: IAction[] = [];
-							webMenuChangedDisposable.clear();
-							updateActions(this.toActionsArray(menu), actions, title, webMenuChangedDisposable);
-							this.menubar?.updateMenu({ actions, label: mnemonicMenuLabel(this.topLevelTitles[title]) });
-						}
-					}));
+					this.reinstallDisposables.add(this.webNavigationMenu.onDidChange(updateMenu));
 				}
 			}
 
-			const actions: IAction[] = [];
-			if (menu) {
-				this.updateActionsDisposables.clear();
-				updateActions(this.toActionsArray(menu), actions, title, this.updateActionsDisposables);
-			}
+			const actions = menu ? createActions(this.toActionsArray(menu), title) : [];
 
 			if (this.menubar) {
 				if (!firstTime) {
