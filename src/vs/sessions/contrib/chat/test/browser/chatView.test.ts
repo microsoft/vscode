@@ -280,6 +280,31 @@ suite('Sessions - Chat View', () => {
 		});
 	});
 
+	test('starts queued messages after their drag handle when the prompt timeline sits in the gutter', () => {
+		const workbench = dom.append(document.body, dom.$('.monaco-workbench.agent-sessions-workbench'));
+		disposables.add(toDisposable(() => workbench.remove()));
+		workbench.style.setProperty('--vscode-spacing-size160', '16px');
+		workbench.style.setProperty('--vscode-spacing-size240', '24px');
+		const part = dom.append(workbench, dom.$('.part.sessionspart'));
+		const chat = dom.append(part, dom.$('.interactive-session.prompt-timeline-host.prompt-timeline-with-gutter-handle'));
+		const paddingOf = (classes: string) => {
+			const row = dom.append(chat, dom.$(`.interactive-item-container.interactive-request${classes}`));
+			return dom.getWindow(row).getComputedStyle(row).paddingLeft;
+		};
+
+		assert.deepStrictEqual({
+			sent: paddingOf(''),
+			queued: paddingOf('.pending-request'),
+			editingQueued: paddingOf('.pending-request.editing'),
+			queuedSystemNotice: paddingOf('.pending-request.system-initiated-request'),
+		}, {
+			sent: '24px',
+			queued: '36px',
+			editingQueued: '24px',
+			queuedSystemNotice: '24px',
+		});
+	});
+
 	test('fades panel hover reveals in and out and disables those fades for reduced motion', () => {
 		const workbench = dom.append(document.body, dom.$('.monaco-workbench.agent-sessions-workbench.monaco-enable-motion'));
 		disposables.add(toDisposable(() => workbench.remove()));

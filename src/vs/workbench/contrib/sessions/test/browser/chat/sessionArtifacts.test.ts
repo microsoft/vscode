@@ -12,7 +12,7 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { ActionBar } from '../../../../../../base/browser/ui/actionbar/actionbar.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, IReference, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, constObservable, derived, observableValue, type IReader } from '../../../../../../base/common/observable.js';
 import { isMacintosh, isWeb, isWindows } from '../../../../../../base/common/platform.js';
 import { basename, extname } from '../../../../../../base/common/resources.js';
@@ -101,6 +101,7 @@ suite('Session Artifacts', () => {
 
 	function createPresentation(entries: readonly ISessionArtifact[], info?: IGitHubInfo, commit?: GitHubCommit, getCommit?: ISessionsGitHubService['getCommit'], fromChat = false, workbenchGitHubService?: IWorkbenchGitHubService, followChat = false, integrations: boolean | ((artifactId: string) => ArtifactSnapshot) = false, configuration?: TestConfigurationService) {
 		const withIntegrations = !!integrations;
+		let acquireIntegration: ((artifactId: string) => Promise<IReference<IArtifactModel>>) | undefined;
 		const artifacts = observableValue('artifacts', entries);
 		const loading = observableValue('loading', false);
 		const removed: string[] = [];
@@ -178,6 +179,9 @@ suite('Session Artifacts', () => {
 			new class extends mock<ISessionsManagementService>() {
 				override readonly onDidChangeSessions = Event.None;
 				override async acquireArtifactIntegration(_session: ITestSessionWithChat, artifactId: string) {
+					if (acquireIntegration) {
+						return acquireIntegration(artifactId);
+					}
 					return withIntegrations ? { object: upcastPartial<IArtifactModel>({ snapshot: constObservable(typeof integrations === 'function' ? integrations(artifactId) : integratedSnapshot(artifactId, 'integration')) }), dispose() { } } : undefined;
 				}
 				override async removeSessionArtifact(_session: ITestSessionWithChat, artifactId: string): Promise<void> {
@@ -251,6 +255,7 @@ suite('Session Artifacts', () => {
 			presentation, session, chat, chatModels, openedImages, openedResources, configurationService, artifacts, loading, workspace, gitHubInfo, gitHubReferences, browserUrls, removed, errors, telemetryEvents, downloadedResources, savedImages, executedCommands, activatedSessions, resourceDownloads, copied,
 			setWriteText: (write: (text: string) => Promise<void>) => { writeText = write; },
 			setRemovalError: (error: Error | undefined) => { removalError = error; },
+			setAcquireIntegration: (acquire: (artifactId: string) => Promise<IReference<IArtifactModel>>) => { acquireIntegration = acquire; },
 			setCancelDownload: () => { cancelDownload = true; },
 			setDownloadError: (error: Error) => { downloadError = error; },
 		};
@@ -1095,6 +1100,36 @@ suite('Session Artifacts', () => {
 			// The pull request and issue are promoted into their own pills.
 			artifacts: ['upper-site', 'lower-site', 'upper-file', 'lower-file'],
 			integrated: ['pr', 'issue', 'upper-file', 'lower-file', 'upper-site', 'lower-site'],
+		});
+	});
+
+	test('releases artifact integrations that finish acquiring after their artifact or session went away', async () => {
+		const site = (id: string): ISessionArtifact => ({ id, kind: SessionArtifactKind.Website, label: id, isArtifact: true, link: URI.parse(`https://example.test/${id}`) });
+		const { presentation, artifacts, session, setAcquireIntegration } = createPresentation([], undefined, undefined, undefined, false, undefined, false, true);
+		const acquisitions = new Map<string, DeferredPromise<IReference<IArtifactModel>>>();
+		setAcquireIntegration(artifactId => {
+			const acquisition = new DeferredPromise<IReference<IArtifactModel>>();
+			acquisitions.set(artifactId, acquisition);
+			return acquisition.p;
+		});
+		const released: string[] = [];
+		const complete = async (id: string) => {
+			await acquisitions.get(id)!.complete({ object: upcastPartial<IArtifactModel>({ snapshot: constObservable(integratedSnapshot(id, 'integration')) }), dispose: () => released.push(id) });
+			await timeout(0);
+		};
+		const snapshot = () => ({ released: [...released], integrated: presentation.integratedEntries.get().map(entry => entry.id) });
+
+		artifacts.set([site('removed'), site('kept'), site('switched')], undefined);
+		artifacts.set([site('kept'), site('switched')], undefined);
+		await complete('removed');
+		await complete('kept');
+		const afterRemoval = snapshot();
+		session.set(undefined, undefined);
+		await complete('switched');
+
+		assert.deepStrictEqual({ afterRemoval, afterSessionChange: snapshot() }, {
+			afterRemoval: { released: ['removed'], integrated: ['kept'] },
+			afterSessionChange: { released: ['removed', 'kept', 'switched'], integrated: [] },
 		});
 	});
 

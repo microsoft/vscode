@@ -24,6 +24,7 @@ import { AgentHostCopilotM365EnabledSettingId, ChatAIDisabledSettingId } from '.
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDefaultAccountProvider, IDefaultAccountRefreshOptions, IDefaultAccountService, IManagedSettingsCompatibilityError, MANAGED_SETTINGS_UPDATE_REQUIRED_ERROR_CODE, ManagedSettingsFetchStatus } from '../../../../platform/defaultAccount/common/defaultAccount.js';
+import { copilotConnectorsScope, copilotCredentialBaselineScopes } from '../../../../platform/github/common/connectors/connectors.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
@@ -214,7 +215,7 @@ export class DefaultAccountService extends Disposable implements IDefaultAccount
 		return this.defaultAccount;
 	}
 
-	async signIn(options?: { additionalScopes?: readonly string[];[key: string]: unknown }): Promise<IDefaultAccount | null> {
+	async signIn(options?: { additionalScopes?: readonly string[]; keepMinimalSignIn?: boolean;[key: string]: unknown }): Promise<IDefaultAccount | null> {
 		await this.initBarrier.wait();
 		return this.defaultAccountProvider?.signIn(options) ?? null;
 	}
@@ -1743,20 +1744,54 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 		return `https://github.com/${path}`;
 	}
 
-	async signIn(options?: { additionalScopes?: readonly string[];[key: string]: unknown }): Promise<IDefaultAccount | null> {
+	async signIn(options?: { additionalScopes?: readonly string[]; keepMinimalSignIn?: boolean;[key: string]: unknown }): Promise<IDefaultAccount | null> {
 		const authProvider = this.getDefaultAccountAuthenticationProvider();
 		if (!authProvider) {
 			throw new Error('No default account provider configured');
 		}
-		const { additionalScopes, ...sessionOptions } = options ?? {};
+		const { additionalScopes, keepMinimalSignIn, ...sessionOptions } = options ?? {};
 		const defaultAccountScopes = this.defaultAccountConfig.authenticationProvider.scopes[0];
-		const scopes = additionalScopes ? distinct([...defaultAccountScopes, ...additionalScopes]) : defaultAccountScopes;
+		let scopes = additionalScopes ? distinct([...defaultAccountScopes, ...additionalScopes]) : defaultAccountScopes;
+		if (keepMinimalSignIn) {
+			const minimalScopes = await this.getMinimalSignInScopes(authProvider.id, additionalScopes ?? []);
+			if (minimalScopes) {
+				this.logService.info('[DefaultAccount] Requesting the scopes of the existing sign-in instead of the default scopes because it was signed in without them');
+				// Unlike the additional scopes alone, these keep the new session usable as the default account's, whichever account signs in.
+				scopes = distinct([...minimalScopes, ...(additionalScopes ?? [])]);
+			}
+		}
 		const session = await this.authenticationService.createSession(authProvider.id, scopes, sessionOptions);
 		for (const preferredExtension of this.defaultAccountConfig.preferredExtensions) {
 			this.authenticationExtensionsService.updateAccountPreference(preferredExtension, authProvider.id, session.account);
 		}
 		await this.updateDefaultAccount();
 		return this.defaultAccount;
+	}
+
+	/**
+	 * The scopes to keep from an existing sign-in the default account can use, when the provider has no session that grants
+	 * the default scopes, as after signing in through Settings Sync: those of the credential that already grants the
+	 * requested scopes, so that renewing it does not narrow it, and otherwise the accepted scopes of the sign-in.
+	 */
+	private async getMinimalSignInScopes(authProviderId: string, requestedScopes: readonly string[]): Promise<readonly string[] | undefined> {
+		const allScopes = this.defaultAccountConfig.authenticationProvider.scopes;
+		const [defaultScopes, ...minimalScopeSets] = allScopes;
+		try {
+			const sessions = await this.findMatchingProviderSession(authProviderId, allScopes);
+			if (!sessions || sessions.some(session => this.scopesMatch(session.scopes, defaultScopes))) {
+				return undefined;
+			}
+			// The first session decides the account, as it does for the default account, so that nothing only another account granted is kept.
+			const accountSessions = sessions.filter(session => session.account.id === sessions[0].account.id);
+			// Only without another credential is a Connector-authorized one renewed, and then without its Connector scope, which only an explicit Connector action requests.
+			const withoutConnectorScope = accountSessions.map(session => ({ scopes: session.scopes.filter(scope => scope !== copilotConnectorsScope) }));
+			return copilotCredentialBaselineScopes(accountSessions, requestedScopes)
+				?? copilotCredentialBaselineScopes(withoutConnectorScope, requestedScopes)
+				?? minimalScopeSets.find(minimalScopes => accountSessions.some(session => this.scopesMatch(session.scopes, minimalScopes)));
+		} catch (error) {
+			this.logService.warn('[DefaultAccount] Unable to check the scopes of the existing sign-in; requesting the default scopes', getErrorMessage(error));
+			return undefined;
+		}
 	}
 
 	async signOut(): Promise<void> {

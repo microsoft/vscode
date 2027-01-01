@@ -46,7 +46,7 @@ fn camel_case_to_constant_case(key: &str) -> String {
 	for c in key.chars() {
 		if c.is_uppercase() {
 			if prev_upper {
-				output.push(c.to_ascii_lowercase());
+				output.push(c.to_ascii_uppercase());
 			} else {
 				output.push('_');
 				output.push(c.to_ascii_uppercase());

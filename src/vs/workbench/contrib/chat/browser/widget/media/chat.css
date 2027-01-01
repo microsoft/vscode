@@ -192,7 +192,7 @@
 	-webkit-user-select: text;
 }
 
-.interactive-item-container:not(:has(.chat-extensions-content-part)) .header {
+.interactive-item-container:not(.has-chat-extensions) .header {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;

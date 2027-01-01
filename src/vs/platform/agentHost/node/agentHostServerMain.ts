@@ -15,6 +15,7 @@ globalThis._VSCODE_FILE_ROOT = fileURLToPath(new URL('../../../..', import.meta.
 
 import * as fs from 'fs';
 import * as os from 'os';
+import { timingSafeTokenEqual } from '../../../base/node/crypto.js';
 import type { Event } from '../../../base/common/event.js';
 import { DisposableStore, MutableDisposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
@@ -327,7 +328,7 @@ async function main(): Promise<void> {
 		port: options.port,
 		host: options.host,
 		connectionTokenValidate: options.connectionToken
-			? token => token === options.connectionToken
+			? token => timingSafeTokenEqual(options.connectionToken!, token)
 			: undefined,
 	}, logService));
 

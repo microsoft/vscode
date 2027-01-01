@@ -483,9 +483,9 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 				throw new UserInteractionRequiredError('variables');
 			}
 		}
-		// resolve variables requiring user input
-		await this._configurationResolverService.resolveWithInteraction(folder, expr, section, undefined, target);
-		if (!isCurrent()) {
+		// resolve variables requiring user input; undefined means the user canceled a prompt
+		const interactive = await this._configurationResolverService.resolveWithInteraction(folder, expr, section, undefined, target);
+		if (!interactive || !isCurrent()) {
 			return undefined;
 		}
 
