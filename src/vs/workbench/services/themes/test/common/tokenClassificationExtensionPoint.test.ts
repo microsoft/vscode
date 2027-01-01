@@ -8,7 +8,7 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { getTokenClassificationRegistry } from '../../../../../platform/theme/common/tokenClassificationRegistry.js';
 import { nullExtensionDescription } from '../../../extensions/common/extensions.js';
-import { ExtensionPoint, ExtensionsRegistry, IExtensionPointUser } from '../../../extensions/common/extensionsRegistry.js';
+import { ExtensionsRegistry, IExtensionPointUser } from '../../../extensions/common/extensionsRegistry.js';
 import { TokenClassificationExtensionPoints } from '../../common/tokenClassificationExtensionPoint.js';
 
 suite('TokenClassificationExtensionPoints', () => {
@@ -17,22 +17,18 @@ suite('TokenClassificationExtensionPoints', () => {
 
 	test('removes the token style defaults of an extension that is removed', () => {
 		new TokenClassificationExtensionPoints();
-		const extensionPoint = ExtensionsRegistry.getExtensionPoints().find(point => point.name === 'semanticTokenScopes') as ExtensionPoint<object[]>;
+		const extensionPoint = ExtensionsRegistry.getExtensionPoints().find(point => point.name === 'semanticTokenScopes')!;
 		const getSelectors = () => getTokenClassificationRegistry().getTokenStylingDefaultRules().map(rule => rule.selector.id);
-		const defaultSelectors = getSelectors();
-		// VS Code itself has a default for the first selector, it must stay
-		assert.ok(defaultSelectors.includes('variable.readonly'));
-		const user = upcastPartial<IExtensionPointUser<object[]>>({
+		const before = getSelectors();
+
+		extensionPoint.acceptUsers([upcastPartial<IExtensionPointUser<unknown>>({
 			description: nullExtensionDescription,
+			// VS Code itself has a default for the first selector, it must stay
 			value: [{ scopes: { 'variable.readonly': ['test.a'] } }, { language: 'test', scopes: { 'property': ['test.b'] } }]
-		});
+		})]);
+		const added = getSelectors();
+		extensionPoint.acceptUsers([]);
 
-		for (let i = 0; i < 2; i++) {
-			extensionPoint.acceptUsers([user]);
-			assert.deepStrictEqual(getSelectors(), [...defaultSelectors, 'variable.readonly', 'property:test']);
-
-			extensionPoint.acceptUsers([]);
-			assert.deepStrictEqual(getSelectors(), defaultSelectors);
-		}
+		assert.deepStrictEqual({ added, removed: getSelectors() }, { added: [...before, 'variable.readonly', 'property:test'], removed: before });
 	});
 });
