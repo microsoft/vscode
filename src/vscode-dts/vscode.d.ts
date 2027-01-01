@@ -7983,7 +7983,9 @@ declare module 'vscode' {
 		 * terminal. This will only include data that was written after `read` was called for
 		 * the first time, ie. you must call `read` immediately after the command is executed via
 		 * {@link TerminalShellIntegration.executeCommand} or
-		 * {@link window.onDidStartTerminalShellExecution} to not miss any data.
+		 * {@link window.onDidStartTerminalShellExecution} to not miss any data. When `read` is
+		 * called later, for example after an `await`, data written shortly after the call can be
+		 * missed as well.
 		 *
 		 * @example
 		 * // Log all data written to the terminal for a command
