@@ -738,7 +738,7 @@ export class WordOperations {
 		return null;
 	}
 
-	public static word(config: CursorConfiguration, model: ICursorSimpleModel, cursor: SingleCursorState, inSelectionMode: boolean, position: Position): SingleCursorState {
+	public static word(config: CursorConfiguration, model: ICursorSimpleModel, cursor: SingleCursorState, inSelectionMode: boolean, position: Position, mouseTargetColumn?: number): SingleCursorState {
 		const wordSeparators = getMapForWordSeparators(config.wordSeparators, config.wordSegmenterLocales);
 		const prevWord = WordOperations._findPreviousWordOnLine(wordSeparators, model, position);
 		const nextWord = WordOperations._findNextWordOnLine(wordSeparators, model, position);
@@ -748,7 +748,12 @@ export class WordOperations {
 			let startColumn: number;
 			let endColumn: number;
 
-			if (prevWord && prevWord.wordType === WordType.Regular && prevWord.start <= position.column - 1 && position.column - 1 <= prevWord.end) {
+			// The nearest caret can be on either side of the clicked separator.
+			const hitWord = mouseTargetColumn === position.column ? nextWord : prevWord;
+			if (mouseTargetColumn !== undefined && hitWord?.wordType === WordType.Separator && hitWord.start < mouseTargetColumn && mouseTargetColumn <= hitWord.end) {
+				startColumn = hitWord.start + 1;
+				endColumn = hitWord.end + 1;
+			} else if (prevWord && prevWord.wordType === WordType.Regular && prevWord.start <= position.column - 1 && position.column - 1 <= prevWord.end) {
 				// isTouchingPrevWord (Regular word)
 				startColumn = prevWord.start + 1;
 				endColumn = prevWord.end + 1;

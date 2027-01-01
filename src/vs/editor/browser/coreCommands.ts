@@ -1628,7 +1628,11 @@ export namespace CoreNavigationCommands {
 		}
 	});
 
-	class WordCommand extends CoreEditorCommand<MoveCommandOptions> {
+	interface WordCommandOptions extends MoveCommandOptions {
+		mouseTargetColumn?: number;
+	}
+
+	class WordCommand extends CoreEditorCommand<WordCommandOptions> {
 
 		private readonly _inSelectionMode: boolean;
 
@@ -1637,7 +1641,7 @@ export namespace CoreNavigationCommands {
 			this._inSelectionMode = opts.inSelectionMode;
 		}
 
-		public runCoreEditorCommand(viewModel: IViewModel, args: Partial<MoveCommandOptions>): void {
+		public runCoreEditorCommand(viewModel: IViewModel, args: Partial<WordCommandOptions>): void {
 			if (!args.position) {
 				return;
 			}
@@ -1646,7 +1650,7 @@ export namespace CoreNavigationCommands {
 				args.source,
 				CursorChangeReason.Explicit,
 				[
-					CursorMoveCommands.word(viewModel, viewModel.getPrimaryCursorState(), this._inSelectionMode, args.position)
+					CursorMoveCommands.word(viewModel, viewModel.getPrimaryCursorState(), this._inSelectionMode, args.position, args.mouseTargetColumn)
 				]
 			);
 			if (args.revealType !== NavigationCommandRevealType.None) {
@@ -1655,7 +1659,7 @@ export namespace CoreNavigationCommands {
 		}
 	}
 
-	export const WordSelect: CoreEditorCommand<MoveCommandOptions> = registerEditorCommand(new WordCommand({
+	export const WordSelect: CoreEditorCommand<WordCommandOptions> = registerEditorCommand(new WordCommand({
 		inSelectionMode: false,
 		id: '_wordSelect',
 		precondition: undefined

@@ -12,6 +12,7 @@ import { NavigationCommandRevealType } from '../../../browser/coreCommands.js';
 import { ViewController } from '../../../browser/view/viewController.js';
 import { ViewUserInputEvents } from '../../../browser/view/viewUserInputEvents.js';
 import { Position } from '../../../common/core/position.js';
+import { Range } from '../../../common/core/range.js';
 import { MetadataConsts, StandardTokenType } from '../../../common/encodedTokenAttributes.js';
 import { EncodedTokenizationResult, ITokenizationSupport, TokenizationRegistry } from '../../../common/languages.js';
 import { ILanguageService } from '../../../common/languages/language.js';
@@ -243,9 +244,10 @@ suite('ViewController - String content selection', () => {
 		);
 	}
 
-	function doubleClickAt(controller: ViewController, position: Position): string {
+	function doubleClickAt(controller: ViewController, position: Position, mouseTargetRange?: Range): string {
 		controller.dispatchMouse({
 			position,
+			mouseTargetRange,
 			mouseColumn: position.column,
 			startedOnLineNumbers: false,
 			revealType: NavigationCommandRevealType.Minimal,
@@ -262,6 +264,27 @@ suite('ViewController - String content selection', () => {
 		const selections = viewModel!.getSelections();
 		return viewModel!.model.getValueInRange(selections[0]);
 	}
+
+	test('Double-click either half of a closing quote in plain text (#299465)', () => {
+		const controller = createViewControllerWithTokens(`foo 'bar' baz`, [{ startIndex: 0, type: StandardTokenType.Other }]);
+		const quote = new Range(1, 9, 1, 10);
+
+		assert.deepStrictEqual([
+			doubleClickAt(controller, quote.getStartPosition(), quote),
+			doubleClickAt(controller, quote.getEndPosition(), quote),
+			doubleClickAt(controller, quote.getStartPosition(), new Range(1, 8, 1, 9)),
+			doubleClickAt(controller, quote.getEndPosition(), new Range(1, 10, 1, 11)),
+		], [`'`, `'`, 'bar', ' ']);
+	});
+
+	test('Double-click a separator next to a word selects the whole separator group', () => {
+		const controller = createViewControllerWithTokens('foo//bar', [{ startIndex: 0, type: StandardTokenType.Other }]);
+
+		assert.deepStrictEqual([
+			doubleClickAt(controller, new Position(1, 4), new Range(1, 4, 1, 5)),
+			doubleClickAt(controller, new Position(1, 6), new Range(1, 5, 1, 6)),
+		], ['//', '//']);
+	});
 
 	// -- Happy-path: whole string as a single token including quotes --
 
@@ -286,7 +309,7 @@ suite('ViewController - String content selection', () => {
 			{ startIndex: 15, type: StandardTokenType.Other },
 		]);
 		// Column at closing quote: offset 14 → column 15
-		assert.strictEqual(doubleClickAt(controller, new Position(1, 15)), 'hello');
+		assert.strictEqual(doubleClickAt(controller, new Position(1, 15), new Range(1, 15, 1, 16)), 'hello');
 	});
 
 	test('Select string content with single quotes', () => {

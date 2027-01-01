@@ -13,6 +13,7 @@ import { ClientCoordinates, EditorMouseEvent, EditorMouseEventFactory, GlobalEdi
 import { ViewController } from '../view/viewController.js';
 import { EditorZoom } from '../../common/config/editorZoom.js';
 import { Position } from '../../common/core/position.js';
+import { Range } from '../../common/core/range.js';
 import { Selection } from '../../common/core/selection.js';
 import { HorizontalPosition } from '../view/renderingContext.js';
 import { ViewContext } from '../../common/viewModel/viewContext.js';
@@ -513,7 +514,10 @@ class MouseDownOperation extends Disposable {
 		}
 
 		this._mouseState.isDragAndDrop = false;
-		this._dispatchMouse(position, e.shiftKey, NavigationCommandRevealType.Minimal);
+		const mouseTargetRange = e.detail === 2 && e.leftButton && !e.shiftKey
+			? this._mouseTargetFactory.getDoubleClickRange(position, e.relativePos)
+			: undefined;
+		this._dispatchMouse(position, e.shiftKey, NavigationCommandRevealType.Minimal, mouseTargetRange);
 
 		if (!this._isActive) {
 			this._isActive = true;
@@ -655,12 +659,13 @@ class MouseDownOperation extends Disposable {
 		return null;
 	}
 
-	private _dispatchMouse(position: IMouseTarget, inSelectionMode: boolean, revealType: NavigationCommandRevealType): void {
+	private _dispatchMouse(position: IMouseTarget, inSelectionMode: boolean, revealType: NavigationCommandRevealType, mouseTargetRange?: Range): void {
 		if (!position.position) {
 			return;
 		}
 		this._viewController.dispatchMouse({
 			position: position.position,
+			mouseTargetRange,
 			mouseColumn: position.mouseColumn,
 			startedOnLineNumbers: this._mouseState.startedOnLineNumbers,
 			revealType,
