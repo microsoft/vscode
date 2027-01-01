@@ -14,17 +14,20 @@ import { IAction, SubmenuAction, toAction } from '../../../../../base/common/act
 import { asArray } from '../../../../../base/common/arrays.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, isDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IMenu, IMenuCreateOptions, IMenuService, MenuId, MenuRegistry, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { IMenu, IMenuChangeEvent, IMenuCreateOptions, IMenuService, MenuId, MenuItemAction, MenuRegistry, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { WorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
+import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
+import { MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { IActionViewItemFactory, IActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
@@ -32,7 +35,8 @@ import { ActionViewItem } from '../../../../../base/browser/ui/actionbar/actionV
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
-import { IUpdateService, StateType } from '../../../../../platform/update/common/update.js';
+import { IUpdateService, State, StateType } from '../../../../../platform/update/common/update.js';
+import { IWorkspacesService } from '../../../../../platform/workspaces/common/workspaces.js';
 import { isMacintosh, isWeb } from '../../../../../base/common/platform.js';
 import { getMenuBarVisibility, hasNativeMenu } from '../../../../../platform/window/common/window.js';
 import { DEFAULT_EDITOR_PART_OPTIONS } from '../../../../browser/parts/editor/editor.js';
@@ -47,7 +51,7 @@ import { ACCOUNTS_ACTIVITY_ID, GLOBAL_ACTIVITY_ID } from '../../../../common/act
 import { IEditorGroupsContainer, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { ActivityBarPosition, EditorActionsLocation, EditorTabsMode, isCompactMenuInTitlebar, IWorkbenchLayoutService, Parts, shouldShowCustomTitleBar } from '../../../../services/layout/browser/layoutService.js';
-import { TestContextMenuService, TestHostService, TestLayoutService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
+import { TestContextMenuService, TestHostService, TestLayoutService, TestMenuService, TestWorkspacesService, workbenchInstantiationService } from '../../workbenchTestServices.js';
 import { TestActivityService } from '../../../common/workbenchTestServices.js';
 
 function stubMenubarServices(instantiationService: TestInstantiationService): void {
@@ -132,6 +136,230 @@ suite('CustomMenubarControl actions', () => {
 	disposables.add(instantiationService.createInstance(CustomMenubarControl));
 	disposables.dispose();
 }
+
+suite('CustomMenubarControl', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const allMenus = [MenuId.MenubarFileMenu, MenuId.MenubarEditMenu, MenuId.MenubarHelpMenu];
+
+	function createMenubar(menuBarVisibility = 'classic', getRecentFile = () => 'recent.txt') {
+		const configuration = new TestConfigurationService({ window: { menuStyle: 'custom', menuBarVisibility } });
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configuration }, store);
+		const recents = store.add(new Emitter<void>());
+		const updates = store.add(new Emitter<State>());
+		const keybindings = store.add(new Emitter<void>());
+		instantiationService.stub(IWorkspacesService, new class extends TestWorkspacesService {
+			override onDidChangeRecentlyOpened = recents.event;
+			override async getRecentlyOpened() {
+				const label = getRecentFile();
+				return { files: [{ fileUri: URI.file(label), label }], workspaces: [] };
+			}
+		}());
+		let state: State = State.Uninitialized;
+		store.add(updates.event(value => state = value));
+		instantiationService.stub(IUpdateService, new class extends mock<IUpdateService>() {
+			override readonly onStateChange = updates.event;
+			override get state() { return state; }
+		});
+		instantiationService.stub(IKeybindingService, new class extends MockKeybindingService {
+			override get onDidUpdateKeybindings() { return keybindings.event; }
+		}());
+		const reads: MenuId[] = [];
+		const editChanged = store.add(new Emitter<IMenuChangeEvent>());
+		let copyAsCommands: string[] = [];
+		const setCopyAsCommands = (...commands: string[]) => {
+			copyAsCommands = commands;
+			editChanged.fire(upcastPartial<IMenuChangeEvent>({ isStructuralChange: true }));
+		};
+		const action = (id: string) => instantiationService.createInstance(MenuItemAction, { id, title: id }, undefined, undefined, undefined, undefined);
+		instantiationService.stub(IMenuService, new class extends TestMenuService {
+			override createMenu(id: MenuId): IMenu {
+				return {
+					onDidChange: id === MenuId.MenubarEditMenu ? editChanged.event : Event.None,
+					dispose: () => { },
+					getActions: () => {
+						if (id === MenuId.MenubarMainMenu) {
+							return [['', ['File', 'Edit', 'Help'].map((title, i) => new SubmenuItemAction({
+								submenu: allMenus[i],
+								title: { original: title, value: title }
+							}, undefined, []))]];
+						}
+						if (id !== MenuId.MenubarHomeMenu) {
+							reads.push(id);
+						}
+						if (id === MenuId.MenubarFileMenu) {
+							return [['', [action('workbench.action.openRecent')]]];
+						}
+						if (id === MenuId.MenubarEditMenu && copyAsCommands.length) {
+							return [['', [new SubmenuItemAction({ submenu: MenuId.MenubarCopy, title: 'Copy As' }, undefined, copyAsCommands.map(action))]]];
+						}
+						if (id === MenuId.MenubarHelpMenu) {
+							return [['', [action('workbench.action.showAboutDialog')]]];
+						}
+						return [];
+					}
+				};
+			}
+		}());
+		const control = store.add(instantiationService.createInstance(CustomMenubarControl));
+		const container = append(document.body, $('.menubar'));
+		store.add(toDisposable(() => container.remove()));
+		control.create(container);
+		return { control, container, reads, recents, updates, keybindings, configuration, setCopyAsCommands };
+	}
+
+	test('refreshes nested recent and update actions only while contributed to Edit', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { control, reads, recents, updates, setCopyAsCommands } = createMenubar();
+		await timeout(250);
+		setCopyAsCommands('workbench.action.openRecent', 'workbench.action.showAboutDialog');
+		reads.length = 0;
+		recents.fire();
+		await timeout(250);
+		const recent = reads.splice(0);
+		updates.fire(State.CheckingForUpdates(true));
+		await timeout(250);
+		const update = reads.splice(0);
+
+		setCopyAsCommands();
+		reads.length = 0;
+		recents.fire();
+		updates.fire(State.Uninitialized);
+		await timeout(250);
+		control.dispose();
+		assert.deepStrictEqual({ recent, update, removed: reads }, {
+			recent: [MenuId.MenubarFileMenu, MenuId.MenubarEditMenu],
+			update: [MenuId.MenubarEditMenu, MenuId.MenubarHelpMenu],
+			removed: [MenuId.MenubarFileMenu, MenuId.MenubarHelpMenu]
+		});
+	}));
+
+	test('coalesces menu updates and keeps full refreshes in either order', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { control, reads, recents, updates, keybindings, configuration } = createMenubar();
+		const refreshAll = () => configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === 'window.enableMenuBarMnemonics' }));
+		await timeout(250);
+		reads.length = 0;
+
+		keybindings.fire();
+		await timeout(250);
+		const shortcuts = reads.splice(0);
+		recents.fire();
+		await timeout(250);
+		const recent = reads.splice(0);
+		updates.fire(State.Uninitialized);
+		recents.fire();
+		await timeout(250);
+		const both = reads.splice(0);
+		refreshAll();
+		recents.fire();
+		await timeout(250);
+		const fullFirst = reads.splice(0);
+		updates.fire(State.Uninitialized);
+		refreshAll();
+		await timeout(250);
+		const fullLast = reads.splice(0);
+		control.dispose();
+
+		assert.deepStrictEqual({ shortcuts, recent, both, fullFirst, fullLast }, {
+			shortcuts: [],
+			recent: [MenuId.MenubarFileMenu],
+			both: [MenuId.MenubarFileMenu, MenuId.MenubarHelpMenu],
+			fullFirst: allMenus,
+			fullLast: allMenus
+		});
+	}));
+
+	function pressEnter(element: HTMLElement) {
+		element.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+	}
+
+	function openMenu(container: HTMLElement, title: string) {
+		const button = container.querySelector<HTMLElement>(`[aria-label="${title}"]`)!;
+		pressEnter(button);
+		return [...button.querySelectorAll('.action-label')].map(item => item.textContent?.trim()).filter(Boolean);
+	}
+
+	for (const [title, label] of [['File', 'recent.txt'], ['Help', 'Checking for Updates...']]) {
+		(isMacintosh || isWeb ? test.skip : test)(`shows current ${title} actions on first opening a toggle menu`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { control, container, updates } = createMenubar('toggle');
+			await timeout(250);
+			updates.fire(State.CheckingForUpdates(true));
+			control.toggleFocus();
+			const labels = openMenu(container, title);
+			control.dispose();
+			assert.ok(labels.includes(label), JSON.stringify(labels));
+		}));
+	}
+
+	(isMacintosh || isWeb ? test.skip : test)('keeps recent files current without rebuilding a collapsed toggle menu', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		let file = 'first.txt';
+		const { control, container, recents, reads } = createMenubar('toggle', () => file);
+		await timeout(250);
+		reads.length = 0;
+		file = 'second.txt';
+		recents.fire();
+		await timeout(250);
+		const collapsed = reads.splice(0);
+
+		control.toggleFocus();
+		const labels = openMenu(container, 'File');
+		control.dispose();
+		assert.deepStrictEqual({ collapsed, labels }, { collapsed: [], labels: ['second.txt', 'workbench.action.openRecent'] });
+	}));
+
+	(isMacintosh && !isWeb ? test.skip : test)('flushes a still scheduled refresh only once when tabbing past the compact button', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { control, container, reads, updates } = createMenubar('compact');
+		await timeout(250);
+		reads.length = 0;
+		const button = container.querySelector<HTMLElement>('.menubar-menu-button[tabindex="0"]')!;
+		button.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+		updates.fire(State.CheckingForUpdates(true));
+		button.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+		const immediate = reads.splice(0);
+		await timeout(250);
+		control.dispose();
+		assert.deepStrictEqual({ immediate, later: reads }, { immediate: [MenuId.MenubarHelpMenu], later: [] });
+	}));
+
+	(isMacintosh && !isWeb ? test.skip : test)('shows pending changes when immediately returning to the compact menu button', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		let file = 'before.txt';
+		const { control, container, reads, recents } = createMenubar('compact', () => file);
+		await timeout(250);
+		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+		reads.length = 0;
+		const button = container.querySelector<HTMLElement>('.menubar-menu-button[tabindex="0"]')!;
+		button.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+		file = 'after.txt';
+		recents.fire();
+		await timeout(250);
+		const focused = reads.splice(0);
+		button.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+		button.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+		const afterBlur = reads.splice(0);
+		pressEnter(button);
+		const fileItem = button.querySelector<HTMLElement>('.action-item')!;
+		pressEnter(fileItem);
+		const recent = fileItem.querySelector('.monaco-submenu .action-label')?.textContent?.trim();
+		control.dispose();
+		assert.deepStrictEqual({ focused, afterBlur, recent }, { focused: [], afterBlur: allMenus, recent: 'after.txt' });
+	}));
+
+	test('recomputes overflow when an update changes the available width', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { control, container, reads, updates } = createMenubar();
+		const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+		container.style.width = '500px';
+		await timeout(250);
+		await nextFrame();
+		const help = container.querySelector<HTMLElement>('[aria-label="Help"]')!;
+		const before = help.style.visibility;
+		reads.length = 0;
+		container.style.width = '1px';
+		updates.fire(State.CheckingForUpdates(true));
+		await timeout(250);
+		await nextFrame();
+		const after = help.style.visibility;
+		control.dispose();
+		assert.deepStrictEqual({ before, after, reads }, { before: 'visible', after: 'hidden', reads: [MenuId.MenubarHelpMenu] });
+	}));
+});
 
 suite('TitlebarPart layout', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
