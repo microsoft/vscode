@@ -52,66 +52,71 @@ suite('LanguageConfigurationFileHandler', () => {
 			override async whenInstalledExtensionsRegistered() { return true; }
 		};
 		const languageConfigurationService = store.add(new CountingLanguageConfigurationService(new TestConfigurationService(), languageService));
-		store.add(new LanguageConfigurationFileHandler(languageService, extensionResourceLoaderService, extensionService, languageConfigurationService));
+		const handler = store.add(new LanguageConfigurationFileHandler(languageService, extensionResourceLoaderService, extensionService, languageConfigurationService));
+		onDidRequestBasicLanguageFeatures.fire(languageId);
 		return {
-			languageConfigurationService,
-			requestLanguage: async () => {
-				onDidRequestBasicLanguageFeatures.fire(languageId);
-				await timeout(0);
+			handler,
+			getState: () => {
+				const { comments, underlyingConfig } = languageConfigurationService.getLanguageConfiguration(languageId);
+				return {
+					registrations: languageConfigurationService.registrations,
+					lineComment: comments?.lineCommentToken,
+					brackets: underlyingConfig.brackets
+				};
 			},
 			setFiles: async (newFiles: URI[]) => {
 				files = newFiles;
 				onDidChange.fire();
-				await timeout(0);
+				await timeout(0); // the handler only awaits promises, so it has finished when the timer fires
 			}
 		};
 	}
 
-	test('removes the previous configurations when the configuration files change', async () => {
-		const { languageConfigurationService, requestLanguage, setFiles } = setup(async uri => JSON.stringify(uri.path === builtinFile.path
+	test('replaces the previous configurations when the configuration files change', async () => {
+		const { getState, setFiles } = setup(async uri => JSON.stringify(uri.path === builtinFile.path
 			? { comments: { lineComment: '//' } }
 			: { brackets: [['<<', '>>']] }));
-		const getState = () => {
-			const { comments, underlyingConfig } = languageConfigurationService.getLanguageConfiguration(languageId);
-			return {
-				registrations: languageConfigurationService.registrations,
-				lineComment: comments?.lineCommentToken,
-				brackets: underlyingConfig.brackets
-			};
-		};
 
-		await setFiles([builtinFile]);
-		await requestLanguage();
-		const states = [getState()];
-		for (let i = 0; i < 2; i++) {
-			await setFiles([builtinFile, extensionFile]); // enable the extension
-			states.push(getState());
-			await setFiles([builtinFile]); // disable the extension
+		const states: ReturnType<typeof getState>[] = [];
+		for (const files of [[builtinFile], [builtinFile, extensionFile], [builtinFile], []]) {
+			await setFiles(files);
 			states.push(getState());
 		}
-		await setFiles([]);
-		states.push(getState());
 
-		const disabled = { registrations: 1, lineComment: '//', brackets: undefined };
-		const enabled = { registrations: 2, lineComment: '//', brackets: [['<<', '>>']] };
-		assert.deepStrictEqual(states, [disabled, enabled, disabled, enabled, disabled, { registrations: 0, lineComment: undefined, brackets: undefined }]);
+		assert.deepStrictEqual(states, [
+			{ registrations: 1, lineComment: '//', brackets: undefined },
+			{ registrations: 2, lineComment: '//', brackets: [['<<', '>>']] }, // the extension is enabled
+			{ registrations: 1, lineComment: '//', brackets: undefined }, // the extension is disabled
+			{ registrations: 0, lineComment: undefined, brackets: undefined }
+		]);
 	});
 
-	test('ignores configurations that finish loading after the configuration files have changed', async () => {
+	test('keeps the previous configuration during loading and ignores an outdated result', async () => {
 		const extensionContents = new DeferredPromise<string>();
-		const { languageConfigurationService, requestLanguage, setFiles } = setup(async uri => uri.path === builtinFile.path
+		const { getState, setFiles } = setup(async uri => uri.path === builtinFile.path
 			? JSON.stringify({ comments: { lineComment: '//' } })
 			: extensionContents.p);
 
+		await setFiles([builtinFile]);
 		await setFiles([extensionFile]);
-		await requestLanguage();
+		const stateDuringLoading = getState();
 		await setFiles([builtinFile]);
 		await extensionContents.complete(JSON.stringify({ comments: { lineComment: '#' } }));
 		await timeout(0);
 
-		assert.deepStrictEqual({
-			registrations: languageConfigurationService.registrations,
-			lineComment: languageConfigurationService.getLanguageConfiguration(languageId).comments?.lineCommentToken
-		}, { registrations: 1, lineComment: '//' });
+		const expected = { registrations: 1, lineComment: '//', brackets: undefined };
+		assert.deepStrictEqual([stateDuringLoading, getState()], [expected, expected]);
+	});
+
+	test('ignores a result that arrives after disposal', async () => {
+		const contents = new DeferredPromise<string>();
+		const { getState, handler, setFiles } = setup(() => contents.p);
+
+		await setFiles([builtinFile]);
+		handler.dispose();
+		await contents.complete(JSON.stringify({ comments: { lineComment: '//' } }));
+		await timeout(0);
+
+		assert.deepStrictEqual(getState(), { registrations: 0, lineComment: undefined, brackets: undefined });
 	});
 });
