@@ -10011,4 +10011,3 @@ export function toolResultToProtocol(result: IToolResult, toolName: string): {
 			: undefined,
 	};
 }
-

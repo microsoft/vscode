@@ -3835,14 +3835,21 @@ export class CopilotAgentSession extends Disposable {
 		}
 	}
 
-	private _takePendingCompactionUsage(parentToolCallId: string | undefined, turnId: string | undefined, agentId?: string, allowStaleChildOwner = true): PendingCompactionUsage | undefined {
-		const matchingRecords: PendingCompactionUsage[] = [];
-		const ownerTurnIds = new Set(matchingRecords.map(r => r.turnId));
-		if (matchingRecords.length > 1 && ownerTurnIds.size > 1 && compactionAttemptId === undefined) {
-			// Ambiguous ownership: do not charge any turn. Quarantine until a completion
-			// arrives that identifies its attempt.
-			return { records: [], quarantined: matchingRecords };
+	private _takePendingCompactionUsage(parentToolCallId: string | undefined, turnId: string | undefined, agentId?: string, allowStaleChildOwner = true, compactionAttemptId?: string): PendingCompactionUsage | undefined {
+		// Peek at pending records to detect ambiguous ownership before consuming them.
+		// If multiple turns have pending usage for the same owner and no compaction
+		// attempt ID is available to disambiguate, quarantine by returning undefined
+		// without consuming the records.
+		const records = agentId
+			? this._pendingCompactionUsageByAgentId.get(agentId)
+			: this._pendingCompactionUsageByToolCallId.get(parentToolCallId);
+		if (records?.length && compactionAttemptId === undefined) {
+			const turnIds = new Set(records.map(r => r.turnId).filter(t => t !== undefined));
+			if (turnIds.size > 1) {
+				return undefined;
+			}
 		}
+		const matchingRecords: PendingCompactionUsage[] = [];
 		const seenIdentities = new Set<string>();
 		const takeMatching = <TKey extends string | undefined>(recordsById: Map<TKey, PendingCompactionUsage[]>, id: TKey): void => {
 			const records = recordsById.get(id);
@@ -14647,7 +14654,7 @@ export class CopilotAgentSession extends Disposable {
 			const compactionOwnerTurnId = pendingRootOwner
 				? pendingRootOwner.turnId
 				: attemptOwner ? attemptOwner.turnId : fallbackTurnId;
-			const pendingCompactionUsage = this._takePendingCompactionUsage(parentToolCallId, compactionOwnerTurnId, e.agentId, !attemptOwner && !pendingRootOwner);
+			const pendingCompactionUsage = this._takePendingCompactionUsage(parentToolCallId, compactionOwnerTurnId, e.agentId, !attemptOwner && !pendingRootOwner, e.data.compactionAttemptId);
 			const turnId = pendingRootOwner ? pendingRootOwner.turnId : attemptOwner ? attemptOwner.turnId : pendingCompactionUsage?.turnId ?? fallbackTurnId;
 			const compactionModel = (toolCallId: string | undefined): string | undefined => compactionTokens?.model ?? pendingCompactionUsage?.model ?? (
 				toolCallId
