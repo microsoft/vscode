@@ -48,7 +48,7 @@ import { BugIndicatingError, CancellationError, isCancellationError } from '../.
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { getChatSessionType, isUntitledChatSession, LocalChatSessionUri } from '../../common/model/chatUri.js';
 import { assertNever } from '../../../../../base/common/assert.js';
-import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { Target } from '../../common/promptSyntax/promptTypes.js';
 import { slashReg } from '../../common/requestParser/chatRequestParser.js';
 import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
@@ -716,97 +716,91 @@ export class ChatSessionsService extends Disposable implements IChatSessionsServ
 		const disposables = new DisposableStore();
 
 		const promptCommandId = `workbench.action.chat.openSessionWithPrompt.${contribution.type}`;
-		if (!CommandsRegistry.getCommand(promptCommandId)) {
-			disposables.add(registerAction2(class OpenChatSessionAction extends Action2 {
-				constructor() {
-					super({
-						id: promptCommandId,
-						title: localize2('interactiveSession.openSessionWithPrompt', "New {0} with Prompt", contribution.displayName),
-						category: CHAT_CATEGORY,
-						icon: Codicon.plus,
-						f1: false,
-						precondition: ChatContextKeys.enabled
-					});
-				}
+		disposables.add(registerAction2(class OpenChatSessionAction extends Action2 {
+			constructor() {
+				super({
+					id: promptCommandId,
+					title: localize2('interactiveSession.openSessionWithPrompt', "New {0} with Prompt", contribution.displayName),
+					category: CHAT_CATEGORY,
+					icon: Codicon.plus,
+					f1: false,
+					precondition: ChatContextKeys.enabled
+				});
+			}
 
-				async run(accessor: ServicesAccessor, chatOptions?: { resource: UriComponents; prompt: string; attachedContext?: IChatRequestVariableEntry[] }): Promise<void> {
-					const chatService = accessor.get(IChatService);
-					const customizationHarnessService = accessor.get(ICustomizationHarnessService);
-					const toolsService = accessor.get(ILanguageModelToolsService);
-					const { type } = contribution;
+			async run(accessor: ServicesAccessor, chatOptions?: { resource: UriComponents; prompt: string; attachedContext?: IChatRequestVariableEntry[] }): Promise<void> {
+				const chatService = accessor.get(IChatService);
+				const customizationHarnessService = accessor.get(ICustomizationHarnessService);
+				const toolsService = accessor.get(ILanguageModelToolsService);
+				const { type } = contribution;
 
-					if (chatOptions) {
-						let attachedContext = chatOptions.attachedContext;
+				if (chatOptions) {
+					let attachedContext = chatOptions.attachedContext;
 
-						const sessionResource = URI.revive(chatOptions.resource);
-						const ref = await chatService.acquireOrLoadSession(sessionResource, ChatAgentLocation.Chat, CancellationToken.None, 'ChatSessionsContribution#sendPrompt');
-						try {
-							const promptFile = await resolvePromptSlashCommand(chatOptions.prompt, sessionResource, customizationHarnessService, toolsService);
-							if (promptFile) {
-								attachedContext = [promptFile, ...(attachedContext ?? [])];
-							}
-
-							const result = await chatService.sendRequest(sessionResource, chatOptions.prompt, { agentIdSilent: type, attachedContext });
-							if (result.kind === 'queued') {
-								await result.deferred;
-							} else if (result.kind === 'sent') {
-								await result.data.responseCompletePromise;
-							}
-						} finally {
-							ref?.dispose();
+					const sessionResource = URI.revive(chatOptions.resource);
+					const ref = await chatService.acquireOrLoadSession(sessionResource, ChatAgentLocation.Chat, CancellationToken.None, 'ChatSessionsContribution#sendPrompt');
+					try {
+						const promptFile = await resolvePromptSlashCommand(chatOptions.prompt, sessionResource, customizationHarnessService, toolsService);
+						if (promptFile) {
+							attachedContext = [promptFile, ...(attachedContext ?? [])];
 						}
+
+						const result = await chatService.sendRequest(sessionResource, chatOptions.prompt, { agentIdSilent: type, attachedContext });
+						if (result.kind === 'queued') {
+							await result.deferred;
+						} else if (result.kind === 'sent') {
+							await result.data.responseCompletePromise;
+						}
+					} finally {
+						ref?.dispose();
 					}
 				}
+			}
 			}));
-		}
 
 		// Creates a chat editor
 		const editorCommandId = `workbench.action.chat.openNewSessionEditor.${contribution.type}`;
-		if (!CommandsRegistry.getCommand(editorCommandId)) {
-			disposables.add(registerAction2(class OpenNewChatSessionEditorAction extends Action2 {
-				constructor() {
-					super({
-						id: editorCommandId,
-						title: localize2('interactiveSession.openNewSessionEditor', "New {0} Session", contribution.displayName),
-						category: CHAT_CATEGORY,
-						icon: Codicon.plus,
-						f1: true,
-						precondition: ChatContextKeys.enabled,
-					});
-				}
+		disposables.add(registerAction2(class OpenNewChatSessionEditorAction extends Action2 {
+			constructor() {
+				super({
+					id: editorCommandId,
+					title: localize2('interactiveSession.openNewSessionEditor', "New {0} Session", contribution.displayName),
+					category: CHAT_CATEGORY,
+					icon: Codicon.plus,
+					f1: true,
+					precondition: ChatContextKeys.enabled,
+				});
+			}
 
-				async run(accessor: ServicesAccessor, chatOptions?: NewChatSessionSendOptions): Promise<URI | undefined> {
-					const { type, displayName } = contribution;
-					return openChatSession(accessor, { type, displayName, position: ChatSessionPosition.Editor }, chatOptions);
-				}
+			async run(accessor: ServicesAccessor, chatOptions?: NewChatSessionSendOptions): Promise<URI | undefined> {
+				const { type, displayName } = contribution;
+				return openChatSession(accessor, { type, displayName, position: ChatSessionPosition.Editor }, chatOptions);
+			}
 			}));
-		}
 
 		// New chat in sidebar chat (+ button)
 		const sidebarCommandId = `workbench.action.chat.openNewSessionSidebar.${contribution.type}`;
-		if (!CommandsRegistry.getCommand(sidebarCommandId)) {
-			disposables.add(registerAction2(class OpenNewChatSessionSidebarAction extends Action2 {
-				constructor() {
-					super({
-						id: sidebarCommandId,
-						title: localize2('interactiveSession.openNewSessionSidebar', "New {0} Session", contribution.displayName),
-						category: CHAT_CATEGORY,
-						icon: Codicon.plus,
-						f1: false, // Hide from Command Palette
-						precondition: ChatContextKeys.enabled,
-						menu: !isAvailableInSessionTypePicker ? {
-							id: MenuId.ChatNewMenu,
-							group: '3_new_special',
-						} : undefined,
-					});
-				}
+		disposables.add(registerAction2(class OpenNewChatSessionSidebarAction extends Action2 {
+			constructor() {
+				super({
+					id: sidebarCommandId,
+					title: localize2('interactiveSession.openNewSessionSidebar', "New {0} Session", contribution.displayName),
+					category: CHAT_CATEGORY,
+					icon: Codicon.plus,
+					f1: false, // Hide from Command Palette
+					precondition: ChatContextKeys.enabled,
+					menu: !isAvailableInSessionTypePicker ? {
+						id: MenuId.ChatNewMenu,
+						group: '3_new_special',
+					} : undefined,
+				});
+			}
 
-				async run(accessor: ServicesAccessor, chatOptions?: NewChatSessionSendOptions): Promise<URI | undefined> {
-					const { type, displayName } = contribution;
-					return openChatSession(accessor, { type, displayName, position: ChatSessionPosition.Sidebar }, chatOptions);
-				}
+			async run(accessor: ServicesAccessor, chatOptions?: NewChatSessionSendOptions): Promise<URI | undefined> {
+				const { type, displayName } = contribution;
+				return openChatSession(accessor, { type, displayName, position: ChatSessionPosition.Sidebar }, chatOptions);
+			}
 			}));
-		}
 
 		return disposables;
 	}
@@ -998,9 +992,6 @@ export class ChatSessionsService extends Disposable implements IChatSessionsServ
 		// agent host) have no `openNewChatSessionInPlace.<type>` command.
 		const disposables = new DisposableStore();
 		this._contributionDisposables.set(contribution.type, disposables);
-		if (contribution.canDelegate) {
-			disposables.add(this._registerCommands(contribution));
-		}
 		// A programmatic contribution can derive its availability (e.g. a functional
 		// `requiresCopilotSignIn`) and signal when it changes; re-fire the aggregate
 		// availability event so consumers re-evaluate. Generic — no per-provider

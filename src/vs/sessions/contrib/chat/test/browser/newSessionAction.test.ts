@@ -217,7 +217,8 @@ suite('NewChatInSessionsWindowAction', () => {
 
 	test('sets session tools on the created session before sending the prompt', async () => {
 		const configuredTools: { session: URI; toolIds: readonly string[] }[] = [];
-		const sentQueries: string[] = [];
+		const orderedCalls: string[] = [];
+		const capturedOptions: any = {};
 		const instantiationService = store.add(new TestInstantiationService());
 		const sessionResource = URI.parse(`${SessionType.AgentHostCopilot}:/migration-session`);
 		instantiationService.stub(INewSessionComposerService, { notifyUserNavigation() { } });
@@ -227,21 +228,24 @@ suite('NewChatInSessionsWindowAction', () => {
 		instantiationService.stub(IAgentHostActiveClientService, {
 			setSessionTools: (session, toolIds) => {
 				configuredTools.push({ session, toolIds });
+				orderedCalls.push(`tools:${session.toString()}`);
 			},
 		});
 		instantiationService.stub(ISessionsPartService, {
 			getSessionView: () => upcastPartial<ISessionView>({
 				sendQuery: (query: string) => {
-					// Verify tools were set before sendQuery runs
-					assert.strictEqual(configuredTools.length, 1);
-					sentQueries.push(query);
+					orderedCalls.push(`query:${query}`);
 				},
 				prefillInput: () => { },
 			}),
 		});
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 			activeSession: constObservable(undefined),
-			openQuickChat: () => upcastPartial<NonNullable<ReturnType<ISessionsService['openQuickChat']>>>({ resource: sessionResource }),
+			openNewSession: async (options: any) => {
+				Object.assign(capturedOptions, options);
+				orderedCalls.push('open');
+				return { session: { resource: sessionResource } };
+			},
 		}));
 		stubMissingSessionHostsFromSessionsService(instantiationService);
 		if (!CommandsRegistry.getCommand(NEW_SESSION_IN_AGENTS_WINDOW_COMMAND_ID)) {
@@ -251,14 +255,15 @@ suite('NewChatInSessionsWindowAction', () => {
 		assert.ok(command);
 
 		const result = await instantiationService.invokeFunction(command.handler, {
-			noWorkspace: true,
 			agentHostProvider: 'copilotcli',
 			prompt: 'Migrate now',
 			sessionToolIds: ['vscode_reportCustomizationMigration'],
 		});
 
 		assert.strictEqual(result, sessionResource);
+		assert.deepStrictEqual(orderedCalls, ['open', `tools:${sessionResource.toString()}`, 'query:Migrate now']);
+		assert.strictEqual(capturedOptions.providerId, LOCAL_AGENT_HOST_PROVIDER_ID);
+		assert.strictEqual(capturedOptions.sessionTypeId, 'copilotcli');
 		assert.deepStrictEqual(configuredTools, [{ session: sessionResource, toolIds: ['vscode_reportCustomizationMigration'] }]);
-		assert.deepStrictEqual(sentQueries, ['Migrate now']);
 	});
 });

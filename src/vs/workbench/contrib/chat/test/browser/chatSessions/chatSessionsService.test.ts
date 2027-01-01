@@ -1931,15 +1931,13 @@ suite('ChatSessionsService - programmatic contribution commands', () => {
 		service = store.add(instantiationService.createInstance(ChatSessionsService));
 	});
 
-	test('registers open commands for programmatic canDelegate contributions', () => {
+	test('does not register open commands for programmatic canDelegate contributions', () => {
 		const dynamicType = 'dynamic-agent-host-test';
 		const sidebarCommandId = `workbench.action.chat.openNewSessionSidebar.${dynamicType}`;
 		const editorCommandId = `workbench.action.chat.openNewSessionEditor.${dynamicType}`;
 		const promptCommandId = `workbench.action.chat.openSessionWithPrompt.${dynamicType}`;
 
 		assert.strictEqual(CommandsRegistry.getCommand(sidebarCommandId), undefined);
-		assert.strictEqual(CommandsRegistry.getCommand(editorCommandId), undefined);
-		assert.strictEqual(CommandsRegistry.getCommand(promptCommandId), undefined);
 
 		const registration = store.add(service.registerChatSessionContribution({
 			type: dynamicType,
@@ -1949,9 +1947,9 @@ suite('ChatSessionsService - programmatic contribution commands', () => {
 			canDelegate: true,
 		}));
 
-		assert.ok(CommandsRegistry.getCommand(sidebarCommandId));
-		assert.ok(CommandsRegistry.getCommand(editorCommandId));
-		assert.ok(CommandsRegistry.getCommand(promptCommandId));
+		assert.strictEqual(CommandsRegistry.getCommand(sidebarCommandId), undefined);
+		assert.strictEqual(CommandsRegistry.getCommand(editorCommandId), undefined);
+		assert.strictEqual(CommandsRegistry.getCommand(promptCommandId), undefined);
 
 		registration.dispose();
 
