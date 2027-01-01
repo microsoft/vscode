@@ -10,7 +10,7 @@ import { IImageCarouselCollection } from './imageCarouselTypes.js';
 
 /**
  * Opens the Images Preview. Takes {@link IOpenImageCarouselCollectionArgs} or
- * {@link IOpenImageCarouselSingleImageArgs}. Each workbench registers its own
+ * {@link IOpenImageCarouselSingleImageArgs}, followed by the optional originating window ID. Each workbench registers its own
  * presentation: the desktop opens an editor, the phone a full-screen viewer.
  */
 export const OPEN_IMAGE_CAROUSEL_COMMAND_ID = 'workbench.action.chat.openImageInCarousel';

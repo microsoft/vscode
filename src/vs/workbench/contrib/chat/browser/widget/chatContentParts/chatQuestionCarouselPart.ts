@@ -25,7 +25,7 @@ import { InputBox } from '../../../../../../base/browser/ui/inputbox/inputBox.js
 import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Checkbox } from '../../../../../../base/browser/ui/toggle/toggle.js';
 import { IChatQuestion, IChatQuestionCarousel, IChatQuestionAnswerValue, IChatQuestionValidation, IChatSingleSelectAnswer, IChatMultiSelectAnswer } from '../../../common/chatService/chatService.js';
-import { IChatInputAnswerSurface, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, suggestedAnswerForQuestion, suggestedOptionLabels } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatInputAnswerSurface, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatSuggestedOption, shownSuggestedAnswer, suggestedAnswerForQuestion, suggestedOptionLabels } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { findQuestionValidationFailure, getDisplayedQuestionText, getOptionsWithDefaultsFirst, isBooleanQuestion } from '../../../common/chatService/chatQuestionCarouselHelpers.js';
 import { CHAT_QUESTION_PASSWORD_MASK, ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { IChatContentPart, IChatContentPartRenderContext, registerChatContentKeyboardScrolling } from './chatContentParts.js';
@@ -1418,7 +1418,27 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	}
 
 	private suggestionFor(question: IChatQuestion): IChatInputSuggestionQuestionAnswer | undefined {
-		return suggestedAnswerForQuestion(this._answerClaim.value?.answer, this.carousel.questions.indexOf(question), this.carousel.questions.length);
+		return shownSuggestedAnswer(suggestedAnswerForQuestion(this._answerClaim.value?.answer, this.carousel.questions.indexOf(question), this.carousel.questions.length), this.suggestedOptions(question));
+	}
+
+	/** The question's options, as a suggestion and its credit see them, with those the agent recommends. */
+	private suggestedOptions(question: IChatQuestion): IChatSuggestedOption[] {
+		return (question.options ?? []).map(option => this.isRecommendedByAgent(question, option) ? { ...option, recommended: true } : option);
+	}
+
+	/** While a suggestion is for an untouched question, what the question selects: the suggestion's picks it shows, then the agent's recommendation. */
+	private suggestedSelection(question: IChatQuestion): string[] {
+		const suggestion = suggestedAnswerForQuestion(this._answerClaim.value?.answer, this.carousel.questions.indexOf(question), this.carousel.questions.length);
+		if (this._touched.has(question.id) || (!suggestion?.selectedOptions?.length && !suggestion?.freeform)) {
+			return [];
+		}
+		const recommended = getOptionsWithDefaultsFirst(question).filter(({ option }) => this.isRecommendedByAgent(question, option)).map(({ option }) => option.label);
+		return [...suggestedOptionLabels(this.suggestionFor(question)?.selectedOptions, question.options ?? []), ...recommended];
+	}
+
+	/** Whether the agent recommends the option: one of its defaults, or one it labels as recommended. */
+	private isRecommendedByAgent(question: IChatQuestion, option: { readonly id: string; readonly label: string }): boolean {
+		return (Array.isArray(question.defaultValue) ? question.defaultValue : [question.defaultValue]).includes(option.id) || /\(recommended\)/i.test(option.label);
 	}
 
 	private suggestedOwnWords(question: IChatQuestion): string | undefined {
@@ -1444,18 +1464,21 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return suggestedOptionLabels(this.suggestionFor(question)?.selectedOptions, question.options ?? []).includes(label);
 	}
 
-	private markSuggestedOption(listItem: HTMLElement, label: string, question: IChatQuestion): void {
-		if (this.isSuggestedOption(question, label)) {
-			listItem.classList.add('chat-question-list-item-suggested');
-			const marker = dom.$('span.chat-question-suggested-marker' + ThemeIcon.asCSSSelector(Codicon.sparkle));
-			marker.title = localize('chat.questionCarousel.suggested', "Suggested");
-			listItem.appendChild(marker);
-			const current = listItem.getAttribute('aria-label') ?? label;
-			listItem.setAttribute('aria-label', localize('chat.questionCarousel.suggestedAria', "{0} (suggested)", current));
-			if (!this._isCollapsed) {
-				this._answerClaim.value?.reportInteraction('shown');
-			}
+	/** Says whose recommendation the option is, which its checkmark shows, and reports a suggestion shown. */
+	private markRecommendedOption(listItem: HTMLElement, option: { readonly id: string; readonly label: string }, question: IChatQuestion): string | undefined {
+		const byAgent = this.isRecommendedByAgent(question, option);
+		const suggested = this.isSuggestedOption(question, option.label);
+		const by = byAgent && suggested ? localize('chat.questionCarousel.recommendedByAgentAndNextActionPrediction', "Recommended by the agent and Next Action Prediction")
+			: byAgent ? localize('chat.questionCarousel.recommendedByAgent', "Recommended by the agent")
+				: suggested ? localize('chat.questionCarousel.suggestedByNextActionPrediction', "Suggested by Next Action Prediction")
+					: undefined;
+		if (by) {
+			listItem.setAttribute('aria-label', localize('chat.questionCarousel.recommendedAria', "{0}. {1}", listItem.getAttribute('aria-label') ?? option.label, by));
 		}
+		if (suggested && !this._isCollapsed) {
+			this._answerClaim.value?.reportInteraction('shown');
+		}
+		return by;
 	}
 
 	private reportAnswer(answers: ReadonlyMap<string, IChatQuestionAnswerValue>): void {
@@ -1465,7 +1488,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		const byQuestion = this.carousel.questions.map(question => {
 			// A password never leaves the carousel: the suggestion's owner learns only the other answers.
 			const value = question.password ? undefined : answers.get(question.id);
-			const options = question.options;
+			const options = question.options && this.suggestedOptions(question);
 			if (typeof value !== 'object') {
 				return { selected: [], words: value ?? '', options };
 			}
@@ -1497,7 +1520,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		const claim = this._answerClaim.value;
 		const model = editor.editor.getModel();
 		if (claim && model) {
-			this._inputBoxes.add(claim.bindAnswerBox(model, index, this.carousel.questions.length));
+			this._inputBoxes.add(claim.bindAnswerBox(model, index, this.carousel.questions.length, this.suggestedOptions(question)));
 			this._inputBoxes.add(editor.editor.onDidFocusEditorText(() => claim.focusAnswer(index)));
 			this._inputBoxes.add(editor.editor.onDidBlurEditorText(() => claim.focusAnswer(index, false)));
 			// A focused box that goes away, as the carousel moves to another question, may not blur first.
@@ -1595,14 +1618,14 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				selectedIndex = index;
 			}
 		});
-		// Until the user answers it, a suggested pick is the selection, so submitting as is sends it.
-		const suggestedIndex = this._touched.has(question.id) ? -1 : orderedOptions.findIndex(({ option }) => this.isSuggestedOption(question, option.label));
+		// Until the user answers it, a suggestion selects its pick, or else the agent's recommendation, so submitting as is sends it.
+		const suggested = this.suggestedSelection(question)[0];
+		const suggestedIndex = orderedOptions.findIndex(({ option }) => option.label === suggested);
 		if (suggestedIndex !== -1) {
 			selectedIndex = suggestedIndex;
 		} else if (this.suggestedOwnWords(question)) {
-			// A suggested answer in the user's own words selects no option, so it isn't mistaken for the agent's default
-			// or for the option the carousel selected before the suggestion came. A user's own pick marks the question
-			// answered, so it never gets here.
+			// A suggested answer in the user's own words selects no option, so it isn't mistaken for the option the
+			// carousel selected before the suggestion came. A user's own pick marks the question answered, so it never gets here.
 			selectedIndex = -1;
 		}
 
@@ -1675,7 +1698,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			}
 			listItem.appendChild(label);
 			listItem.appendChild(indicator);
-			this.markSuggestedOption(listItem, option.label, question);
+			const recommendedBy = this.markRecommendedOption(listItem, option, question);
 
 			// Selecting an option answers with it, ignoring any custom answer, and goes to the next question
 			this._inputBoxes.add(dom.addDisposableListener(listItem, dom.EventType.CLICK, (e: MouseEvent) => {
@@ -1688,8 +1711,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				}
 			}));
 
+			const hover = option.description ? localize('chat.questionCarousel.optionWithDescription', "{0}\n{1}", optionLabel, option.description) : optionLabel;
 			this._inputBoxes.add(this._hoverService.setupDelayedHover(listItem, {
-				content: option.description ? localize('chat.questionCarousel.optionWithDescription', "{0}\n{1}", optionLabel, option.description) : optionLabel,
+				content: recommendedBy ? `${hover}\n${recommendedBy}` : hover,
 				position: { hoverPosition: HoverPosition.BELOW },
 				appearance: { showPointer: true }
 			}));
@@ -1845,15 +1869,15 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this._focusAnswer = () => listItems[focusedIndex]?.focus();
 		let firstCheckedIndex = -1;
 
-		// Until the user answers it, the suggested picks are the selection, so submitting as is sends them.
-		const suggestedPicks = !this._touched.has(question.id) && orderedOptions.some(({ option }) => this.isSuggestedOption(question, option.label));
-		// A suggested answer only in the user's own words checks no option, not even the agent's defaults.
-		const ownWordsOnly = !suggestedPicks && !!this.suggestedOwnWords(question);
+		// Until the user answers it, a suggestion checks its picks and the agent's recommendation, so submitting as is sends them.
+		const suggestedPicks = this.suggestedSelection(question);
+		// A suggested answer only in the user's own words checks no option.
+		const ownWordsOnly = !suggestedPicks.length && !!this.suggestedOwnWords(question);
 		orderedOptions.forEach(({ option }, index) => {
 			// Determine initial checked state
 			let isChecked = false;
-			if (suggestedPicks) {
-				isChecked = this.isSuggestedOption(question, option.label);
+			if (suggestedPicks.length) {
+				isChecked = suggestedPicks.includes(option.label);
 			} else if (ownWordsOnly) {
 				isChecked = false;
 			} else if (previousSelectedValues && previousSelectedValues.length > 0) {
@@ -1896,7 +1920,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				label.textContent = option.label;
 			}
 			listItem.appendChild(label);
-			this.markSuggestedOption(listItem, option.label, question);
+			const recommendedBy = this.markRecommendedOption(listItem, option, question);
 
 			if (isChecked) {
 				listItem.classList.add('checked');
@@ -1928,7 +1952,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			}));
 
 			this._inputBoxes.add(this._hoverService.setupDelayedHover(listItem, {
-				content: option.label,
+				content: recommendedBy ? `${option.label}\n${recommendedBy}` : option.label,
 				position: { hoverPosition: HoverPosition.BELOW },
 				appearance: { showPointer: true }
 			}));

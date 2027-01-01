@@ -92,7 +92,7 @@ import { INotebookRendererMessagingService } from '../common/notebookRendererMes
 import { INotebookService } from '../common/notebookService.js';
 import { IWebviewElement } from '../../webview/browser/webview.js';
 import { EditorExtensionsRegistry } from '../../../../editor/browser/editorExtensions.js';
-import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroupsService, isModalEditorPart } from '../../../services/editor/common/editorGroupsService.js';
 import { NotebookPerfMarks } from '../common/notebookPerformance.js';
 import { BaseCellEditorOptions } from './viewModel/cellEditorOptions.js';
 import { FloatingEditorClickMenu } from '../../../browser/codeeditor.js';
@@ -2041,9 +2041,8 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			return;
 		}
 
-		const modalEditorContainer = this.editorGroupsService.activeModalEditorPart?.modalElement;
-		const isModal = DOM.isHTMLElement(modalEditorContainer) && modalEditorContainer.contains(anchorElement);
 		const editorPart = this.editorGroupsService.getPart(anchorElement);
+		const isModal = isModalEditorPart(editorPart);
 		const clippingContainer = isModal ? undefined : (editorPart instanceof Part ? editorPart.getContainer() : undefined) ?? this.layoutService.getContainer(DOM.getWindow(this.getDomNode()), Parts.EDITOR_PART);
 
 		this._overlayContainer.classList.toggle('notebook-overlay-modal', isModal);

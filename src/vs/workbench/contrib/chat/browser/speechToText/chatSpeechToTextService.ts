@@ -32,6 +32,7 @@ import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../..
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { AgentsVoiceStorageKeys } from '../../../agentsVoice/common/agentsVoice.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
+import { ChatAIDisabledSettingId } from '../../common/constants.js';
 import { ChatMessageRole, ILanguageModelsService } from '../../common/languageModels.js';
 import { IChatUtilityModelService } from '../../common/chatUtilityModelService.js';
 import { IPromptsService } from '../../common/promptSyntax/service/promptsService.js';
@@ -294,6 +295,8 @@ export interface IChatDictationTranscript {
 export interface IChatSpeechToTextStopOptions {
 	/** Keep the cumulative transcript emitted while recording unless the backend's post-stop hypothesis extends it. */
 	readonly preserveLiveTranscript?: boolean;
+	/** Whether the user edited the transcript, which is then returned without cleanup. Asked before and after cleanup, as the user can edit meanwhile. */
+	readonly isTranscriptEdited?: () => boolean;
 }
 
 export interface IChatSpeechToTextService {
@@ -489,8 +492,13 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 	private _maiFinalTranscript: DeferredPromise<void> | undefined;
 	private _maiReceivedFinal = false;
 
+	private get _isEnabled(): boolean {
+		return this._configurationService.getValue<boolean>(ChatAIDisabledSettingId) !== true
+			&& this._configurationService.getValue<boolean>(ENABLED_SETTING) !== false;
+	}
+
 	get isConfigured(): boolean {
-		if (this._configurationService.getValue<boolean>(ENABLED_SETTING) === false) {
+		if (!this._isEnabled) {
 			return false;
 		}
 		const backend = this._getBackend();
@@ -591,8 +599,12 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 			}
 		}));
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(ENABLED_SETTING) || e.affectsConfiguration(DICTATION_MODEL_SETTING)) {
+			if (e.affectsConfiguration(ChatAIDisabledSettingId) || e.affectsConfiguration(ENABLED_SETTING) || e.affectsConfiguration(DICTATION_MODEL_SETTING)) {
+				void this._refreshGitHubSession();
 				this._updateConfiguredContextKey();
+				if (!this._isEnabled && this.isBusy) {
+					void this.cancel();
+				}
 			}
 		}));
 		this._register(this._chatEntitlementService.onDidChangeEntitlement(() => {
@@ -676,6 +688,10 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 
 	private async _refreshGitHubSession(): Promise<void> {
 		const generation = ++this._githubSessionGeneration;
+		if (!this._isEnabled || this._getBackend() !== 'mai') {
+			this._hasGitHubSession = false;
+			return;
+		}
 		try {
 			const sessions = await this._authenticationService.getSessions('github', [], { silent: true });
 			if (generation !== this._githubSessionGeneration || this._store.isDisposed) {
@@ -786,7 +802,7 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 			return;
 		}
 
-		if (this._configurationService.getValue<boolean>(ENABLED_SETTING) === false) {
+		if (!this._isEnabled) {
 			return;
 		}
 
@@ -1362,6 +1378,8 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 			}
 		} else if (!cleanupEnabled) {
 			this._logService.trace(`[chat-stt] skipped language model cleanup (reason=disabled, rawChars=${text.length})`);
+		} else if (options?.isTranscriptEdited?.()) {
+			this._logService.info(`[chat-stt] skipped language model cleanup (reason=edited, rawChars=${text.length})`);
 		} else {
 			this._logService.info(`[chat-stt] starting language model cleanup (rawChars=${text.length}, timeoutMs=${LLM_CLEANUP_TIMEOUT_MS})`);
 			const cts = this._cleanupCts.value = new CancellationTokenSource();
@@ -1373,7 +1391,7 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 				this._logService.info(`[chat-stt] discarded language model cleanup result (reason=${cts.token.isCancellationRequested ? 'cancelled' : 'sessionChanged'}, generation=${generation}, currentGeneration=${this._sessionGeneration})`);
 				return undefined;
 			}
-			if (cleaned) {
+			if (cleaned && !options?.isTranscriptEdited?.()) {
 				text = cleaned;
 			}
 		}

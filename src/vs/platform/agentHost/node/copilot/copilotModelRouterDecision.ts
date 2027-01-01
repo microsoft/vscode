@@ -149,7 +149,7 @@ function actionOf({ routed, request }: IModelRouterDecisionInput): ModelRouterDe
 function describeAction(action: ModelRouterDecisionAction, route: string): string {
 	switch (action) {
 		case 'stayed': return localize('modelRouterDecision.outcome.kept', "Stayed on {0}", route);
-		case 'usedFirst': return localize('modelRouterDecision.outcome.defaulted', "Used {0}, the first route", route);
+		case 'usedFirst': return localize('modelRouterDecision.outcome.defaulted', "Used {0}, the fallback route", route);
 		case 'moved': return localize('modelRouterDecision.outcome.moved', "Moved to {0}", route);
 		case 'picked': return localize('modelRouterDecision.outcome.picked', "Picked {0}", route);
 	}
@@ -167,7 +167,7 @@ function describeModel(action: ModelRouterDecisionAction, { model, lastModel, ro
  */
 function describeModelChange(action: ModelRouterDecisionAction, model: string, route: string, sameModel: boolean): string {
 	switch (action) {
-		case 'usedFirst': return localize('modelRouterDecision.heading.usedFirst', "Sent to {0}, your first route", model);
+		case 'usedFirst': return localize('modelRouterDecision.heading.usedFirst', "Sent to {0}, your fallback route", model);
 		case 'picked': return localize('modelRouterDecision.heading.picked', "Sent to {0}", model);
 		case 'stayed': return sameModel
 			? localize('modelRouterDecision.heading.stayed', "Stayed on {0}", model)
@@ -232,7 +232,7 @@ function describeWhy(input: IModelRouterDecisionInput, action: ModelRouterDecisi
 				: localize('modelRouterDecision.why.movedUp.unnamed', "This message clearly matches the {0} route, which runs on a costlier model than the chat was on, so the chat moved up to it.", name);
 		}
 		case 'noRouteWon': return first
-			? localize('modelRouterDecision.why.noWinner.first', "No single route stood out for this message, so the router used the first route in your list, {0}.", name)
+			? localize('modelRouterDecision.why.noWinner.first', "No single route stood out for this message, so the router used your fallback route, {0}.", name)
 			: localize('modelRouterDecision.why.noWinner.stayed', "No single route stood out for this message, so the chat stayed on {0}.", name);
 		case 'routeUnavailable': return localize('modelRouterDecision.why.cannotUse', "The route this message matched can't be used, so the chat stayed on {0}.", name);
 		case 'chatTooLong': {
@@ -246,15 +246,15 @@ function describeWhy(input: IModelRouterDecisionInput, action: ModelRouterDecisi
 				: localize('modelRouterDecision.why.tooLong', "This message fits the {0} route, but this chat is too long for {1}, so it stayed on {2} rather than compact the conversation.", `**${inline(matched)}**`, inline(model), name);
 		}
 		case 'noAnswer': return first
-			? localize('modelRouterDecision.noAnswer.first', "The router got no answer from {0} after {1}, so it used the first route in your list, {2}.", inline(call.decisionModel), getDurationString(call.durationMs), name)
+			? localize('modelRouterDecision.noAnswer.first', "The router got no answer from {0} after {1}, so it used your fallback route, {2}.", inline(call.decisionModel), getDurationString(call.durationMs), name)
 			: localize('modelRouterDecision.noAnswer.stayed', "The router got no answer from {0} after {1}, so the chat stayed on {2}.", inline(call.decisionModel), getDurationString(call.durationMs), name);
 		case 'noClearFit': {
 			const top = Object.entries(pick?.probabilities ?? {}).sort(([, a], [, b]) => b - a).at(0)?.[0];
 			const closest = top && top !== route ? `**${inline(top)}**` : undefined;
 			if (first) {
 				return closest
-					? localize('modelRouterDecision.why.unclear.first.closest', "No route clearly matched this message, so the router used the first route in your list, {0}. {1} came closest.", name, closest)
-					: localize('modelRouterDecision.why.unclear.first', "No route clearly matched this message, so the router used the first route in your list, {0}.", name);
+					? localize('modelRouterDecision.why.unclear.first.closest', "No route clearly matched this message, so the router used your fallback route, {0}. {1} came closest.", name, closest)
+					: localize('modelRouterDecision.why.unclear.first', "No route clearly matched this message, so the router used your fallback route, {0}.", name);
 			}
 			return closest
 				? localize('modelRouterDecision.why.unclear.stayed.closest', "No route clearly matched this message, so the chat stayed on {0}. {1} came closest.", name, closest)

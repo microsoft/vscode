@@ -88,27 +88,33 @@ const SNAPSHOT_MODELS = [
  * Every tool definition the model receives on a replayed turn, in wire order.
  * Each entry costs input tokens on every request and, for the per-session cache
  * block, is paid again whenever the set changes, so this list is a reviewed
- * budget rather than a mirror of the baseline. Tool search is off in this
- * harness (no root-config seam), so every host server tool is sent with
- * `defer: 'never'`, deferred or not: a new server tool fails here until it is
- * added to `HOST_SERVER_TOOL_NAMES`, and whether it is deferred when tool search
- * is on is checked by `test/node/serverToolGroups.test.ts` and
- * `test/node/toolSearchDeferral.test.ts`. A runtime built-in adopted into
+ * budget rather than a mirror of the baseline. Tool search is on, so only Claude
+ * models receive the deferred tools, marked `defer_loading`; the others get just
+ * the search tool. A new server tool fails here for Claude until it is added to
+ * `HOST_SERVER_TOOL_NAMES`, and for every model when it is not deferred.
+ * `test/node/serverToolGroups.test.ts` and `test/node/toolSearchDeferral.test.ts`
+ * check the deferral itself. A runtime built-in adopted into
  * `COPILOT_ENABLED_BUILTIN_TOOL_NAMES` fails here until it is added below too.
  * See `src/vs/platform/agentHost/AGENTS.md` §9.
  */
 const RUNTIME_TOOL_NAMES = ['bash', 'read_bash', 'stop_bash', 'list_bash', 'view', 'create', 'edit', 'web_fetch', 'skill', 'ask_user', 'sql', 'session_store_sql', 'read_agent', 'list_agents', 'write_agent', 'read_resource', 'grep', 'glob', 'task'] as const;
 /** The Codex and GPT 5.6 families get the patch-based editing profile instead of `create`/`edit`/`grep`. */
 const RUNTIME_PATCH_PROFILE_TOOL_NAMES = ['bash', 'read_bash', 'stop_bash', 'list_bash', 'apply_patch', 'view', 'web_fetch', 'skill', 'ask_user', 'sql', 'session_store_sql', 'read_agent', 'list_agents', 'write_agent', 'read_resource', 'rg', 'glob', 'task'] as const;
+/** Sent only to Claude models, which load deferred tools natively from the full list. */
 const HOST_SERVER_TOOL_NAMES = [
 	'addComment', 'listComments', 'replyToComment', 'deleteComments', 'resolveComments', 'viewUnreviewedComments',
 	'list_sessions', 'get_current_session', 'set_workspace', 'create_session', 'archive_chat', 'send_message', 'get_session_context', 'delete_session',
 	'isolate_session', 'checkout_pr_session',
 ] as const;
+/** The deferred routing proxy for the runtime's own GitHub MCP server. The suffix hashes its configuration. */
+const GITHUB_MCP_ROUTE_TOOL_NAME = 'mcp_route_github-mcp-server_09ade44553024afc';
 
 function expectedModelFacingToolNames(model: typeof SNAPSHOT_MODELS[number]): readonly string[] {
 	const runtimeTools = model.includes('codex') || model.startsWith('gpt-5.6') ? RUNTIME_PATCH_PROFILE_TOOL_NAMES : RUNTIME_TOOL_NAMES;
-	return [...runtimeTools, ...HOST_SERVER_TOOL_NAMES];
+	if (model.startsWith('claude')) {
+		return [...runtimeTools, GITHUB_MCP_ROUTE_TOOL_NAME, ...HOST_SERVER_TOOL_NAMES, 'tool_search_tool'];
+	}
+	return model.startsWith('gpt-5.6') ? ['tool_search', ...runtimeTools] : [...runtimeTools, 'tool_search_tool'];
 }
 
 suite('Agent Host E2E — Copilot prompts', function () {
@@ -204,7 +210,7 @@ suite('Agent Host E2E — Copilot prompts', function () {
 				assert.deepStrictEqual(
 					request.tools?.map(tool => tool.name ?? tool.type),
 					expectedModelFacingToolNames(model),
-					'The model-facing tool set changed. A new host server tool: add it to HOST_SERVER_TOOL_NAMES in this file and keep it deferred; tool search is off here, so deferred server tools are listed too, and serverToolGroups.test.ts checks their deferral. A new runtime built-in: the default fix is to leave it off the built-in allow-list (add it to KNOWN_LEFT_OFF in providerIntegration/copilotBuiltinToolAllowlist.integrationTest.ts). If the runtime renamed a tool listed here, replace the old name with the new one. Adopting a new runtime built-in is a decision for the tool budget owners (see src/vs/platform/agentHost/AGENTS.md §9).',
+					'The model-facing tool set changed. A new host server tool: add it to HOST_SERVER_TOOL_NAMES in this file and keep it deferred; only Claude models receive deferred tools, and serverToolGroups.test.ts checks their deferral. A new runtime built-in: the default fix is to leave it off the built-in allow-list (add it to KNOWN_LEFT_OFF in providerIntegration/copilotBuiltinToolAllowlist.integrationTest.ts). If the runtime renamed a tool listed here, replace the old name with the new one. Adopting a new runtime built-in is a decision for the tool budget owners (see src/vs/platform/agentHost/AGENTS.md §9).',
 				);
 			}
 

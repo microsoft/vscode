@@ -884,6 +884,22 @@ suite('Microsoft Copilot resource setup UI', () => {
 		}))));
 	});
 
+	test('a GitHub setup signs in with the scope options of its caller', async () => {
+		const f = fixture();
+		const account: IDefaultAccount = { sessionId: 'chosen', accountName: 'GitHub', authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, enterprise: false };
+		const signIns: Parameters<ChatEntitlementRequests['signIn']>[0][] = [];
+		f.requests.signIn = async options => { signIns.push(options); return { defaultAccount: account, entitlements: { entitlement: ChatEntitlement.Pro } }; };
+		const runner = f.instantiation.createInstance(ChatSetup, f.context, new Lazy(() => f.controller));
+		const result = await runner.run({ setupStrategy: ChatSetupStrategy.SetupWithoutEnterpriseProvider, disableChatViewReveal: true, additionalScopes: ['read:user', 'user:email'], keepMinimalSignIn: true });
+		assert.deepStrictEqual({
+			success: result.success,
+			signIns: signIns.map(options => ({ additionalScopes: options?.additionalScopes, keepMinimalSignIn: options?.keepMinimalSignIn })),
+		}, {
+			success: true,
+			signIns: [{ additionalScopes: ['read:user', 'user:email'], keepMinimalSignIn: true }],
+		});
+	});
+
 	test('a setup that is not the Microsoft one tells an advertised discovery requirement to leave the account before install', async () => {
 		const outcomes = [];
 		for (const condition of ['setting off', 'advertised', 'not advertised', 'no state', 'no connection', 'window on Microsoft'] as const) {

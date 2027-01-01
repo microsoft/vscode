@@ -10,9 +10,13 @@ import { importAMDNodeModule } from '../../../../../amdX.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { Event } from '../../../../../base/common/event.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { MarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
+import { NullOpenerService } from '../../../../../platform/opener/test/common/nullOpenerService.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { TerminalCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
@@ -28,10 +32,10 @@ import { IDetachedTerminalInstance, IDetachedXTermOptions, IDetachedXtermTermina
 import { writeP } from '../../../terminal/browser/terminalTestHelpers.js';
 import { ITerminalFont } from '../../../terminal/common/terminal.js';
 import { TestXtermLogger } from '../../../../../platform/terminal/test/common/terminalTestHelpers.js';
-import { TerminalMessagePeek } from '../../browser/testResultsView/testResultsOutput.js';
+import { MarkdownTestMessagePeek, TerminalMessagePeek } from '../../browser/testResultsView/testResultsOutput.js';
 import { MessageSubject, TaskSubject, TestOutputSubject } from '../../browser/testResultsView/testResultsSubject.js';
 import { LiveTestResult } from '../../common/testResult.js';
-import { TestRunProfileBitset } from '../../common/testTypes.js';
+import { TestMessageType, TestRunProfileBitset } from '../../common/testTypes.js';
 import { testIWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 
 suite('Testing output terminal', () => {
@@ -206,4 +210,32 @@ suite('Testing output terminal', () => {
 			assert.ok(integration.capabilities.get(TerminalCapability.BufferMarkDetection)?.getMark('after-disposal'));
 		});
 	}
+});
+
+suite('Testing output markdown', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('reports a content size change after a code block renders', async () => {
+		const result = store.add(new LiveTestResult('result', false, { group: TestRunProfileBitset.Run, targets: [] }, 0, NullTelemetryService));
+		result.addTask({ id: 'task', name: 'task', running: true, ctrlId: 'ctrl' });
+		result.addTestChainToRun('ctrl', [{ extId: 'ctrl', label: 'test', tags: [], busy: false, uri: undefined, range: null, description: null, error: null, sortText: null }]);
+		result.appendMessage('ctrl', 'task', { type: TestMessageType.Error, message: { value: '```\ncode\n```' }, expected: undefined, actual: undefined, contextValue: undefined, location: undefined, stackTrace: undefined });
+
+		const codeBlock = new DeferredPromise<HTMLElement>();
+		const markdownRendererService = new MarkdownRendererService(NullOpenerService, new TestConfigurationService());
+		markdownRendererService.setDefaultCodeBlockRenderer({ renderCodeBlock: () => codeBlock.p });
+
+		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		store.add(toDisposable(() => container.remove()));
+		const peek = store.add(new MarkdownTestMessagePeek(container, markdownRendererService));
+		await peek.update(new MessageSubject(result, result.getStateById('ctrl')!, 0, 0));
+
+		const sizeChanged = Event.toPromise(peek.onDidContentSizeChange);
+		const renderedCode = mainWindow.document.createElement('div');
+		renderedCode.style.height = '300px';
+		await codeBlock.complete(renderedCode);
+		await sizeChanged;
+
+		assert.ok(peek.layout({ width: 500, height: 100 })! >= 300);
+	});
 });

@@ -372,7 +372,11 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 		void this._reportInteraction({ suggestionId: r.suggestionId, action: r.action, ...(r.reason !== undefined ? { reason: r.reason } : {}) });
 		if (r.action === 'accepted') {
+			const changed = this._taken?.id !== r.suggestionId;
 			this._taken = { id: r.suggestionId };
+			if (changed && this._snapshot.suggestions.some(s => s.id === r.suggestionId)) {
+				this._publish();
+			}
 		} else if (r.action === 'dismissed' && r.suggestionId === this._taken?.id) {
 			this._taken = undefined;
 		}

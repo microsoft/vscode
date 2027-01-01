@@ -1420,6 +1420,16 @@ suite('ChatPlanReviewPart', () => {
 			assert.deepStrictEqual([...new Set(s.interactions)], ['shown']);
 		});
 
+		test('suggested feedback without a pick stars Reject, which takes none of it, and with a pick stars only the pick', () => {
+			const s = suggesting(undefined, 'Split step two');
+			createWidget(createMockReview({ resolveId: 'r1', canProvideFeedback: true }), undefined, undefined, s.setup);
+			const feedbackOnly = starred();
+			getFooterButtons(widget).find(b => b.textContent?.trim() === 'Reject')!.click();
+			createWidget(createMockReview({ resolveId: 'r1', canProvideFeedback: true }), undefined, undefined, suggesting('approve', 'Split step two').setup);
+			assert.deepStrictEqual({ feedbackOnly, interactions: s.interactions, submits: s.submits, withPick: starred() },
+				{ feedbackOnly: ['Reject'], interactions: [], submits: [['Reject']], withPick: ['Autopilot'] });
+		});
+
 		test('suggested feedback is reported shown once the feedback box opens', async () => {
 			const s = suggesting(undefined, 'Split step two');
 			createWidget(createMockReviewWithPlan({ resolveId: 'r1' }), undefined, undefined, s.setup);

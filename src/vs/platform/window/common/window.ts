@@ -60,6 +60,9 @@ export interface IOpenWindowOptions extends IBaseOpenWindowsOptions {
 	readonly forceNewWindow?: boolean;
 	readonly preferNewWindow?: boolean;
 
+	/** Apply the file dialog's window policy to files picked within the application. */
+	readonly fromFilePicker?: boolean;
+
 	readonly noRecentEntry?: boolean;
 
 	readonly addMode?: boolean;

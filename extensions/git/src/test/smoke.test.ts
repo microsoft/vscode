@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
+import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, env, EventEmitter, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
 import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -12,7 +12,8 @@ import * as path from 'path';
 import * as sinon from 'sinon';
 import type { GitExtension, API, Repository } from '../api/git';
 import { Status } from '../api/git.constants';
-import { eventToPromise } from '../util';
+import { AutoFetcher } from '../autofetch';
+import { eventToPromise, pathEquals } from '../util';
 import { Git, findGit } from '../git';
 import { GitIgnoreDecorationProvider } from '../decorationProvider';
 import type { GitExtensionImpl } from '../api/extension';
@@ -159,6 +160,34 @@ suite('git smoke test', function () {
 		});
 	}
 
+	test('lists nested and top-level untracked files in a stash', async function () {
+		const model = getModel();
+		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+
+		try {
+			await model.git.init(repositoryPath, { defaultBranch: 'main' });
+			await model.git.exec(repositoryPath, ['-c', 'user.name=testuser', '-c', 'user.email=test@example.com', 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'initial']);
+			fs.writeFileSync(path.join(repositoryPath, 'top.txt'), 'top level');
+			fs.mkdirSync(path.join(repositoryPath, 'src', 'feature'), { recursive: true });
+			fs.writeFileSync(path.join(repositoryPath, 'src', 'feature', 'new.ts'), 'nested');
+			await model.git.exec(repositoryPath, ['stash', 'push', '--include-untracked']);
+
+			const repository = await model.openRepository(repositoryPath, { openIfParent: true });
+			assert.ok(repository);
+			// Let the initial status check finish before the temporary repository is removed.
+			await repository.status();
+
+			const files = await repository.getObjectFiles('stash^3');
+			assert.deepStrictEqual(files.map(entry => entry.file), ['src/feature/new.ts', 'top.txt']);
+		} finally {
+			const repository = model.getRepository(repositoryPath);
+			if (repository) {
+				model.close(repository);
+			}
+			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
 	test('reflects working tree changes', async function () {
 		await commands.executeCommand('workbench.view.scm');
 
@@ -237,6 +266,30 @@ suite('git smoke test', function () {
 
 		assert.strictEqual(repository.state.workingTreeChanges.length, 0);
 		assert.strictEqual(repository.state.indexChanges.length, 0);
+	});
+
+	test('offers only local commit actions on a detached HEAD', async function () {
+		const staged = file('detached.txt');
+		await fs.promises.writeFile(staged, 'local change');
+		await repository.add([staged]);
+
+		try {
+			await repository.checkout((await repository.getCommit('HEAD')).hash);
+			const button = getModel().getRepository(repository.rootUri)!.sourceControl.sourceControl.actionButton;
+			assert.deepStrictEqual({
+				enabled: button?.enabled,
+				primary: button?.command.command,
+				secondary: button?.secondaryCommands?.map(group => group.map(c => [c.command, c.arguments?.[1]]))
+			}, {
+				enabled: true,
+				primary: 'git.commit',
+				secondary: [[['git.commit', null], ['git.commitAmend', null]]]
+			});
+		} finally {
+			await repository.revert([staged]);
+			await fs.promises.rm(staged, { force: true });
+			await repository.checkout('main');
+		}
 	});
 
 	suite('staging merge changes', () => {
@@ -671,6 +724,77 @@ suite('git smoke test', function () {
 		} finally {
 			// On Windows, the closed repositories' watchers can hold the folder for a moment
 			await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('autofetch waits for local changes to appear when opening a repository', async function () {
+		if (env.isMeteredConnection) {
+			this.skip();
+		}
+
+		const model = getModel();
+		const config = workspace.getConfiguration('git');
+		const previous = config.inspect<boolean | 'all'>('autofetch')?.globalValue;
+		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		const sandbox = sinon.createSandbox();
+		const changesAtFetch = Promise.withResolvers<string[]>();
+		// On Windows, the test and extension can load separate copies of the Repository class.
+		const listener = model.onDidOpenRepository(repository => {
+			if (!pathEquals(repository.root, repositoryPath)) {
+				return;
+			}
+
+			sandbox.stub(repository, 'whenIdleAndFocused').resolves();
+			sandbox.stub(repository, 'fetchDefault').callsFake(async () => {
+				changesAtFetch.resolve(repository.workingTreeChanges.map(r => path.basename(r.resourceUri.fsPath)));
+			});
+		});
+		try {
+			await model.git.exec(repositoryPath, ['init', '-b', 'main']);
+			await fs.promises.writeFile(path.join(repositoryPath, 'untracked.txt'), 'new');
+			sandbox.stub(model.getRepository(cwd)!, 'fetchDefault').resolves();
+			await config.update('autofetch', true, ConfigurationTarget.Global);
+
+			assert.ok(await git.openRepository(Uri.file(repositoryPath)));
+			const timeout = setTimeout(() => changesAtFetch.reject(new Error('Timed out waiting for autofetch')), 10000);
+			assert.deepStrictEqual(await changesAtFetch.promise.finally(() => clearTimeout(timeout)), ['untracked.txt']);
+		} finally {
+			listener.dispose();
+			const repository = model.getRepository(repositoryPath);
+			if (repository) {
+				model.close(repository);
+			}
+			sandbox.restore();
+			await config.update('autofetch', previous, ConfigurationTarget.Global);
+			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('autofetch starts without another status when workspace trust is granted after status', async function () {
+		if (env.isMeteredConnection) {
+			this.skip();
+		}
+
+		const model = getModel();
+		const repository = model.getRepository(cwd)!;
+		const config = workspace.getConfiguration('git');
+		const previous = config.inspect<boolean | 'all'>('autofetch')?.globalValue;
+		const grantTrust = new EventEmitter<void>();
+		const trust = { isTrusted: false, onDidGrantWorkspaceTrust: grantTrust.event };
+		const fetch = sinon.stub(repository, 'fetchDefault').resolves();
+		const autoFetcher = new AutoFetcher(repository, model.workspaceState, trust);
+		try {
+			await config.update('autofetch', true, ConfigurationTarget.Global);
+			await repository.status();
+			const beforeTrust = autoFetcher.enabled;
+			trust.isTrusted = true;
+			grantTrust.fire();
+			assert.deepStrictEqual({ beforeTrust, afterTrust: autoFetcher.enabled }, { beforeTrust: false, afterTrust: true });
+		} finally {
+			autoFetcher.dispose();
+			grantTrust.dispose();
+			await config.update('autofetch', previous, ConfigurationTarget.Global);
+			fetch.restore();
 		}
 	});
 

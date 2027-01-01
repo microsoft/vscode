@@ -558,6 +558,16 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual([published.map(c => [c.kept, c.suggestions]), hub.snapshots().map(c => c.suggestions)], [[[true, taken]], [taken]]);
 	});
 
+	test('a steer the user takes is published to the windows at once, marked taken', () => {
+		const { bridge, changed, published } = createBridge(new FakeSession());
+		bridge.start();
+		changed.fire({ epoch: 1, revision: 1, suggestions: [suggestion('s', { kind: 'steer' })] });
+		published.length = 0;
+		bridge.report({ suggestionId: 's', action: 'accepted' });
+		bridge.report({ suggestionId: 's', action: 'accepted' });
+		assert.deepStrictEqual(published.map(c => c.suggestions), [[{ id: 's', kind: 'steer', text: 'text s', taken: true }]]);
+	});
+
 	test('a kept reply restored while Next Action Prediction is off waits until it is turned on, unless its chat resumes first', () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());

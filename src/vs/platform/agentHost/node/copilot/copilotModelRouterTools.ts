@@ -12,7 +12,7 @@ import type { IAgentModelInfo } from '../../common/agent.js';
 import { readAgentModelByokIdentifier } from '../../common/agentModelByokMeta.js';
 import { readAgentModelNoticesMeta } from '../../common/agentModelNotices.js';
 import { isAgentModelExperimental, readAgentModelPricingMeta } from '../../common/meta/agentModelMeta.js';
-import { isRoutableModel, modelContextSizes, modelRouterNameFromFileName, parseModelRouter, resolveModelRouter, supportedModelEfforts, type IModelRouterDiagnostic } from '../../common/modelRouter.js';
+import { isRoutableModel, MODEL_ROUTER_FUSION_FALLBACK, modelContextSizes, modelRouterNameFromFileName, parseModelRouter, resolveModelRouter, supportedModelEfforts, type IModelRouterDiagnostic } from '../../common/modelRouter.js';
 import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
 import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
 
@@ -46,7 +46,7 @@ export interface IModelRouterCheck {
 	readonly path?: string;
 	readonly valid: boolean;
 	readonly diagnostics: readonly ICheckedDiagnostic[];
-	readonly routes?: readonly { readonly route: number; readonly name?: string; readonly model: string; readonly matched: string; readonly effort?: string; readonly supportedEfforts: readonly string[]; readonly contextSize?: string; readonly retiring?: string }[];
+	readonly routes?: readonly { readonly route: number; readonly name?: string; readonly model: string; readonly matched: string; readonly effort?: string; readonly supportedEfforts: readonly string[]; readonly contextSize?: string; readonly retiring?: string; /** The route used when none clearly fits. */ readonly fallback?: boolean }[];
 }
 
 export function createCopilotModelRouterTools(enabled: boolean, host: IModelRouterToolHost, logService: ILogService): Tool<unknown>[] {
@@ -127,14 +127,16 @@ function check(name: string, uri: URI | undefined, router: IModelRouterFile['rou
 		diagnostics,
 		...(router && resolution ? {
 			routes: resolution.routes.map(resolved => ({
-				route: router.routes.indexOf(resolved.route) + 1,
+				// Copilot Fusion comes after the router's own routes.
+				route: resolved.isFusion ? router.routes.length + 1 : router.routes.indexOf(resolved.route) + 1,
 				...(resolved.route.name ? { name: resolved.route.name } : {}),
-				model: resolved.reference,
+				model: resolved.isFusion ? MODEL_ROUTER_FUSION_FALLBACK : resolved.reference,
 				matched: readAgentModelByokIdentifier(resolved.model) ?? resolved.model.id,
 				...(resolved.effort ? { effort: resolved.effort } : {}),
 				supportedEfforts: resolved.supportedEfforts,
 				...(resolved.contextSize ? { contextSize: resolved.contextSize } : {}),
 				...(resolved.retiring ? { retiring: resolved.retiring } : {}),
+				...(resolved === resolution.fallback ? { fallback: true } : {}),
 			})),
 		} : {}),
 	};

@@ -29,6 +29,9 @@ export class ChatSuggestedRequestService extends Disposable implements IChatSugg
 	readonly onDidEndTakes = this._onDidEndTakes.event;
 
 	setSuggestedRequest(draft: IChatSuggestedRequest): void {
+		if (this.editing.get(draft.session)?.id === draft.id) {
+			return;
+		}
 		for (const d of [...this.byId.values()]) {
 			if (isEqual(d.session, draft.session) && d.id !== draft.id) {
 				this.resolveSuggestedRequest(d.id, 'expired', { reason: 'superseded' });

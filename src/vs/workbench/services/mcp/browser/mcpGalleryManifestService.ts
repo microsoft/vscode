@@ -10,6 +10,8 @@ import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
 import { IRequestService } from '../../../../platform/request/common/request.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { Emitter } from '../../../../base/common/event.js';
+import { IChannel } from '../../../../base/parts/ipc/common/ipc.js';
+import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { getConfiguredCustomMcpGalleryUrl, isProductMcpGalleryEnabled, mcpGalleryServiceEnablementConfig, mcpGalleryServiceUrlConfig } from '../../../../platform/mcp/common/mcpManagement.js';
 
@@ -36,12 +38,18 @@ export class WorkbenchMcpGalleryManifestService extends McpGalleryManifestServic
 		super(workbenchProductService, requestService, logService);
 		const remoteConnection = remoteAgentService.getConnection();
 		if (remoteConnection) {
-			const channel = remoteConnection.getChannel('mcpGalleryManifest');
-			this.getMcpGalleryManifest().then(manifest => {
-				channel.call('setMcpGalleryManifest', [manifest]);
-				this._register(this.onDidChangeMcpGalleryManifest(manifest => channel.call('setMcpGalleryManifest', [manifest])));
-			});
+			void this.syncMcpGalleryManifest(remoteConnection.getChannel('mcpGalleryManifest'));
 		}
+	}
+
+	protected async syncMcpGalleryManifest(channel: IChannel): Promise<void> {
+		const manifest = await this.getMcpGalleryManifest();
+		if (this._store.isDisposed) {
+			return;
+		}
+		const sync = (manifest: IMcpGalleryManifest | null) => channel.call('setMcpGalleryManifest', [manifest]);
+		sync(manifest);
+		this._register(this.onDidChangeMcpGalleryManifest(sync));
 	}
 
 	private initPromise: Promise<void> | undefined;
@@ -54,19 +62,24 @@ export class WorkbenchMcpGalleryManifestService extends McpGalleryManifestServic
 	}
 
 	private async doGetMcpGalleryManifest(): Promise<void> {
-		await this.getAndUpdateMcpGalleryManifest();
-
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(mcpGalleryServiceEnablementConfig)
+			if (e.affectsConfiguration(ChatAIDisabledSettingId)
+				|| e.affectsConfiguration(mcpGalleryServiceEnablementConfig)
 				|| e.affectsConfiguration(mcpGalleryServiceUrlConfig)
 				|| e.affectsConfiguration('chat.mcp.gallery.version')) {
 				void this.getAndUpdateMcpGalleryManifest();
 			}
 		}));
+		await this.getAndUpdateMcpGalleryManifest();
 	}
 
 	private async getAndUpdateMcpGalleryManifest(): Promise<void> {
 		const updateCounter = ++this.manifestUpdateCounter;
+		if (this.configurationService.getValue<boolean>(ChatAIDisabledSettingId)) {
+			this.cancelVersionChecks();
+			this.update(null);
+			return;
+		}
 		const customMcpGalleryServiceUrl = getConfiguredCustomMcpGalleryUrl(this.configurationService, this.workbenchProductService);
 		let manifest: IMcpGalleryManifest | null;
 		if (customMcpGalleryServiceUrl) {
@@ -77,7 +90,7 @@ export class WorkbenchMcpGalleryManifestService extends McpGalleryManifestServic
 		} else {
 			manifest = null;
 		}
-		if (updateCounter === this.manifestUpdateCounter) {
+		if (!this._store.isDisposed && updateCounter === this.manifestUpdateCounter) {
 			this.update(manifest);
 		}
 	}

@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { timeout } from '../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -445,8 +446,9 @@ suite('AgentHostChatDebugContribution - live refresh', () => {
 		}();
 		const customizationService = new class extends mock<IAgentHostCustomizationService>() {
 			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations(): readonly Customization[] { return []; }
 		}();
-		disposables.add(new AgentHostChatDebugContribution(
+		const contribution = disposables.add(new AgentHostChatDebugContribution(
 			chatDebugService,
 			fileService,
 			copilotHomeService,
@@ -465,8 +467,33 @@ suite('AgentHostChatDebugContribution - live refresh', () => {
 			await timeout(1000);
 			return refreshes.length;
 		};
-		return { open, settled };
+		return { open, settled, contribution, fileService };
 	}
+
+	test('keeps only the unfinished line between reads of a large event log', async () => {
+		const { open, contribution, fileService } = setup(fakeSubscription<SessionState>(undefined).subscription, new Map());
+		const uri = URI.file('/home/user/.copilot/session-state/raw-id/events.jsonl');
+		const line = (id: string, content: string) => JSON.stringify({ type: 'user.message', id, parentId: null, timestamp: '2026-01-01T00:00:00Z', data: { content } }) + '\n';
+		const large = 'x'.repeat(128 * 1024);
+		const log = VSBuffer.fromString(line('a', large) + line('b', '€') + line('c', large));
+
+		// Split the second record in the middle of a UTF-8 character.
+		const split = log.buffer.indexOf(0xE2) + 1;
+		await fileService.writeFile(uri, log.slice(0, split));
+		await open();
+		const cacheKey = '_liveRead';
+		const partial = contribution[cacheKey]!.pendingBytes;
+
+		await fileService.writeFile(uri, log);
+		await open();
+		const { pendingBytes, records } = contribution[cacheKey]!;
+		assert.deepStrictEqual({
+			partialPinsRead: partial.buffer.buffer.byteLength >= split,
+			remainingBytes: pendingBytes.buffer.buffer.byteLength,
+			ids: records.map(record => record.id),
+			content: records[1].data.content,
+		}, { partialPinsRead: false, remainingBytes: 0, ids: ['a', 'b', 'c'], content: '€' });
+	});
 
 	test('binds the default chat once the session state that was still loading advertises it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const sessionSub = fakeSubscription<SessionState>(undefined);

@@ -9,7 +9,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { IAgentModelRouterRoute } from '../../../../../platform/agentHost/common/meta/agentModelMeta.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { ContextViewService } from '../../../../../platform/contextview/browser/contextViewService.js';
@@ -20,11 +20,17 @@ import { InMemoryFileSystemProvider } from '../../../../../platform/files/common
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { IListService, ListService } from '../../../../../platform/list/browser/listService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IProductService } from '../../../../../platform/product/common/productService.js';
+import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IChatWidgetService } from '../../../../contrib/chat/browser/chat.js';
 import '../../../../contrib/chat/browser/chatManagement/media/chatManagementEditor.css';
+import { IModelRouterIconService } from '../../../../contrib/chat/browser/agentSessions/agentHost/modelRouterIconService.js';
 import { ModelRoutersWidget } from '../../../../contrib/chat/browser/chatManagement/modelRoutersWidget.js';
 import { SessionType } from '../../../../contrib/chat/common/chatSessionsService.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../../contrib/chat/common/languageModels.js';
+import { NullLanguageModelsService } from '../../../../contrib/chat/test/common/languageModels.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
@@ -51,11 +57,13 @@ interface IFixtureRouter {
 	readonly routes: readonly IAgentModelRouterRoute[];
 	readonly switching?: boolean;
 	readonly warning?: string;
+	readonly icon?: string;
 }
 
 const dailyDriver: IFixtureRouter = {
 	file: 'daily-driver',
 	name: 'Daily Driver',
+	icon: 'rocket',
 	description: 'Opus for features, bugs and reviews; Sonnet for writing; Haiku for approvals and quick answers.',
 	routes: [
 		{ name: 'build', model: 'Claude Opus 5.5', effort: 'high', when: 'Building a feature or fixing a bug, including finding the cause first. Explaining or understanding something that has to be read before it can be answered, such as an issue, a pull request, a screenshot or logs.' },
@@ -93,6 +101,7 @@ function routerModel(router: IFixtureRouter): ILanguageModelChatMetadata {
 		detailsResource: URI.joinPath(routersFolder, `${router.file}.model-router.yaml`),
 		modelRouterRoutes: router.routes,
 		...(router.routes.length > 1 ? { modelRouterSwitching: router.switching ? 'auto' : 'first-turn' } : {}),
+		...(router.icon ? { modelRouterIcon: router.icon } : {}),
 		...(router.warning ? { warningText: { modelRouter: router.warning }, statusIcon: Codicon.warning } : {}),
 	});
 }
@@ -140,9 +149,10 @@ async function renderRouters(context: ComponentFixtureContext, options: IRenderO
 
 	const routers = options.routers ?? [];
 	const models = [
-		model('claude-opus-5.5', 'Claude Opus 5.5', { configurationSchema: { properties: { thinkingLevel: { enum: ['low', 'medium', 'high'] }, contextSize: { enum: [200_000, 1_000_000] } } } }),
-		model('claude-sonnet-5.5', 'Claude Sonnet 5.5', { configurationSchema: { properties: { thinkingLevel: { enum: ['low', 'medium', 'high'] } } } }),
+		model('claude-opus-5.5', 'Claude Opus 5.5', { configurationSchema: { properties: { thinkingLevel: { enum: ['low', 'medium', 'high'], default: 'medium' }, contextSize: { enum: [200_000, 1_000_000] } } } }),
+		model('claude-sonnet-5.5', 'Claude Sonnet 5.5', { configurationSchema: { properties: { thinkingLevel: { enum: ['low', 'medium', 'high'], default: 'medium' } } } }),
 		model('claude-haiku-5.5', 'Claude Haiku 5.5'),
+		model('auto', 'Copilot Fusion', { autoModelFusion: true, configurationSchema: { properties: { tier: { enum: ['balance', 'hydrafusion', 'hydrafusion-max'], enumItemLabels: ['Standard', 'High', 'Max'] } } } }),
 		...routers.map(routerModel),
 	];
 	const fileService = disposableStore.add(new FileService(new NullLogService()));
@@ -156,6 +166,8 @@ async function renderRouters(context: ComponentFixtureContext, options: IRenderO
 		additionalServices: registration => {
 			registerWorkbenchServices(registration);
 			registration.define(IListService, ListService);
+			registration.defineInstance(IEditorService, new class extends mock<IEditorService>() { }());
+			registration.defineInstance(IProductService, upcastPartial<IProductService>({ version: '1.140.0' }));
 			registration.defineInstance(ILayoutService, new class extends mock<ILayoutService>() {
 				override readonly mainContainer = container;
 				override readonly activeContainer = container;
@@ -164,11 +176,16 @@ async function renderRouters(context: ComponentFixtureContext, options: IRenderO
 			}());
 			registration.define(IContextViewService, ContextViewService);
 			registration.defineInstance(IFileService, fileService);
-			registration.defineInstance(ILanguageModelsService, new class extends mock<ILanguageModelsService>() {
+			registration.defineInstance(ILanguageModelsService, new class extends NullLanguageModelsService {
 				override readonly onDidChangeLanguageModels = Event.None;
 				override getLanguageModelIds() { return models.map(candidate => candidate.id); }
 				override lookupLanguageModel(id: string) { return models.find(candidate => candidate.id === id); }
 			}());
+			registration.defineInstance(IChatEntitlementService, upcastPartial<IChatEntitlementService>({
+				entitlement: ChatEntitlement.Pro,
+				onDidChangeEntitlement: Event.None,
+				quotas: {},
+			}));
 			registration.defineInstance(IPathService, new class extends mock<IPathService>() {
 				override userHome(options: { preferLocal: true }): URI;
 				override userHome(options?: { preferLocal: boolean }): Promise<URI>;
@@ -185,6 +202,11 @@ async function renderRouters(context: ComponentFixtureContext, options: IRenderO
 				override readonly isSessionsWindow = false;
 			}());
 			registration.defineInstance(IChatWidgetService, new class extends mock<IChatWidgetService>() { }());
+			registration.defineInstance(IQuickInputService, new class extends mock<IQuickInputService>() { }());
+			registration.defineInstance(IModelRouterIconService, new class extends mock<IModelRouterIconService>() {
+				override readonly onDidChange = Event.None;
+				override getIcon(name: string) { return routers.find(router => router.file === name)?.icon; }
+			}());
 		},
 	});
 

@@ -618,7 +618,14 @@ export class AgentHostNextActionPrediction extends Disposable {
 			entry.replyKey = undefined;
 		}
 
-		if (steer && steer.id !== entry.steerId) {
+		if (steer?.taken) {
+			const id = entry.localId(steer.id);
+			entry.steerId = steer.id;
+			this._setNotifiedSteer(resource, steer.id);
+			if (this._drafts.editingSuggestedRequest(resource)?.id !== id && this._drafts.getSuggestedRequest(id)) {
+				this._drafts.resolveSuggestedRequest(id, 'expired', { reason: 'withdrawn' });
+			}
+		} else if (steer && steer.id !== entry.steerId) {
 			this._drafts.setSuggestedRequest({ ...toSuggestedRequest(steer, resource), id: entry.localId(steer.id) });
 			entry.steerId = steer.id;
 		} else if (!steer && entry.steerId) {

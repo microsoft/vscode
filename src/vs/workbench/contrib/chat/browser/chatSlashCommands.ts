@@ -5,7 +5,7 @@
 
 import { timeout } from '../../../../base/common/async.js';
 import { MarkdownString, isMarkdownString } from '../../../../base/common/htmlContent.js';
-import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import * as nls from '../../../../nls.js';
 import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
@@ -19,7 +19,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IChatAgentService } from '../common/participants/chatAgents.js';
 import { ChatContextKeys } from '../common/actions/chatContextKeys.js';
-import { IChatSlashCommandService } from '../common/participants/chatSlashCommands.js';
+import { IChatSlashCommandService, IChatSlashData } from '../common/participants/chatSlashCommands.js';
 import { IChatService } from '../common/chatService/chatService.js';
 import { ChatSessionForkError, IChatSessionsService, IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, isAgentHostTarget, SessionType } from '../common/chatSessionsService.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel } from '../common/constants.js';
@@ -45,6 +45,33 @@ import { AICustomizationManagementCommands, AICustomizationManagementSection } f
 import { IChatPetService } from './chatPetService.js';
 import { CHAT_PET_BLOBBY_COMMAND_ID } from './chatPetColors.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionWording } from '../../../../platform/chat/common/sessionArchiveActions.js';
+
+/** Registers `/clear`, which `clear` runs for the chat it is submitted in, described in the configured archive wording. */
+export function registerClearSlashCommand(slashCommandService: IChatSlashCommandService, configurationService: IConfigurationService, options: Pick<IChatSlashData, 'silent' | 'bypassesRequest'>, clear: (sessionResource: URI) => Promise<void>): IDisposable {
+	const store = new DisposableStore();
+	const registration = store.add(new MutableDisposable());
+	const register = () => {
+		const wording = getChatSessionArchiveActionWording(configurationService);
+		registration.clear();
+		registration.value = slashCommandService.registerSlashCommand({
+			...options,
+			command: 'clear',
+			detail: wording === ChatSessionArchiveActionWording.MarkAsDone
+				? nls.localize('clear.markDone', "Start a new chat and mark the current one as done")
+				: nls.localize('clear.archive', "Start a new chat and archive the current one"),
+			sortText: 'z2_clear',
+			executeImmediately: true,
+			locations: [ChatAgentLocation.Chat]
+		}, (_prompt, _progress, _history, _location, sessionResource) => clear(sessionResource));
+	};
+	register();
+	store.add(configurationService.onDidChangeConfiguration(event => {
+		if (event.affectsConfiguration(ChatSessionArchiveActionWordingSettingId)) {
+			register();
+		}
+	}));
+	return store;
+}
 
 export class ChatSlashCommandsContribution extends Disposable {
 
@@ -91,29 +118,13 @@ export class ChatSlashCommandsContribution extends Disposable {
 		}, async () => {
 			await commandService.executeCommand(CHAT_PET_BLOBBY_COMMAND_ID);
 		}));
-		const clearCommandRegistration = this._register(new MutableDisposable());
-		const registerClearCommand = () => {
-			const wording = getChatSessionArchiveActionWording(configurationService);
-			clearCommandRegistration.clear();
-			clearCommandRegistration.value = slashCommandService.registerSlashCommand({
-				command: 'clear',
-				detail: wording === ChatSessionArchiveActionWording.MarkAsDone
-					? nls.localize('clear.markDone', "Start a new chat and mark the current one as done")
-					: nls.localize('clear.archive', "Start a new chat and archive the current one"),
-				sortText: 'z2_clear',
-				executeImmediately: true,
-				locations: [ChatAgentLocation.Chat]
-			}, async (_prompt, _progress, _history, _location, sessionResource) => {
+		// The Agents window has its own `/clear`, for its sessions: see `clearSlashCommand.contribution.ts`.
+		if (!this.environmentService.isSessionsWindow) {
+			this._register(registerClearSlashCommand(slashCommandService, configurationService, {}, async sessionResource => {
 				agentSessionsService.getSession(sessionResource)?.setArchived(true);
 				commandService.executeCommand(ACTION_ID_NEW_CHAT);
-			});
-		};
-		registerClearCommand();
-		this._register(configurationService.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration(ChatSessionArchiveActionWordingSettingId)) {
-				registerClearCommand();
-			}
-		}));
+			}));
+		}
 		this._store.add(slashCommandService.registerSlashCommand({
 			command: 'hooks',
 			detail: nls.localize('hooks', "Configure hooks"),

@@ -22,7 +22,7 @@ import { SessionConfigPropertySchema } from '../../../../../../platform/agentHos
 import { ChatPermissionLevel } from '../../../common/constants.js';
 import { getCompactCodicon } from '../../chatIcons.js';
 import { renderChatInputPickerSplit } from '../../widget/input/chatInputPickerActionItem.js';
-import { organizationDefaultLabel } from '../../widget/input/modelPicker/modelPickerBadges.js';
+import { organizationDefaultLabel } from '../../languageModels/modelPickerBadges.js';
 
 export const AGENT_HOST_PERMISSIONS_SETTINGS_QUERY = '@tag:chatPermissions';
 
