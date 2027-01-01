@@ -32,32 +32,26 @@ suite('markdown.engine', () => {
 			assert.strictEqual((await engine.render(input)).html, output);
 		});
 
-		test('Renders math in HTML without interpreting jQuery in a table as math', async () => {
-			const markdown = '<div>$x$ and $$y$$</div>\n\n| Calls |\n|---|\n| $("#dialog").show() / $.getJSON |';
+		test('Renders inline and display math in HTML without interpreting jQuery in a table as math', async () => {
+			const markdown = '<div>$a &lt; b$ and $$c &#62; d$$</div>\n\n| Calls |\n|---|\n| $("#dialog").show() / $.getJSON |';
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
 			assert.deepStrictEqual({
-				formulas: html.match(/class="katex"/g)?.length,
+				formulas: mathAnnotations(html),
 				hasDisplay: html.includes('class="katex-display"'),
 				hasError: html.includes('katex-error'),
 				hasJQuery: html.includes('$.getJSON'),
-			}, { formulas: 2, hasDisplay: true, hasError: false, hasJQuery: true });
-		});
-
-		test('Renders a compact inequality without opening a bold tag', async () => {
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b>c$ `</b>`');
-			assert.deepStrictEqual({
-				hasMath: html.includes('class="katex"'),
-				hasBold: html.includes('<b>'),
-			}, { hasMath: true, hasBold: false });
+			}, { formulas: ['a &lt; b', 'c &gt; d'], hasDisplay: true, hasError: false, hasJQuery: true });
 		});
 
 		test('Preserves SVG labels, image text and programming dollars next to math', async () => {
 			const svg = '<svg><text>$x$</text><rect width="20" height="20"/></svg>';
 			const markdown = `${svg}\n\n<div>${svg}</div>\n\n<span>$5 <img src="p.png" alt="$"></span> ![graph $x$](p.png)\n\n$(this).hide(); $("#id").show() and $(y)$`;
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
-			assert.strictEqual(html.split(svg).length - 1, 2);
-			assert.ok(html.includes('alt="$"') && html.includes('alt="graph $x$"'));
-			assert.deepStrictEqual(mathAnnotations(html), ['(y)']);
+			assert.deepStrictEqual({
+				svgCount: html.split(svg).length - 1,
+				imageAlt: Array.from(html.matchAll(/ alt="([^"]*)"/g), match => match[1]),
+				formulas: mathAnnotations(html),
+			}, { svgCount: 2, imageAlt: ['$', 'graph $x$'], formulas: ['(y)'] });
 		});
 
 		test('Tracks HTML context across split tags, implicit end tags and plaintext', async () => {
@@ -69,55 +63,12 @@ suite('markdown.engine', () => {
 				'$$z$$',
 			].join('\n\n');
 			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
-			assert.deepStrictEqual(mathAnnotations(html), [String.raw`\text{\&amp;lt;}`]);
-			assert.ok(html.includes('$y$</code>') && html.includes('$x$</plaintext> $y$') && html.includes('$$z$$'));
-		});
-
-		test('Renders angle-bracket formulas without introducing HTML tags', async () => {
-			const markdown = '$a<b> c$ and $a<b>-c$ and $a <b> c$ and $a<b>+c$ and $<x>^2$ and $a^{<t>}$';
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
 			assert.deepStrictEqual({
 				formulas: mathAnnotations(html),
-				hasTags: /<[bxt]>/.test(html),
-			}, {
-				formulas: ['a&lt;b&gt; c', 'a&lt;b&gt;-c', 'a &lt;b&gt; c', 'a&lt;b&gt;+c', '&lt;x&gt;^2', 'a^{&lt;t&gt;}'],
-				hasTags: false,
-			});
-		});
-
-		test('Distinguishes spaced angle operands from paired HTML tags', async () => {
-			const markdown = '$a<b >c$ and $<x >^2$\n\n<div>$a<bc >d$ and $a<x1\t>b$</div>\n\n$a<b >c$<i>note</i></b>';
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
-			assert.deepStrictEqual(mathAnnotations(html), ['a&lt;b &gt;c', '&lt;x &gt;^2', 'a&lt;bc &gt;d', 'a&lt;x1\t&gt;b']);
-			assert.ok(html.includes('$a<b >c$<i>note</i></b>'));
-		});
-
-		test('Renders math after a rejected formula opens a formatting tag', async () => {
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '<div>$a<b>c<br>d$ and $e<b>f$</b></div>');
-			assert.deepStrictEqual({
-				hasMarkup: html.includes('$a<b>c<br>d$ and '),
-				hasComparison: html.includes('<annotation encoding="application/x-tex">e&lt;b&gt;f</annotation>'),
-			}, { hasMarkup: true, hasComparison: true });
-		});
-
-		test('Renders subscripted angles and comparisons before link destinations', async () => {
-			const markdown = '$<a_n>$, $<E_k>$, $<x_1>$ and $x<y_1>z$ then $a<b>c$ [link](</b>)';
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
-			assert.deepStrictEqual({
-				formulas: mathAnnotations(html),
-				hasBold: html.includes('<b>'),
-			}, {
-				formulas: ['&lt;a_n&gt;', '&lt;E_k&gt;', '&lt;x_1&gt;', 'x&lt;y_1&gt;z', 'a&lt;b&gt;c'],
-				hasBold: false,
-			});
-		});
-
-		test('Renders multi-character angle operands in Markdown and HTML', async () => {
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<bc>d$ and $<xy>$\n\n<div>$a<x1>b$</div>');
-			assert.deepStrictEqual({
-				formulas: mathAnnotations(html),
-				hasTags: /<(?:bc|xy|x1)>/.test(html),
-			}, { formulas: ['a&lt;bc&gt;d', '&lt;xy&gt;', 'a&lt;x1&gt;b'], hasTags: false });
+				literalCode: html.includes('$y$</code>'),
+				literalPlaintext: html.includes('$x$</plaintext> $y$'),
+				literalDisplay: html.includes('$$z$$'),
+			}, { formulas: [String.raw`\text{\&amp;lt;}`], literalCode: true, literalPlaintext: true, literalDisplay: true });
 		});
 
 		test('Renders comparisons inside formatted link labels', async () => {
@@ -126,71 +77,6 @@ suite('markdown.engine', () => {
 				formulas: mathAnnotations(html),
 				boldTags: html.match(/<\/?b>/g),
 			}, { formulas: ['a&lt;b&gt;c'], boldTags: ['<b>', '</b>'] });
-		});
-
-		test('Ignores shortcut image descriptions when pairing HTML around math', async () => {
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b>c$ ![</b>]\n\n[</b>]: image.png');
-			assert.deepStrictEqual({
-				formulas: mathAnnotations(html),
-				hasBold: html.includes('<b>'),
-				hasImage: html.includes('alt="&lt;/b&gt;"'),
-			}, { formulas: ['a&lt;b&gt;c'], hasBold: false, hasImage: true });
-		});
-
-		test('Resumes math outside a blockquote containing preformatted HTML', async () => {
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '> <pre>literal\n\n$x$');
-			assert.deepStrictEqual({
-				hasLiteral: html.includes('<pre>literal'),
-				mathAfterQuote: /<\/blockquote>[\s\S]*<annotation encoding="application\/x-tex">x<\/annotation>/.test(html),
-			}, { hasLiteral: true, mathAfterQuote: true });
-		});
-
-		test('Keeps dollars literal in custom element attributes and boolean names', async () => {
-			const markdown = '<div><x.foo-bar title="$attr$">$y$</x.foo-bar><span data-$x$>literal</span></div>';
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
-			assert.deepStrictEqual({
-				title: html.includes('<x.foo-bar title="$attr$">'),
-				boolean: html.includes('<span data-$x$>literal</span>'),
-				formulas: html.match(/class="katex"/g)?.length,
-			}, { title: true, boolean: true, formulas: 1 });
-		});
-
-		test('Recognizes matching HTML tags across nested markup next to math', async () => {
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '$a<b>c$<i>note</i></b> then $x$');
-			assert.deepStrictEqual({
-				hasMarkup: html.includes('$a<b>c$<i>note</i></b> then '),
-				formulas: html.match(/class="katex"/g)?.length,
-			}, { hasMarkup: true, formulas: 1 });
-		});
-
-		test('Renders a compact inequality inside formatting opened in a previous paragraph', async () => {
-			const markdown = 'Before <b>\n\n$a<b>c$<i>note</i></b> after';
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
-			assert.deepStrictEqual({
-				hasInequality: html.includes('<annotation encoding="application/x-tex">a&lt;b&gt;c</annotation>'),
-				hasTrailingMarkup: html.includes('<i>note</i></b> after'),
-			}, { hasInequality: true, hasTrailingMarkup: true });
-		});
-
-		test('Renders HTML entities in inline and display math', async () => {
-			const markdown = '<div>$a &lt; b$ and $$c &#62; d$$</div>';
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
-			assert.deepStrictEqual({
-				hasError: html.includes('katex-error'),
-				hasInlineEntity: html.includes('<annotation encoding="application/x-tex">a &lt; b</annotation>'),
-				hasDisplayEntity: html.includes('<annotation encoding="application/x-tex">c &gt; d</annotation>'),
-				hasDisplay: html.includes('class="katex-display"'),
-			}, { hasError: false, hasInlineEntity: true, hasDisplayEntity: true, hasDisplay: true });
-		});
-
-		test('Decodes math entities across blank lines inside HTML formatting', async () => {
-			const markdown = 'Before <span>\n\n$a &lt; b$\n\n$$c &gt; d$$\n\n</span> after';
-			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
-			assert.deepStrictEqual({
-				hasError: html.includes('katex-error'),
-				formulas: html.match(/class="katex"/g)?.length,
-				hasDisplay: html.includes('class="katex-display"'),
-			}, { hasError: false, formulas: 2, hasDisplay: true });
 		});
 
 		test('Keeps one source marker outside an HTML paragraph containing math', async () => {

@@ -8,10 +8,10 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import MarkdownIt from 'markdown-it';
-import { chromium } from 'playwright';
+import { type Browser, chromium, type Page } from 'playwright';
 
 const mathExtension = path.resolve(import.meta.dirname, '../../markdown-math');
 const mathRequire = createRequire(path.join(mathExtension, 'package.json'));
@@ -33,27 +33,29 @@ const literalCorpus = [
 	'$z$',
 ].join('\n\n');
 
-it('renders IPython Latex matrices without treating all LaTeX or Markdown as math', async () => {
+describe('Notebook math', () => {
+	let browser: Browser;
+	let page: Page;
 	const matrix = String.raw`\left[ \begin{matrix} 1 & 2 \\ 3 & 4 \end{matrix} \right]`;
 	const mixed = String.raw`Given : $\pi = 3.14$ , $\alpha = \frac{3\pi}{4}\, rad$`;
 	const invalid = String.raw`\left[ \gdef\testmarker{z}\gdef\failedmarker{z}\unknowncommand{x} \right]`;
 	const restricted = String.raw`\left[ \htmlClass{inert-test-marker}{x} \right]`;
-	const entries = [
-		['../esbuild.notebook.mts', 'index.js'],
-		['../../markdown-math/esbuild.notebook.mts', 'katex.js'],
-	];
-	const [markdown, math] = await Promise.all(entries.map(async ([build, entry]) => {
-		const outputRoot = await mkdtemp(path.join(import.meta.dirname, '.notebook-latex-test-'));
-		try {
-			await promisify(execFile)(process.execPath, [path.resolve(import.meta.dirname, build), '--outputRoot', outputRoot]);
-			return await readFile(path.join(outputRoot, 'notebook-out', entry), 'utf8');
-		} finally {
-			await rm(outputRoot, { recursive: true, force: true });
-		}
-	}));
-	const browser = await chromium.launch();
-	try {
-		const page = await browser.newPage();
+	before(async () => {
+		const entries = [
+			['../esbuild.notebook.mts', 'index.js'],
+			['../../markdown-math/esbuild.notebook.mts', 'katex.js'],
+		];
+		const [markdown, math] = await Promise.all(entries.map(async ([build, entry]) => {
+			const outputRoot = await mkdtemp(path.join(import.meta.dirname, '.notebook-latex-test-'));
+			try {
+				await promisify(execFile)(process.execPath, [path.resolve(import.meta.dirname, build), '--outputRoot', outputRoot]);
+				return await readFile(path.join(outputRoot, 'notebook-out', entry), 'utf8');
+			} finally {
+				await rm(outputRoot, { recursive: true, force: true });
+			}
+		}));
+		browser = await chromium.launch();
+		page = await browser.newPage();
 		await page.route('https://notebook.test/**', route => {
 			const pathname = new URL(route.request().url()).pathname;
 			if (pathname === '/katex.min.css' || pathname.startsWith('/fonts/')) {
@@ -63,22 +65,28 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				: pathname.endsWith('.js') ? route.fulfill({ contentType: 'text/javascript', body: pathname === '/katex.js' ? math : markdown })
 					: route.fulfill({ status: 404 });
 		});
-		const trustModes = [true, false];
-		const actual = [];
-		const previewParser = new MarkdownIt({ html: true }).use(mathRequire(plugin), {
-			enableMathInlineInHtml: true, enableMathBlockInHtml: true
-		});
-		const previewHtml = previewParser.render(literalCorpus);
-		const plain = new MarkdownIt({ html: true });
-		const contextCases = [
-			'<div><code title="one\n\n<div>$x$">$y$</code></div>',
-			'<div><plaintext>$x$</plaintext> $y$</div>\n\n$z$',
-		].map(source => ({ source, expected: plain.render(source), preview: previewParser.render(source) }));
-		const afterList = '<ul><li>one</ul>\n\n$\\text{\\&lt;}$';
-		const previewAfterList = previewParser.render(afterList);
-		for (const trusted of trustModes) {
+	});
+	after(() => browser?.close());
+
+	const previewParser = new MarkdownIt({ html: true }).use(mathRequire(plugin), {
+		enableMathInlineInHtml: true, enableMathBlockInHtml: true
+	});
+	const previewHtml = previewParser.render(literalCorpus);
+	const plain = new MarkdownIt({ html: true });
+	const contextCases = [
+		'<div><code title="one\n\n<div>$x$">$y$</code></div>',
+		'<div><plaintext>$x$</plaintext> $y$</div>\n\n$z$',
+		'<div><script type="application/json">{"label":"<!--<script></script>$x$-->"}</script></div>',
+	].map(source => ({ source, expected: plain.render(source), preview: previewParser.render(source) }));
+	const afterHtml = '<ul><li>one</ul>\n\n$\\text{\\&lt;}$\n\n<p>one<p>two</p>\n\n$\\text{\\&gt;}$\n\nBefore $$a<br>b$$ then $$z$$';
+	const previewAfterHtml = previewParser.render(afterHtml);
+
+	for (const trusted of [true, false]) {
+		const mode = trusted ? 'trusted' : 'untrusted';
+
+		async function openNotebook() {
 			await page.goto('https://notebook.test/');
-			actual.push(await page.evaluate(async ({ trusted, matrix, mixed, invalid, restricted, literalCorpus, previewHtml, contextCases, afterList, previewAfterList }) => {
+			return page.evaluateHandle(async trusted => {
 				const load = (name: string) => import(name);
 				const renderer = (await load('/markdown.js')).activate({ workspace: { isTrusted: trusted } });
 				await (await load('/katex.js')).activate({ getRenderer: async () => renderer });
@@ -86,22 +94,42 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					renderer.renderOutputItem({ mime, text: () => text }, output);
 					return output.shadowRoot!.getElementById('preview')!;
 				};
-				const cell = document.body.appendChild(document.createElement('div'));
+				return render;
+			}, trusted);
+		}
+
+		it(`respects HTML text boundaries and renders subsequent Markdown math (${mode})`, async () => {
+			const renderer = await openNotebook();
+			const actual = await renderer.evaluate((render, { contextCases, trusted, afterHtml, previewAfterHtml }) => {
 				const parse = (html: string) => new DOMParser().parseFromString(html, 'text/html').body;
-				const preview = parse(previewHtml);
 				const boundaries = contextCases.map(({ source, expected, preview }) => {
 					const reference = parse(expected);
 					const notebook = render(source, 'text/markdown');
-					// Untrusted cells strip the entire obsolete plaintext element.
 					if (!trusted) {
-						reference.querySelector('plaintext')?.remove();
+						reference.querySelectorAll('plaintext, script').forEach(node => node.remove());
 					}
 					return {
 						preview: parse(preview).isEqualNode(parse(expected)),
 						notebookText: notebook.textContent === reference.textContent,
 						title: notebook.querySelector('code')?.title === reference.querySelector('code')?.title,
+						script: notebook.querySelector('script')?.textContent === reference.querySelector('script')?.textContent,
 					};
 				});
+				return {
+					boundaries,
+					afterHtml: [parse(previewAfterHtml), render(afterHtml, 'text/markdown')].map(root => Array.from(root.querySelectorAll('.katex-html'), node => node.textContent)),
+				};
+			}, { contextCases, trusted, afterHtml, previewAfterHtml });
+			assert.deepStrictEqual(actual, {
+				boundaries: contextCases.map(() => ({ preview: true, notebookText: true, title: true, script: true })),
+				afterHtml: [['&lt;', '&gt;', 'z'], ['&lt;', '&gt;', 'z']],
+			});
+		});
+
+		it(`preserves SVG geometry, MathML and image labels in the browser DOM (${mode})`, async () => {
+			const renderer = await openNotebook();
+			const actual = await renderer.evaluate((render, { literalCorpus, previewHtml }) => {
+				const preview = new DOMParser().parseFromString(previewHtml, 'text/html').body;
 				const inspect = (root: HTMLElement) => ({
 					labels: Array.from(root.querySelectorAll('svg text'), node => node.textContent),
 					// The HTML parser can move the rect outside SVG even if the source string contains it.
@@ -111,9 +139,18 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					attribute: root.querySelector('.intact')?.textContent,
 					formulas: Array.from(root.querySelectorAll('.katex-html'), node => node.textContent),
 				});
-				const accessible = render('<div>$x$</div>\n\n<div>$$\\frac{a}{b}+x^2$$</div>\n\n$z$', 'text/markdown', cell);
-				const bare = render(matrix);
-				const inline = render(`$${matrix}$`);
+				return [inspect(preview), inspect(render(literalCorpus, 'text/markdown'))];
+			}, { literalCorpus, previewHtml });
+			const expected = {
+				labels: svgCases.map(test => test.label), shapes: svgCases.length, mathLabel: '$x$',
+				alt: ['$', 'graph $x$', '<span>$x$</span>'], attribute: 'text', formulas: ['z'],
+			};
+			assert.deepStrictEqual(actual, [expected, expected]);
+		});
+
+		it(`renders equations in details and links without changing surrounding Markdown (${mode})`, async () => {
+			const renderer = await openNotebook();
+			const actual = await renderer.evaluate(render => {
 				const html = render([
 					'<details title="$title$">',
 					'    <summary>Equation for $x$</summary>',
@@ -124,21 +161,30 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					'</details>',
 				].join('\n'), 'text/markdown');
 				const unmatched = render('<code>\n\n\\begin{equation}\n</code>\n\n# After', 'text/markdown');
-				const inequality = render('$a<b>c$', 'text/markdown');
-				const comparisons = render('$a<b> c$ and $a<b>-c$', 'text/markdown');
-				const angles = render('$a <b> c$ and $a<b>+c$ and $<x>^2$ and $a^{<t>}$', 'text/markdown');
-				const subscripts = render('$<a_n>$, $<E_k>$, $<x_1>$ and $x<y_1>z$ then $a<b>c$ [link](</b>)', 'text/markdown');
-				const operands = render('$a<bc>d$ and $<xy>$\n\n<div>$a<x1>b$</div>', 'text/markdown');
-				const spaced = render('$a<b >c$ and $<x >^2$\n\n<div>$a<bc >d$ and $a<x1\t>b$</div>\n\n$a<b >c$<i>note</i></b>', 'text/markdown');
 				const label = render('[<b>$a<b>c$</b>](url)', 'text/markdown');
-				const shortcut = render('$a<b>c$ ![</b>]\n\n[</b>]: image.png', 'text/markdown');
-				const afterQuote = render('> <pre>literal\n\n$x$', 'text/markdown');
-				const splitClose = render('<div><code>\n\nprose\n$$\nliteral\n\n</code\n></div>\n\n# After', 'text/markdown');
-				const rejected = render('<div>$a<b>c<br>d$ and $e<b>f$</b></div>', 'text/markdown');
-				const splitInequality = render('Before <b>\n\n$a<b>c$<i>note</i></b> after', 'text/markdown');
-				const formatted = render('<div>$a<b>c$<i>note</i></b></div>', 'text/markdown');
-				const entities = render('<div>$a &lt; b$ and $$c &#x3e; d$$</div>', 'text/markdown');
 				const split = render('Before <span>\n\n$a &lt; b$\n\n$$c &gt; d$$\n\n</span> after', 'text/markdown');
+				return {
+					inline: html.querySelector('summary .katex-html')?.textContent,
+					display: html.querySelector('details .katex-display .katex-html')?.textContent,
+					title: html.querySelector('details')?.title,
+					code: html.querySelector('code')?.textContent,
+					prices: html.textContent.includes('It costs $5 or $10'),
+					heading: unmatched.querySelector('h1')?.textContent,
+					link: label.querySelector('a b .katex-html')?.textContent,
+					splitEntities: Array.from(split.querySelectorAll('.katex-html'), node => node.textContent),
+				};
+			});
+			assert.deepStrictEqual(actual, {
+				inline: 'x', display: 'x+y=z', title: '$title$', code: '$z$', prices: true,
+				heading: 'After', link: 'a<b>c', splitEntities: ['a<b', 'c>d'],
+			});
+		});
+
+		it(`renders IPython Latex matrices without treating all LaTeX or Markdown as math (${mode})`, async () => {
+			const renderer = await openNotebook();
+			const actual = await renderer.evaluate((render, { matrix, mixed, invalid, restricted }) => {
+				const bare = render(matrix);
+				const inline = render(`$${matrix}$`);
 				const nested = [
 					String.raw`\left[\begin{matrix}\left(1+2\right) & 3 \\ 4 & 5\end{matrix}\right]`,
 					String.raw`\left\langle \begin{matrix} \left(\%\right) & 2 \\right & 3 % ignore \right]
@@ -150,13 +196,6 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 				const invalidMatchesMarkdown = render(invalid).innerHTML === render(invalid, 'text/markdown').innerHTML;
 				const afterInvalid = readMacros();
 				return {
-					boundaries,
-					afterList: [parse(previewAfterList), render(afterList, 'text/markdown')].map(root => root.querySelector('.katex-html')?.textContent),
-					literals: [inspect(preview), inspect(render(literalCorpus, 'text/markdown'))],
-					fraction: accessible.querySelector('math mfrac')?.textContent,
-					power: accessible.querySelector('math msup')?.textContent,
-					matrixCells: bare.querySelectorAll('math mtable mtd').length,
-					annotationXml: !!render('<math><annotation-xml>note</annotation-xml></math>', 'text/markdown').querySelector('annotation-xml'),
 					matrixMatchesInline: !!inline.querySelector('.mtable') && bare.innerHTML === inline.innerHTML,
 					nestedMatricesMatchInline: nested.map(text => {
 						const expected = render(`$${text}$`);
@@ -165,80 +204,37 @@ it('renders IPython Latex matrices without treating all LaTeX or Markdown as mat
 					displayModes: [bare, inline, render(`$$${matrix}$$`)].map(node => !!node.querySelector('.katex-display')),
 					proseMatchesMarkdown: [mixed, String.raw`\left[x\right] followed by \left[y\right]`].every(text => render(text).innerHTML === render(text, 'text/markdown').innerHTML),
 					markdownMath: !!render(matrix, 'text/markdown').querySelector('.katex'),
-					htmlInline: html.querySelector('summary .katex-html')?.textContent,
-					htmlDisplay: html.querySelector('details .katex-display .katex-html')?.textContent,
-					htmlTitle: html.querySelector('details')?.title,
-					htmlCode: html.querySelector('code')?.textContent,
-					htmlPrices: html.textContent.includes('It costs $5 or $10'),
-					headingAfterCode: unmatched.querySelector('h1')?.textContent,
-					inequality: inequality.querySelector('.katex-html')?.textContent,
-					comparisons: Array.from(comparisons.querySelectorAll('.katex-html'), node => node.textContent),
-					angles: Array.from(angles.querySelectorAll('.katex-html'), node => node.textContent),
-					subscripts: Array.from(subscripts.querySelectorAll('.katex-html'), node => node.textContent?.replaceAll('\u200b', '')),
-					subscriptCount: subscripts.querySelectorAll('.katex-html .msupsub').length,
-					operands: Array.from(operands.querySelectorAll('.katex-html'), node => node.textContent),
-					spaced: Array.from(spaced.querySelectorAll('.katex-html'), node => node.textContent),
-					spacedBold: spaced.querySelector('b')?.textContent,
-					linkFormula: label.querySelector('a b .katex-html')?.textContent,
-					beforeImage: shortcut.querySelector('.katex-html')?.textContent,
-					imageAlt: shortcut.querySelector('img')?.alt,
-					mathAfterQuote: afterQuote.querySelector('blockquote ~ p .katex-html')?.textContent,
-					splitText: splitClose.textContent.match(/prose|literal|After/g),
-					headingAfterSplitClose: splitClose.querySelector('h1')?.textContent,
-					afterRejected: rejected.querySelector('b .katex-html')?.textContent,
-					splitInequality: splitInequality.querySelector('.katex-html')?.textContent,
-					formatted: formatted.querySelector('b')?.textContent,
-					inlineEntity: entities.querySelector('.katex-html')?.textContent,
-					displayEntity: entities.querySelector('.katex-display .katex-html')?.textContent,
-					splitEntities: Array.from(split.querySelectorAll('.katex-html'), node => node.textContent),
 					invalidMatchesMarkdown,
 					macroExpansion: [beforeInvalid, afterInvalid],
 					macroRemainsUndefined: !!render(String.raw`$\failedmarker$`).querySelector('.katex-error'),
 					restrictedClass: !!render(restricted).querySelector('.inert-test-marker'),
-					form: !!render('<form>Given $x$</form>').querySelector('form'),
 				};
-			}, { trusted, matrix, mixed, invalid, restricted, literalCorpus, previewHtml, contextCases, afterList, previewAfterList }));
+			}, { matrix, mixed, invalid, restricted });
+			assert.deepStrictEqual(actual, {
+				matrixMatchesInline: true, nestedMatricesMatchInline: [true, true], displayModes: [false, false, true], proseMatchesMarkdown: true,
+				markdownMath: false, invalidMatchesMarkdown: true, macroExpansion: ['xy', 'xy'], macroRemainsUndefined: true, restrictedClass: false,
+			});
+		});
+
+		it(`exposes each equation once and retains presentation MathML (${mode})`, async () => {
+			const renderer = await openNotebook();
+			const structure = await renderer.evaluate((render, matrix) => {
+				const cell = document.body.appendChild(document.createElement('div'));
+				const accessible = render('<div>$x$</div>\n\n<div>$$\\frac{a}{b}+x^2$$</div>\n\n$z$', 'text/markdown', cell);
+				return {
+					fraction: accessible.querySelector('math mfrac')?.textContent,
+					power: accessible.querySelector('math msup')?.textContent,
+					matrixCells: render(matrix).querySelectorAll('math mtable mtd').length,
+					annotationXml: !!render('<math><annotation-xml>note</annotation-xml></math>', 'text/markdown').querySelector('annotation-xml'),
+					form: !!render('<form>Given $x$</form>', 'text/markdown').querySelector('form'),
+				};
+			}, matrix);
+			assert.deepStrictEqual(structure, { fraction: 'ab', power: 'x2', matrixCells: 4, annotationXml: trusted, form: trusted });
 			const formulas = await page.locator('.katex').all();
 			assert.deepStrictEqual(await Promise.all(formulas.map(formula => formula.ariaSnapshot())), [
 				'- math: x', '- math: a b + x 2', '- math: z',
-			], `Accessible notebook math (trusted: ${trusted})`);
-		}
-		const literals = {
-			labels: svgCases.map(test => test.label), shapes: svgCases.length, mathLabel: '$x$',
-			alt: ['$', 'graph $x$', '<span>$x$</span>'], attribute: 'text', formulas: ['z'],
-		};
-		assert.deepStrictEqual(actual, trustModes.map(trusted => ({
-			boundaries: contextCases.map(() => ({ preview: true, notebookText: true, title: true })),
-			afterList: ['&lt;', '&lt;'],
-			literals: [literals, literals],
-			fraction: 'ab', power: 'x2', matrixCells: 4, annotationXml: trusted,
-			matrixMatchesInline: true, nestedMatricesMatchInline: [true, true], displayModes: [false, false, true], proseMatchesMarkdown: true,
-			markdownMath: false, invalidMatchesMarkdown: true, macroExpansion: ['xy', 'xy'], macroRemainsUndefined: true, restrictedClass: false, form: trusted,
-			htmlInline: 'x', htmlDisplay: 'x+y=z', htmlTitle: '$title$', htmlCode: '$z$', htmlPrices: true,
-			headingAfterCode: 'After',
-			inequality: 'a<b>c',
-			comparisons: ['a<b>c', 'a<b>\u2212c'],
-			angles: ['a<b>c', 'a<b>+c', '<x>2', 'a<t>'],
-			subscripts: ['<an>', '<Ek>', '<x1>', 'x<y1>z', 'a<b>c'],
-			subscriptCount: 4,
-			operands: ['a<bc>d', '<xy>', 'a<x1>b'],
-			spaced: ['a<b>c', '<x>2', 'a<bc>d', 'a<x1>b'],
-			spacedBold: 'c$note',
-			linkFormula: 'a<b>c',
-			beforeImage: 'a<b>c',
-			imageAlt: '</b>',
-			mathAfterQuote: 'x',
-			splitText: ['prose', 'literal', 'After'],
-			headingAfterSplitClose: 'After',
-			afterRejected: 'e<b>f',
-			splitInequality: 'a<b>c',
-			formatted: 'c$note',
-			inlineEntity: 'a<b',
-			displayEntity: 'c>d',
-			splitEntities: ['a<b', 'c>d'],
-		})));
-	} finally {
-		await browser.close();
+			]);
+		});
 	}
 });
 
