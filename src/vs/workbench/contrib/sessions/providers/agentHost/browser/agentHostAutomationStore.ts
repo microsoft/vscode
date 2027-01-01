@@ -19,7 +19,6 @@ import { generateUuid, isUUID } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { getAgentHostAutomationCreationId, getAgentHostAutomationHistoryState, getAgentHostAutomationScheduleKind, getAgentHostOneTimeRun, getAgentHostScheduledChat, supportsAgentHostAutomationHistory, supportsAgentHostAutomationHistoryDeletionState, supportsAgentHostAutomationHistoryReceipts, supportsAgentHostScheduledChatExistingConversation, withAgentHostAutomationCreationId, withAgentHostAutomationScheduleKind, withAgentHostScheduledChat } from '../../../../../../platform/agentHost/common/meta/agentHostAutomationsMeta.js';
-import { isClientPluginPolicyRequired } from '../../../../../../platform/agentHost/common/meta/clientPluginCustomizationMeta.js';
 import { applyLegacyAutomationSessionConfig } from '../../../../../../platform/agentHost/common/automationConfig.js';
 import { getAutomationDisableConditionsError, isAutomationAfterDateExpired } from '../../../../../../platform/agentHost/common/automationDisableConditions.js';
 import { validateAutomationRunAt, validateDurableAutomationMessage } from '../../../../../../platform/agentHost/common/automationRequest.js';
@@ -361,9 +360,6 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 	}
 
 	private _isCustomizationRequired(plugin: ClientPluginCustomization): boolean {
-		if (isClientPluginPolicyRequired(plugin)) {
-			return true;
-		}
 		if (this._agentPluginService) {
 			try {
 				const uri = URI.parse(plugin.uri);

@@ -806,9 +806,8 @@ suite('AgentHostAutomationStore', () => {
 	test('customization choices mark organization-required plugins as required and retain them even when unselected', async () => {
 		const activeClient = new TestActiveClientService();
 		const optional = plugin('virtual://client/plugins/optional');
-		const orgRequiredMeta = { ...plugin('virtual://client/plugins/required-meta'), _meta: { policyRequired: true } };
 		const orgRequiredPolicy = plugin('virtual://client/plugins/required-policy');
-		activeClient.customizations.set([optional, orgRequiredMeta, orgRequiredPolicy], undefined);
+		activeClient.customizations.set([optional, orgRequiredPolicy], undefined);
 
 		const fakeAgentPluginService = new class extends mock<IAgentPluginService>() {
 			override plugins = constObservable<readonly IAgentPlugin[]>([
@@ -827,7 +826,6 @@ suite('AgentHostAutomationStore', () => {
 		const choices = await store.getCustomizationChoices(createOptions().target, undefined, CancellationToken.None);
 		assert.deepStrictEqual(choices, [
 			{ id: optional.id, label: 'Test Plugin', description: undefined, selected: true, outdated: false },
-			{ id: orgRequiredMeta.id, label: 'Test Plugin', description: undefined, selected: true, outdated: false, required: true },
 			{ id: orgRequiredPolicy.id, label: 'Test Plugin', description: undefined, selected: true, outdated: false, required: true },
 		]);
 
@@ -835,14 +833,14 @@ suite('AgentHostAutomationStore', () => {
 		await store.createAutomation({ ...createOptions(), customizationIds: [optional.id] });
 		const action = connection.dispatched[0].action;
 		assert.ok(action.type === ActionType.AutomationCreateRequested);
-		assert.deepStrictEqual(action.definition.session.customizations, [optional, orgRequiredMeta, orgRequiredPolicy]);
+		assert.deepStrictEqual(action.definition.session.customizations, [optional, orgRequiredPolicy]);
 
 		// When updating with an empty customizationIds array, both required plugins are still retained!
 		const automation = await store.createAutomation(createOptions());
 		await store.updateAutomation(automation.id, { customizationIds: [] });
 		const updateAction = connection.dispatched[2].action;
 		assert.ok(updateAction.type === ActionType.AutomationUpdateRequested);
-		assert.deepStrictEqual(updateAction.changes.session?.customizations, [orgRequiredMeta, orgRequiredPolicy]);
+		assert.deepStrictEqual(updateAction.changes.session?.customizations, [orgRequiredPolicy]);
 	});
 
 	test('updating customization ids refreshes current refs and keeps saved-only refs verbatim', async () => {

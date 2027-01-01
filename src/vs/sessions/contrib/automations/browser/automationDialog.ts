@@ -2667,7 +2667,23 @@ export class AutomationCustomizationSelection extends Disposable {
 			}
 			const checkbox = this.rows.add(new Checkbox(choice.label, isChecked, defaultCheckboxStyles));
 			if (choice.required) {
-				checkbox.disable();
+				checkbox.domNode.setAttribute('aria-readonly', 'true');
+				this.rows.add(DOM.addDisposableListener(checkbox.domNode, DOM.EventType.CLICK, e => {
+					e.preventDefault();
+					checkbox.checked = true;
+				}));
+				this.rows.add(DOM.addDisposableListener(checkbox.domNode, DOM.EventType.KEYDOWN, e => {
+					if (e.key === ' ' || e.key === 'Enter') {
+						e.preventDefault();
+						checkbox.checked = true;
+					}
+				}));
+				this.rows.add(DOM.addDisposableListener(checkbox.domNode, DOM.EventType.KEYUP, e => {
+					if (e.key === ' ' || e.key === 'Enter') {
+						e.preventDefault();
+						checkbox.checked = true;
+					}
+				}));
 			}
 			row.appendChild(checkbox.domNode);
 			const text = DOM.append(row, $('.automation-customization-text'));

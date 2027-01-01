@@ -3186,7 +3186,7 @@ suite('Automation dialog creation', () => {
 		assert.deepStrictEqual((await dialog.result)?.value.customizationIds, ['second', 'first', 'third']);
 	});
 
-	test('organization-required customizations render checked and disabled and cannot be unchecked', async () => {
+	test('organization-required customizations render checked and read-only and cannot be toggled', async () => {
 		const choices: IAutomationCustomizationChoice[] = [
 			{ id: 'optional-plugin', label: 'Optional Plugin', selected: false, outdated: false },
 			{ id: 'org-plugin', label: 'Required Plugin', selected: true, outdated: false, required: true },
@@ -3205,10 +3205,18 @@ suite('Automation dialog creation', () => {
 		const checkboxes = dialog.container.querySelectorAll<HTMLElement>('.automation-customization-row .monaco-checkbox');
 		const requiredCheckbox = checkboxes[1];
 		assert.strictEqual(requiredCheckbox.getAttribute('aria-checked'), 'true');
-		assert.strictEqual(requiredCheckbox.getAttribute('aria-disabled'), 'true');
+		assert.strictEqual(requiredCheckbox.getAttribute('aria-readonly'), 'true');
+		assert.strictEqual(requiredCheckbox.getAttribute('aria-disabled'), null);
+		assert.ok(requiredCheckbox.tabIndex >= 0, 'required customization must remain keyboard focusable');
 
 		const requiredNote = requiredRow.querySelector('.automation-customization-required');
 		assert.strictEqual(requiredNote?.textContent, 'Required by your organization');
+
+		// Keyboard activation does not toggle the required row
+		requiredCheckbox.focus();
+		dispatchKey(requiredCheckbox, 'keydown', ' ', true);
+		dispatchKey(requiredCheckbox, 'keydown', 'Enter', true);
+		assert.strictEqual(requiredCheckbox.getAttribute('aria-checked'), 'true');
 
 		// Clicking the checkbox or row text does not uncheck
 		requiredCheckbox.click();
