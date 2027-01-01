@@ -46,6 +46,8 @@ import { truncateMiddle } from '../../../../base/common/strings.js';
 
 export type IOpenRecentAction = IAction & { uri: URI; remoteAuthority?: string };
 
+type MenubarChange = 'recents' | 'update';
+
 export abstract class MenubarControl extends Disposable {
 
 	protected keys = [
@@ -69,7 +71,7 @@ export abstract class MenubarControl extends Disposable {
 	protected recentlyOpened: IRecentlyOpened = { files: [], workspaces: [] };
 
 	protected menuUpdater: RunOnceScheduler;
-	private pendingMenus: Set<string> | undefined;
+	private pendingChanges: Set<MenubarChange> | undefined;
 
 	protected static readonly MAX_MENU_RECENT_ENTRIES = 10;
 	protected static readonly MAX_MENU_RECENT_LABEL_LENGTH = 120;
@@ -99,15 +101,15 @@ export abstract class MenubarControl extends Disposable {
 		this.setupMainMenu();
 
 		this.menuUpdater = this._register(new RunOnceScheduler(() => {
-			const menus = this.pendingMenus;
-			this.pendingMenus = undefined;
-			this.doUpdateMenubar(false, menus);
+			const changes = this.pendingChanges;
+			this.pendingChanges = undefined;
+			this.doUpdateMenubar(false, changes);
 		}, 200));
 
 		this.notifyUserOfCustomMenubarAccessibility();
 	}
 
-	protected abstract doUpdateMenubar(firstTime: boolean, menus?: ReadonlySet<string>): void;
+	protected abstract doUpdateMenubar(firstTime: boolean, changes?: ReadonlySet<MenubarChange>): void;
 
 	protected registerListeners(): void {
 		// Listen for window focus changes
@@ -117,7 +119,7 @@ export abstract class MenubarControl extends Disposable {
 		this._register(this.configurationService.onDidChangeConfiguration(e => this.onConfigurationUpdated(e)));
 
 		// Listen to update service
-		this._register(this.updateService.onStateChange(() => this.updateMenubar('Help')));
+		this._register(this.updateService.onStateChange(() => this.updateMenubar('update')));
 
 		// Listen for changes in recently opened menu
 		this._register(this.workspacesService.onDidChangeRecentlyOpened(() => { this.onDidChangeRecentlyOpened(); }));
@@ -143,14 +145,14 @@ export abstract class MenubarControl extends Disposable {
 		}
 	}
 
-	protected updateMenubar(menu?: 'File' | 'Help'): void {
-		// A full refresh takes precedence over individual menus in the same debounce window.
-		if (!menu) {
-			this.pendingMenus = undefined;
+	protected updateMenubar(change?: MenubarChange): void {
+		// A full refresh takes precedence over individual changes in the same debounce window.
+		if (!change) {
+			this.pendingChanges = undefined;
 		} else if (!this.menuUpdater.isScheduled()) {
-			this.pendingMenus = new Set([menu]);
+			this.pendingChanges = new Set([change]);
 		} else {
-			this.pendingMenus?.add(menu);
+			this.pendingChanges?.add(change);
 		}
 		this.menuUpdater.schedule();
 	}
@@ -229,7 +231,7 @@ export abstract class MenubarControl extends Disposable {
 					return;
 				}
 				this.recentlyOpened = recentlyOpened;
-				this.updateMenubar('File');
+				this.updateMenubar('recents');
 			});
 		}
 	}
@@ -334,6 +336,8 @@ export class CustomMenubarControl extends MenubarControl {
 	private alwaysOnMnemonics: boolean = false;
 	private focusInsideMenubar: boolean = false;
 	private pendingUpdate: 'refresh' | 'reinstall' | undefined;
+	private readonly recentMenus = new Set<string>();
+	private readonly updateMenus = new Set<string>();
 	private actionRunner: IActionRunner;
 	private readonly webNavigationMenu = this._register(this.menuService.createMenu(MenuId.MenubarHomeMenu, this.contextKeyService));
 
@@ -370,7 +374,7 @@ export class CustomMenubarControl extends MenubarControl {
 		this.registerListeners();
 	}
 
-	protected doUpdateMenubar(firstTime: boolean, menus?: ReadonlySet<string>): void {
+	protected doUpdateMenubar(firstTime: boolean, changes?: ReadonlySet<MenubarChange>): void {
 		if (this.focusInsideMenubar) {
 			this.pendingUpdate = firstTime ? 'reinstall' : this.pendingUpdate ?? 'refresh';
 			return;
@@ -378,7 +382,7 @@ export class CustomMenubarControl extends MenubarControl {
 
 		const pending = this.pendingUpdate;
 		this.pendingUpdate = undefined;
-		this.setupCustomMenubar(firstTime || pending === 'reinstall', pending ? undefined : menus);
+		this.setupCustomMenubar(firstTime || pending === 'reinstall', pending ? undefined : changes);
 	}
 
 	private getUpdateAction(): IAction | null {
@@ -446,13 +450,15 @@ export class CustomMenubarControl extends MenubarControl {
 		return disableMenuBarAltBehavior;
 	}
 
-	private insertActionsBefore(nextAction: IAction, target: IAction[]): void {
+	private insertActionsBefore(nextAction: IAction, target: IAction[], topLevelTitle: string): void {
 		switch (nextAction.id) {
 			case OpenRecentAction.ID:
+				this.recentMenus.add(topLevelTitle);
 				target.push(...this.getOpenRecentActions());
 				break;
 
 			case 'workbench.action.showAboutDialog':
+				this.updateMenus.add(topLevelTitle);
 				if (!isMacintosh && !isWeb) {
 					const updateAction = this.getUpdateAction();
 					if (updateAction) {
@@ -502,19 +508,15 @@ export class CustomMenubarControl extends MenubarControl {
 	private onDidVisibilityChange(visible: boolean): void {
 		if (visible) {
 			// A toggle menu receives focus immediately after becoming visible, blocking deferred updates.
-			this.updateMenubar('File');
-			this.updateMenubar('Help');
+			this.updateMenubar('recents');
+			this.updateMenubar('update');
 			this.menuUpdater.flush();
 		}
 		this._onVisibilityChange.fire(visible);
 	}
 
-	private toActionsArray(menu: IMenu): IAction[] {
-		return getFlatContextMenuActions(menu.getActions({ shouldForwardArgs: true }));
-	}
-
 	private readonly reinstallDisposables = this._register(new DisposableStore());
-	private setupCustomMenubar(firstTime: boolean, menus?: ReadonlySet<string>): void {
+	private setupCustomMenubar(firstTime: boolean, changes?: ReadonlySet<MenubarChange>): void {
 		// If there is no container, we cannot setup the menubar
 		if (!this.container) {
 			return;
@@ -524,6 +526,8 @@ export class CustomMenubarControl extends MenubarControl {
 			// Reset and create new menubar
 			if (this.menubar) {
 				this.reinstallDisposables.clear();
+				this.recentMenus.clear();
+				this.updateMenus.clear();
 			}
 
 			this.menubar = this.reinstallDisposables.add(new MenuBar(this.container, this.getMenuBarOptions(), defaultMenuStyles));
@@ -533,7 +537,9 @@ export class CustomMenubarControl extends MenubarControl {
 				this.menubar?.update(this.getMenuBarOptions());
 			});
 
+			let menuFocused = false;
 			this.reinstallDisposables.add(this.menubar.onFocusStateChange(focused => {
+				menuFocused = focused;
 				this._onFocusStateChange.fire(focused);
 
 				// When the menubar loses focus, update it to clear any pending updates
@@ -555,17 +561,21 @@ export class CustomMenubarControl extends MenubarControl {
 			}));
 
 			this.reinstallDisposables.add(addDisposableListener(this.container, EventType.FOCUS_OUT, e => {
-				if (isHTMLElement(e.relatedTarget) && this.container?.contains(e.relatedTarget)) {
+				// An active menu handles its own dismissal, even when the button blurs first.
+				if (menuFocused || !this.focusInsideMenubar || (isHTMLElement(e.relatedTarget) && this.container?.contains(e.relatedTarget))) {
 					return;
 				}
 				this.focusInsideMenubar = false;
-				// Tabbing past the compact button doesn't change the menu bar's focus state.
 				if (this.pendingUpdate) {
 					this.updateMenubar();
 				}
+				// Tabbing past the compact button can return focus before the debounce expires.
+				if (this.currentMenubarVisibility === 'compact') {
+					this.menuUpdater.flush();
+				}
 			}));
 
-			// Prime File even when the menu starts collapsed in toggle or fullscreen mode.
+			// Prime recents even when the menu starts collapsed in toggle or fullscreen mode.
 			this.onDidChangeRecentlyOpened();
 			if (this.menubar.isVisible) {
 				this._onVisibilityChange.fire(true);
@@ -579,7 +589,7 @@ export class CustomMenubarControl extends MenubarControl {
 			const target: IAction[] = [];
 
 			for (const menuItem of menuActions) {
-				this.insertActionsBefore(menuItem, target);
+				this.insertActionsBefore(menuItem, target, topLevelTitle);
 
 				if (menuItem instanceof Separator) {
 					target.push(menuItem);
@@ -621,8 +631,15 @@ export class CustomMenubarControl extends MenubarControl {
 			return target;
 		};
 
+		const getMenuActions = (menu: IMenu, title: string) => {
+			// Contributions can add or remove either command in a nested submenu.
+			this.recentMenus.delete(title);
+			this.updateMenus.delete(title);
+			return createActions(getFlatContextMenuActions(menu.getActions({ shouldForwardArgs: true })), title);
+		};
+
 		for (const title of Object.keys(this.topLevelTitles)) {
-			if (menus && !menus.has(title)) {
+			if (changes && !(changes.has('recents') && this.recentMenus.has(title)) && !(changes.has('update') && this.updateMenus.has(title))) {
 				continue;
 			}
 
@@ -633,7 +650,7 @@ export class CustomMenubarControl extends MenubarControl {
 						this.pendingUpdate ??= 'refresh';
 						return;
 					}
-					const actions = createActions(this.toActionsArray(menu), title);
+					const actions = getMenuActions(menu, title);
 					this.menubar?.updateMenu({ actions, label: mnemonicMenuLabel(this.topLevelTitles[title]) });
 				};
 				this.reinstallDisposables.add(menu.onDidChange(updateMenu));
@@ -644,7 +661,7 @@ export class CustomMenubarControl extends MenubarControl {
 				}
 			}
 
-			const actions = menu ? createActions(this.toActionsArray(menu), title) : [];
+			const actions = menu ? getMenuActions(menu, title) : [];
 
 			if (this.menubar) {
 				if (!firstTime) {
@@ -723,10 +740,10 @@ export class CustomMenubarControl extends MenubarControl {
 		}
 	}
 
-	protected override updateMenubar(menu?: 'File' | 'Help'): void {
-		// Keep the recent-file cache current while collapsed, but defer building File and Help until reveal.
-		if (!menu || this.menubar?.isVisible) {
-			super.updateMenubar(menu);
+	protected override updateMenubar(change?: MenubarChange): void {
+		// Keep the recent-file cache current while collapsed, but defer rebuilding actions until reveal.
+		if (!change || this.menubar?.isVisible) {
+			super.updateMenubar(change);
 		}
 	}
 

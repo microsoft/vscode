@@ -20,7 +20,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IMenu, IMenuCreateOptions, IMenuService, MenuId, MenuItemAction, MenuRegistry, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { IMenu, IMenuChangeEvent, IMenuCreateOptions, IMenuService, MenuId, MenuItemAction, MenuRegistry, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { WorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -164,11 +164,17 @@ suite('CustomMenubarControl', () => {
 			override get onDidUpdateKeybindings() { return keybindings.event; }
 		}());
 		const reads: MenuId[] = [];
+		const editChanged = store.add(new Emitter<IMenuChangeEvent>());
+		let copyAsCommands: string[] = [];
+		const setCopyAsCommands = (...commands: string[]) => {
+			copyAsCommands = commands;
+			editChanged.fire(upcastPartial<IMenuChangeEvent>({ isStructuralChange: true }));
+		};
 		const action = (id: string) => instantiationService.createInstance(MenuItemAction, { id, title: id }, undefined, undefined, undefined, undefined);
 		instantiationService.stub(IMenuService, new class extends TestMenuService {
 			override createMenu(id: MenuId): IMenu {
 				return {
-					onDidChange: Event.None,
+					onDidChange: id === MenuId.MenubarEditMenu ? editChanged.event : Event.None,
 					dispose: () => { },
 					getActions: () => {
 						if (id === MenuId.MenubarMainMenu) {
@@ -183,6 +189,9 @@ suite('CustomMenubarControl', () => {
 						if (id === MenuId.MenubarFileMenu) {
 							return [['', [action('workbench.action.openRecent')]]];
 						}
+						if (id === MenuId.MenubarEditMenu && copyAsCommands.length) {
+							return [['', [new SubmenuItemAction({ submenu: MenuId.MenubarCopy, title: 'Copy As' }, undefined, copyAsCommands.map(action))]]];
+						}
 						if (id === MenuId.MenubarHelpMenu) {
 							return [['', [action('workbench.action.showAboutDialog')]]];
 						}
@@ -195,8 +204,33 @@ suite('CustomMenubarControl', () => {
 		const container = append(document.body, $('.menubar'));
 		store.add(toDisposable(() => container.remove()));
 		control.create(container);
-		return { control, container, reads, recents, updates, keybindings, configuration };
+		return { control, container, reads, recents, updates, keybindings, configuration, setCopyAsCommands };
 	}
+
+	test('refreshes nested recent and update actions only while contributed to Edit', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { control, reads, recents, updates, setCopyAsCommands } = createMenubar();
+		await timeout(250);
+		setCopyAsCommands('workbench.action.openRecent', 'workbench.action.showAboutDialog');
+		reads.length = 0;
+		recents.fire();
+		await timeout(250);
+		const recent = reads.splice(0);
+		updates.fire(State.CheckingForUpdates(true));
+		await timeout(250);
+		const update = reads.splice(0);
+
+		setCopyAsCommands();
+		reads.length = 0;
+		recents.fire();
+		updates.fire(State.Uninitialized);
+		await timeout(250);
+		control.dispose();
+		assert.deepStrictEqual({ recent, update, removed: reads }, {
+			recent: [MenuId.MenubarFileMenu, MenuId.MenubarEditMenu],
+			update: [MenuId.MenubarEditMenu, MenuId.MenubarHelpMenu],
+			removed: [MenuId.MenubarFileMenu, MenuId.MenubarHelpMenu]
+		});
+	}));
 
 	test('coalesces menu updates and keeps full refreshes in either order', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { control, reads, recents, updates, keybindings, configuration } = createMenubar();
@@ -233,9 +267,13 @@ suite('CustomMenubarControl', () => {
 		});
 	}));
 
+	function pressEnter(element: HTMLElement) {
+		element.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+	}
+
 	function openMenu(container: HTMLElement, title: string) {
 		const button = container.querySelector<HTMLElement>(`[aria-label="${title}"]`)!;
-		button.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+		pressEnter(button);
 		return [...button.querySelectorAll('.action-label')].map(item => item.textContent?.trim()).filter(Boolean);
 	}
 
@@ -267,21 +305,41 @@ suite('CustomMenubarControl', () => {
 		assert.deepStrictEqual({ collapsed, labels }, { collapsed: [], labels: ['second.txt', 'workbench.action.openRecent'] });
 	}));
 
-	(isMacintosh && !isWeb ? test.skip : test)('recovers updates after tabbing past the compact menu button', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	(isMacintosh && !isWeb ? test.skip : test)('flushes a still scheduled refresh only once when tabbing past the compact button', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { control, container, reads, updates } = createMenubar('compact');
 		await timeout(250);
 		reads.length = 0;
 		const button = container.querySelector<HTMLElement>('.menubar-menu-button[tabindex="0"]')!;
 		button.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
 		updates.fire(State.CheckingForUpdates(true));
+		button.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+		const immediate = reads.splice(0);
+		await timeout(250);
+		control.dispose();
+		assert.deepStrictEqual({ immediate, later: reads }, { immediate: [MenuId.MenubarHelpMenu], later: [] });
+	}));
+
+	(isMacintosh && !isWeb ? test.skip : test)('shows pending changes when immediately returning to the compact menu button', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		let file = 'before.txt';
+		const { control, container, reads, recents } = createMenubar('compact', () => file);
+		await timeout(250);
+		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+		reads.length = 0;
+		const button = container.querySelector<HTMLElement>('.menubar-menu-button[tabindex="0"]')!;
+		button.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+		file = 'after.txt';
+		recents.fire();
 		await timeout(250);
 		const focused = reads.splice(0);
 		button.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-		await timeout(250);
+		button.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
 		const afterBlur = reads.splice(0);
-		const sameButton = button.isConnected;
+		pressEnter(button);
+		const fileItem = button.querySelector<HTMLElement>('.action-item')!;
+		pressEnter(fileItem);
+		const recent = fileItem.querySelector('.monaco-submenu .action-label')?.textContent?.trim();
 		control.dispose();
-		assert.deepStrictEqual({ focused, afterBlur, sameButton }, { focused: [], afterBlur: allMenus, sameButton: true });
+		assert.deepStrictEqual({ focused, afterBlur, recent }, { focused: [], afterBlur: allMenus, recent: 'after.txt' });
 	}));
 
 	test('recomputes overflow when an update changes the available width', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
