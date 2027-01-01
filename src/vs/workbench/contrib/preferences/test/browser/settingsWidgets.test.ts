@@ -25,7 +25,7 @@ suite('ListSettingWidget', () => {
 					return hover;
 				}
 				hovers.add(target);
-				return { ...hover, dispose: () => hovers.delete(target) };
+				return { ...hover, dispose: () => { hover.dispose(); hovers.delete(target); } };
 			},
 		});
 		disposables.add(toDisposable(() => setBaseLayerHoverDelegate(previous)));
