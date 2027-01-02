@@ -2630,7 +2630,7 @@ class Trait<T> {
 }
 
 function isRecursiveToggle(node: ITreeNode<unknown, unknown>, altKey: boolean, collapseRecursive = false): boolean {
-	return collapseRecursive && !node.collapsed ? !altKey : altKey;
+	return collapseRecursive && node.collapsible && !node.collapsed ? !altKey : altKey;
 }
 
 class TreeNodeListMouseController<T, TFilterData, TRef> extends MouseController<ITreeNode<T, TFilterData>> {
@@ -3243,7 +3243,7 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 		return this.model.getNodeLocation(node);
 	}
 
-	collapse(location: TRef, recursive: boolean = false): boolean {
+	collapse(location: TRef, recursive = this.shouldCollapseRecursively(location)): boolean {
 		return this.model.setCollapsed(location, true, recursive);
 	}
 
@@ -3251,8 +3251,17 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 		return this.model.setCollapsed(location, false, recursive);
 	}
 
-	toggleCollapsed(location: TRef, recursive: boolean = false): boolean {
+	toggleCollapsed(location: TRef, recursive = this.shouldCollapseRecursively(location)): boolean {
 		return this.model.setCollapsed(location, undefined, recursive);
+	}
+
+	private shouldCollapseRecursively(location: TRef): boolean {
+		if (!this._options.collapseRecursive) {
+			return false;
+		}
+
+		const node = this.model.getNode(location);
+		return node.collapsible && !node.collapsed;
 	}
 
 	expandAll(): void {
@@ -3492,8 +3501,7 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 		const node = nodes[0];
 		const location = this.model.getNodeLocation(node);
-		const recursive = this.options.collapseRecursive && !node.collapsed && !e.altKey;
-		const didChange = this.model.setCollapsed(location, true, recursive);
+		const didChange = this.collapse(location, e.altKey ? false : undefined);
 
 		if (!didChange) {
 			const parentLocation = this.model.getParentNodeLocation(location);
@@ -3550,7 +3558,7 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 		const location = this.model.getNodeLocation(node);
 		const recursive = isRecursiveToggle(node, e.browserEvent.altKey, this.options.collapseRecursive);
 
-		this.model.setCollapsed(location, undefined, recursive);
+		this.toggleCollapsed(location, recursive);
 	}
 
 	protected abstract createModel(user: string, options: IAbstractTreeOptions<T, TFilterData>): ITreeModel<T, TFilterData, TRef>;

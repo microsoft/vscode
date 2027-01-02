@@ -881,7 +881,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		return this.nodeMapper.map(node);
 	}
 
-	collapse(element: T, recursive: boolean = false): boolean {
+	collapse(element: T, recursive?: boolean): boolean {
 		const node = this.getDataNode(element);
 		return this.tree.collapse(node === this.root ? null : node, recursive);
 	}
@@ -921,7 +921,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		return result;
 	}
 
-	toggleCollapsed(element: T, recursive: boolean = false): boolean {
+	toggleCollapsed(element: T, recursive?: boolean): boolean {
 		return this.tree.toggleCollapsed(this.getDataNode(element), recursive);
 	}
 
