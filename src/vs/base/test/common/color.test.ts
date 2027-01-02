@@ -285,6 +285,15 @@ suite('Color', () => {
 					assert.deepStrictEqual(Color.Format.CSS.parse('#0102030'), null);
 				});
 
+				test('unsupported rgb() and rgba() syntax', () => {
+					assert.deepStrictEqual(Color.Format.CSS.parse('rgb('), null);
+					assert.deepStrictEqual(Color.Format.CSS.parse('rgb(1, 2)'), null);
+					assert.deepStrictEqual(Color.Format.CSS.parse('rgb(1 2 3)'), null);
+					assert.deepStrictEqual(Color.Format.CSS.parse('rgba('), null);
+					assert.deepStrictEqual(Color.Format.CSS.parse('rgba(1, 2, 3)'), null);
+					assert.deepStrictEqual(Color.Format.CSS.parse('rgba(1 2 3 / 50%)'), null);
+				});
+
 				test('transparent', () => {
 					assert.deepStrictEqual(Color.Format.CSS.parse('transparent')!.rgba, new RGBA(0, 0, 0, 0));
 				});
