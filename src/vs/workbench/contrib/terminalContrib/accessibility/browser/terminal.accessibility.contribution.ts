@@ -5,7 +5,6 @@
 
 import type { Terminal } from '@xterm/xterm';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
-import { Event } from '../../../../../base/common/event.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { isWindows } from '../../../../../base/common/platform.js';
@@ -113,16 +112,6 @@ export class TerminalAccessibleViewContribution extends Disposable implements IT
 		addon.activate(xterm.raw);
 		this._xterm = xterm;
 		this._register(this._xterm.raw.onWriteParsed(async () => {
-			if (this._terminalService.activeInstance !== this._ctx.instance) {
-				return;
-			}
-			if (this._isTerminalAccessibleViewOpen() && this._xterm!.raw.buffer.active.baseY === 0) {
-				this._bufferProvider?.refresh();
-			}
-		}));
-
-		const onRequestUpdateEditor = Event.latch(this._xterm.raw.onScroll);
-		this._register(onRequestUpdateEditor(() => {
 			if (this._terminalService.activeInstance !== this._ctx.instance) {
 				return;
 			}
