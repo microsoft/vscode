@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { EditorViewLineState } from '../../../../browser/viewParts/editorViewGpu/editorViewLineState.js';
+import { EditorViewLineState, spliceUnknown } from '../../../../browser/viewParts/editorViewGpu/editorViewLineState.js';
 
 suite('EditorViewLineState', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -59,5 +59,37 @@ suite('EditorViewLineState', () => {
 		state.reset();
 		state.spliceLines(0, 0, 4);
 		assert.deepStrictEqual(state.foldingControlsToSend(0, [null, null, null, 'expanded']), [{ start: 0, controls: [null, null, null, 'expanded'] }]);
+	});
+
+	test('a small edit at the top of a large file copies no line below it in script', () => {
+		const values: (number | undefined)[] = Array.from({ length: 100_000 }, (_, i) => i);
+		let pushed = 0;
+		let removed = 0;
+		values.push = (...items) => {
+			pushed += items.length;
+			return Array.prototype.push.apply(values, items);
+		};
+		values.splice = (start: number, deleteCount?: number, ...items: (number | undefined)[]) => {
+			const result: (number | undefined)[] = Array.prototype.splice.call(values, start, deleteCount ?? values.length - start, ...items);
+			removed += result.length;
+			return result;
+		};
+
+		spliceUnknown(values, 1, 0, 1);
+		spliceUnknown(values, 3, 2, 0);
+
+		assert.deepStrictEqual(
+			{ pushed, removed, length: values.length, top: values.slice(0, 5) },
+			{ pushed: 0, removed: 2, length: 99_999, top: [0, undefined, 1, 4, 5] },
+		);
+	});
+
+	test('an insert too large to spread keeps the lines around it', () => {
+		const values: (number | undefined)[] = [0, 1, 2];
+		spliceUnknown(values, 1, 1, 200_000);
+		assert.deepStrictEqual(
+			{ length: values.length, ends: [values[0], values[1], values[200_000], values[200_001]] },
+			{ length: 200_002, ends: [0, undefined, undefined, 2] },
+		);
 	});
 });

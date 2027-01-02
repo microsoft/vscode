@@ -82,10 +82,11 @@ line's text and tokens only once the renderer paints, measures or minimaps it:
 lines stale, and the lines a renderer call reads are sent just before it.
 Opening a document, a theme change or a view remap (folding, word wrap) sends
 the visible lines rather than the document, and background tokenization of
-lines never shown sends nothing. Decorations and folding controls are sent
-only for the lines around the viewport (one renderer range of margin on each
-side), and queried again when they change or scrolling leaves those lines, so
-typing in a long document costs what it does in a short one. Large documents
+lines the canvas doesn't paint sends and draws nothing. Decorations and
+folding controls are sent only for the lines around the viewport (one renderer
+range of margin on each side), and queried again when they change or scrolling
+leaves those lines, so typing in a long document costs what it does in a short
+one. Large documents
 remain subject to normal editor and available-memory limits, not silent
 truncation.
 
@@ -175,8 +176,9 @@ View zones (CodeLens, peek views, inline chat, diff spacers),
 `lineNumber × lineHeight`. A line gets its own height from a `lineHeight`
 decoration or from TextMate `fontSize`/`lineHeight` theme rules
 (`editor.allowVariableLineHeights`), for example larger Markdown headings.
-Before each frame the adapter compares `viewLayout.getWhitespaces()`, the top
-padding and `viewLayout.getCustomLineHeights()` with what it last sent, and
+Before each frame the adapter compares the top padding,
+`viewLayout.getCustomLineHeights()` and, after view zones changed or lines were
+inserted or deleted, `viewLayout.getWhitespaces()` with what it last sent, and
 sends any change through one `setVerticalLayout` call.
 `getCustomLineHeights()` returns the same array until the heights change, so
 frames compare them without walking them. The renderer then places all GPU
