@@ -25,11 +25,13 @@ export async function updateConfig(newConfig: VsCodeConfiguration): Promise<VsCo
 
 namespace Config {
 	export const referencesCodeLens = 'typescript.referencesCodeLens.enabled';
+	export const showOnExportedObjectProperties = 'js/ts.referencesCodeLens.showOnExportedObjectProperties';
 }
 
 suite('TypeScript References', () => {
 	const configDefaults = Object.freeze<VsCodeConfiguration>({
 		[Config.referencesCodeLens]: true,
+		[Config.showOnExportedObjectProperties]: false,
 	});
 
 	const _disposables: vscode.Disposable[] = [];
@@ -90,6 +92,27 @@ suite('TypeScript References', () => {
 
 		const codeLenses = await getCodeLenses(testDocumentUri);
 		assert.strictEqual(codeLenses?.length, 0);
+	});
+
+	test('Shows references on direct properties of exported top-level objects when enabled', async () => {
+		const uri = vscode.Uri.parse('untitled:exportedObject.ts');
+		const editor = await createTestEditor(uri,
+			'export const options = {',
+			'	port: 3000,',
+			'	start() {},',
+			'	nested: { hidden: true },',
+			'} as const;',
+			'const local = { hidden: true };',
+			'namespace Internal { export const options = { hidden: true }; }',
+			'options.port; options.start();'
+		);
+		const getNames = (lenses: readonly vscode.CodeLens[] | undefined) => lenses?.map(lens => editor.document.getText(lens.range));
+		assert.deepStrictEqual(getNames(await getCodeLenses(uri)), ['options', 'options']);
+
+		await updateConfig({ [Config.showOnExportedObjectProperties]: true });
+		const lenses = await getCodeLenses(uri);
+		assert.deepStrictEqual(getNames(lenses), ['options', 'port', 'start', 'nested', 'options']);
+		assert.strictEqual(lenses?.find(lens => editor.document.getText(lens.range) === 'port')?.command?.command, 'editor.action.showReferences');
 	});
 
 	test.skip('Should not show duplicate references on ES5 class (https://github.com/microsoft/vscode/issues/90396)', async () => {
