@@ -3591,8 +3591,10 @@ export class Repository {
 
 	async revParse(ref: string): Promise<string | undefined> {
 		try {
-			const result = await fs.readFile(path.join(this.dotGit.path, ref), 'utf8');
-			return result.trim();
+			const result = (await fs.readFile(path.join(this.dotGit.path, ref), 'utf8')).trim();
+			if (isObjectId(result)) {
+				return result;
+			}
 		} catch (err) {
 			this.logger.warn(`[Git][revParse] Unable to read file: ${err.message}`);
 		}
