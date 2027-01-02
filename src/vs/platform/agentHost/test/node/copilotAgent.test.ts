@@ -18692,6 +18692,18 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('prevents npm commands from opening the external browser by default', () => {
+			const env = createCopilotCliEnvironment({
+				npm_config_browser: 'true',
+				NpM_cOnFiG_BrOwSeR: 'edge',
+			});
+
+			assert.deepStrictEqual(
+				Object.fromEntries(Object.entries(env).filter(([key]) => key.toLowerCase() === 'npm_config_browser')),
+				{ NPM_CONFIG_BROWSER: 'false' },
+			);
+		});
+
 		test('sets the default and configured skill character budgets', () => {
 			assert.deepStrictEqual([
 				createCopilotCliEnvironment({})['SKILL_CHAR_BUDGET'],
