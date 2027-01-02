@@ -1311,7 +1311,9 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 				newHttpProxy = newHttpProxy.substr(0, newHttpProxy.length - 1);
 			}
 
-			const newNoProxy = (this.configurationService.getValue<string[]>('http.noProxy') || []).map((item) => item.trim()).join(',')
+			const noProxyValue = this.configurationService.getValue<string[] | string>('http.noProxy');
+			const noProxyItems = Array.isArray(noProxyValue) ? noProxyValue : typeof noProxyValue === 'string' ? noProxyValue.split(',') : [];
+			const newNoProxy = noProxyItems.filter((item) => typeof item === 'string').map((item) => item.trim()).join(',')
 				|| (process.env['no_proxy'] || process.env['NO_PROXY'] || '').trim() || undefined; // Not standardized.
 			if ((newHttpProxy || '').indexOf('@') === -1 && (newHttpProxy !== this.currentHttpProxy || newNoProxy !== this.currentNoProxy)) {
 				this.currentHttpProxy = newHttpProxy;

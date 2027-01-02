@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import electron from 'electron';
 import type { BrowserWindow, BrowserWindowConstructorOptions, MessageBoxOptions, MessageBoxReturnValue, WebContents } from 'electron';
 import sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
@@ -26,7 +27,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { NativeParsedArgs } from '../../../environment/common/argv.js';
 import { FocusMode } from '../../../native/common/native.js';
 import { release } from 'os';
-import { BaseWindow } from '../../electron-main/windowImpl.js';
+import { BaseWindow, CodeWindow } from '../../electron-main/windowImpl.js';
 import { defaultBrowserWindowOptions, getAuxiliaryWindowRestoreMode, getClaimedAuxiliaryWindowMode, isBackgroundThrottlingAllowed, isHiddenWindowMode, runWindowRecovery } from '../../electron-main/windows.js';
 
 const displayBounds = { x: 0, y: 0, width: 1440, height: 900 };
@@ -454,4 +455,76 @@ suite('BaseWindow - hidden window mode', () => {
 			assert.deepStrictEqual([notifyFocus.callCount, show.callCount, focus.callCount], [0, 0, 0]);
 		});
 	}
+});
+
+
+suite('CodeWindow - http.noProxy', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const savedNoProxy = process.env['no_proxy'];
+	const savedNoProxyUpper = process.env['NO_PROXY'];
+
+	setup(() => {
+		delete process.env['no_proxy'];
+		delete process.env['NO_PROXY'];
+	});
+
+	teardown(() => {
+		sinon.restore();
+		if (savedNoProxy === undefined) {
+			delete process.env['no_proxy'];
+		} else {
+			process.env['no_proxy'] = savedNoProxy;
+		}
+		if (savedNoProxyUpper === undefined) {
+			delete process.env['NO_PROXY'];
+		} else {
+			process.env['NO_PROXY'] = savedNoProxyUpper;
+		}
+	});
+
+	function applyProxySettings(noProxy: unknown): string[] {
+		const bypassRules: string[] = [];
+		sinon.stub(electron.app, 'setProxy').resolves();
+		const window = Object.create(CodeWindow.prototype) as {
+			configurationService: IConfigurationService;
+			logService: NullLogService;
+			_win: { webContents: { session: { setProxy(options: { proxyBypassRules: string }): Promise<void> } } };
+			onConfigurationUpdated(e?: { affectsConfiguration(key: string): boolean }): void;
+		};
+		window.configurationService = new TestConfigurationService({ 'http.proxy': 'http://proxy.example:8080', 'http.noProxy': noProxy });
+		window.logService = new NullLogService();
+		window._win = {
+			webContents: {
+				session: {
+					setProxy: async options => { bypassRules.push(options.proxyBypassRules); }
+				}
+			}
+		};
+		window.onConfigurationUpdated({ affectsConfiguration: key => key === 'http.proxy' || key === 'http.noProxy' });
+		return bypassRules;
+	}
+
+	test('accepts a comma-separated string', () => {
+		assert.deepStrictEqual(applyProxySettings('localhost, example.com'), ['localhost,example.com,<local>']);
+	});
+
+	test('keeps a valid array', () => {
+		assert.deepStrictEqual(applyProxySettings(['localhost', ' example.com ']), ['localhost,example.com,<local>']);
+	});
+
+	test('ignores non-array invalid values', () => {
+		assert.deepStrictEqual(applyProxySettings(42), ['<local>']);
+		assert.deepStrictEqual(applyProxySettings({ host: 'localhost' }), ['<local>']);
+	});
+
+	test('ignores non-string array entries', () => {
+		assert.deepStrictEqual(applyProxySettings(['localhost', 1, ' example.com ', null]), ['localhost,example.com,<local>']);
+	});
+
+	test('falls back to the environment when the setting has no usable entries', () => {
+		process.env['no_proxy'] = 'env.example';
+		assert.deepStrictEqual(applyProxySettings(42), ['env.example,<local>']);
+		assert.deepStrictEqual(applyProxySettings(''), ['env.example,<local>']);
+	});
 });
