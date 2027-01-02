@@ -37,6 +37,16 @@ suite('ConfigurationRegistry', () => {
 		assert.deepStrictEqual(configurationRegistry.getConfigurationProperties()['[lang]'].default, { a: 2, c: 3 });
 	});
 
+	test('deregisters copies of extension defaults, but keeps other experiment defaults', () => {
+		const createDefaults = (id: string) => ({ overrides: { [id]: true }, source: { id } });
+		const experiment = { overrides: { 'experiment.a': true }, source: 'experiments' };
+
+		configurationRegistry.registerDefaultConfigurations([experiment, createDefaults('other'), createDefaults('ext')]);
+		configurationRegistry.deregisterDefaultConfigurations([createDefaults('ext'), { overrides: { 'experiment.b': true }, source: 'experiments' }]);
+
+		assert.deepStrictEqual(configurationRegistry.getRegisteredDefaultConfigurations(), [experiment, createDefaults('other')]);
+	});
+
 	test('configuration override defaults - prevent overriding default value', async () => {
 		configurationRegistry.registerConfiguration({
 			'id': '_test_default',
