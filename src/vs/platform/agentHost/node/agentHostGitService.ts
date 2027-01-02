@@ -1461,15 +1461,21 @@ export class AgentHostGitService implements IAgentHostGitService {
 		// Callers only get `undefined`, which surfaces as "git blob not found"
 		// whatever actually went wrong, so log the real reason.
 		return new Promise((resolve) => {
-			cp.execFile('git', args, { cwd: workingDirectory.fsPath, timeout: SHOW_BLOB_TIMEOUT_MS, encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
-				if (error) {
-					// The timeout above is the only thing that kills this process.
-					this._logService.warn(`[agentHostGitService] > git ${args.join(' ')} failed: ${formatGitError(args, SHOW_BLOB_TIMEOUT_MS, error.killed === true, error, (stderr as Buffer).toString())}`);
-					resolve(undefined);
-					return;
-				}
-				resolve(VSBuffer.wrap(stdout as Buffer));
-			});
+			try {
+				cp.execFile('git', args, { cwd: workingDirectory.fsPath, timeout: SHOW_BLOB_TIMEOUT_MS, encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
+					if (error) {
+						// The timeout above is the only thing that kills this process.
+						this._logService.warn(`[agentHostGitService] > git ${args.join(' ')} failed: ${formatGitError(args, SHOW_BLOB_TIMEOUT_MS, error.killed === true, error, (stderr as Buffer).toString())}`);
+						resolve(undefined);
+						return;
+					}
+					resolve(VSBuffer.wrap(stdout as Buffer));
+				});
+			} catch (error) {
+				const err = error as Error;
+				this._logService.warn(`[agentHostGitService] > git ${args.join(' ')} failed to spawn in ${workingDirectory.fsPath}: ${err.message}`);
+				resolve(undefined);
+			}
 		});
 	}
 
@@ -1967,7 +1973,9 @@ export class AgentHostGitService implements IAgentHostGitService {
 			// Default maxBuffer is 32MB — Node's default is ~1MB, which is
 			// easy to exceed for diff output in large repos. Exceeding it
 			// causes execFile to error and we'd silently drop the diff.
-			const child = cp.execFile('git', [...args], { cwd: workingDirectory.fsPath, env, maxBuffer: options?.maxBuffer ?? 32 * 1024 * 1024 }, (error, stdout, stderr) => {
+			let child: cp.ChildProcess;
+			try {
+				child = cp.execFile('git', [...args], { cwd: workingDirectory.fsPath, env, maxBuffer: options?.maxBuffer ?? 32 * 1024 * 1024 }, (error, stdout, stderr) => {
 				clearTimeout(timer);
 				if (error) {
 					// stderr is summarized in the thrown error message to keep
@@ -1995,6 +2003,17 @@ export class AgentHostGitService implements IAgentHostGitService {
 				}
 				resolve(stdout);
 			});
+			} catch (error) {
+				clearTimeout(timer);
+				const err = error as cp.ExecFileException;
+				this._logService.warn(`[agentHostGitService] > git ${args.join(' ')} failed to spawn in ${workingDirectory.fsPath}: ${err.message}`);
+				if (options?.throwOnError) {
+					reject(new GitCommandError(formatGitError(args, timeoutMs, false, err, ''), '', err));
+					return;
+				}
+				resolve(undefined);
+				return;
+			}
 			// `execFile` keeps its own listener for the buffered result; an
 			// extra one just tees the same chunks for live progress.
 			const onStderr = options?.onStderr;
