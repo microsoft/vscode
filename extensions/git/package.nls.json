@@ -166,7 +166,7 @@
 	"config.autoRepositoryDetection.true": "Scan for both subfolders of the current opened folder and parent folders of open files.",
 	"config.autoRepositoryDetection.false": "Disable automatic repository scanning.",
 	"config.autoRepositoryDetection.subFolders": "Scan for subfolders of the currently opened folder.",
-	"config.autoRepositoryDetection.openEditors": "Scan for parent folders of open files.",
+	"config.autoRepositoryDetection.openEditors": "Scan for parent folders of open files. In a workspace with multiple folders, the repository of a folder is only opened once a file in it is open.",
 	"config.autorefresh": "Whether auto refreshing is enabled.",
 	"config.autofetch": "When set to true, commits will automatically be fetched from the default remote of the current Git repository. Setting to `all` will fetch from all remotes.",
 	"config.autofetchPeriod": "Duration in seconds between each automatic git fetch, when `#git.autofetch#` is enabled.",

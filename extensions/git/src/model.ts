@@ -524,6 +524,27 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		this.possibleGitRepositoryPaths.clear();
 	}
 
+	/**
+	 * Whether a repository only opens once a file in it is open.
+	 */
+	private get isOpenEditorsDetection(): boolean {
+		return workspace.getConfiguration('git').get<boolean | 'subFolders' | 'openEditors'>('autoRepositoryDetection') === 'openEditors';
+	}
+
+	/**
+	 * Returns the workspace folders whose repository to open when `folders` were added. A workspace can have hundreds of
+	 * folders, so with `openEditors` only the folder of a single-folder workspace opens. It can be the one that is left
+	 * after other folders were removed.
+	 */
+	private getWorkspaceFoldersToOpen(folders: readonly WorkspaceFolder[]): readonly WorkspaceFolder[] {
+		if (!this.isOpenEditorsDetection) {
+			return folders;
+		}
+
+		const workspaceFolders = workspace.workspaceFolders ?? [];
+		return workspaceFolders.length === 1 ? workspaceFolders : [];
+	}
+
 	private async onDidChangeWorkspaceFolders({ added, removed }: WorkspaceFoldersChangeEvent): Promise<void> {
 		// A folder that switched to another of its locations shows the repository of that location only
 		const switches = this.workspaceFolderRepositories.getFolderLocationSwitches({ added, removed });
@@ -537,7 +558,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		}
 
 		try {
-			const possibleRepositoryFolders = added
+			const possibleRepositoryFolders = this.getWorkspaceFoldersToOpen(added)
 				.filter(folder => !this.getOpenRepository(folder.uri));
 
 			const activeRepositoriesList = window.visibleTextEditors
@@ -596,7 +617,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			return;
 		}
 
-		const possibleRepositoryFolders = (workspace.workspaceFolders || [])
+		const possibleRepositoryFolders = this.getWorkspaceFoldersToOpen(workspace.workspaceFolders ?? [])
 			.filter(folder => workspace.getConfiguration('git', folder.uri).get<boolean>('enabled') === true)
 			.filter(folder => !this.getOpenRepository(folder.uri));
 
@@ -606,6 +627,11 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		this.logger.trace(`[Model][onDidChangeConfiguration] Workspace folders: [${possibleRepositoryFolders.map(p => p.uri.fsPath).join(', ')}]`);
 		possibleRepositoryFolders.forEach(p => this.openRepository(p.uri.fsPath));
 		repositoriesToDispose.forEach(r => this.disposeRepository(r));
+
+		if (this.isOpenEditorsDetection) {
+			// Git can be enabled again for the repositories of editors that are open already
+			this.onDidChangeVisibleTextEditors(window.visibleTextEditors);
+		}
 	}
 
 	private async onDidChangeVisibleTextEditors(editors: readonly TextEditor[]): Promise<void> {
