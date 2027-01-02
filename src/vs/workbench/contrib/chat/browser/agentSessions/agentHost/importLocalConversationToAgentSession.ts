@@ -20,6 +20,7 @@ import { IRange } from '../../../../../../editor/common/core/range.js';
 import { isLocation, type Location } from '../../../../../../editor/common/languages.js';
 import { localize } from '../../../../../../nls.js';
 import { identityAgentHostResourceUriMapper, type IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { getByokLmAgentModelId } from '../../../../../../platform/agentHost/common/agentHostByokLm.js';
 import type { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { MessageAttachmentKind, MessageKind, readUsageInfoMeta, ResponsePartKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, type AgentSelection, type ErrorInfo, type ITurnTokenTotal, type MessageAttachment, type ModelSelection, type ResponsePart, type StringOrMarkdown, type ToolCallCancelledState, type ToolCallCompletedState, type ToolResultContent, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ElicitationState, IChatToolInvocation, isLegacyChatTerminalToolInvocationData, ToolConfirmKind, type IChatCodeCitation, type IChatConfirmation, type IChatContentInlineReference, type IChatContentReference, type IChatElicitationRequest, type IChatElicitationRequestSerialized, type IChatInfoMessage, type IChatMultiDiffData, type IChatMultiDiffDataSerialized, type IChatMultiDiffInnerData, type IChatQuestion, type IChatQuestionAnswerValue, type IChatQuestionCarousel, type IChatToolInvocationSerialized, type IChatWarningMessage, type IToolResultOutputDetailsSerialized, type ToolDeniedReason } from '../../../common/chatService/chatService.js';
@@ -753,15 +754,25 @@ export interface IImportedTurnsOptions {
 }
 
 /**
- * Resolves a local language model identifier (e.g. `copilot/gpt-5`) to the raw
- * Copilot catalog id that Copilot agent-host sessions use. Models from other
- * vendors are not in that catalog and resolve to `undefined`, so the session's
- * model applies.
+ * Resolves a local language model identifier (e.g. `copilot/gpt-5` or a BYOK
+ * identifier like `oaicopilot/deepseek-flash::zh`) to the Copilot agent-host
+ * model selection. Models from other non-BYOK vendors are not in that catalog
+ * and resolve to `undefined`, so the session's model applies.
  */
 export function resolveImportedCopilotModel(languageModelsService: ILanguageModelsService, languageModelIdentifier: string): ModelSelection | undefined {
 	const metadata = languageModelsService.lookupLanguageModel(languageModelIdentifier);
 	if (metadata) {
-		return metadata.vendor === 'copilot' ? { id: metadata.id } : undefined;
+		if (metadata.vendor === 'copilot') {
+			return { id: metadata.id };
+		}
+		if (metadata.isBYOK) {
+			return {
+				id: metadata.targetChatSessionType
+					? metadata.id
+					: getByokLmAgentModelId({ vendor: metadata.vendor, id: metadata.id, modelIdentifier: languageModelIdentifier }),
+			};
+		}
+		return undefined;
 	}
 	const prefix = 'copilot/';
 	return languageModelIdentifier.startsWith(prefix) && languageModelIdentifier.length > prefix.length
