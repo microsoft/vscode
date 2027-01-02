@@ -1725,7 +1725,8 @@ export class ConfigurationDefaultOverridesContribution extends Disposable implem
 			// resetting the overrides too early.
 			await this.extensionService.whenInstalledExtensionsRegistered();
 			this.logService.trace('ConfigurationService#updateDefaults: resetting the defaults');
-			this.configurationService.reloadConfiguration(ConfigurationTarget.DEFAULT);
+			await this.configurationService.reloadConfiguration(ConfigurationTarget.DEFAULT);
+			this.experimentalSettingsService.markInitialDefaultsApplied();
 		}
 	}
 

@@ -32,7 +32,7 @@ import { IAccessibilityService } from '../../../../../platform/accessibility/com
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextMenuService } from '../../../../../platform/contextview/browser/contextMenuService.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
@@ -49,6 +49,7 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
+import { IExperimentalSettingsService } from '../../../../services/configuration/common/experimentalSettings.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
@@ -151,6 +152,7 @@ suite('Release notes editor Try This integration', () => {
 		instantiationService.stub(IAccessibilityService, new TestAccessibilityService());
 		instantiationService.stub(IKeybindingService, new MockKeybindingService());
 		instantiationService.stub(IConfigurationService, new TestConfigurationService({ update: { showReleaseNotes: true } }));
+		instantiationService.stub(IExperimentalSettingsService, { whenInitialDefaultsApplied: Promise.resolve() });
 		instantiationService.stub(IProductService, { quality: 'stable', enableTelemetry: false });
 		instantiationService.stub(IEnvironmentService, { isBuilt: false });
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
@@ -169,9 +171,10 @@ suite('Release notes editor Try This integration', () => {
 	function createVideoManager(enabled: boolean, explicit = false, sessionsWindow = false) {
 		manager.dispose();
 		const telemetry = new TestExperimentTriggerTelemetryService();
-		const configuration = new TestConfigurationService({ update: { showReleaseNotes: true, showReleaseHighlightsVideo: enabled } });
-		const inspect = stub(configuration, 'inspect').callsFake(() => ({ value: enabled, defaultValue: enabled, ...(explicit ? { userValue: enabled } : {}) }));
-		store.add(toDisposable(() => inspect.restore()));
+		const configuration = new TestExperimentConfigurationService({
+			'update.showReleaseNotes': true,
+			'update.showReleaseHighlightsVideo': enabled,
+		}, explicit ? { 'update.showReleaseHighlightsVideo': enabled } : {});
 		const request = stub().callsFake(async () => ({ res: { statusCode: 200, headers: {} }, stream: bufferToStream(VSBuffer.fromString(markdown)) }));
 		instantiationService.stub(IConfigurationService, configuration);
 		instantiationService.stub(ITelemetryService, telemetry);
@@ -203,6 +206,41 @@ suite('Release notes editor Try This integration', () => {
 			triggers: !isWeb && !explicit && !sessionsWindow ? ['config.update.showReleaseHighlightsVideo'] : [],
 			video: !isWeb && !sessionsWindow && enabled,
 		}))));
+	});
+
+	if (!isWeb) {
+		test('automatic release notes use the delayed video default on the first render', async () => {
+			markdown = releaseNotesWithHighlightsVideo;
+			const waiting = new DeferredPromise<void>();
+			const defaults = new DeferredPromise<void>();
+			instantiationService.stub(IExperimentalSettingsService, {
+				get whenInitialDefaultsApplied() {
+					waiting.complete();
+					return defaults.p;
+				},
+			});
+			const { configuration, telemetry } = createVideoManager(false);
+			const opening = manager.show('1.147.0', false, 'automaticUpdate');
+			await waiting.p;
+			const before = { renders: html.length, triggers: [...telemetry.triggers] };
+			await configuration.setUserConfiguration('update.showReleaseHighlightsVideo', true);
+			defaults.complete();
+			await opening;
+			assert.deepStrictEqual({ before, videos: html.map(value => value.includes('<video')), triggers: telemetry.triggers }, {
+				before: { renders: 0, triggers: [] }, videos: [true], triggers: ['config.update.showReleaseHighlightsVideo'],
+			});
+		});
+	}
+
+	test('automatic release notes skip the wait without a video or with an explicit preference', async () => {
+		const wait = spy(() => Promise.resolve());
+		instantiationService.stub(IExperimentalSettingsService, { get whenInitialDefaultsApplied() { return wait(); } });
+		createVideoManager(false);
+		await manager.show('1.147.0', false, 'automaticUpdate');
+		markdown = releaseNotesWithHighlightsVideo;
+		createVideoManager(false, true);
+		await manager.show('1.147.0', false, 'automaticUpdate');
+		assert.deepStrictEqual({ waits: wait.callCount, videos: html.map(value => value.includes('<video')) }, { waits: 0, videos: [false, false] });
 	});
 
 	test('missing videos stay cached until a fresh manager fetches the later revision', async () => {
