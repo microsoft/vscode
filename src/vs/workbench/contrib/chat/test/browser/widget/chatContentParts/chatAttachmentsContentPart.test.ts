@@ -8,6 +8,7 @@ import sinon from 'sinon';
 import { DeferredPromise, retry, timeout } from '../../../../../../../base/common/async.js';
 import * as dom from '../../../../../../../base/browser/dom.js';
 import { isManagedHoverTooltipHTMLElement } from '../../../../../../../base/browser/ui/hover/hover.js';
+import { setHoverDelegateFactory } from '../../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { decodeBase64 } from '../../../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../../../base/common/cancellation.js';
@@ -728,6 +729,21 @@ suite('ChatAttachmentsContentPart', () => {
 
 			const showMoreLabel = part.domNode!.querySelector('.chat-attachments-show-more-button .chat-attached-context-custom-text')?.textContent;
 			assert.strictEqual(showMoreLabel, '1 more');
+		});
+
+		test('disposes the hover delegates of the save buttons with the attachments', () => {
+			let disposed = 0;
+			setHoverDelegateFactory(() => ({ delay: -1, showHover: () => undefined, dispose: () => { disposed++; } }));
+			disposables.add(toDisposable(() => setHoverDelegateFactory(() => ({ delay: -1, showHover: () => undefined, dispose: () => { } }))));
+
+			const part = instantiationService.createInstance(
+				ChatAttachmentsContentPart,
+				{ variables: [createFileEntry('file.ts'), createImageEntry('image.png', new Uint8Array([0x89, 0x50, 0x4E, 0x47]))], sessionResource: undefined }
+			);
+			part.dispose();
+
+			// One for each save button. The default hover delegate is shared and never disposed.
+			assert.strictEqual(disposed, 2);
 		});
 
 		test('should have chat-attached-context class on domNode', () => {
