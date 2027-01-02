@@ -84,6 +84,8 @@ export class ExtHostDebugService extends ExtHostDebugServiceBase {
 				this._terminalDisposedListener = this._register(this._terminalService.onDidCloseTerminal(terminal => {
 					this._integratedTerminalInstances.onTerminalClosed(terminal);
 				}));
+				// Mark terminals as unused when their session ends, see #112055
+				this._register(this.onDidTerminateDebugSession(session => this._integratedTerminalInstances.free(session.id)));
 			}
 
 			const configProvider = await this._configurationService.getConfigProvider();
@@ -198,13 +200,8 @@ export class ExtHostDebugService extends ExtHostDebugServiceBase {
 				terminal.sendText(command);
 			}
 
-			// Mark terminal as unused when its session ends, see #112055
-			const sessionListener = this.onDidTerminateDebugSession(s => {
-				if (s.id === sessionId) {
-					this._integratedTerminalInstances.free(terminal);
-					sessionListener.dispose();
-				}
-			});
+			// Not earlier: nobody stops a command that is sent after its session ended, so that terminal is still in use
+			this._integratedTerminalInstances.setSession(terminal, sessionId);
 
 			return shellProcessId;
 
@@ -239,7 +236,7 @@ class DebugTerminalCollection {
 	 */
 	private static minUseDelay = 1000;
 
-	private _terminalInstances = new Map<vscode.Terminal, { lastUsedAt: number; config: string }>();
+	private _terminalInstances = new Map<vscode.Terminal, { lastUsedAt: number; config: string; sessionId?: string }>();
 
 	public async checkout(config: string, name: string, cleanupOthersByName = false) {
 		const entries = [...this._terminalInstances.entries()];
@@ -268,6 +265,7 @@ class DebugTerminalCollection {
 			}
 
 			termInfo.lastUsedAt = now;
+			termInfo.sessionId = undefined;
 			return terminal;
 		}));
 
@@ -278,10 +276,18 @@ class DebugTerminalCollection {
 		this._terminalInstances.set(terminal, { lastUsedAt: Date.now(), config: termConfig });
 	}
 
-	public free(terminal: vscode.Terminal) {
+	public setSession(terminal: vscode.Terminal, sessionId: string) {
 		const info = this._terminalInstances.get(terminal);
 		if (info) {
-			info.lastUsedAt = -1;
+			info.sessionId = sessionId;
+		}
+	}
+
+	public free(sessionId: string) {
+		for (const info of this._terminalInstances.values()) {
+			if (info.sessionId === sessionId) {
+				info.lastUsedAt = -1;
+			}
 		}
 	}
 
