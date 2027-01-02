@@ -22,6 +22,7 @@ import { FindReplaceState, FindReplaceStateChangedEvent, INewFindReplaceState } 
 import { FindWidget, IFindController, NLS_NO_RESULTS } from './findWidget.js';
 import * as nls from '../../../../nls.js';
 import { MenuId } from '../../../../platform/actions/common/actions.js';
+import { ICommandMetadata } from '../../../../platform/commands/common/commands.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
@@ -932,14 +933,44 @@ export class MoveToMatchFindAction extends EditorAction {
 	}
 }
 
+export interface ISelectionMatchFindArguments {
+	/**
+	 * `always` (default): seed the search string from the selection, or from the word at the cursor when the selection is empty.
+	 * `selection`: seed the search string only from a non-empty selection, otherwise continue with the current search string.
+	 *
+	 * This deliberately does not follow `editor.find.seedSearchStringFromSelection` (see #165977).
+	 */
+	seedSearchStringFromSelection?: 'always' | 'selection';
+}
+
+const selectionMatchFindArgs: ICommandMetadata['args'] = [{
+	name: 'args',
+	isOptional: true,
+	schema: {
+		type: 'object',
+		properties: {
+			seedSearchStringFromSelection: {
+				type: 'string',
+				enum: ['always', 'selection'],
+				enumDescriptions: [
+					nls.localize('selectionMatchFindAction.seed.always', "Seed the search string from the selection, or from the word at the cursor when the selection is empty."),
+					nls.localize('selectionMatchFindAction.seed.selection', "Seed the search string only from a non-empty selection, otherwise continue with the current search string.")
+				],
+				default: 'always'
+			}
+		}
+	}
+}];
+
 export abstract class SelectionMatchFindAction extends EditorAction {
-	public async run(accessor: ServicesAccessor, editor: ICodeEditor): Promise<void> {
+	public async run(accessor: ServicesAccessor, editor: ICodeEditor, args?: ISelectionMatchFindArguments): Promise<void> {
 		const controller = CommonFindController.get(editor);
 		if (!controller) {
 			return;
 		}
 
-		const selectionSearchString = getSelectionSearchString(editor, 'single', false);
+		const seedSearchStringFromNonEmptySelection = args?.seedSearchStringFromSelection === 'selection';
+		const selectionSearchString = getSelectionSearchString(editor, 'single', seedSearchStringFromNonEmptySelection);
 		if (selectionSearchString) {
 			controller.setSearchString(selectionSearchString);
 		}
@@ -972,6 +1003,10 @@ export class NextSelectionMatchFindAction extends SelectionMatchFindAction {
 				kbExpr: EditorContextKeys.focus,
 				primary: KeyMod.CtrlCmd | KeyCode.F3,
 				weight: KeybindingWeight.EditorContrib
+			},
+			metadata: {
+				description: nls.localize2('nextSelectionMatchFindAction.description', "Move to the next occurrence of the selection, or of the word at the cursor."),
+				args: selectionMatchFindArgs
 			}
 		});
 	}
@@ -992,6 +1027,10 @@ export class PreviousSelectionMatchFindAction extends SelectionMatchFindAction {
 				kbExpr: EditorContextKeys.focus,
 				primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.F3,
 				weight: KeybindingWeight.EditorContrib
+			},
+			metadata: {
+				description: nls.localize2('previousSelectionMatchFindAction.description', "Move to the previous occurrence of the selection, or of the word at the cursor."),
+				args: selectionMatchFindArgs
 			}
 		});
 	}

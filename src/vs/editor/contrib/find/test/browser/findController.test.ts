@@ -13,7 +13,7 @@ import { EditOperation } from '../../../../common/core/editOperation.js';
 import { Position } from '../../../../common/core/position.js';
 import { Range } from '../../../../common/core/range.js';
 import { Selection } from '../../../../common/core/selection.js';
-import { CommonFindController, FindStartFocusAction, IFindStartOptions, NextMatchFindAction, NextSelectionMatchFindAction, StartFindAction, StartFindReplaceAction, StartFindWithArgsAction, StartFindWithSelectionAction } from '../../browser/findController.js';
+import { CommonFindController, FindStartFocusAction, IFindStartOptions, NextMatchFindAction, NextSelectionMatchFindAction, PreviousSelectionMatchFindAction, StartFindAction, StartFindReplaceAction, StartFindWithArgsAction, StartFindWithSelectionAction } from '../../browser/findController.js';
 import { CONTEXT_FIND_INPUT_FOCUSED } from '../../browser/findModel.js';
 import { INewFindReplaceState } from '../../browser/findState.js';
 import { withAsyncTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
@@ -519,6 +519,129 @@ suite('FindController', () => {
 			assert.deepStrictEqual(editor.getSelections()!.map(fromSelection), [
 				[3, 1, 3, 9]
 			]);
+
+			findController.dispose();
+		});
+	});
+
+	test('issue #165977: Find Next Selection uses an explicit selection even with seedSearchStringFromSelection: never', async () => {
+		await withAsyncTestCodeEditor([
+			'foo bar',
+			'bar foo'
+		], { serviceCollection: serviceCollection, find: { seedSearchStringFromSelection: 'never' } }, async (editor) => {
+			clipboardState = '';
+			const findController = editor.registerAndInstantiateContribution(TestFindController.ID, TestFindController);
+			const nextSelectionMatchFindAction = new NextSelectionMatchFindAction();
+
+			findController.setSearchString('foo');
+			editor.setSelection(new Selection(1, 5, 1, 8));
+
+			await editor.runAction(nextSelectionMatchFindAction);
+			assert.strictEqual(findController.getState().searchString, 'bar');
+			assert.deepStrictEqual(fromSelection(editor.getSelection()!), [2, 1, 2, 4]);
+
+			findController.dispose();
+		});
+	});
+
+	test('issue #137550: Find Next Selection uses the word at the cursor even with seedSearchStringFromSelection: selection', async () => {
+		await withAsyncTestCodeEditor([
+			'foo bar',
+			'bar foo'
+		], { serviceCollection: serviceCollection, find: { seedSearchStringFromSelection: 'selection' } }, async (editor) => {
+			clipboardState = '';
+			const findController = editor.registerAndInstantiateContribution(TestFindController.ID, TestFindController);
+			const nextSelectionMatchFindAction = new NextSelectionMatchFindAction();
+
+			editor.setSelection(new Selection(1, 2, 1, 2));
+
+			await editor.runAction(nextSelectionMatchFindAction);
+			assert.strictEqual(findController.getState().searchString, 'foo');
+			assert.deepStrictEqual(fromSelection(editor.getSelection()!), [2, 5, 2, 8]);
+
+			findController.dispose();
+		});
+	});
+
+	test('issue #300085: Find Next Selection with seedSearchStringFromSelection: selection argument continues the search when nothing is selected', async () => {
+		await withAsyncTestCodeEditor([
+			'foo bar',
+			'bar foo'
+		], { serviceCollection: serviceCollection }, async (editor) => {
+			clipboardState = '';
+			const findController = editor.registerAndInstantiateContribution(TestFindController.ID, TestFindController);
+			const nextSelectionMatchFindAction = new NextSelectionMatchFindAction();
+			const args = { seedSearchStringFromSelection: 'selection' };
+
+			// a non-empty selection still seeds the search string
+			editor.setSelection(new Selection(1, 1, 1, 4));
+			await editor.runAction(nextSelectionMatchFindAction, args);
+			assert.strictEqual(findController.getState().searchString, 'foo');
+			assert.deepStrictEqual(fromSelection(editor.getSelection()!), [2, 5, 2, 8]);
+
+			// the word at the cursor does not
+			editor.setSelection(new Selection(2, 2, 2, 2));
+			await editor.runAction(nextSelectionMatchFindAction, args);
+			assert.strictEqual(findController.getState().searchString, 'foo');
+			assert.deepStrictEqual(fromSelection(editor.getSelection()!), [2, 5, 2, 8]);
+
+			// a new non-empty selection replaces the search string
+			editor.setSelection(new Selection(1, 5, 1, 8));
+			await editor.runAction(nextSelectionMatchFindAction, args);
+			assert.strictEqual(findController.getState().searchString, 'bar');
+			assert.deepStrictEqual(fromSelection(editor.getSelection()!), [2, 1, 2, 4]);
+
+			findController.dispose();
+		});
+	});
+
+	test('issue #300085: Find Next Selection with seedSearchStringFromSelection: selection argument continues the search after replacing a match', async () => {
+		await withAsyncTestCodeEditor([
+			'foo',
+			'foo',
+			'foo'
+		], { serviceCollection: serviceCollection }, async (editor) => {
+			clipboardState = '';
+			const findController = editor.registerAndInstantiateContribution(TestFindController.ID, TestFindController);
+			const nextSelectionMatchFindAction = new NextSelectionMatchFindAction();
+			const args = { seedSearchStringFromSelection: 'selection' };
+
+			editor.setSelection(new Selection(1, 1, 1, 4));
+			await editor.runAction(nextSelectionMatchFindAction, args);
+			assert.deepStrictEqual(fromSelection(editor.getSelection()!), [2, 1, 2, 4]);
+
+			// paste "bar" over the match, leaving the cursor after it
+			editor.executeEdits('test', [EditOperation.replace(new Range(2, 1, 2, 4), 'bar')], [new Selection(2, 4, 2, 4)]);
+
+			await editor.runAction(nextSelectionMatchFindAction, args);
+			assert.strictEqual(findController.getState().searchString, 'foo');
+			assert.deepStrictEqual(fromSelection(editor.getSelection()!), [3, 1, 3, 4]);
+
+			findController.dispose();
+		});
+	});
+
+	test('issue #300085: Find Previous Selection right after replacing a match does not select the replaced text', async () => {
+		await withAsyncTestCodeEditor([
+			'foo',
+			'foo'
+		], { serviceCollection: serviceCollection }, async (editor) => {
+			clipboardState = '';
+			const findController = editor.registerAndInstantiateContribution(TestFindController.ID, TestFindController);
+			const nextSelectionMatchFindAction = new NextSelectionMatchFindAction();
+			const previousSelectionMatchFindAction = new PreviousSelectionMatchFindAction();
+			const args = { seedSearchStringFromSelection: 'selection' };
+
+			editor.setSelection(new Selection(1, 1, 1, 4));
+			await editor.runAction(nextSelectionMatchFindAction, args);
+			assert.deepStrictEqual(fromSelection(editor.getSelection()!), [2, 1, 2, 4]);
+
+			// replace the match and navigate back without waiting for the deferred match update
+			editor.executeEdits('test', [EditOperation.replace(new Range(2, 1, 2, 4), 'bar')], [new Selection(2, 4, 2, 4)]);
+			await editor.runAction(previousSelectionMatchFindAction, args);
+
+			assert.strictEqual(findController.getState().searchString, 'foo');
+			assert.deepStrictEqual(fromSelection(editor.getSelection()!), [1, 1, 1, 4]);
 
 			findController.dispose();
 		});
