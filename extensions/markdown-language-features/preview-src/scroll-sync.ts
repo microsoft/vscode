@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { findSourceLineEntryForTarget } from '../src/util/fragmentTarget';
 import { SourceLineMap } from '../src/util/sourceLineMap';
 import { SettingsManager } from './settings';
 
@@ -319,12 +320,19 @@ export function getEditorLineNumberForPageOffset(offset: number, documentVersion
 }
 
 /**
- * Try to find the html element by using a fragment id
+ * Try to find the code line element for the element with a fragment id.
+ *
+ * The target may be a code line element itself, such as a heading, or an element without a source line,
+ * such as an inline `<a id="...">` in a list item or an element in a raw html block.
  */
 export function getLineElementForFragment(fragment: string, documentVersion: number): CodeLineElement | undefined {
-	return getCodeLineMap(documentVersion).elements.find((element) => {
-		return element.element.id === fragment;
-	});
+	const target = document.getElementById(fragment);
+	if (!target) {
+		return undefined;
+	}
+
+	const elements = getCodeLineMap(documentVersion).elements.filter(element => element.line >= 0);
+	return findSourceLineEntryForTarget(elements, target);
 }
 
 function* getParentsWithTagName<T extends HTMLElement>(element: HTMLElement, tagName: string): Iterable<T> {
