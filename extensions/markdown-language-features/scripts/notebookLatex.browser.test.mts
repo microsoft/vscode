@@ -129,6 +129,7 @@ describe('Notebook math', () => {
 		{ source: 'echo $? $@ Next $ z $', text: ['z'] },
 		{ source: '$(x) / $(y) Next $ z $', text: ['z'] },
 		{ source: '$().hide(); $().show() Next $ z $', text: ['z'] },
+		{ source: '> $$\n> x\n> $$ then [$5](url) and $ z $\n\n# End', text: ['x', 'z'], heading: 'End' },
 		{ source: '<div>$( ) Next $(x)$ and $() + y $</div>', text: ['(x)', '()+y'] },
 		{ source: '$("#id") Next $ z $', text: ['z'] },
 		{ source: 'Before $a<x-y>b$ and $a<x-2>b$', text: ['a<x\u2212y>b', 'a<x\u22122>b'] },
@@ -298,7 +299,7 @@ describe('Notebook math', () => {
 			const renderer = await openNotebook();
 			const actual = await renderer.evaluate(render => {
 				const tex = '\\begin{equation}x\\end{equation}';
-				const images = render(`![${tex}](a.png) ![caption\n${tex}](b.png)`, 'text/markdown');
+				const images = render(`![${tex}](a.png) ![caption\n${tex}](b.png) ![[text ](url)\n${tex}](c.png) ![![$5](i.png) $ x $](o.png)`, 'text/markdown');
 				const root = render('Before\n\\begin{equation}x\\end{equation} after $y$', 'text/markdown');
 				const display = root.querySelector('p > span.katex-block');
 				const matrix = '\\begin{bmatrix}1\\end{bmatrix}';
@@ -332,7 +333,7 @@ describe('Notebook math', () => {
 					{ suffix: ' + \\overline after ', formulas: ['1', 'z'], errors: 0 },
 					{ suffix: ' + \\bigl[x,\\frac{1} after ', formulas: ['1', 'z'], errors: 0 },
 				],
-				alt: ['\\begin{equation}x\\end{equation}', 'caption\n\\begin{equation}x\\end{equation}'],
+				alt: ['\\begin{equation}x\\end{equation}', 'caption\n\\begin{equation}x\\end{equation}', 'text \n\\begin{equation}x\\end{equation}', '$5 $ x $'],
 				paragraphs: 1, before: 'Before', after: ' after ', formulas: ['x', 'y'],
 			});
 		});

@@ -63,6 +63,17 @@ suite('markdown.engine', () => {
 			}, { formulas: ['x ', ' z '], shell: true });
 		});
 
+		test('Keeps Markdown after multiline displays and prices inside image labels', async () => {
+			const markdown = '$$\nx\n$$ then **after** ![![$5](i.png) $ x $](o.png) and $ z $\n\n# End';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual({
+				formulas: mathAnnotations(html).map(tex => tex.trim()),
+				suffix: html.includes('then <strong>after</strong>'),
+				alt: html.match(/ alt="([^"]*)"/)?.[1],
+				heading: html.match(/<h1\b[^>]*data-line="(\d+)"[^>]*>End<\/h1>/)?.[1],
+			}, { formulas: ['x', 'z'], suffix: true, alt: '$5 $ x $', heading: '4' });
+		});
+
 		test('Tracks HTML context across split tags, implicit end tags and plaintext', async () => {
 			const markdown = [
 				'<div><code title="one\n\n<div>$x$">$y$</code></div>',
