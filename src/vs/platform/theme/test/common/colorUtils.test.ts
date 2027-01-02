@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { RGBA } from '../../../../base/common/color.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { executeTransform, lighten, withOpacity } from '../../common/colorUtils.js';
+import { executeTransform, getColorRegistry, lighten, registerColor, withOpacity } from '../../common/colorUtils.js';
 import { TestColorTheme } from './testThemeService.js';
 
 suite('Color transforms', () => {
@@ -42,5 +42,27 @@ suite('Color transforms', () => {
 			new RGBA(18, 52, 86, 0),
 			new RGBA(18, 52, 86, 1),
 		]);
+	});
+});
+
+suite('Color registry', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('reports color changes separately from theme schema updates', () => {
+		const registry = getColorRegistry();
+		const colorId = 'test.contributedDecorationForeground';
+		const theme = new TestColorTheme();
+		const values: (string | undefined)[] = [];
+		store.add(registry.onDidChangeColors(() => values.push(registry.resolveDefaultColor(colorId, theme)?.toString())));
+
+		try {
+			registerColor(colorId, '#127135', 'Test decoration color');
+			registry.notifyThemeUpdate(theme);
+			registry.updateDefaultColor(colorId, '#123456');
+		} finally {
+			registry.deregisterColor(colorId);
+		}
+
+		assert.deepStrictEqual(values, ['#127135', '#123456', undefined]);
 	});
 });
