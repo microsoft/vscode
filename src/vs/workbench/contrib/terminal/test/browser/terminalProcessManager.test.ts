@@ -158,6 +158,22 @@ suite('Workbench - TerminalProcessManager', () => {
 		return options.environmentVariableCollections?.flatMap(([, collection]) => collection.map(([, mutator]) => mutator.variable)) ?? [];
 	}
 
+	test('looks up the revived process when restoring a remote terminal editor', async () => {
+		const backend = await terminalInstanceService.getBackend();
+		backend.attachToProcess = async () => undefined;
+		instantiationService.stub(ITerminalInstanceService, { getBackend: async () => backend });
+		instantiationService.stub(IRemoteAgentService, {
+			getEnvironment: async () => upcastPartial<IRemoteAgentEnvironment>({ os: OperatingSystem.Linux, userHome: URI.file('/home/test') })
+		});
+		const remote = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+target-host', path: '/workspace/second' });
+		const remoteManager = store.add(instantiationService.createInstance(TerminalProcessManager, 2, remote, undefined, undefined));
+		await remoteManager.createProcess({
+			attachPersistentProcess: { id: 21, pid: 72265, findRevivedId: true, title: 'zsh', titleSource: TitleEventSource.Process, cwd: remote.path, shellIntegrationNonce: '' }
+		}, 80, 24, false);
+		deepStrictEqual(terminalInstanceService.revivedAttachArgs, [[21, 72265]]);
+		strictEqual(terminalInstanceService.createdProcesses.length, 0);
+	});
+
 	for (const remote of [false, true]) {
 		test(`revalidates task trust after ${remote ? 'remote' : 'local'} environment preparation without restricting ordinary terminals`, async () => {
 			const trust = instantiationService.get(IWorkspaceTrustManagementService);

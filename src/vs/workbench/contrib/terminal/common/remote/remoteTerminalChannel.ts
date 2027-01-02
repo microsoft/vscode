@@ -320,7 +320,7 @@ export class RemoteTerminalChannelClient implements IPtyHostController {
 	}
 
 	getRevivedPtyNewId(id: number): Promise<number | undefined> {
-		return this._channel.call(RemoteTerminalChannelRequest.GetRevivedPtyNewId, [id]);
+		return this._channel.call(RemoteTerminalChannelRequest.GetRevivedPtyNewId, [this._workspaceContextService.getWorkspace().id, id]);
 	}
 
 	serializeTerminalState(ids: number[]): Promise<string> {

@@ -28,9 +28,13 @@ import { RemoteTerminalChannelRequest } from '../../../common/remote/terminal.js
 import type { ICompleteTerminalConfiguration } from '../../../common/terminal.js';
 
 class CapturingChannel implements IChannel {
+	revivedPtyRequest: unknown;
 	createRequest: ICreateTerminalProcessArguments | undefined;
 
 	call<T>(command: string, arg?: unknown): Promise<T> {
+		if (command === RemoteTerminalChannelRequest.GetRevivedPtyNewId) {
+			this.revivedPtyRequest = arg;
+		}
 		if (command === RemoteTerminalChannelRequest.CreateProcess && isCreateTerminalProcessArguments(arg)) {
 			this.createRequest = arg;
 		}
@@ -48,6 +52,16 @@ function isCreateTerminalProcessArguments(value: unknown): value is ICreateTermi
 
 suite('RemoteTerminalChannelClient', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('looks up the revived terminal ID in the current workspace', async () => {
+		const instantiationService = store.add(new TestInstantiationService());
+		const context = new TestContextService();
+		instantiationService.stub(IWorkspaceContextService, context);
+		const channel = new CapturingChannel();
+		const client = instantiationService.createInstance(RemoteTerminalChannelClient, 'ssh-remote+target-host', channel);
+		await client.getRevivedPtyNewId(21);
+		deepStrictEqual(channel.revivedPtyRequest, [context.getWorkspace().id, 21]);
+	});
 
 	test('serializes only target-eligible PATH mutations while retaining non-PATH mutations', async () => {
 		const instantiationService = store.add(new TestInstantiationService());
