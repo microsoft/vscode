@@ -6,7 +6,7 @@
 import * as nls from '../../../../nls.js';
 import { URI } from '../../../../base/common/uri.js';
 import * as network from '../../../../base/common/network.js';
-import { Disposable, IReference } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, IReference } from '../../../../base/common/lifecycle.js';
 import { IReplaceService } from './replace.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
@@ -27,6 +27,7 @@ import { ILabelService } from '../../../../platform/label/common/label.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { Promises } from '../../../../base/common/async.js';
 import { SaveSourceRegistry } from '../../../common/editor.js';
+import { EditorInput } from '../../../common/editor/editorInput.js';
 import { CellUri, IResolvedNotebookEditorModel } from '../../notebook/common/notebookCommon.js';
 import { INotebookEditorModelResolverService } from '../../notebook/common/notebookEditorModelResolverService.js';
 import { ISearchTreeFileMatch, isSearchTreeFileMatch, ISearchTreeMatch, FileMatchOrMatch, isSearchTreeMatch } from './searchTreeModel/searchTreeCommon.js';
@@ -94,11 +95,14 @@ class ReplacePreviewModel extends Disposable {
 	}
 }
 
-export class ReplaceService implements IReplaceService {
+export class ReplaceService extends Disposable implements IReplaceService {
 
 	declare readonly _serviceBrand: undefined;
 
 	private static readonly REPLACE_SAVE_SOURCE = SaveSourceRegistry.registerSource('searchReplace.source', nls.localize('searchReplace.source', "Search and Replace"));
+
+	// for each open preview: one listener for each search result it was opened from, and one that removes them when the preview is closed
+	private readonly previewListeners = this._register(new DisposableMap<EditorInput, DisposableMap<EditorInput | ISearchTreeFileMatch>>());
 
 	constructor(
 		@ITextFileService private readonly textFileService: ITextFileService,
@@ -107,7 +111,9 @@ export class ReplaceService implements IReplaceService {
 		@IBulkEditService private readonly bulkEditorService: IBulkEditService,
 		@ILabelService private readonly labelService: ILabelService,
 		@INotebookEditorModelResolverService private readonly notebookEditorModelResolverService: INotebookEditorModelResolverService
-	) { }
+	) {
+		super();
+	}
 
 	replace(match: ISearchTreeMatch): Promise<any>;
 	replace(files: ISearchTreeFileMatch[], progress?: IProgress<IProgressStep>): Promise<any>;
@@ -152,10 +158,16 @@ export class ReplaceService implements IReplaceService {
 			}
 		});
 		const input = editor?.input;
-		const disposable = fileMatch.onDispose(() => {
-			input?.dispose();
-			disposable.dispose();
-		});
+		if (input && !input.isDisposed()) {
+			// text and AI results have separate file matches for the same file, but share the preview
+			let listeners = this.previewListeners.get(input);
+			if (!listeners) {
+				listeners = new DisposableMap<EditorInput | ISearchTreeFileMatch>();
+				listeners.set(input, input.onWillDispose(() => this.previewListeners.deleteAndDispose(input)));
+				this.previewListeners.set(input, listeners);
+			}
+			listeners.set(fileMatch, fileMatch.onDispose(() => input.dispose()));
+		}
 		await this.updateReplacePreview(fileMatch);
 		if (editor) {
 			const editorControl = editor.getControl();
