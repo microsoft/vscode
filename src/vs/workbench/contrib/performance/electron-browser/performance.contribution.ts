@@ -8,6 +8,7 @@ import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/
 import { StartupProfiler } from './startupProfiler.js';
 import { NativeStartupTimings } from './startupTimings.js';
 import { RendererProfiling } from './rendererAutoProfiler.js';
+import { RendererMemoryUsageLogger } from './memoryUsageLogger.js';
 import { IConfigurationRegistry, Extensions as ConfigExt } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { localize } from '../../../../nls.js';
 import { applicationConfigurationNodeBase } from '../../../common/configuration.js';
@@ -15,6 +16,13 @@ import { applicationConfigurationNodeBase } from '../../../common/configuration.
 // -- auto profiler
 
 registerWorkbenchContribution2(RendererProfiling.ID, RendererProfiling, WorkbenchPhase.Eventually);
+
+// -- memory usage logger
+
+Registry.as<IWorkbenchContributionsRegistry>(Extensions.Workbench).registerWorkbenchContribution(
+	RendererMemoryUsageLogger,
+	LifecyclePhase.Eventually
+);
 
 // -- startup profiler
 
