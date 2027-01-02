@@ -8,6 +8,7 @@ import { Position } from '../../../common/core/position.js';
 import { Range } from '../../../common/core/range.js';
 import { ITextModel } from '../../../common/model.js';
 import { SelectionRange, SelectionRangeProvider } from '../../../common/languages.js';
+import { ClosingBracketKind, OpeningBracketKind } from '../../../common/languages/supports/languageBracketsConfiguration.js';
 
 export class BracketSelectionRangeProvider implements SelectionRangeProvider {
 
@@ -28,6 +29,15 @@ export class BracketSelectionRangeProvider implements SelectionRangeProvider {
 
 	public static _maxDuration = 30;
 	private static readonly _maxRounds = 2;
+
+	/**
+	 * Opening and closing brackets that can form a pair get the same key, also when a closing bracket closes
+	 * several opening brackets, like `}` closes `{` and `${` in JavaScript.
+	 */
+	private static _getPairKey(bracket: OpeningBracketKind | ClosingBracketKind): string {
+		const closing = bracket.isOpeningBracket ? [...bracket.openedBrackets][0] : bracket;
+		return closing ? closing.getOpeningBrackets()[0].bracketText : bracket.bracketText;
+	}
 
 	private static _bracketsRightYield(resolve: () => void, round: number, model: ITextModel, pos: Position, ranges: Map<string, LinkedList<Range>>): void {
 		const counts = new Map<string, number>();
@@ -52,12 +62,12 @@ export class BracketSelectionRangeProvider implements SelectionRangeProvider {
 				break;
 			}
 			if (bracket.bracketInfo.isOpeningBracket) {
-				const key = bracket.bracketInfo.bracketText;
+				const key = BracketSelectionRangeProvider._getPairKey(bracket.bracketInfo);
 				// wait for closing
 				const val = counts.has(key) ? counts.get(key)! : 0;
 				counts.set(key, val + 1);
 			} else {
-				const key = bracket.bracketInfo.getOpeningBrackets()[0].bracketText;
+				const key = BracketSelectionRangeProvider._getPairKey(bracket.bracketInfo);
 				// process closing
 				let val = counts.has(key) ? counts.get(key)! : 0;
 				val -= 1;
@@ -98,12 +108,12 @@ export class BracketSelectionRangeProvider implements SelectionRangeProvider {
 				break;
 			}
 			if (!bracket.bracketInfo.isOpeningBracket) {
-				const key = bracket.bracketInfo.getOpeningBrackets()[0].bracketText;
+				const key = BracketSelectionRangeProvider._getPairKey(bracket.bracketInfo);
 				// wait for opening
 				const val = counts.has(key) ? counts.get(key)! : 0;
 				counts.set(key, val + 1);
 			} else {
-				const key = bracket.bracketInfo.bracketText;
+				const key = BracketSelectionRangeProvider._getPairKey(bracket.bracketInfo);
 				// opening
 				let val = counts.has(key) ? counts.get(key)! : 0;
 				val -= 1;
