@@ -303,7 +303,14 @@ describe('Notebook math', () => {
 						const bare = displayHtml(tex);
 						return !bare || bare !== displayHtml(`$$${tex}$$`);
 					}),
-					incomplete: render(`${matrix} + \\overline after $z$`, 'text/markdown').querySelector('.katex-block')?.nextSibling?.textContent,
+					incomplete: ['\\overline', '\\bigl[x,\\frac{1}'].map(command => {
+						const output = render(`${matrix} + ${command} after $z$`, 'text/markdown');
+						return {
+							suffix: output.querySelector('.katex-block')?.nextSibling?.textContent,
+							formulas: Array.from(output.querySelectorAll('math'), node => node.querySelector('mn, mi')?.textContent),
+							errors: output.querySelectorAll('.katex-error').length,
+						};
+					}),
 					alt: Array.from(images.querySelectorAll('img'), img => img.alt),
 					paragraphs: root.querySelectorAll('p').length,
 					before: display?.previousSibling?.textContent,
@@ -313,7 +320,10 @@ describe('Notebook math', () => {
 			});
 			assert.deepStrictEqual(actual, {
 				failedContinuations: [],
-				incomplete: ' + \\overline after ',
+				incomplete: [
+					{ suffix: ' + \\overline after ', formulas: ['1', 'z'], errors: 0 },
+					{ suffix: ' + \\bigl[x,\\frac{1} after ', formulas: ['1', 'z'], errors: 0 },
+				],
 				alt: ['\\begin{equation}x\\end{equation}', 'caption\n\\begin{equation}x\\end{equation}'],
 				paragraphs: 1, before: 'Before', after: ' after ', formulas: ['x', 'y'],
 			});

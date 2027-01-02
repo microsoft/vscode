@@ -244,7 +244,7 @@ suite('createEditAddingLinksForUriList', () => {
 		test('Smart should skip math fragments but stop at container boundaries after HTML', async () => {
 			const { default: katex } = await import('@vscode/markdown-it-katex');
 			const ranges = [new vscode.Range(1, 0, 1, 0)];
-			for (const [text, expected] of [
+			const cases = [
 				['<p>$x$\n\n</p>', false],
 				['<div>$x$ and $$y$$\n\ntext', false],
 				['<p>$x$\n\n\n</p>', true],
@@ -254,11 +254,14 @@ suite('createEditAddingLinksForUriList', () => {
 				['- <div>$x$</div>\n\nNext', true],
 				['1. <div>plain</div>\n\nNext', true],
 				['1. <div>$x$ and $$y$$</div>\n\nNext', true],
-			] as const) {
+			] as const;
+			const actual: [string, boolean][] = [];
+			for (const [text] of cases) {
 				const engine = createNewMarkdownEngine();
 				(await engine.getEngine(undefined)).use(katex, { enableMathInlineInHtml: true, enableMathBlockInHtml: true });
-				assert.strictEqual(await shouldInsertMarkdownLinkByDefault(engine, makeTestDoc(text), InsertMarkdownLink.Smart, ranges, noopToken), expected, text);
+				actual.push([text, await shouldInsertMarkdownLinkByDefault(engine, makeTestDoc(text), InsertMarkdownLink.Smart, ranges, noopToken)]);
 			}
+			assert.deepStrictEqual(actual, cases);
 		});
 
 		test('Smart should be disabled in Markdown links', async () => {
