@@ -69,7 +69,7 @@ describe('Notebook math', () => {
 	after(() => browser?.close());
 
 	const previewParser = new MarkdownIt({ html: true }).use(mathRequire(plugin), {
-		enableMathInlineInHtml: true, enableMathBlockInHtml: true
+		enableMathInlineInHtml: true, enableMathBlockInHtml: true, enableFencedBlocks: true
 	});
 	const previewHtml = previewParser.render(literalCorpus);
 	const plain = new MarkdownIt({ html: true });
@@ -90,6 +90,13 @@ describe('Notebook math', () => {
 		{ source: '<div><svg><p>$x$</p></svg> $y$</div>', text: ['x', 'y'] },
 		{ source: '<div><svg><!--\n\n--><svg></svg></svg> $a<b>c$</b> then $z$', text: ['z'] },
 		{ source: 'Before <svg>label  \n$x$</svg> and <math> *label $y$* </math>', text: ['x', 'y'] },
+		{ source: '<svg>\n\n~~~\ncode\n~~~\n\n$$x$$', text: ['x'] },
+		{ source: '<math>\n<mrow>\n\n    code\n\n$$y$$', text: ['y'] },
+		{ source: '<svg>\n<desc>\n\n~~~\ncode\n~~~\n\n$$x$$', text: [] },
+		{ source: '<math>\n\n~~~math\nx\n~~~\n\n$$y$$', text: ['x', 'y'] },
+		{ source: '<div><button><object><pre>$x$</button>$y$</pre></object></button></div>\n\n$z$', text: ['z'] },
+		{ source: `<form><form></form>\n\n${probe}`, text: ['&amp;lt;'] },
+		{ source: `<form><template></form></template>\n\n${probe}`, text: ['&lt;'] },
 		{ source: `Before <a href="outer">[link](inner) ${probe}`, text: ['&amp;lt;'] },
 		{ source: `<li><span>one<li>two</li>\n\n${probe}`, text: ['&amp;lt;'] },
 		{ source: '<div><x$foo title="$x$">$y$</x$foo></div>', text: ['y'] },
