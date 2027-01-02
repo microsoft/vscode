@@ -3,8 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { findGit, Git, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors, getWorktreePathFromGitdir, stripCommitMessageComments, Repository } from '../git';
-import { RefType } from '../api/git.constants';
+import { findGit, Git, GitError, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors, getWorktreePathFromGitdir, stripCommitMessageComments, Repository } from '../git';
+import { GitErrorCodes, RefType } from '../api/git.constants';
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -190,6 +190,113 @@ suite('git', () => {
 				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 			}
 		}
+
+		async function withCommitErrorRepository(env: { [key: string]: string }, run: (repository: Repository) => Promise<void>, hookScript = '#!/bin/sh\necho HOOK_FAILED >&2\nexit 1\n'): Promise<void> {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-commit-error-'));
+			const hookDirectory = path.join(directory, 'hooks');
+			const hook = path.join(hookDirectory, 'pre-commit');
+			const gitConfig = path.join(directory, 'empty.gitconfig');
+			const fullEnv = {
+				GIT_CONFIG_GLOBAL: gitConfig,
+				GIT_CONFIG_NOSYSTEM: '1',
+				GIT_CONFIG_COUNT: '0',
+				...env
+			};
+			const commitGit = new Git({ gitPath: git.path, userAgent: 'git-commit-error-test', version: git.version, env: fullEnv });
+			const identityKeys = new Set(['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL']);
+			const savedEnv = new Map<string, string>();
+			for (const key of Object.keys(process.env)) {
+				if (identityKeys.has(key.toUpperCase()) && process.env[key] !== undefined) {
+					savedEnv.set(key, process.env[key]!);
+					delete process.env[key];
+				}
+			}
+
+			try {
+				await fs.promises.mkdir(hookDirectory);
+				await fs.promises.writeFile(gitConfig, '');
+				await fs.promises.writeFile(hook, hookScript);
+				await fs.promises.chmod(hook, 0o755);
+				await commitGit.init(directory, { defaultBranch: 'main' });
+				await commitGit.exec(directory, ['config', 'core.hooksPath', hookDirectory]);
+				await fs.promises.writeFile(path.join(directory, 'file.txt'), 'change\n');
+				await commitGit.exec(directory, ['add', 'file.txt']);
+
+				const dotGit = await commitGit.getRepositoryDotGit(directory);
+				await run(commitGit.open(directory, undefined, dotGit, logger));
+			} finally {
+				for (const [key, value] of savedEnv) {
+					process.env[key] = value;
+				}
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		}
+
+		const environmentIdentity = {
+			GIT_AUTHOR_NAME: 'Test User',
+			GIT_AUTHOR_EMAIL: 'test@example.com',
+			GIT_COMMITTER_NAME: 'Test User',
+			GIT_COMMITTER_EMAIL: 'test@example.com'
+		};
+
+		test('commit keeps hook failures when the identity comes from environment variables', async () => {
+			await withCommitErrorRepository(environmentIdentity, async repository => {
+				await assert.rejects(
+					() => repository.commit('test', { requireUserConfig: false }),
+					(err: unknown) => {
+						assert.ok(err instanceof GitError);
+						assert.notStrictEqual(err.gitErrorCode, GitErrorCodes.NoUserNameConfigured);
+						assert.strictEqual(err.gitErrorCode, undefined);
+						assert.match(err.stderr ?? '', /HOOK_FAILED/);
+						return true;
+					}
+				);
+			});
+		});
+
+		test('commit keeps hook output that resembles an identity error', async () => {
+			await withCommitErrorRepository(environmentIdentity, async repository => {
+				await assert.rejects(
+					() => repository.commit('test', { requireUserConfig: false }),
+					(err: unknown) => {
+						assert.ok(err instanceof GitError);
+						assert.strictEqual(err.gitErrorCode, undefined);
+						assert.match(err.stderr ?? '', /Please tell me who you are/);
+						assert.match(err.stderr ?? '', /HOOK_FAILED/);
+						return true;
+					}
+				);
+			}, '#!/bin/sh\necho "Please tell me who you are" >&2\necho HOOK_FAILED >&2\nexit 1\n');
+		});
+
+		test('commit reports a missing identity when Git cannot determine one', async () => {
+			await withCommitErrorRepository({}, async repository => {
+				await assert.rejects(
+					() => repository.commit('test', { requireUserConfig: true }),
+					(err: unknown) => {
+						assert.ok(err instanceof GitError);
+						assert.strictEqual(err.gitErrorCode, GitErrorCodes.NoUserNameConfigured);
+						return true;
+					}
+				);
+			});
+		});
+
+		test('commit reports a missing identity for an empty name', async () => {
+			await withCommitErrorRepository({
+				...environmentIdentity,
+				GIT_AUTHOR_NAME: ''
+			}, async repository => {
+				await assert.rejects(
+					() => repository.commit('test', { requireUserConfig: true }),
+					(err: unknown) => {
+						assert.ok(err instanceof GitError);
+						assert.strictEqual(err.gitErrorCode, GitErrorCodes.NoUserNameConfigured);
+						return true;
+					}
+				);
+			});
+		});
 
 		test('reads stash messages as UTF-8 when i18n.logOutputEncoding is set', async () => {
 			await withStashRepository(async repository => {
