@@ -120,7 +120,7 @@
     "url": "https://github.com/microsoft/vscode.git"
   },
   "dependencies": {
-    "@vscode/markdown-it-katex": "file:../../vendor/markdown-it-katex-3866ed2.tgz",
+    "@vscode/markdown-it-katex": "file:../../vendor/markdown-it-katex-c652d34.tgz",
     "katex": "^0.19.1"
   }
 }

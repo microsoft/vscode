@@ -77,6 +77,8 @@ describe('Notebook math', () => {
 		'<div><code title="one\n\n<div>$x$">$y$</code></div>',
 		'<div><plaintext>$x$</plaintext> $y$</div>\n\n$z$',
 		'<div><script type="application/json">{"label":"<!--<script></script>$x$-->"}</script></div>',
+		'Before $a<b>c$<i>note</i>\n\nstill bold</b> after',
+		'Before $a<b>c$\n\n<svg> `code` </b>',
 	].map(source => ({ source, expected: plain.render(source), preview: previewParser.render(source) }));
 	const afterHtml = '<ul><li>one</ul>\n\n$\\text{\\&lt;}$\n\n<p>one<p>two</p>\n\n$\\text{\\&gt;}$\n\nBefore $$a<br>b$$ then $$z$$';
 	const previewAfterHtml = previewParser.render(afterHtml);
@@ -173,6 +175,38 @@ describe('Notebook math', () => {
 				return { preview: expected, notebook: expected };
 			}));
 		});
+
+		for (const [name, prefixes] of [
+			['explicit select end and textarea', ['<select>\n</select>', '<select>\n<textarea>literal</textarea>']],
+			['implicit select end', ['<select>\n<input>', '<select>\n<option><select>']],
+			['numbered heading end', ['<h1><pre>literal</h2>', '<h6><pre>literal</h1>']],
+			['HTML in link labels', ['[<code>literal](url)\n\n$$\nliteral\n</code>\n\n# After']],
+		] as const) {
+			it(`follows Chromium's paragraph context after ${name} (${mode})`, async () => {
+				const renderer = await openNotebook();
+				const inputs = prefixes.map(prefix => {
+					const source = `${prefix}\n\n${probe}`;
+					return { source, preview: previewParser.render(source), reference: plain.render(`${prefix}\n\nPROBE`) };
+				});
+				const results = await renderer.evaluate((render, inputs) => inputs.map(({ source, preview, reference }) => {
+					const parse = (html: string) => new DOMParser().parseFromString(html, 'text/html').body;
+					const stock = parse(reference);
+					const paragraph = Array.from(stock.querySelectorAll('p')).find(p => p.textContent === 'PROBE')!;
+					const read = (root: HTMLElement) => ({
+						heading: root.querySelector('h1')?.textContent,
+						formulas: Array.from(root.querySelectorAll('.katex-html'), node => node.textContent),
+					});
+					return {
+						expected: { heading: read(stock).heading, formulas: [paragraph.closest('select') ? '&lt;' : '&amp;lt;'] },
+						preview: read(parse(preview)),
+						notebook: read(render(source, 'text/markdown')),
+					};
+				}), inputs);
+				for (const { expected, preview, notebook } of results) {
+					assert.deepStrictEqual({ preview, notebook }, { preview: expected, notebook: expected });
+				}
+			});
+		}
 
 		it(`preserves SVG geometry, MathML and image labels in the browser DOM (${mode})`, async () => {
 			const renderer = await openNotebook();
