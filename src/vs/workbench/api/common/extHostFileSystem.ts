@@ -87,13 +87,18 @@ class FsLinkProvider {
 		}
 	}
 
-	provideDocumentLinks(document: vscode.TextDocument): vscode.ProviderResult<vscode.DocumentLink[]> {
+	provideDocumentLinks(document: vscode.TextDocument, token: vscode.CancellationToken): vscode.ProviderResult<vscode.DocumentLink[]> {
+		if (token.isCancellationRequested || this._schemes.length === 0) {
+			return [];
+		}
+
 		this._initStateMachine();
 
 		const result: vscode.DocumentLink[] = [];
 		const links = LinkComputer.computeLinks({
 			getLineContent(lineNumber: number): string {
-				return document.lineAt(lineNumber - 1).text;
+				const line = document.lineAt(lineNumber - 1).text;
+				return line.includes(':/') ? line : '';
 			},
 			getLineCount(): number {
 				return document.lineCount;

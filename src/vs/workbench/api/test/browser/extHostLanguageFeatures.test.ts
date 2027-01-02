@@ -15,7 +15,7 @@ import { Position as EditorPosition, Position } from '../../../../editor/common/
 import { Range as EditorRange } from '../../../../editor/common/core/range.js';
 import { Selection } from '../../../../editor/common/core/selection.js';
 import { Cache } from '../../common/cache.js';
-import { TestRPCProtocol } from '../common/testRPCProtocol.js';
+import { AnyCallRPCProtocol, TestRPCProtocol } from '../common/testRPCProtocol.js';
 import { IMarkerService } from '../../../../platform/markers/common/markers.js';
 import { MarkerService } from '../../../../platform/markers/common/markerService.js';
 import { ExtHostLanguageFeatures } from '../../common/extHostLanguageFeatures.js';
@@ -24,6 +24,8 @@ import { ExtHostCommands } from '../../common/extHostCommands.js';
 import { MainThreadCommands } from '../../browser/mainThreadCommands.js';
 import { ExtHostDocuments } from '../../common/extHostDocuments.js';
 import { ExtHostDocumentsAndEditors } from '../../common/extHostDocumentsAndEditors.js';
+import { ExtHostDocumentLine } from '../../common/extHostDocumentData.js';
+import { ExtHostFileSystem } from '../../common/extHostFileSystem.js';
 import * as languages from '../../../../editor/common/languages.js';
 import { getCodeLensModel } from '../../../../editor/contrib/codelens/browser/codelens.js';
 import { getDefinitionsAtPosition, getImplementationsAtPosition, getTypeDefinitionsAtPosition, getDeclarationsAtPosition, getReferencesAtPosition } from '../../../../editor/contrib/gotoSymbol/browser/goToSymbol.js';
@@ -36,6 +38,7 @@ import { provideSignatureHelp } from '../../../../editor/contrib/parameterHints/
 import { provideSuggestionItems, CompletionOptions } from '../../../../editor/contrib/suggest/browser/suggest.js';
 import { getDocumentFormattingEditsUntilResult, getDocumentRangeFormattingEditsUntilResult, getOnTypeFormattingEdits } from '../../../../editor/contrib/format/browser/format.js';
 import { getLinks } from '../../../../editor/contrib/links/browser/getLinks.js';
+import { StateMachine } from '../../../../editor/common/languages/linkComputer.js';
 import { MainContext, ExtHostContext } from '../../common/extHost.protocol.js';
 import { ExtHostDiagnostics } from '../../common/extHostDiagnostics.js';
 import type * as vscode from 'vscode';
@@ -44,9 +47,10 @@ import { NullLogService } from '../../../../platform/log/common/log.js';
 import { ITextModel, EndOfLineSequence } from '../../../../editor/common/model.js';
 import { getColors } from '../../../../editor/contrib/colorPicker/browser/color.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { Event } from '../../../../base/common/event.js';
 import { nullExtensionDescription as defaultExtension } from '../../../services/extensions/common/extensions.js';
 import { provideSelectionRanges } from '../../../../editor/contrib/smartSelect/browser/smartSelect.js';
-import { mock } from '../../../../base/test/common/mock.js';
+import { mock, mockObject } from '../../../../base/test/common/mock.js';
 import { IEditorWorkerService } from '../../../../editor/common/services/editorWorker.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { NullApiDeprecationService } from '../../common/extHostApiDeprecationService.js';
@@ -1414,6 +1418,48 @@ suite('ExtHostLanguageFeatures', function () {
 		const [first] = value;
 		assert.strictEqual(first.text, ';');
 		assert.deepStrictEqual(first.range, { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 });
+	});
+
+	function registerFileSystemLinks() {
+		const register = sinon.spy(extHost, 'registerDocumentLinkProvider');
+		store.add(toDisposable(() => register.restore()));
+		const fileSystem = disposables.add(new ExtHostFileSystem(AnyCallRPCProtocol(), extHost));
+		const fsProvider = mockObject<vscode.FileSystemProvider>()({ onDidChangeFile: Event.None, open: undefined });
+		const registration = disposables.add(fileSystem.registerFileSystemProvider(defaultExtension, 'test', fsProvider));
+		return { provider: register.firstCall.args[2], registration };
+	}
+
+	test('File system links skip the state machine on lines without a scheme separator', async () => {
+		const { provider } = registerFileSystemLinks();
+		const document = extHostDocumentsAndEditors.getDocument(model.uri)!.document;
+		const nextState = sinon.spy(StateMachine.prototype, 'nextState');
+		store.add(toDisposable(() => nextState.restore()));
+
+		await provider.provideDocumentLinks(document, CancellationToken.None);
+		await provider.provideDocumentLinks(document, CancellationToken.None);
+		assert.strictEqual(nextState.callCount, 0);
+	});
+
+	test('File system links skip cancelled requests and stop scanning after the last scheme is removed', async () => {
+		const { provider, registration } = registerFileSystemLinks();
+		const document = new class extends mock<vscode.TextDocument>() {
+			override readonly lineCount = 2;
+			override readonly lineAt = sinon.stub<[number | vscode.Position], vscode.TextLine>();
+		};
+		document.lineAt.onFirstCall().returns(new ExtHostDocumentLine(0, 'no links here', false));
+		document.lineAt.onSecondCall().returns(new ExtHostDocumentLine(1, '"url": "test:/file",', true));
+
+		await provider.provideDocumentLinks(document, CancellationToken.Cancelled);
+		assert.strictEqual(document.lineAt.callCount, 0);
+		const links = await provider.provideDocumentLinks(document, CancellationToken.None);
+		assert.deepStrictEqual(links?.map(link => [link.target?.toString(), link.range]), [
+			['test:/file', new types.Range(1, 8, 1, 18)]
+		]);
+
+		registration.dispose();
+		document.lineAt.resetHistory();
+		await provider.provideDocumentLinks(document, CancellationToken.None);
+		assert.strictEqual(document.lineAt.callCount, 0);
 	});
 
 	test('Links, data conversion', async () => {
