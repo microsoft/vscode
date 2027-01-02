@@ -475,10 +475,12 @@ async function findOrReplaceInFiles(accessor: ServicesAccessor, expandSearchRepl
 	return openSearchView(accessor.get(IViewsService), false).then(openedView => {
 		if (openedView) {
 			const searchAndReplaceWidget = openedView.searchAndReplaceWidget;
+			const searchInputFocused = searchAndReplaceWidget.searchInputHasFocus();
 			searchAndReplaceWidget.toggleReplace(expandSearchReplaceWidget);
 
 			const updatedText = openedView.updateTextFromFindWidgetOrSelection({ allowUnselectedWord: !expandSearchReplaceWidget });
-			openedView.searchAndReplaceWidget.focus(undefined, updatedText, updatedText);
+			// Like in the editor find widget, running the command again switches between the search and replace inputs
+			searchAndReplaceWidget.focus(undefined, updatedText || searchInputFocused, updatedText);
 		}
 	});
 }
