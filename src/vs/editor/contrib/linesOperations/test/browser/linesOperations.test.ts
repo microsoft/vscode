@@ -926,6 +926,24 @@ suite('Editor Contrib - Line Operations', () => {
 		);
 	});
 
+	test('transpose keeps CRLF line breaks and surrogate pairs intact', function () {
+		const model = createTextModel('a😀b\r\na😀b\r\nhell😀\r\nworld');
+
+		withTestCodeEditor(model, {}, (editor) => {
+			const transposeAction = new TransposeAction();
+
+			// a surrogate pair right of the cursor, left of the cursor, and before a CRLF line break
+			editor.setSelections([new Selection(1, 2, 1, 2), new Selection(2, 4, 2, 4), new Selection(3, 7, 3, 7)]);
+			executeAction(transposeAction, editor);
+			assert.deepStrictEqual({ value: model.getValue(), selections: editor.getSelections() }, {
+				value: '😀ab\r\nab😀\r\nhell\r\n😀world',
+				selections: [new Selection(1, 4, 1, 4), new Selection(2, 5, 2, 5), new Selection(4, 3, 4, 3)],
+			});
+		});
+
+		model.dispose();
+	});
+
 	test('toggle case', function () {
 		withTestCodeEditor(
 			[
