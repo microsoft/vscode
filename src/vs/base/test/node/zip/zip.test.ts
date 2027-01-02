@@ -201,4 +201,120 @@ suite('Zip', () => {
 		await assert.rejects(validateZip(zipPath, { maxEntries: 10, maxUncompressedSize: 7 }), /expands beyond the allowed size/);
 		await Promises.rm(testDir);
 	});
+
+	test('extract rejects path traversal introduced by sourcePath stripping', async () => {
+		const testDir = getRandomTestPath(tmpdir(), 'vsctests', 'zip-traversal');
+		await fs.promises.mkdir(testDir, { recursive: true });
+		try {
+			const archive = path.join(testDir, 'evil.zip');
+			const target = path.join(testDir, 'extracted');
+			const sibling = path.join(testDir, 'extracted-evil');
+			await fs.promises.writeFile(archive, createZip([
+				{ path: 'x../extracted-evil/pwn.txt', contents: VSBuffer.fromString('nope') },
+			]).buffer);
+
+			await assert.rejects(
+				createCancelablePromise(token => extract(archive, target, { sourcePath: 'x' }, token)),
+				/Invalid file/
+			);
+			assert.strictEqual(await Promises.exists(path.join(sibling, 'pwn.txt')), false);
+		} finally {
+			await Promises.rm(testDir);
+		}
+	});
+
+	test('extract rejects directory traversal introduced by sourcePath stripping', async () => {
+		const testDir = getRandomTestPath(tmpdir(), 'vsctests', 'zip-dir-traversal');
+		await fs.promises.mkdir(testDir, { recursive: true });
+		try {
+			const archive = path.join(testDir, 'evil-dir.zip');
+			const target = path.join(testDir, 'extracted');
+			const sibling = path.join(testDir, 'extracted-dir-evil');
+			const placeholder = 'x../extracted-dir-evil_';
+			const raw = Buffer.from(createZip([{ path: placeholder, contents: VSBuffer.alloc(0) }]).buffer);
+			// Replace trailing '_' with '/' in local and central headers (same length, empty contents)
+			const dirEntry = 'x../extracted-dir-evil/';
+			let idx = raw.indexOf(placeholder);
+			while (idx !== -1) {
+				raw.write(dirEntry, idx, 'utf8');
+				idx = raw.indexOf(placeholder, idx + dirEntry.length);
+			}
+			await fs.promises.writeFile(archive, raw);
+
+			await assert.rejects(
+				createCancelablePromise(token => extract(archive, target, { sourcePath: 'x' }, token)),
+				/Invalid file/
+			);
+			assert.strictEqual(await Promises.exists(sibling), false);
+		} finally {
+			await Promises.rm(testDir);
+		}
+	});
+
+	test('extract escapes regex metacharacters in sourcePath', async () => {
+		const testDir = getRandomTestPath(tmpdir(), 'vsctests', 'zip-sourcepath-regex');
+		await fs.promises.mkdir(testDir, { recursive: true });
+		try {
+			const archive = path.join(testDir, 'regex.zip');
+			const target = path.join(testDir, 'extracted');
+			await fs.promises.writeFile(archive, createZip([
+				{ path: 'pkg[1]/keep.txt', contents: VSBuffer.fromString('keep') },
+				{ path: 'pkg1/skip.txt', contents: VSBuffer.fromString('skip') },
+			]).buffer);
+
+			await createCancelablePromise(token => extract(archive, target, { sourcePath: 'pkg[1]/' }, token));
+			assert.strictEqual((await fs.promises.readFile(path.join(target, 'keep.txt'))).toString(), 'keep');
+			assert.strictEqual(await Promises.exists(path.join(target, 'skip.txt')), false);
+		} finally {
+			await Promises.rm(testDir);
+		}
+	});
+
+	test('extract allows files and directories when sourcePath lacks a trailing slash', async () => {
+		const testDir = getRandomTestPath(tmpdir(), 'vsctests', 'zip-sourcepath-no-slash');
+		await fs.promises.mkdir(testDir, { recursive: true });
+		try {
+			const archive = path.join(testDir, 'ext.zip');
+			const target = path.join(testDir, 'extracted');
+			const dirPlaceholder = 'extension/sub_';
+			const raw = Buffer.from(createZip([
+				{ path: dirPlaceholder, contents: VSBuffer.alloc(0) },
+				{ path: 'extension/package.json', contents: VSBuffer.fromString('{}') },
+			]).buffer);
+			const dirEntry = 'extension/sub/';
+			let idx = raw.indexOf(dirPlaceholder);
+			while (idx !== -1) {
+				raw.write(dirEntry, idx, 'utf8');
+				idx = raw.indexOf(dirPlaceholder, idx + dirEntry.length);
+			}
+			await fs.promises.writeFile(archive, raw);
+
+			await createCancelablePromise(token => extract(archive, target, { sourcePath: 'extension' }, token));
+			assert.strictEqual((await fs.promises.readFile(path.join(target, 'package.json'))).toString(), '{}');
+			assert.strictEqual(await Promises.exists(path.join(target, 'sub')), true);
+		} finally {
+			await Promises.rm(testDir);
+		}
+	});
+
+	test('extract rejects case-differing sibling traversal introduced by sourcePath stripping', async () => {
+		const testDir = getRandomTestPath(tmpdir(), 'vsctests', 'zip-case-traversal');
+		await fs.promises.mkdir(testDir, { recursive: true });
+		try {
+			const archive = path.join(testDir, 'evil-case.zip');
+			const target = path.join(testDir, 'extracted');
+			const sibling = path.join(testDir, 'EXTRACTED');
+			await fs.promises.writeFile(archive, createZip([
+				{ path: 'x../EXTRACTED/pwn.txt', contents: VSBuffer.fromString('nope') },
+			]).buffer);
+
+			await assert.rejects(
+				createCancelablePromise(token => extract(archive, target, { sourcePath: 'x' }, token)),
+				/Invalid file/
+			);
+			assert.strictEqual(await Promises.exists(path.join(sibling, 'pwn.txt')), false);
+		} finally {
+			await Promises.rm(testDir);
+		}
+	});
 });

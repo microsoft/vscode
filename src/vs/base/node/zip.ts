@@ -9,7 +9,9 @@ import { Readable, Transform } from 'stream';
 import { createCancelablePromise, Sequencer } from '../common/async.js';
 import { CancellationToken } from '../common/cancellation.js';
 import { CancellationError } from '../common/errors.js';
+import { isEqualOrParent } from '../common/extpath.js';
 import * as path from '../common/path.js';
+import { escapeRegExpCharacters } from '../common/strings.js';
 import { assertReturnsDefined } from '../common/types.js';
 import { Promises } from './pfs.js';
 import * as nls from '../../nls.js';
@@ -74,12 +76,11 @@ function toExtractError(err: Error): ExtractError {
 }
 
 function extractEntry(stream: Readable, fileName: string, mode: number, targetPath: string, options: IOptions, token: CancellationToken): Promise<void> {
-	const dirName = path.dirname(fileName);
-	const targetDirName = path.join(targetPath, dirName);
-	if (!targetDirName.startsWith(targetPath)) {
+	const targetFileName = path.resolve(path.join(targetPath, fileName));
+	if (!isEqualOrParent(targetFileName, targetPath, false)) {
 		return Promise.reject(new Error(nls.localize('invalid file', "Error extracting {0}. Invalid file.", fileName)));
 	}
-	const targetFileName = path.join(targetPath, fileName);
+	const targetDirName = path.dirname(targetFileName);
 
 	let istream: WriteStream;
 
@@ -150,7 +151,11 @@ function extractZip(zipfile: ZipFile, targetPath: string, options: IOptions, tok
 
 			// directory file names end with '/'
 			if (/\/$/.test(fileName)) {
-				const targetFileName = path.join(targetPath, fileName);
+				const targetFileName = path.resolve(path.join(targetPath, fileName));
+				if (!isEqualOrParent(targetFileName, targetPath, false)) {
+					last = createCancelablePromise(() => Promise.reject(new Error(nls.localize('invalid file', "Error extracting {0}. Invalid file.", fileName))).then(undefined, e));
+					return;
+				}
 				last = createCancelablePromise(token => promises.mkdir(targetFileName, { recursive: true }).then(() => readNextEntry(token)).then(undefined, e));
 				return;
 			}
@@ -388,15 +393,16 @@ export async function zip(zipPath: string, files: IFile[], options?: IZipOptions
 	}
 }
 export function extract(zipPath: string, targetPath: string, options: IExtractOptions = {}, token: CancellationToken): Promise<void> {
-	const sourcePathRegex = new RegExp(options.sourcePath ? `^${options.sourcePath}` : '');
+	const sourcePathRegex = new RegExp(options.sourcePath ? `^${escapeRegExpCharacters(options.sourcePath)}` : '');
+	const resolvedTargetPath = path.resolve(targetPath);
 
 	let promise = openZip(zipPath, true);
 
 	if (options.overwrite) {
-		promise = promise.then(zipfile => Promises.rm(targetPath).then(() => zipfile));
+		promise = promise.then(zipfile => Promises.rm(resolvedTargetPath).then(() => zipfile));
 	}
 
-	return promise.then(zipfile => extractZip(zipfile, targetPath, { sourcePathRegex }, token));
+	return promise.then(zipfile => extractZip(zipfile, resolvedTargetPath, { sourcePathRegex }, token));
 }
 
 function read(zipPath: string, filePath: string): Promise<Readable> {
