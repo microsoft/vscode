@@ -224,6 +224,11 @@ export class AquariumService extends Disposable implements IAquariumService {
 	toggleActionVisibility(): boolean {
 		const visible = !this._actionVisible.get();
 		this.setActionVisible(visible);
+		// The aquarium is off while its action is hidden. Persist that, so showing
+		// the action again brings back the toggle without restarting the aquarium.
+		if (this.isStoredEnabled()) {
+			this.setStoredEnabled(false);
+		}
 		this.storageService.store(ACTION_VISIBLE_STORAGE_KEY, visible, StorageScope.APPLICATION, StorageTarget.USER);
 		this.accessibilityService.status(visible
 			? localize('aquarium.action.shown', "Aquarium action shown")
@@ -241,17 +246,23 @@ export class AquariumService extends Disposable implements IAquariumService {
 		for (const mount of this.mounts) {
 			this.applyFeatureEnabledStateForButton(mount.button);
 		}
+		if (!visible && this.activeRef.value) {
+			// Hiding the action hides the aquarium too. Also reached when another
+			// window hid the action, which is the one that persists the off state.
+			this.deactivate(/* persist */ false);
+		}
 		this.updateWiggle();
 	}
 
 	/**
-	 * Activate when at least one mount is host-visible and the user has it on;
-	 * otherwise deactivate synchronously (no fade) so the aquarium can't flash
-	 * behind a sibling view during a view swap.
+	 * Activate when at least one mount is host-visible, the action is shown and
+	 * the user has it on; when no mount is host-visible, deactivate synchronously
+	 * (no fade) so the aquarium can't flash behind a sibling view during a view
+	 * swap.
 	 */
 	private reconcileActivation(): void {
 		const anyHostVisible = this.hasVisibleMount();
-		if (anyHostVisible && this.isFeatureEnabled() && this.isStoredEnabled() && !this.activeRef.value) {
+		if (anyHostVisible && this.isFeatureEnabled() && this._actionVisible.get() && this.isStoredEnabled() && !this.activeRef.value) {
 			this.activate(/* persist */ false);
 		} else if (!anyHostVisible) {
 			// Host hide: dispose any active aquarium synchronously AND cancel
