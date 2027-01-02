@@ -2358,6 +2358,33 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.strictEqual(getAnswerEditor(recreatedWidget.domNode).getModel()!.getValue(), 'first draft answer', 'should restore draft input for previous question');
 		});
 
+		for (const answerPresentation of [undefined, 'conversation'] as const) {
+			test(`shows cancelled free-text drafts after history restoration (${answerPresentation ?? 'default'})`, async () => {
+				const carousel = new ChatQuestionCarouselData([
+					{ id: 'q1', type: 'text', title: 'What should change?' }
+				], true);
+				carousel.answerPresentation = answerPresentation;
+				const firstWidget = createWidget(carousel);
+				setAnswer('Keep the existing API', firstWidget.domNode);
+
+				carousel.dismiss(undefined, { preserveDraftAnswers: true });
+				firstWidget.dispose();
+				firstWidget.domNode.remove();
+				const restored = JSON.parse(JSON.stringify(carousel)) as IChatQuestionCarousel;
+				const restoredWidget = createWidget(restored);
+
+				assert.deepStrictEqual({
+					answerVisible: restoredWidget.domNode.textContent?.includes('Keep the existing API'),
+					completion: await carousel.completion.p,
+					submittedAnswers,
+				}, {
+					answerVisible: true,
+					completion: { answers: undefined },
+					submittedAnswers: null,
+				});
+			});
+		}
+
 		test('shows summary with answers after skip()', () => {
 			const carousel = createMockCarousel([
 				{ id: 'q1', type: 'text', title: 'Question 1', defaultValue: 'default answer' }

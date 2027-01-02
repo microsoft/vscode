@@ -173,6 +173,7 @@ suite('ChatQuestionCarouselData', () => {
 
 		test('with undefined answers stores empty object as data', async () => {
 			const carousel = new ChatQuestionCarouselData(createQuestions(), true, 'resolve-1');
+			carousel.draftAnswers = { q1: 'unsubmitted draft' };
 			carousel.dismiss(undefined);
 
 			assert.deepStrictEqual(carousel.data, {});
@@ -180,6 +181,47 @@ suite('ChatQuestionCarouselData', () => {
 
 			const result = await carousel.completion.p;
 			assert.strictEqual(result.answers, undefined);
+		});
+
+		test('can preserve draft answers for history without completing with answers', async () => {
+			const carousel = new ChatQuestionCarouselData(createQuestions(), true, 'resolve-1');
+			const draft = { q1: 'written answer', q2: { selectedValue: 'a', freeformValue: 'additional detail' } };
+			carousel.draftAnswers = draft;
+			carousel.draftCurrentIndex = 1;
+			carousel.draftCollapsed = true;
+
+			carousel.dismiss(undefined, { preserveDraftAnswers: true });
+
+			assert.deepStrictEqual({
+				data: carousel.toJSON().data,
+				completion: await carousel.completion.p,
+				draftAnswers: carousel.draftAnswers,
+				draftCurrentIndex: carousel.draftCurrentIndex,
+				draftCollapsed: carousel.draftCollapsed,
+			}, {
+				data: draft,
+				completion: { answers: undefined },
+				draftAnswers: undefined,
+				draftCurrentIndex: undefined,
+				draftCollapsed: undefined,
+			});
+		});
+
+		test('masks password drafts when preserving history', async () => {
+			const carousel = new ChatQuestionCarouselData([
+				{ id: 'password', type: 'text', title: 'Password', password: true },
+			], true);
+			carousel.draftAnswers = { password: 'do not persist this password' };
+
+			carousel.dismiss(undefined, { preserveDraftAnswers: true });
+
+			assert.deepStrictEqual({
+				data: carousel.toJSON().data,
+				completion: await carousel.completion.p,
+			}, {
+				data: { password: '••••••••' },
+				completion: { answers: undefined },
+			});
 		});
 
 		test('is a no-op when already dismissed', async () => {
