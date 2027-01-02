@@ -93,17 +93,18 @@ suite('Webview service worker', () => {
 	}
 
 	/**
-	 * Runs the whole worker as on Electron, where at most 32 resource requests
+	 * By default runs the whole worker as on Electron, where at most 32 resource requests
 	 * wait for the host at a time.
 	 */
-	function startWorker(cache = createResourceCache(), storage?: Pick<CacheStorage, 'keys' | 'delete'>, byteBudget?: number, responseCtor = Response) {
+	function startWorker(cache = createResourceCache(), storage?: Pick<CacheStorage, 'keys' | 'delete'>, byteBudget?: number, environment?: { platform: string; userAgent: string; responseCtor: typeof Response }) {
 		const origin = 'vscode-webview://webview-origin';
-		const location = new URL(`${origin}/service-worker.js?vscode-resource-base-authority=vscode-resource.vscode-cdn.net&remoteAuthority=tf-0f55.example.com&platform=electron`);
+		const location = new URL(`${origin}/service-worker.js?vscode-resource-base-authority=vscode-resource.vscode-cdn.net&remoteAuthority=tf-0f55.example.com&platform=${environment?.platform ?? 'electron'}`);
 		const listeners = new Map<string, (event: object) => void>();
 		const clients = new Set<{ readonly id: string; readonly url: string; readonly type: 'window'; postMessage(message: ResourceRequest): void }>();
 		let claims = 0;
 		const self = {
 			location,
+			navigator: { userAgent: environment?.userAgent ?? '' },
 			addEventListener: (type: string, listener: (event: object) => void) => listeners.set(type, listener),
 			clients: {
 				claim: async () => { claims++; },
@@ -117,7 +118,7 @@ suite('Webview service worker', () => {
 		const timers = disposables.add(new DisposableStore());
 		const setWorkerTimeout = (callback: () => void, ms: number) => disposableTimeout(callback, ms, timers);
 		const clearWorkerTimeout = (timer: IDisposable) => timer.dispose();
-		const limits: { bytes: number } = new Function('self', 'location', 'caches', 'console', 'performance', 'setTimeout', 'clearTimeout', 'Response', `${readWorkerSource()}\nreturn resourceCacheLimits;`)(self, location, caches, quietConsole, { mark: () => { } }, setWorkerTimeout, clearWorkerTimeout, responseCtor);
+		const limits: { bytes: number } = new Function('self', 'location', 'caches', 'console', 'performance', 'setTimeout', 'clearTimeout', 'Response', `${readWorkerSource()}\nreturn resourceCacheLimits;`)(self, location, caches, quietConsole, { mark: () => { } }, setWorkerTimeout, clearWorkerTimeout, environment?.responseCtor ?? Response);
 		if (byteBudget !== undefined) {
 			limits.bytes = byteBudget;
 		}
@@ -249,21 +250,32 @@ suite('Webview service worker', () => {
 		}, { validated: 'complete', denied: 401, range: [206, 'p'], validators: [undefined, 'tag', 'tag', undefined], rangeWrites: 0 });
 	});
 
-	test('revalidates resources when cross-site WebKit cannot read Blob-backed responses', async () => {
-		class CrossSiteResponse extends Response {
-			constructor(body?: BodyInit | null, init?: ResponseInit) {
-				super(body instanceof Blob ? new ReadableStream({
-					start: controller => controller.error(new TypeError('Blob loading failed')),
-				}) : body, init);
+	for (const { name, platform, userAgent, brokenBlobs } of [
+		{ name: 'Electron', platform: 'electron', userAgent: 'AppleWebKit/537.36 Chrome/156.0 Electron/45.0', brokenBlobs: false },
+		{ name: 'Chromium', platform: 'browser', userAgent: 'AppleWebKit/537.36 Chrome/149.0 Safari/537.36', brokenBlobs: false },
+		{ name: 'same-site WebKit', platform: 'browser', userAgent: 'AppleWebKit/605.1.15 Safari/605.1.15', brokenBlobs: false },
+		{ name: 'cross-site WebKit', platform: 'browser', userAgent: 'AppleWebKit/605.1.15 Safari/605.1.15', brokenBlobs: true },
+	]) {
+		test(`revalidates resources without copying them into ArrayBuffers unless Blob reads fail (${name})`, async () => {
+			const buffers: number[] = [];
+			class TestResponse extends Response {
+				constructor(body?: BodyInit | null, init?: ResponseInit) {
+					super(brokenBlobs && body instanceof Blob ? new ReadableStream({
+						start: controller => controller.error(new TypeError('Blob loading failed')),
+					}) : body, init);
+					if (body instanceof ArrayBuffer) {
+						buffers.push(body.byteLength);
+					}
+				}
 			}
-		}
-		const worker = startWorker(undefined, undefined, undefined, CrossSiteResponse);
-		const view = worker.addWebview('view', request => worker.answer(request, request.ifNoneMatch ? 304 : 200, { etag: 'tag' }));
-		await (await view.fetch('/script.js')).text();
-		await worker.finishWrites();
-		const reloaded = await view.fetch('/script.js');
-		assert.deepStrictEqual([view.requests[1].ifNoneMatch, await reloaded.text()], ['tag', 'content']);
-	});
+			const worker = startWorker(undefined, undefined, undefined, { platform, userAgent, responseCtor: TestResponse });
+			const view = worker.addWebview('view', request => worker.answer(request, request.ifNoneMatch ? 304 : 200, { etag: 'tag' }));
+			await (await view.fetch('/script.js')).text();
+			await worker.finishWrites();
+			const reloaded = await view.fetch('/script.js');
+			assert.deepStrictEqual([view.requests[1].ifNoneMatch, await reloaded.text(), buffers], ['tag', 'content', brokenBlobs ? [7] : []]);
+		});
+	}
 
 	test('shares the byte budget across differently sized entries and replacements after restart', async () => {
 		const cache = createResourceCache();

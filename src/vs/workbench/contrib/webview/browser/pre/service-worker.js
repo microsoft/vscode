@@ -24,6 +24,20 @@ const searchParams = new URL(location.toString()).searchParams;
 const remoteAuthority = searchParams.get('remoteAuthority');
 const shouldLimitHostResourceResponseBodies = searchParams.get('platform') === 'electron';
 
+// Cross-site WebKit workers can create Blobs but fail to read them back. Probe once before consuming a cache stream.
+const isWebKit = searchParams.get('platform') === 'browser' && sw.navigator.userAgent.includes('AppleWebKit') && !sw.navigator.userAgent.includes('Chrome');
+const webKitBlobSupport = isWebKit ? canReadBlobResponse() : undefined;
+
+async function canReadBlobResponse() {
+	try {
+		await new Response(new Blob(['x'])).arrayBuffer();
+		return true;
+	} catch (error) {
+		console.warn('Using ArrayBuffers for the webview resource cache because Blob reads failed', error);
+		return false;
+	}
+}
+
 /**
  * Origin used for resources
  */
@@ -335,10 +349,11 @@ async function cacheResource(request, headers, stream, releaseBody) {
 		}
 	}));
 	try {
-		// WebKit cannot cache Blob-backed responses in cross-site webviews.
-		const body = await new Response(limitedStream).arrayBuffer().finally(releaseBody);
+		const response = new Response(limitedStream);
+		const useBlob = !webKitBlobSupport || await webKitBlobSupport;
+		const body = await (useBlob ? response.blob() : response.arrayBuffer()).finally(releaseBody);
 		if (fits) {
-			await putCacheEntry(request, headers, body);
+			await putCacheEntry(request, headers, body, bytes);
 		}
 	} finally {
 		pendingResourceCacheBytes -= bytes;
@@ -348,9 +363,10 @@ async function cacheResource(request, headers, stream, releaseBody) {
 /**
  * @param {Request} request
  * @param {Record<string, string>} headers
- * @param {ArrayBuffer} body
+ * @param {Blob | ArrayBuffer} body
+ * @param {number} bodySize
  */
-async function putCacheEntry(request, headers, body) {
+async function putCacheEntry(request, headers, body, bodySize) {
 	const release = await resourceCacheWriter.acquire();
 	try {
 		// Different worker scopes can share this origin. Never wait for another scope or frame.
@@ -361,7 +377,7 @@ async function putCacheEntry(request, headers, body) {
 			const cache = await caches.open(resourceCacheName);
 			const [replaced] = await cache.keys(request);
 			const keys = await cache.keys();
-			let bytes = body.byteLength;
+			let bytes = bodySize;
 			let entries = 1;
 			// Cache.keys() is in insertion order. Keep the newest suffix that fits with the new body.
 			for (let i = keys.length - 1; i >= 0; i--) {
@@ -377,7 +393,7 @@ async function putCacheEntry(request, headers, body) {
 			}
 			// A no-cors request's headers cannot be extended; only change the mode of the stored key.
 			const key = new Request(request, request.mode === 'no-cors' ? { mode: 'cors' } : undefined);
-			key.headers.set(resourceCacheSizeHeader, String(body.byteLength));
+			key.headers.set(resourceCacheSizeHeader, String(bodySize));
 			await cache.put(key, new Response(body, { headers }));
 		});
 	} finally {
