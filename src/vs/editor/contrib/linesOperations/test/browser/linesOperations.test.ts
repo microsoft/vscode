@@ -10,7 +10,7 @@ import { EditorAction } from '../../../../browser/editorExtensions.js';
 import { Position } from '../../../../common/core/position.js';
 import { Selection } from '../../../../common/core/selection.js';
 import { Handler } from '../../../../common/editorCommon.js';
-import { ITextModel } from '../../../../common/model.js';
+import { EndOfLineSequence, ITextModel } from '../../../../common/model.js';
 import { ViewModel } from '../../../../common/viewModel/viewModelImpl.js';
 import { CamelCaseAction, PascalCaseAction, DeleteAllLeftAction, DeleteAllRightAction, DeleteDuplicateLinesAction, DeleteLinesAction, IndentLinesAction, InsertLineAfterAction, InsertLineBeforeAction, JoinLinesAction, KebabCaseAction, LowerCaseAction, SnakeCaseAction, SortLinesAscendingAction, SortLinesDescendingAction, TitleCaseAction, TransposeAction, UpperCaseAction, ReverseLinesAction } from '../../browser/linesOperations.js';
 import { withTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
@@ -922,6 +922,33 @@ suite('Editor Contrib - Line Operations', () => {
 				executeAction(transposeAction, editor);
 				assert.strictEqual(model.getLineContent(8), 'hello world');
 				assertSelection(editor, new Selection(8, 12, 8, 12));
+			}
+		);
+	});
+
+	test('transpose keeps surrogate pairs and CRLF line breaks intact', () => {
+		withTestCodeEditor(
+			[
+				'a\u{1F600}b',
+				'\u{1F600}',
+				'c',
+			], {}, (editor) => {
+				const model = editor.getModel()!;
+				model.setEOL(EndOfLineSequence.CRLF);
+				const transposeAction = new TransposeAction();
+
+				// Cursor between `a` and the emoji.
+				editor.setSelection(new Selection(1, 2, 1, 2));
+				executeAction(transposeAction, editor);
+				assert.strictEqual(model.getLineContent(1), '\u{1F600}ab');
+				assertSelection(editor, new Selection(1, 4, 1, 4));
+
+				// Cursor at the end of a line that ends with an emoji.
+				editor.setSelection(new Selection(2, 3, 2, 3));
+				executeAction(transposeAction, editor);
+				assert.deepStrictEqual(model.getLinesContent(), ['\u{1F600}ab', '', '\u{1F600}c']);
+				assert.strictEqual(model.getValue(), '\u{1F600}ab\r\n\r\n\u{1F600}c');
+				assertSelection(editor, new Selection(3, 3, 3, 3));
 			}
 		);
 	});
