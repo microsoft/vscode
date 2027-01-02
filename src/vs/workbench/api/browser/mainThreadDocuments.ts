@@ -41,7 +41,7 @@ export class BoundModelReferenceCollection {
 	}
 
 	dispose(): void {
-		this._data = dispose(this._data);
+		this._data = dispose([...this._data]); // copy array because dispose will modify it
 	}
 
 	remove(uri: URI): void {

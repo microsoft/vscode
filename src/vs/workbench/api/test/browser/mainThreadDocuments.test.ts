@@ -112,6 +112,16 @@ suite('BoundModelReferenceCollection', function () {
 		assert.deepStrictEqual(disposed, [0]);
 	});
 
+	test('dispose releases all references', function () {
+		const disposed: number[] = [];
+		col.add(URI.parse('test:///a'), { object: {}, dispose() { disposed.push(0); } });
+		col.add(URI.parse('test:///b'), { object: {}, dispose() { disposed.push(1); } });
+
+		col.dispose();
+
+		assert.deepStrictEqual(disposed, [0, 1]);
+	});
+
 	test('dispose uri', function () {
 
 		let disposed: number[] = [];
