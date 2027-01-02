@@ -1204,7 +1204,7 @@ is an internal concern of the agent. The IAgent surface exposes only:
 | `onArchivedChanged(uri, isArchived)` (optional) | none (SDK untouched) | The host owns worktree archive/unarchive cleanup for every provider. The provider hook handles provider-specific state only. |
 | `disposeSession(sessionId)` | `Query.interrupt()` + `Query.return()` (or asyncDispose) | Full teardown of one session. After provider teardown, the host loads persisted worktree metadata, deletes session data and checkpoint refs, then removes the worktree. |
 | `shutdown()` | per-session `Query.interrupt()` + asyncDispose, serialized through a sequencer; then SDK client stop | Graceful, async, **memoized** provider drain. Session-owned worktrees remain on disk across host restarts. |
-| `dispose()` | synchronous teardown of provider | Hard provider teardown. Copilot: kicks off `shutdown()` and chains `super.dispose()` in `.finally` (cooperatively reuses the memoized drain). Claude: aborts provisional controllers, then `super.dispose()` synchronously disposes `_sessions` (each wrapper interrupts/asyncDisposes its `Query`), then releases `_proxyHandle` — wrapper-before-proxy ordering is load-bearing. |
+| `dispose()` | synchronous teardown of provider | Hard provider teardown. Copilot: kicks off `shutdown()` and chains `super.dispose()` in `.finally` (cooperatively reuses the memoized drain). Claude: aborts the live chat controllers, then `super.dispose()` disposes the chat entries before [the connection](claudeConnection.ts) releases its proxy lease. |
 
 #### Birth axis: provisional → materialized
 
@@ -2017,20 +2017,10 @@ Description is a required, non-empty string — there is no fallback.
 |---|---|
 | Field | `models: IObservable<readonly IAgentModelInfo[]>` |
 | `IAgentModelInfo` | `{ provider, id, name, supportsVision, maxContextWindow?, configSchema?: ConfigSchema, policyState?, _meta? }` ([agentService.ts:265-274](../../common/agentService.ts#L265-L274)) |
-| Claude provider source | **CAPI** via `ICopilotApiService.models(githubToken)` ([copilotApiService.ts:228-281](../shared/copilotApiService.ts#L228-L281)) — *not* `Query.supportedModels()` |
-| Result shape | `CCAModel[]` from `@vscode/copilot-api` — carries `vendor`, `supported_endpoints`, `model_picker_enabled`, `model_picker_category`, plus capability metadata |
+| Copilot source | `ICopilotApiService.models()` with the active proxy credential; supplies Copilot entitlements and billing metadata |
+| Native source | `Query.supportedModels()` only when the SDK is local and `Query.accountInfo()` confirms native credentials |
 
-**This provider runs against CAPI, not Anthropic.** Claude models
-reach the IAgent provider through the same Copilot Chat API the
-reference extension uses, not through Anthropic's API. The
-Copilot subscription is the auth principal; CAPI proxies the
-request to Anthropic's `/v1/messages` endpoint server-side. For
-the `models` observable this means the SDK's
-`Query.supportedModels()` (and the `models` field on
-`initializationResult()`) are **not the right source** — they
-would return Anthropic's catalog as if you were calling Anthropic
-directly, ignoring CAPI's per-subscription gating, picker
-enablement, and billing-multiplier metadata.
+[ClaudeConnection](claudeConnection.ts) merges both sources into one catalog with transport-qualified IDs. The two sources fail independently: publish the available half on partial failure, and retain the last known-good catalog only when every attempted source fails. The chat coordinator's setup channel refreshes readiness after catalog publication.
 
 The shared service `ICopilotApiService` already exposes the right
 primitive ([copilotApiService.ts:281](../shared/copilotApiService.ts#L281)):
@@ -2041,7 +2031,7 @@ models(githubToken: string, options?: ICopilotApiServiceRequestOptions): Promise
 
 The filter pattern extends the reference extension's three
 surface-check predicates with two additional checks the impl in
-[claudeAgent.ts:47-53](claudeAgent.ts#L47-L53) carries to handle the
+[ClaudeConnection](claudeConnection.ts) carries to handle the
 CAPI catalog's broader contents (encoded by the test fixtures in
 [claudeAgent.test.ts:497-512](../../test/node/claudeAgent.test.ts#L497-L512)):
 
@@ -2083,13 +2073,7 @@ For each surviving `CCAModel`, the provider maps into
   side-channel data (matches CopilotAgent's `multiplierNumeric`
   pattern).
 
-The refresh trigger is identical to CopilotAgent: re-call
-`ICopilotApiService.models()` whenever the GitHub token changes
-(see CopilotAgent's `_refreshModels()` at [copilotAgent.ts:300-317](../copilot/copilotAgent.ts#L300-L317)
-and its `authenticate()`-driven invocation at [copilotAgent.ts:295](../copilot/copilotAgent.ts#L295)).
-No Claude SDK consultation is needed for the catalog at all —
-starting a `Query` purely to list models would be wasteful and
-would give the wrong answer.
+Periodic refreshes coalesce. A credential or SDK setup change starts fresh enumeration. A refresh bound to a retired proxy lease cannot start a Copilot fetch or publish, but SDK setup still waits for its own native probe rather than blocking on later credential refreshes.
 
 **Asymmetry with the reference extension:** the reference Claude
 extension uses `IEndpointProvider.getAllChatEndpoints()` and
@@ -2547,25 +2531,15 @@ at `start(token)` time. Everything downstream — token minting,
 
 | Surface | What the provider does |
 |---|---|
-| `getProtectedResources()` ([agentService.ts:480](../../common/agentService.ts#L480)) | Return `[GITHUB_COPILOT_PROTECTED_RESOURCE]` ([agentService.ts:200-206](../../common/agentService.ts#L200-L206)). Synchronous, hardcoded, identical to CopilotAgent. |
-| `authenticate(resource, token)` ([agentService.ts:502-506](../../common/agentService.ts#L502-L506)) | Reject unknown `resource` with `false`. On a new GitHub token, call `_claudeProxyService.start(token)`, swap `_proxyHandle`, dispose the old handle. Cited at [claudeAgent.ts:238-265](claudeAgent.ts#L238-L265). |
-| `AHP_AUTH_REQUIRED` throw | Any session lifecycle method that runs before `authenticate()` has landed must throw `ProtocolError(AHP_AUTH_REQUIRED, msg, this.getProtectedResources())`. CopilotAgent does this at [copilotAgent.ts:382-385](../copilot/copilotAgent.ts#L382-L385); ClaudeAgent currently throws a plain `Error` at [claudeAgent.ts:413-416](claudeAgent.ts#L413-L416) — to be corrected in Phase 6.1 Cycle B (see [phase6.1-plan.md](phase6.1-plan.md)). |
+| `getProtectedResources()` | Advertise the current endpoint's Copilot resource as optional so native Claude can work signed out of GitHub. Also advertise the repository resource. |
+| `authenticate(resource, token)` | Accept the repository resource without starting the proxy. Reject unknown resources with `false`; for the Copilot resource, acquire or retire the proxy lease. |
+| `AHP_AUTH_REQUIRED` throw | Transport resolution for a Copilot launch without a live proxy lease throws `ProtocolError` with the protected resources. Native launches do not require a GitHub token. |
 
-#### Why ClaudeAgent's `authenticate` ordering differs from CopilotAgent
+#### Connection ownership
 
-CopilotAgent commits `_githubToken` first, then runs `_stopClient()`
-and `_refreshModels()` — both local, infallible side effects.
-ClaudeAgent's side effect is `_claudeProxyService.start(token)`,
-which can fail (port bind, network probe). So the Claude path
-acquires the new handle *first*, only commits `_githubToken` and
-`_proxyHandle` after `start()` resolves, then disposes the old
-handle. This keeps retry semantics correct: a failed `start()`
-leaves token state untouched, so the next `authenticate()` call
-sees the same token as still-new and retries instead of short-
-circuiting on "unchanged."
+[ClaudeConnection](claudeConnection.ts) owns the pending authentication, the active credential/lease pair and the catalog. A newer authentication, sign-out or endpoint change invalidates pending proxy acquisition; a superseded lease is released on arrival. Successful replacement acquires before releasing to keep the loopback endpoint live. Failed replacement retires the old account and refreshes native availability, rather than serving the old account or preventing a retry.
 
-That's the only structural divergence worth recording in this
-exercise.
+The [chat coordinator](claudeAgent.ts) resolves a transport for materialization or an explicit switch. An ordinary rebuild continues using the live chat's selected transport.
 
 #### Invariants
 
@@ -2573,10 +2547,6 @@ exercise.
   early-out with `false` for unknown `resource` strings; the agent
   service relies on the `false` return to OR-collapse provider
   responses.
-- **Token state and side-effect state MUST commit together, in an
-  order that lets retry succeed.** Acquire fallible side-effect
-  first, commit fields together after success, release the previous
-  side-effect last.
 - **The SDK's OAuth surface MUST stay dark.** The proxy
   substitution is the contract: `ANTHROPIC_BASE_URL` +
   `ANTHROPIC_AUTH_TOKEN` cover everything; `accountInfo()`,

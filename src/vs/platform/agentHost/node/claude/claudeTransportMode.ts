@@ -46,7 +46,7 @@ export interface IClaudeTransportModeInputs {
  * from the same `accountInfo()` answer that feeds `hasExistingSetup` here — so
  * the two cannot disagree about one user. The proxy fallback of case 3 only
  * bites at use time, when a model-less session materializes with no proxy handle
- * and `_ensureAuthenticated` raises `AHP_AUTH_REQUIRED`.
+ * and connection transport resolution raises `AHP_AUTH_REQUIRED`.
  *
  * There is deliberately no host-global setting to *prefer* a transport. Since
  * the picker offers both providers' models side by side, transport is downstream
