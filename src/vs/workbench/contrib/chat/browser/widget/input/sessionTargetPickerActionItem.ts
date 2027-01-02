@@ -40,6 +40,7 @@ import { getSessionTypeAvailability, getSessionTypePickerAvailability, getSessio
 import { hasAgentSdkSetupForSessionType } from '../../agentSessions/agentHost/agentHostSdkSetupNotification.js';
 import { ChatConfiguration, CopilotHarnessIntroductionMode, getCopilotHarnessIntroductionMode, getDefaultNewChatSessionType, isVisibleEditorChatSessionType, recordUserSelectedSessionType } from '../../../common/constants.js';
 import { IChatHarnessSwitchFeedbackSurveyService } from '../../feedbackSurvey/chatHarnessSwitchFeedbackSurveyService.js';
+import { ILocalHarnessDeprecationNoticeService } from '../../agentSessions/localHarnessDeprecationNotice.js';
 import { ChatInputPickerActionViewItem, IChatInputPickerOptions } from './chatInputPickerActionItem.js';
 import { ISessionTypePickerDelegate } from '../../chat.js';
 import { IActionProvider } from '../../../../../../base/browser/ui/dropdown/dropdown.js';
@@ -193,6 +194,7 @@ export class SessionTypePickerActionItem extends ChatInputPickerActionViewItem {
 		@IChatHarnessSwitchFeedbackSurveyService private readonly harnessSwitchFeedbackSurveyService: IChatHarnessSwitchFeedbackSurveyService,
 		@IManagedSettingsService private readonly managedSettingsService: IManagedSettingsService,
 		@ILocalChatAvailabilityService private readonly localChatAvailabilityService: ILocalChatAvailabilityService,
+		@ILocalHarnessDeprecationNoticeService private readonly localHarnessDeprecationNoticeService: ILocalHarnessDeprecationNoticeService,
 	) {
 
 		const actionProvider: IActionWidgetDropdownActionProvider = {
@@ -357,6 +359,7 @@ export class SessionTypePickerActionItem extends ChatInputPickerActionViewItem {
 		}
 	}
 
+	/** After a switch from Copilot to Local, asks why with the survey, then tells that the Local harness is deprecated. */
 	protected _promptForCopilotToLocalSwitch(previousTarget: AgentSessionTarget, target: AgentSessionTarget): void {
 		if (previousTarget === target
 			|| getCopilotHarnessTargetCategory(previousTarget, this.chatSessionsService) !== 'copilot'
@@ -371,6 +374,8 @@ export class SessionTypePickerActionItem extends ChatInputPickerActionViewItem {
 			surface: this.chatSessionPosition,
 			...session,
 		});
+		// The notice waits for the survey of its input.
+		this.localHarnessDeprecationNoticeService.showSwitchNotice(this.inputUri, previousTarget);
 	}
 
 	protected _getSelectedSessionType(): AgentSessionTarget | undefined {

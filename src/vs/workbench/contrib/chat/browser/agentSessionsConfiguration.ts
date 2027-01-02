@@ -14,7 +14,7 @@ import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurati
 import product from '../../../../platform/product/common/product.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { ConfigurationKeyValuePairs, Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry } from '../../../common/configuration.js';
-import { AGENT_SESSION_CLEANUP_SETTINGS_TAG, ChatConfiguration, ChatViewSessionsOpenChatIn, CopilotHarnessIntroductionMode, DEFAULT_AGENTS_HANDOFF_TIP_DELAY_SECONDS } from '../common/constants.js';
+import { AGENT_SESSION_CLEANUP_SETTINGS_TAG, ChatConfiguration, ChatViewSessionsOpenChatIn, CopilotHarnessIntroductionMode, DEFAULT_AGENTS_HANDOFF_TIP_DELAY_SECONDS, HarnessSwitchFeedbackSurveyFrequency } from '../common/constants.js';
 
 const legacyAutoArchiveMergedSessionsAfterDaysSetting = 'chat.agentSessions.autoArchiveMergedSessionsAfterDays';
 const legacyOpenSessionsInEditorSetting = 'chat.agentSessions.openInEditor';
@@ -74,7 +74,34 @@ export const agentsWindowHandoffConfigurationProperties = {
 	},
 	[ChatConfiguration.HarnessSwitchFeedbackSurveyEnabled]: {
 		type: 'boolean',
-		description: nls.localize('chat.harnessSwitchFeedbackSurvey.enabled', "Show a one-time feedback survey after switching from Copilot to Local."),
+		description: nls.localize('chat.harnessSwitchFeedbackSurvey.enabled', "Show a feedback survey after switching from the Copilot harness to the Local harness."),
+		default: false,
+		tags: ['experimental'],
+		experiment: { mode: 'auto' },
+	},
+	[ChatConfiguration.HarnessSwitchFeedbackSurveyFrequency]: {
+		type: 'string',
+		enum: [HarnessSwitchFeedbackSurveyFrequency.Once, HarnessSwitchFeedbackSurveyFrequency.Weekly, HarnessSwitchFeedbackSurveyFrequency.Always],
+		enumDescriptions: [
+			nls.localize('chat.harnessSwitchFeedbackSurvey.frequency.once', "Show the survey once."),
+			nls.localize('chat.harnessSwitchFeedbackSurvey.frequency.weekly', "Show the survey at most once a week."),
+			nls.localize('chat.harnessSwitchFeedbackSurvey.frequency.always', "Show the survey after every switch."),
+		],
+		markdownDescription: nls.localize('chat.harnessSwitchFeedbackSurvey.frequency', "Controls how often the feedback survey is shown after switching from the Copilot harness to the Local harness. Requires `#chat.harnessSwitchFeedbackSurvey.enabled#`."),
+		default: HarnessSwitchFeedbackSurveyFrequency.Once,
+		tags: ['experimental'],
+		experiment: { mode: 'auto' },
+	},
+	[ChatConfiguration.LocalHarnessSwitchNoticeEnabled]: {
+		type: 'boolean',
+		description: nls.localize('chat.localHarnessSwitchNotice.enabled', "Show a notice that the Local harness is deprecated after switching from the Copilot harness to the Local harness, with an action to switch back. When the switch shows a feedback survey, the notice follows it. Where your organization keeps the Local harness as the default, every new Local harness chat shows the notice. A dismissed notice is not shown again."),
+		default: false,
+		tags: ['experimental'],
+		experiment: { mode: 'auto' },
+	},
+	[ChatConfiguration.LocalHarnessMigrationNoticeEnabled]: {
+		type: 'boolean',
+		description: nls.localize('chat.localHarnessMigrationNotice.enabled', "Show a notice in Local harness chats with requests that the Local harness is deprecated, with an action to move the chat to the Copilot harness. A dismissed notice is not shown again."),
 		default: false,
 		tags: ['experimental'],
 		experiment: { mode: 'auto' },

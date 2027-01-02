@@ -22,6 +22,7 @@ import { SessionType } from '../../../../contrib/chat/common/chatSessionsService
 import { ChatInputNotificationSeverity, IChatInputNotification } from '../../../../contrib/chat/browser/widget/input/chatInputNotificationService.js';
 import { ChatInputNotificationWidget } from '../../../../contrib/chat/browser/widget/input/chatInputNotificationWidget.js';
 import { CopilotHarnessIntroductionButtonVariant, copilotHarnessIntroductionButtonVariants, CopilotHarnessIntroductionCopyVariant, copilotHarnessIntroductionCopyVariants, getCopilotHarnessIntroductionContent } from '../../../../contrib/chat/browser/agentSessions/copilotHarnessIntroduction.js';
+import { getLocalHarnessMigrationNoticeContent, getLocalHarnessOrganizationNoticeContent, getLocalHarnessSwitchNoticeContent, ILocalHarnessDeprecationNoticeContent } from '../../../../contrib/chat/browser/agentSessions/localHarnessDeprecationNotice.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup } from '../fixtureUtils.js';
 import { registerChatFixtureServices } from './chatFixtureUtils.js';
 import { ChatInputFixtureOptions, renderChatInput } from './renderChatInput.js';
@@ -143,6 +144,18 @@ function createCopilotIntroductionNotification(copy: CopilotHarnessIntroductionC
 	};
 }
 
+function createLocalHarnessDeprecationNotification(content: ILocalHarnessDeprecationNoticeContent): IChatInputNotification {
+	return {
+		id: 'chat.localHarnessDeprecationNotice',
+		severity: ChatInputNotificationSeverity.Info,
+		message: content.title,
+		description: content.description,
+		actions: [content.action],
+		dismissible: true,
+		autoDismissOnMessage: false,
+	};
+}
+
 const copilotHarnessSessionConfig: ResolveSessionConfigResult = {
 	schema: {
 		type: 'object',
@@ -199,10 +212,16 @@ const copilotIntroductionOptions: ChatInputFixtureOptions = {
 	notification: createCopilotIntroductionNotification(),
 };
 
-function renderCopilotIntroductionComparison(context: ComponentFixtureContext): void {
+interface INotificationComparisonCard {
+	readonly heading: string;
+	readonly notification: IChatInputNotification;
+	readonly data?: Readonly<Record<string, string>>;
+}
+
+/** Renders notifications next to each other, each under its heading and `width` pixels wide, to compare their words and actions. */
+function renderNotificationComparison(context: ComponentFixtureContext, cards: readonly INotificationComparisonCard[], width = 500): void {
 	const { container, disposableStore } = context;
-	const width = 500;
-	container.classList.add('monaco-workbench', 'copilot-introduction-comparison');
+	container.classList.add('monaco-workbench', 'chat-notification-comparison');
 	container.style.display = 'grid';
 	container.style.gridTemplateColumns = `repeat(2, ${width}px)`;
 	container.style.width = 'max-content';
@@ -210,24 +229,41 @@ function renderCopilotIntroductionComparison(context: ComponentFixtureContext): 
 	container.style.padding = 'var(--vscode-spacing-size160)';
 	container.style.backgroundColor = 'var(--vscode-editor-background)';
 	container.style.color = 'var(--vscode-foreground)';
-	for (const copy of copilotHarnessIntroductionCopyVariants) {
-		for (const buttons of copilotHarnessIntroductionButtonVariants) {
-			const card = dom.append(container, dom.$('section.copilot-introduction-comparison-card'));
-			card.dataset.copy = copy;
-			card.dataset.buttons = buttons;
-			const heading = dom.append(card, dom.$('h3'));
-			heading.textContent = `${copy} / ${buttons === 'dismiss' ? 'X + two buttons' : 'original feedback buttons'}`;
-			heading.style.margin = '0 0 var(--vscode-spacing-size80)';
-			heading.style.fontSize = 'var(--vscode-fontSize-body1)';
-			heading.style.fontWeight = 'var(--vscode-fontWeight-semiBold)';
-			const instantiationService = createEditorServices(disposableStore, {
-				colorTheme: context.theme,
-				additionalServices: reg => registerChatFixtureServices(reg, { notification: createCopilotIntroductionNotification(copy, buttons) }),
-			});
-			const widget = disposableStore.add(instantiationService.createInstance(ChatInputNotificationWidget, undefined));
-			dom.append(card, widget.domNode);
-		}
+	for (const { heading, notification, data } of cards) {
+		const card = dom.append(container, dom.$('section.chat-notification-comparison-card'));
+		Object.assign(card.dataset, data);
+		const title = dom.append(card, dom.$('h3'));
+		title.textContent = heading;
+		title.style.margin = '0 0 var(--vscode-spacing-size80)';
+		title.style.fontSize = 'var(--vscode-fontSize-body1)';
+		title.style.fontWeight = 'var(--vscode-fontWeight-semiBold)';
+		const instantiationService = createEditorServices(disposableStore, {
+			colorTheme: context.theme,
+			additionalServices: reg => registerChatFixtureServices(reg, { notification }),
+		});
+		const widget = disposableStore.add(instantiationService.createInstance(ChatInputNotificationWidget, undefined));
+		dom.append(card, widget.domNode);
 	}
+}
+
+function renderCopilotIntroductionComparison(context: ComponentFixtureContext): void {
+	renderNotificationComparison(context, copilotHarnessIntroductionCopyVariants.flatMap(copy => copilotHarnessIntroductionButtonVariants.map(buttons => ({
+		heading: `${copy} / ${buttons === 'dismiss' ? 'X + two buttons' : 'original feedback buttons'}`,
+		notification: createCopilotIntroductionNotification(copy, buttons),
+		data: { copy, buttons },
+	}))));
+}
+
+function renderLocalHarnessDeprecationComparison(context: ComponentFixtureContext, width?: number): void {
+	renderNotificationComparison(context, [
+		{ heading: 'switch notice / new Local harness chat after switching from the Copilot harness', notification: createLocalHarnessDeprecationNotification(getLocalHarnessSwitchNoticeContent()) },
+		{ heading: 'migration notice / Local harness chat with requests', notification: createLocalHarnessDeprecationNotification(getLocalHarnessMigrationNoticeContent(true)) },
+		{ heading: 'organization notice / new Local harness chat', notification: createLocalHarnessDeprecationNotification(getLocalHarnessOrganizationNoticeContent(false, true)) },
+		{ heading: 'organization notice / Local harness chat with requests', notification: createLocalHarnessDeprecationNotification(getLocalHarnessOrganizationNoticeContent(true, true)) },
+		// A host that cannot take a conversation as history gets it attached to a new chat instead.
+		{ heading: 'migration notice / Local harness chat with requests, host attaches the conversation', notification: createLocalHarnessDeprecationNotification(getLocalHarnessMigrationNoticeContent(false)) },
+		{ heading: 'organization notice / Local harness chat with requests, host attaches the conversation', notification: createLocalHarnessDeprecationNotification(getLocalHarnessOrganizationNoticeContent(true, false)) },
+	], width);
 }
 
 export default defineThemedFixtureGroup({ path: 'chat/input/' }, {
@@ -296,6 +332,28 @@ export default defineThemedFixtureGroup({ path: 'chat/input/' }, {
 	)),
 	AllCopilotIntroductionVariants: defineComponentFixture({
 		render: renderCopilotIntroductionComparison,
+	}),
+	WithLocalHarnessSwitchNotice: defineComponentFixture({
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderChatInput(context, { notification: createLocalHarnessDeprecationNotification(getLocalHarnessSwitchNoticeContent()) })
+	}),
+	WithLocalHarnessMigrationNotice: defineComponentFixture({
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderChatInput(context, { notification: createLocalHarnessDeprecationNotification(getLocalHarnessMigrationNoticeContent(true)) })
+	}),
+	WithLocalHarnessOrganizationNotice: defineComponentFixture({
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderChatInput(context, { notification: createLocalHarnessDeprecationNotification(getLocalHarnessOrganizationNoticeContent(false, true)) })
+	}),
+	AllLocalHarnessDeprecationNotices: defineComponentFixture({
+		render: context => renderLocalHarnessDeprecationComparison(context),
+	}),
+	AllLocalHarnessDeprecationNoticesNarrow: defineComponentFixture({
+		render: context => renderLocalHarnessDeprecationComparison(context, 320),
+	}),
+	// The minimum width of the side bars.
+	AllLocalHarnessDeprecationNoticesMinimumWidth: defineComponentFixture({
+		render: context => renderLocalHarnessDeprecationComparison(context, 170),
 	}),
 	// A run of three: notice, todo list, then the input. Covers a notice docking
 	// to a widget rather than straight to the input.

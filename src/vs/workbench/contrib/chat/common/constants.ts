@@ -182,6 +182,9 @@ export enum ChatConfiguration {
 	AgentsWindowBannerRevealCurrentSession = 'chat.agentsWindowBanner.revealCurrentSession',
 	CopilotHarnessIntroductionMode = 'chat.copilotHarnessIntroduction.mode',
 	HarnessSwitchFeedbackSurveyEnabled = 'chat.harnessSwitchFeedbackSurvey.enabled',
+	HarnessSwitchFeedbackSurveyFrequency = 'chat.harnessSwitchFeedbackSurvey.frequency',
+	LocalHarnessSwitchNoticeEnabled = 'chat.localHarnessSwitchNotice.enabled',
+	LocalHarnessMigrationNoticeEnabled = 'chat.localHarnessMigrationNotice.enabled',
 
 	ChatCustomizationsStructuredPreviewEnabled = 'chat.customizations.structuredPreview.enabled',
 	ChatCustomizationsShowInChatInput = 'chat.customizations.showInChatInput',
@@ -241,6 +244,13 @@ export function getCopilotHarnessIntroductionMode(configurationService: IConfigu
 	return mode === CopilotHarnessIntroductionMode.NewSession || mode === CopilotHarnessIntroductionMode.AfterRequest
 		? mode
 		: CopilotHarnessIntroductionMode.Off;
+}
+
+/** How often the survey after switching from Copilot to Local may be shown: {@link ChatConfiguration.HarnessSwitchFeedbackSurveyFrequency}. */
+export const enum HarnessSwitchFeedbackSurveyFrequency {
+	Once = 'once',
+	Weekly = 'weekly',
+	Always = 'always',
 }
 
 export const enum ChatClosedPromoNotification {
