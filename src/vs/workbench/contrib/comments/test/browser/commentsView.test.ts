@@ -8,7 +8,7 @@ import { workbenchInstantiationService } from '../../../../test/browser/workbenc
 import { IRange, Range } from '../../../../../editor/common/core/range.js';
 import { CommentsPanel } from '../../browser/commentsView.js';
 import { CommentService, ICommentController, ICommentInfo, ICommentService, INotebookCommentInfo } from '../../browser/commentService.js';
-import { Comment, CommentInput, CommentReaction, CommentThread, CommentThreadCollapsibleState, CommentThreadState } from '../../../../../editor/common/languages.js';
+import { Comment, CommentInput, CommentReaction, CommentThread, CommentThreadApplicability, CommentThreadCollapsibleState, CommentThreadState } from '../../../../../editor/common/languages.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IViewContainerModel, IViewDescriptor, IViewDescriptorService, IViewPaneContainer, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
@@ -49,6 +49,7 @@ class TestCommentThread implements CommentThread<IRange> {
 	isTemplate: boolean = false;
 	label: string | undefined = undefined;
 	contextValue: string | undefined = undefined;
+	applicability: CommentThreadApplicability | undefined = undefined;
 }
 
 class TestCommentController implements ICommentController {
@@ -184,6 +185,29 @@ suite('Comments View', function () {
 		view.filters.showResolved = true;
 		assert.strictEqual(view.getFilterStats().total, 2);
 		assert.strictEqual(view.getFilterStats().filtered, 2);
+		view.dispose();
+	});
+
+	test('filter outdated', async function () {
+		const view = instantiationService.createInstance(CommentsPanel, { id: 'comments', title: 'Comments' });
+		view.setVisible(true);
+		view.render();
+		const outdatedThread = new TestCommentThread(2, 1, '2', 'test2', new Range(1, 1, 1, 1), [{ body: 'This comment is outdated.', uniqueIdInThread: 1, userName: 'alex' }]);
+		outdatedThread.applicability = CommentThreadApplicability.Outdated;
+		commentService.setWorkspaceComments('test', [
+			new TestCommentThread(1, 1, '1', 'test1', new Range(1, 1, 1, 1), [{ body: 'This comment is current.', uniqueIdInThread: 1, userName: 'alex' }]),
+			outdatedThread,
+		]);
+		const stats = [view.getFilterStats()];
+		view.filters.showOutdated = false;
+		stats.push(view.getFilterStats());
+		view.filters.showOutdated = true;
+		stats.push(view.getFilterStats());
+		assert.deepStrictEqual(stats, [
+			{ total: 2, filtered: 2 },
+			{ total: 2, filtered: 1 },
+			{ total: 2, filtered: 2 },
+		]);
 		view.dispose();
 	});
 
