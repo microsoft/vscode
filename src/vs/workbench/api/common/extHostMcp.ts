@@ -713,7 +713,12 @@ export class McpHTTPHandle extends Disposable {
 			}
 
 			if (chunk.value) {
-				parser.feed(chunk.value);
+				try {
+					parser.feed(chunk.value);
+				} catch (err) {
+					await reader.cancel().catch(() => undefined);
+					throw err;
+				}
 			}
 		} while (!chunk.done);
 	}

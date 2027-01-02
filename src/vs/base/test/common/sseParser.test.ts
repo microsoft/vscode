@@ -212,6 +212,28 @@ suite('SSEParser', () => {
 		assert.strictEqual(receivedEvents[2].data, ' third event');
 	});
 
+	test('rejects an incomplete line above the configured byte limit and can be reused', () => {
+		const events: ISSEEvent[] = [];
+		const parser = new SSEParser(event => events.push(event), { maxLineBytes: 8 });
+
+		parser.feed(toUint8Array('data: '));
+		assert.throws(() => parser.feed(toUint8Array('123')), /SSE line exceeds the configured size limit/);
+
+		parser.feed(toUint8Array('data: x\n\n'));
+		assert.deepStrictEqual(events, [{ type: 'message', data: 'x' }]);
+	});
+
+	test('rejects an event above the configured byte limit', () => {
+		const events: ISSEEvent[] = [];
+		const parser = new SSEParser(event => events.push(event), { maxLineBytes: 16, maxEventBytes: 12 });
+
+		parser.feed(toUint8Array('data: 1\n'));
+		assert.throws(() => parser.feed(toUint8Array('data: 2\n')), /SSE event exceeds the configured size limit/);
+
+		parser.feed(toUint8Array('data: x\n\n'));
+		assert.deepStrictEqual(events, [{ type: 'message', data: 'x' }]);
+	});
+
 	test('resets correctly', () => {
 		parser.feed(toUint8Array('data: hello\n'));
 		parser.reset();

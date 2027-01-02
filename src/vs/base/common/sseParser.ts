@@ -38,6 +38,16 @@ export interface ISSEEvent {
  */
 export type SSEEventHandler = (event: ISSEEvent) => void;
 
+export interface ISSEParserOptions {
+	/** Maximum number of bytes in one line, excluding its line ending. */
+	maxLineBytes?: number;
+	/** Maximum number of bytes in one event, including line endings. */
+	maxEventBytes?: number;
+}
+
+const DEFAULT_MAX_LINE_BYTES = 1024 * 1024;
+const DEFAULT_MAX_EVENT_BYTES = 16 * 1024 * 1024;
+
 const enum Chr {
 	CR = 13, // '\r'
 	LF = 10, // '\n'
@@ -55,16 +65,23 @@ export class SSEParser {
 	private lastEventIdBuffer?: string;
 	private reconnectionTime?: number;
 	private buffer: Uint8Array[] = [];
+	private bufferedLineBytes = 0;
+	private eventBytes = 0;
 	private endedOnCR = false;
 	private readonly onEventHandler: SSEEventHandler;
 	private readonly decoder: TextDecoder;
+	private readonly maxLineBytes: number;
+	private readonly maxEventBytes: number;
 	/**
 	 * Creates a new SSE parser.
 	 * @param onEvent The callback to invoke when an event is dispatched.
+	 * @param options Limits for buffered lines and events.
 	 */
-	constructor(onEvent: SSEEventHandler) {
+	constructor(onEvent: SSEEventHandler, options: ISSEParserOptions = {}) {
 		this.onEventHandler = onEvent;
 		this.decoder = new TextDecoder('utf-8');
+		this.maxLineBytes = options.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES;
+		this.maxEventBytes = options.maxEventBytes ?? DEFAULT_MAX_EVENT_BYTES;
 	}
 
 	/**
@@ -105,6 +122,9 @@ export class SSEParser {
 			if (index === -1) {
 				break;
 			}
+			const lineBytes = this.bufferedLineBytes + index - offset;
+			const lineEndingBytes = chunk[index] === Chr.CR && chunk[index + 1] === Chr.LF ? 2 : 1;
+			this.assertWithinLimits(lineBytes, this.eventBytes + lineBytes + lineEndingBytes);
 
 			let str = '';
 			for (const buf of this.buffer) {
@@ -115,16 +135,28 @@ export class SSEParser {
 			this.processLine(str);
 
 			this.buffer.length = 0;
-			offset = index + (chunk[index] === Chr.CR && chunk[index + 1] === Chr.LF ? 2 : 1);
+			this.bufferedLineBytes = 0;
+			this.eventBytes = str.length === 0 ? 0 : this.eventBytes + lineBytes + lineEndingBytes;
+			offset = index + lineEndingBytes;
 		}
 
-
 		if (offset < chunk.length) {
+			const remainingBytes = chunk.length - offset;
+			this.assertWithinLimits(this.bufferedLineBytes + remainingBytes, this.eventBytes + this.bufferedLineBytes + remainingBytes);
 			this.buffer.push(chunk.subarray(offset));
+			this.bufferedLineBytes += remainingBytes;
 		} else {
 			this.endedOnCR = chunk[chunk.length - 1] === Chr.CR;
 		}
 	}
+
+	private assertWithinLimits(lineBytes: number, eventBytes: number): void {
+		if (lineBytes > this.maxLineBytes || eventBytes > this.maxEventBytes) {
+			this.reset();
+			throw new Error(lineBytes > this.maxLineBytes ? 'SSE line exceeds the configured size limit' : 'SSE event exceeds the configured size limit');
+		}
+	}
+
 	/**
 	 * Processes a single line from the SSE stream.
 	 */
@@ -239,6 +271,10 @@ export class SSEParser {
 		this.dataBuffer = '';
 		this.eventTypeBuffer = '';
 		this.currentEventId = undefined;
+		this.eventBytes = 0;
+		this.buffer.length = 0;
+		this.bufferedLineBytes = 0;
+		this.endedOnCR = false;
 		// Note: lastEventIdBuffer is not reset as it's used for reconnection
 	}
 }
