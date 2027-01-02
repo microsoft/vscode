@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import type { BrowserWindow, BrowserWindowConstructorOptions, MessageBoxOptions, MessageBoxReturnValue, WebContents } from 'electron';
+import type { BrowserWindow, BrowserWindowConstructorOptions, GPUFeatureStatus, MessageBoxOptions, MessageBoxReturnValue, WebContents } from 'electron';
 import sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
@@ -15,6 +15,7 @@ import { IConfigurationService } from '../../../configuration/common/configurati
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { DialogMainService } from '../../../dialogs/electron-main/dialogMainService.js';
 import { IEnvironmentMainService } from '../../../environment/electron-main/environmentMainService.js';
+import { IGPUProcessMainService } from '../../../gpu/electron-main/gpuProcessMainService.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { IProductService } from '../../../product/common/productService.js';
@@ -165,20 +166,39 @@ suite('Window recovery', () => {
 	}
 });
 
-suite('Window options - always on top', () => {
+suite('Window options', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createOptions(alwaysOnTop: boolean | undefined, override?: boolean) {
-		const configurationService = new TestConfigurationService({ window: { titleBarStyle: 'native' } });
+	function createServices(titleBarStyle: 'native' | 'custom') {
+		const configurationService = new TestConfigurationService({ window: { titleBarStyle } });
 		store.add(configurationService.onDidChangeConfigurationEmitter);
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(IEnvironmentMainService, { appRoot: '', isBuilt: false, args: { _: [] } });
 		instantiationService.stub(IProductService, { nameLong: 'Test' });
-		instantiationService.stub(IThemeMainService, { getBackgroundColor: () => '#000000' });
-
-		return instantiationService.invokeFunction(defaultBrowserWindowOptions, { alwaysOnTop }, { alwaysOnTop: override });
+		instantiationService.stub(IThemeMainService, { getBackgroundColor: () => '#000000', getWindowSplash: () => undefined });
+		return instantiationService;
 	}
+
+	function createOptions(alwaysOnTop: boolean | undefined, override?: boolean) {
+		return createServices('native').invokeFunction(defaultBrowserWindowOptions, { alwaysOnTop }, { alwaysOnTop: override });
+	}
+
+	test('only Linux frameless windows with software compositing disable rounded corners', () => {
+		function corners(titleBarStyle: 'native' | 'custom', compositing?: string) {
+			const services = createServices(titleBarStyle);
+			services.stub(IGPUProcessMainService, { featureStatus: compositing ? upcastPartial<GPUFeatureStatus>({ gpu_compositing: compositing }) : undefined });
+			return services.invokeFunction(defaultBrowserWindowOptions, {}).roundedCorners;
+		}
+
+		assert.deepStrictEqual([
+			corners('custom', 'disabled_software'),
+			corners('custom', 'unavailable_software'),
+			corners('custom', 'enabled'),
+			corners('custom'),
+			corners('native', 'disabled_software')
+		], [isLinux ? false : undefined, isLinux ? false : undefined, undefined, undefined, undefined]);
+	});
 
 	test('restores saved always-on-top state while older state defaults to off', () => {
 		assert.deepStrictEqual([true, false, undefined].map(value => !!createOptions(value).alwaysOnTop), [true, false, false]);

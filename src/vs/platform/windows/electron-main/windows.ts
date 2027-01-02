@@ -16,6 +16,7 @@ import { IAuxiliaryWindow } from '../../auxiliaryWindow/electron-main/auxiliaryW
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { NativeParsedArgs } from '../../environment/common/argv.js';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
+import { IGPUProcessMainService } from '../../gpu/electron-main/gpuProcessMainService.js';
 import { ServicesAccessor, createDecorator } from '../../instantiation/common/instantiation.js';
 import { ILogService } from '../../log/common/log.js';
 import { IProductService } from '../../product/common/productService.js';
@@ -350,6 +351,11 @@ export function defaultBrowserWindowOptions(accessor: ServicesAccessor, windowSt
 		options.titleBarOverlay = undefined;
 		options.minWidth = 1;
 		options.minHeight = 1;
+	}
+
+	// Electron's rounded Linux frame adds a window-sized render pass even for a tiny animation (#355380).
+	if (isLinux && options.frame === false && accessor.get(IGPUProcessMainService).featureStatus?.gpu_compositing.endsWith('_software')) {
+		options.roundedCorners = false;
 	}
 
 	if (overrides?.backgroundColor) {
