@@ -214,6 +214,9 @@ import '../workbench/contrib/webview/electron-browser/webview.contribution.js';
 import '../workbench/contrib/browserView/electron-browser/browserView.contribution.js';
 import './contrib/editor/electron-browser/browserEmptyState.contribution.js';
 
+// Source Control
+import './contrib/scm/browser/scm.contribution.js';
+
 // Splash
 import '../workbench/contrib/splash/electron-browser/splash.contribution.js';
 
