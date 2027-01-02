@@ -12,7 +12,7 @@ import { TerminalBuiltinLinkType } from '../../browser/links.js';
 import { assertLinkHelper } from './linkTestUtils.js';
 import type { Terminal } from '@xterm/xterm';
 import { timeout } from '../../../../../../base/common/async.js';
-import { strictEqual } from 'assert';
+import { deepStrictEqual, strictEqual } from 'assert';
 import { TerminalLinkResolver } from '../../browser/terminalLinkResolver.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { createFileStat } from '../../../../../test/common/workbenchTestServices.js';
@@ -100,6 +100,10 @@ const supportedLinkFormats: LinkFormatInfo[] = [
 	// @@ ... <to-file-range> @@ content...       [#182878]   (tests check the entire line, so they don't include the line content at the end of the last @@)
 	{ urlFormat: '+++ b/{0}\r\n@@ -7,6 +{1},7 @@', line: '5' },
 	{ urlFormat: '+++ b/{0}\r\n@@ -1,1 +1,1 @@\r\nfoo\r\nbar\r\n@@ -7,6 +{1},7 @@', line: '5' },
+	// The count is omitted when it is 1          [#296010]
+	{ urlFormat: '+++ b/{0}\r\n@@ -7 +{1} @@', line: '5' },
+	{ urlFormat: '+++ b/{0}\r\n@@ -7,2 +{1} @@', line: '5' },
+	{ urlFormat: '+++ b/{0}\r\n@@ -7 +{1},2 @@', line: '5' },
 ];
 
 suite('Workbench - TerminalMultiLineLinkDetector', () => {
@@ -168,6 +172,24 @@ suite('Workbench - TerminalMultiLineLinkDetector', () => {
 				backend: undefined
 			}, resolver);
 		});
+
+		test('should not include the content after a hunk header in the link', async () => {
+			validResources = [URI.file('/foo')];
+			await assertLinks(TerminalBuiltinLinkType.LocalFile, '+++ b//foo\r\n@@ -4,5 +4,5 @@ a +3 @@ b', [{ uri: URI.file('/foo'), range: [[1, 2], [15, 2]] }]);
+		});
+
+		for (const { toFileRange, endLineNumber } of [
+			{ toFileRange: '5,2', endLineNumber: 7 },
+			{ toFileRange: '5,1', endLineNumber: 6 },
+			{ toFileRange: '5', endLineNumber: 6 },
+		]) {
+			test(`should select the lines of the hunk in "@@ -7 +${toFileRange} @@"`, async () => {
+				validResources = [URI.file('/foo')];
+				await new Promise<void>(r => xterm.write(`+++ b//foo\r\n@@ -7 +${toFileRange} @@`, r));
+				const links = await detector.detect([xterm.buffer.active.getLine(1)!], 1);
+				deepStrictEqual(links.map(e => e.selection), [{ startLineNumber: 5, startColumn: 1, endLineNumber }]);
+			});
+		}
 
 		for (const l of unixLinks) {
 			const baseLink = isString(l) ? l : l.link;

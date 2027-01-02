@@ -40,7 +40,10 @@ const gitDiffMatchers = [
 	// --- a/some/file
 	// +++ b/some/file
 	// @@ -8,11 +8,11 @@ file content...
-	/^(?<link>@@ .+ \+(?<toFileLine>\d+),(?<toFileCount>\d+) @@)/
+	//
+	// The count is omitted when it is 1:
+	// @@ -8 +8 @@ file content...
+	/^(?<link>@@ .+? \+(?<toFileLine>\d+)(?:,(?<toFileCount>\d+))? @@)/
 ];
 
 export class TerminalMultiLineLinkDetector implements ITerminalLinkDetector {
@@ -154,7 +157,7 @@ export class TerminalMultiLineLinkDetector implements ITerminalLinkDetector {
 				}
 				const link = group?.link;
 				const toFileLine = group?.toFileLine;
-				const toFileCount = group?.toFileCount;
+				const toFileCount = group?.toFileCount ?? '1';
 				if (!link || toFileLine === undefined) {
 					continue;
 				}
