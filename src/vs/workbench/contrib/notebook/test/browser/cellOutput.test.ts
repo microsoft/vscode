@@ -18,7 +18,8 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { IMenu, IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { Event } from '../../../../../base/common/event.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { getAllOutputsText } from '../../browser/viewModel/cellOutputTextHelper.js';
+import { getAllOutputsText, getOutputForTextEditor } from '../../browser/viewModel/cellOutputTextHelper.js';
+import { NotebookCellOutputTextModel } from '../../common/model/notebookCellOutputTextModel.js';
 
 suite('CellOutput', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -128,6 +129,25 @@ suite('CellOutput', () => {
 			},
 			instantiationService
 		);
+	});
+
+	test('an open output editor follows a single replacement stream after a rerun', () => {
+		const stdout = { data: VSBuffer.fromString('new output'), mime: 'application/vnd.code.notebook.stdout' };
+		const replacement = store.add(new NotebookCellOutputTextModel({ outputId: 'new', outputs: [stdout] }));
+
+		assert.strictEqual(getOutputForTextEditor([], 'old'), undefined);
+		assert.strictEqual(getOutputForTextEditor([replacement], 'old'), replacement);
+	});
+
+	test('an output editor does not guess between outputs or follow unrelated rich output', () => {
+		const stdout = { data: VSBuffer.fromString('text'), mime: 'application/vnd.code.notebook.stdout' };
+		const stream = store.add(new NotebookCellOutputTextModel({ outputId: 'stream', outputs: [stdout] }));
+		const html = { data: VSBuffer.fromString('<b>text</b>'), mime: 'text/html' };
+		const rich = store.add(new NotebookCellOutputTextModel({ outputId: 'rich', outputs: [html] }));
+
+		assert.strictEqual(getOutputForTextEditor([rich], 'old'), undefined);
+		assert.strictEqual(getOutputForTextEditor([stream, rich], 'old'), undefined);
+		assert.strictEqual(getOutputForTextEditor([stream, rich], 'rich'), rich);
 	});
 
 	test('get all adjacent stream outputs', async () => {
