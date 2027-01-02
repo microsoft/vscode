@@ -1183,6 +1183,9 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			if (this._isDisposed || !this.viewModel?.equal(textModel)) {
 				return;
 			}
+			this._localStore.add(this._list.onDidChangeFocus(() => {
+				this.updateContextKeysOnFocusChange();
+			}));
 			const newBottomToolbarDimensions = this._notebookOptions.computeBottomToolbarDimensions(this.viewModel?.viewType);
 
 			if (oldBottomToolbarDimensions.bottomToolbarGap !== newBottomToolbarDimensions.bottomToolbarGap
@@ -1227,10 +1230,6 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 
 		// clear state
 		this._dndController?.clearGlobalDragState();
-
-		this._localStore.add(this._list.onDidChangeFocus(() => {
-			this.updateContextKeysOnFocusChange();
-		}));
 
 		this.updateContextKeysOnFocusChange();
 		// render markdown top down on idle

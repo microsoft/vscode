@@ -28,6 +28,7 @@ import { IWebviewElement, IWebviewService, WebviewMessageReceivedEvent } from '.
 import { ICommonCellInfo, IDisplayOutputViewModel, IInsetRenderOutput, INotebookEditorViewState, RenderOutputType } from '../../browser/notebookBrowser.js';
 import { getDefaultNotebookCreationOptions, NotebookEditorWidget } from '../../browser/notebookEditorWidget.js';
 import { INotebookEditorService } from '../../browser/services/notebookEditorService.js';
+import { CellContextKeyManager } from '../../browser/view/cellParts/cellContextKeys.js';
 import { BackLayerWebView, INotebookDelegateForWebview, IResolvedBackLayerWebview } from '../../browser/view/renderers/backLayerWebView.js';
 import { IMarkupCellInitialization, IReturnOutputItemMessage, ToWebviewMessage } from '../../browser/view/renderers/webviewMessages.js';
 import { CodeCellViewModel } from '../../browser/viewModel/codeCellViewModel.js';
@@ -208,7 +209,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 	});
 
 	teardown(() => {
-		clock.restore();
+		sinon.restore();
 	});
 
 	function createServices(): TestInstantiationService {
@@ -536,6 +537,20 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 		disposables.add({ dispose: () => backLayer.element.remove() });
 		return { backLayer, onMessage };
 	}
+
+	test('setting the same model again does not add another focus listener', async () => {
+		widget.webviewFactory = () => createFakeBackLayerWebView(disposables).webview;
+		const textModel = createTextModel(services, 'test://same-model', [
+			['print(1)', 'python', CellKind.Code],
+			['print(2)', 'python', CellKind.Code],
+		]);
+		await widget.setModel(textModel, undefined);
+		await widget.setModel(textModel, undefined);
+
+		const updateForElement = sinon.spy(CellContextKeyManager.prototype, 'updateForElement');
+		widget.setFocus({ start: 1, end: 2 });
+		assert.strictEqual(updateForElement.callCount, 1);
+	});
 
 	test('BackLayerWebView.isResolved stays false until initialized message arrives and resets on dispose', async () => {
 		const { backLayer, onMessage } = createBackLayer();
