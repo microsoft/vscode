@@ -175,7 +175,7 @@ export function getHarnessPluginEnablementActions(plugin: ICustomizationPlugin, 
 	}
 	return [toggle, {
 		id: `customizationPlugin.scope.${workspaceScope ? 'global' : 'workspace'}`,
-		label: workspaceScope ? localize('harnessPluginScopeGlobal', "Use Global Enablement") : localize('harnessPluginScopeWorkspace', "Manage Enablement for This Workspace"),
+		label: workspaceScope ? localize('harnessPluginScopeGlobal', "Use Global Enablement") : localize('harnessPluginScopeWorkspace', "Use Workspace Enablement"),
 		scope: workspaceScope ? 'global' : 'workspace',
 		enabled,
 		tooltip: enablement.lockedReason ?? (workspaceScope

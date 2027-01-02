@@ -248,9 +248,9 @@ suite('pluginListWidget', () => {
 		}
 
 		assert.deepStrictEqual({ global: describe(global), override: describe(override), locked: describe(locked), withoutWorkspace: describe(withoutWorkspace), calls }, {
-			global: ['Disable Globally (global, on)', 'Manage Enablement for This Workspace (workspace)'],
+			global: ['Disable Globally (global, on)', 'Use Workspace Enablement (workspace)'],
 			override: ['Enable for Workspace (workspace, off)', 'Use Global Enablement (global)'],
-			locked: ['Disable Globally (global, on, locked)', 'Manage Enablement for This Workspace (workspace, locked)'],
+			locked: ['Disable Globally (global, on, locked)', 'Use Workspace Enablement (workspace, locked)'],
 			withoutWorkspace: ['Disable Globally (global, on)'],
 			// Moving the decision to the workspace keeps the plugin's current activation.
 			calls: [[global.plugin.id, 'global', false], [global.plugin.id, 'workspace', true], [override.plugin.id, 'workspace', true], [override.plugin.id, 'workspace', null]],
