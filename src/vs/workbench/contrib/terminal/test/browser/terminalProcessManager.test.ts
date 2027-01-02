@@ -253,7 +253,7 @@ suite('Workbench - TerminalProcessManager', () => {
 						override async detachFromProcess() { calls.push('detach'); }
 					};
 					const child = remote
-						? store.add(instantiationService.createInstance(RemotePty, 1, true, channel))
+						? store.add(instantiationService.createInstance(RemotePty, 1, true, attachment === 'revived', channel))
 						: Object.assign(new TestTerminalChildProcess(true), {
 							isRevived: attachment === 'revived',
 							async detach() { calls.push('detach'); },
@@ -280,7 +280,7 @@ suite('Workbench - TerminalProcessManager', () => {
 					const execution = taskManager.createProcess({
 						type: 'Task',
 						attachPersistentProcess: attachment === 'new' ? undefined : {
-							id: 1, pid: attachment === 'unstarted' || (remote && attachment === 'revived') ? -1 : 123,
+							id: 1, pid: attachment === 'unstarted' ? -1 : 123,
 							findRevivedId: attachment === 'revived' || attachment === 'live with revival lookup', title: 'task', titleSource: TitleEventSource.Process, cwd: '', shellIntegrationNonce: ''
 						}
 					}, 80, 24, false);

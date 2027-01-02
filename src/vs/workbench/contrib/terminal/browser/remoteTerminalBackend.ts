@@ -209,19 +209,19 @@ class RemoteTerminalBackend extends BaseTerminalBackend implements ITerminalBack
 			unicodeVersion,
 			remoteEnv.os
 		);
-		const pty = this._instantiationService.createInstance(RemotePty, result.persistentTerminalId, shouldPersist, this._remoteTerminalChannel);
+		const pty = this._instantiationService.createInstance(RemotePty, result.persistentTerminalId, shouldPersist, false, this._remoteTerminalChannel);
 		this._ptys.set(result.persistentTerminalId, pty);
 		return pty;
 	}
 
-	async attachToProcess(id: number): Promise<ITerminalChildProcess | undefined> {
+	async attachToProcess(id: number, isRevived = false): Promise<ITerminalChildProcess | undefined> {
 		if (!this._remoteTerminalChannel) {
 			throw new Error(`Cannot create remote terminal when there is no remote!`);
 		}
 
 		try {
 			await this._remoteTerminalChannel.attachToProcess(id);
-			const pty = this._instantiationService.createInstance(RemotePty, id, true, this._remoteTerminalChannel);
+			const pty = this._instantiationService.createInstance(RemotePty, id, true, isRevived, this._remoteTerminalChannel);
 			this._ptys.set(id, pty);
 			return pty;
 		} catch (e) {
@@ -236,8 +236,8 @@ class RemoteTerminalBackend extends BaseTerminalBackend implements ITerminalBack
 		}
 
 		try {
-			const newId = await this._remoteTerminalChannel.getRevivedPtyNewId(id) ?? id;
-			return await this.attachToProcess(newId);
+			const newId = await this._remoteTerminalChannel.getRevivedPtyNewId(id);
+			return await this.attachToProcess(newId ?? id, newId !== undefined);
 		} catch (e) {
 			this._logService.trace(`Couldn't attach to process ${e.message}`);
 		}

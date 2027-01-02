@@ -24,7 +24,7 @@ suite('RemotePty', () => {
 			getEnvironment: async () => ({}),
 		} as unknown as IRemoteAgentService;
 		const logService: ITerminalLogService = new class extends NullLogService { readonly _logBrand = undefined; };
-		const pty = store.add(new RemotePty(1, false, channel, remoteAgentService, logService));
+		const pty = store.add(new RemotePty(1, false, false, channel, remoteAgentService, logService));
 		await pty.start();
 		return pty;
 	}

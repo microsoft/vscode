@@ -80,6 +80,25 @@ suite('PtyService', () => {
 		strictEqual(await service.getWslPath(original, 'win-to-unix'), original);
 	});
 
+	test('a second editor reload uses current IDs after overlapping revival mappings are attached', async () => {
+		const service = store.add(new PtyService(new NullLogService(), upcastPartial<IProductService>({}), { graceTime: 60000, shortGraceTime: 6000, scrollback: 100 }, 0));
+		const ptys: Map<number, { pid: number; attach(): Promise<void>; shutdown(): void }> = Reflect.get(service, '_ptys');
+		const mappings: Map<string, { newId: number }> = Reflect.get(service, '_revivedPtyIdMap');
+		for (const id of [1, 2]) {
+			ptys.set(id, { pid: 100 + id, attach: async () => { }, shutdown: () => { } });
+			mappings.set(`workspace-${id + 1}`, { newId: id });
+		}
+		const resolve = async (id: number) => await service.getRevivedPtyNewId('workspace', id) ?? id;
+		await rejects(service.attachToProcess(1, 999));
+		strictEqual(await resolve(2), 1);
+
+		// Attach 3 → 2 first. This must leave 2 → 1 available to the other editor.
+		await service.attachToProcess(await resolve(3));
+		strictEqual(await resolve(2), 1);
+		await service.attachToProcess(await resolve(2));
+		deepStrictEqual(await Promise.all([resolve(1), resolve(2), resolve(3)]), [1, 2, 3]);
+	});
+
 	test('attachToProcess only attaches when the expected pid matches', async () => {
 		const service = store.add(new PtyService(new NullLogService(), upcastPartial<IProductService>({}), { graceTime: 60000, shortGraceTime: 6000, scrollback: 100 }, 0));
 		let attachCount = 0;

@@ -372,6 +372,14 @@ export class PtyService extends Disposable implements IPtyService {
 				throw new ErrorNoTelemetry(`Pty ${id} has pid ${persistentProcess.pid}, expected ${pid}`);
 			}
 			await persistentProcess.attach();
+			// Editors bypass layout expansion. Consume their mapping only after attachment succeeds.
+			// The new ID can itself be another editor's old ID.
+			for (const [oldId, mapping] of this._revivedPtyIdMap) {
+				if (mapping.newId === id) {
+					this._revivedPtyIdMap.delete(oldId);
+					break;
+				}
+			}
 			this._logService.info(`Persistent process reconnection "${id}"`);
 		} catch (e) {
 			this._logService.warn(`Persistent process reconnection "${id}" failed`, e.message);
