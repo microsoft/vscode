@@ -335,7 +335,8 @@ async function cacheResource(request, headers, stream, releaseBody) {
 		}
 	}));
 	try {
-		const body = await new Response(limitedStream).blob().finally(releaseBody);
+		// WebKit cannot cache Blob-backed responses in cross-site webviews.
+		const body = await new Response(limitedStream).arrayBuffer().finally(releaseBody);
 		if (fits) {
 			await putCacheEntry(request, headers, body);
 		}
@@ -347,7 +348,7 @@ async function cacheResource(request, headers, stream, releaseBody) {
 /**
  * @param {Request} request
  * @param {Record<string, string>} headers
- * @param {Blob} body
+ * @param {ArrayBuffer} body
  */
 async function putCacheEntry(request, headers, body) {
 	const release = await resourceCacheWriter.acquire();
@@ -360,7 +361,7 @@ async function putCacheEntry(request, headers, body) {
 			const cache = await caches.open(resourceCacheName);
 			const [replaced] = await cache.keys(request);
 			const keys = await cache.keys();
-			let bytes = body.size;
+			let bytes = body.byteLength;
 			let entries = 1;
 			// Cache.keys() is in insertion order. Keep the newest suffix that fits with the new body.
 			for (let i = keys.length - 1; i >= 0; i--) {
@@ -376,7 +377,7 @@ async function putCacheEntry(request, headers, body) {
 			}
 			// A no-cors request's headers cannot be extended; only change the mode of the stored key.
 			const key = new Request(request, request.mode === 'no-cors' ? { mode: 'cors' } : undefined);
-			key.headers.set(resourceCacheSizeHeader, String(body.size));
+			key.headers.set(resourceCacheSizeHeader, String(body.byteLength));
 			await cache.put(key, new Response(body, { headers }));
 		});
 	} finally {

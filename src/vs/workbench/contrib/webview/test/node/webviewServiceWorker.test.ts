@@ -96,7 +96,7 @@ suite('Webview service worker', () => {
 	 * Runs the whole worker as on Electron, where at most 32 resource requests
 	 * wait for the host at a time.
 	 */
-	function startWorker(cache = createResourceCache(), storage?: Pick<CacheStorage, 'keys' | 'delete'>, byteBudget?: number) {
+	function startWorker(cache = createResourceCache(), storage?: Pick<CacheStorage, 'keys' | 'delete'>, byteBudget?: number, responseCtor = Response) {
 		const origin = 'vscode-webview://webview-origin';
 		const location = new URL(`${origin}/service-worker.js?vscode-resource-base-authority=vscode-resource.vscode-cdn.net&remoteAuthority=tf-0f55.example.com&platform=electron`);
 		const listeners = new Map<string, (event: object) => void>();
@@ -117,7 +117,7 @@ suite('Webview service worker', () => {
 		const timers = disposables.add(new DisposableStore());
 		const setWorkerTimeout = (callback: () => void, ms: number) => disposableTimeout(callback, ms, timers);
 		const clearWorkerTimeout = (timer: IDisposable) => timer.dispose();
-		const limits: { bytes: number } = new Function('self', 'location', 'caches', 'console', 'performance', 'setTimeout', 'clearTimeout', `${readWorkerSource()}\nreturn resourceCacheLimits;`)(self, location, caches, quietConsole, { mark: () => { } }, setWorkerTimeout, clearWorkerTimeout);
+		const limits: { bytes: number } = new Function('self', 'location', 'caches', 'console', 'performance', 'setTimeout', 'clearTimeout', 'Response', `${readWorkerSource()}\nreturn resourceCacheLimits;`)(self, location, caches, quietConsole, { mark: () => { } }, setWorkerTimeout, clearWorkerTimeout, responseCtor);
 		if (byteBudget !== undefined) {
 			limits.bytes = byteBudget;
 		}
@@ -247,6 +247,22 @@ suite('Webview service worker', () => {
 			validators: view.requests.map(request => request.ifNoneMatch),
 			rangeWrites: (await worker.finishWrites()).length,
 		}, { validated: 'complete', denied: 401, range: [206, 'p'], validators: [undefined, 'tag', 'tag', undefined], rangeWrites: 0 });
+	});
+
+	test('revalidates resources when cross-site WebKit cannot read Blob-backed responses', async () => {
+		class CrossSiteResponse extends Response {
+			constructor(body?: BodyInit | null, init?: ResponseInit) {
+				super(body instanceof Blob ? new ReadableStream({
+					start: controller => controller.error(new TypeError('Blob loading failed')),
+				}) : body, init);
+			}
+		}
+		const worker = startWorker(undefined, undefined, undefined, CrossSiteResponse);
+		const view = worker.addWebview('view', request => worker.answer(request, request.ifNoneMatch ? 304 : 200, { etag: 'tag' }));
+		await (await view.fetch('/script.js')).text();
+		await worker.finishWrites();
+		const reloaded = await view.fetch('/script.js');
+		assert.deepStrictEqual([view.requests[1].ifNoneMatch, await reloaded.text()], ['tag', 'content']);
 	});
 
 	test('shares the byte budget across differently sized entries and replacements after restart', async () => {
