@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { readAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { readToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
-import { CopilotFusionProgress, formatFusionReviewContent } from '../../node/copilot/copilotFusionProgress.js';
+import { CopilotFusionProgress, formatFusionPassReviewOutput, formatFusionReviewContent } from '../../node/copilot/copilotFusionProgress.js';
 import { fusionTestData as data, fusionTestEvent as event } from './copilotFusionTestEvents.js';
 
 suite('CopilotFusionProgress', () => {
@@ -231,6 +231,110 @@ suite('CopilotFusionProgress', () => {
 			text: 'Looks right to me.',
 			array: '[1, 2]',
 			empty: undefined,
+		});
+	});
+
+	suite('inline passes', () => {
+		const startedAt = Date.parse('2026-09-18T12:00:00Z');
+
+		function inlinePasses(): CopilotFusionProgress {
+			const progress = new CopilotFusionProgress();
+			progress.setInlinePasses(true);
+			progress.accept(event('session.fusion_route_started', data.routeStarted));
+			progress.accept(event('session.fusion_resolved', data.resolved));
+			return progress;
+		}
+
+		test('shows every pass as a row with its kind, pattern and AI credits, named as in the app', () => {
+			const progress = inlinePasses();
+			const primary = progress.accept(event('assistant.fusion_phase_started', { ...data.started, phaseKind: 'primary', phaseId: 'phase-0' }));
+			const primaryDone = progress.accept(event('assistant.fusion_phase_completed', { ...data.phaseCompleted, phaseKind: 'primary', phaseId: 'phase-0' }));
+			const repair = progress.accept(event('assistant.fusion_phase_started', data.started));
+			assert.deepStrictEqual({
+				presentation: [primary?.phase?.presentation, primaryDone?.phase?.presentation, repair?.phase?.presentation],
+				labels: [primary?.phase?.toolCall.displayName, repair?.phase?.toolCall.displayName],
+				meta: primaryDone?.phase && readToolCallMeta(primaryDone.phase.toolCall).fusionPhase,
+				outcome: primaryDone?.part,
+			}, {
+				presentation: ['pass', 'pass', 'pass'],
+				labels: ['Main pass', 'Fix pass'],
+				meta: {
+					fusionId: 'fusion-1', phaseId: 'phase-0', model: 'model-a', status: 'succeeded', startedAt, duration: 2000,
+					presentation: 'pass', phaseKind: 'primary', pattern: 'cascade', scope: 'root', nanoAiu: 100,
+				},
+				outcome: undefined,
+			});
+		});
+
+		test('puts a review\'s verdict, score, explanation and issue on its row, led by the verdict', () => {
+			const progress = inlinePasses();
+			const content = JSON.stringify({ score: 2, rationale: 'The cap is missing.', defect: { target: 'retry', evidence: 'Delays grow without a limit' } });
+			const result = progress.accept(event('assistant.fusion_phase_completed', { ...data.phaseCompleted, phaseKind: 'judge', conversationScope: 'review', verdict: 'reject', content }));
+			const meta = result?.phase && readToolCallMeta(result.phase.toolCall).fusionPhase;
+			assert.deepStrictEqual({ verdict: meta?.verdict, score: meta?.score, output: meta?.output, label: result?.phase?.toolCall.displayName }, {
+				verdict: 'changesRequested',
+				score: 2,
+				output: '**Changes requested** \u00b7 Score: 2/5\n\nThe cap is missing.\n\n**Issue:** retry\n\nDelays grow without a limit',
+				label: 'Review pass',
+			});
+		});
+
+		test('writes a review pass\'s output in the app\'s order, without dashes, and keeps unstructured text', () => {
+			assert.deepStrictEqual({
+				approved: formatFusionPassReviewOutput(JSON.stringify({ assessment: 'approve', score: 5, feedback: 'All 13 tests pass.', defect: null }), 'approved'),
+				targetOnly: formatFusionPassReviewOutput(JSON.stringify({ feedback: 'Negative input is accepted.', defect: { target: 'parseDuration' } }), 'changesRequested'),
+				evidenceOnly: formatFusionPassReviewOutput(JSON.stringify({ defect: { evidence: '"-5s" returns -5000' } }), undefined),
+				inlineCode: formatFusionPassReviewOutput(JSON.stringify({ feedback: '`retry` checks exhaustion first.', defect: { target: '`src/retry.ts`', evidence: 'It sleeps after the `last` attempt.' } }), 'changesRequested'),
+				text: formatFusionPassReviewOutput('Looks right to me.', 'approved'),
+				empty: formatFusionPassReviewOutput('  ', undefined),
+			}, {
+				approved: '**Approved** \u00b7 Score: 5/5\n\nAll 13 tests pass.',
+				targetOnly: '**Changes requested**\n\nNegative input is accepted.\n\n**Issue:** parseDuration',
+				evidenceOnly: '**Issue:** "-5s" returns -5000',
+				inlineCode: '**Changes requested**\n\n`retry` checks exhaustion first.\n\n**Issue:** `src/retry.ts`\n\nIt sleeps after the `last` attempt.',
+				text: 'Looks right to me.',
+				empty: undefined,
+			});
+		});
+
+		test('spells out a failed pass\'s reason and a stopped pass, with no outcome row of their own', () => {
+			const progress = inlinePasses();
+			const failed = progress.accept(event('assistant.fusion_phase_failed', data.phaseFailed));
+			progress.accept(event('assistant.fusion_phase_started', { ...data.started, phaseId: 'phase-2' }));
+			const stopped = progress.interrupt('2026-09-18T12:00:03Z');
+			const completed = (update: typeof failed) => update?.phase?.toolCall.status === 'completed' ? update.phase.toolCall : undefined;
+			assert.deepStrictEqual({
+				reason: failed?.phase && readToolCallMeta(failed.phase.toolCall).fusionPhase?.failureReason,
+				failed: completed(failed)?.pastTenseMessage,
+				stopped: completed(stopped)?.pastTenseMessage,
+				stoppedDuration: stopped?.phase && readToolCallMeta(stopped.phase.toolCall).fusionPhase?.duration,
+				parts: [failed?.part, stopped?.part],
+			}, {
+				reason: 'The model returned an error',
+				failed: 'Fix pass failed: The model returned an error',
+				stopped: 'Fix pass stopped',
+				stoppedDuration: 3000,
+				parts: [undefined, undefined],
+			});
+		});
+
+		test('keeps the presentation a run started with', () => {
+			const progress = new CopilotFusionProgress();
+			progress.accept(event('session.fusion_route_started', data.routeStarted));
+			progress.setInlinePasses(true);
+			const judge = progress.accept(event('assistant.fusion_phase_started', { ...data.started, phaseKind: 'judge', conversationScope: 'review' }));
+			assert.strictEqual(judge?.phase?.presentation, 'childChat');
+		});
+
+		test('a run rebuilt from history shows each pass\'s saved final output', () => {
+			const progress = new CopilotFusionProgress();
+			progress.setInlinePasses(true);
+			progress.setSavedOutput(true);
+			progress.accept(event('session.fusion_resolved', data.resolved));
+			const main = progress.accept(event('assistant.fusion_phase_completed', { ...data.phaseCompleted, phaseKind: 'primary', phaseId: 'phase-0', content: 'Fixed both bugs.' }));
+			const empty = progress.accept(event('assistant.fusion_phase_completed', { ...data.phaseCompleted, content: '  ' }));
+			const meta = (update: typeof main) => update?.phase && readToolCallMeta(update.phase.toolCall).fusionPhase;
+			assert.deepStrictEqual([meta(main)?.output, meta(main)?.outputSaved, meta(empty)?.output, meta(empty)?.outputSaved], ['Fixed both bugs.', true, undefined, undefined]);
 		});
 	});
 

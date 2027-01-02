@@ -165,6 +165,100 @@ suite('mapSessionEvents — history replay', () => {
 		};
 	}
 
+	test('restores Fusion passes shown inline with the committed answer under the pass it came from', async () => {
+		const provisional = { fusionId: 'fusion-1', phaseId: 'phase-0', syntheticModel: 'hydrafusion', policy: 'standard', pattern: 'cascade' };
+		const main = { ...fusion.phaseCompleted, phaseId: 'phase-0', phaseKind: 'primary' as const, content: 'Fixed both bugs.' };
+		const review = { ...fusion.phaseCompleted, phaseId: 'phase-1', phaseKind: 'judge' as const, conversationScope: 'review' as const, verdict: 'accept', content: JSON.stringify({ score: 5, rationale: 'Complete.' }) };
+		const { turns, subagentTurnsByToolCallId } = await mapSessionEvents(session, undefined, [
+			...toSessionEvents([{ type: 'user.message', id: 'user-1', data: { content: 'Fix the retries.' } }]),
+			event('session.fusion_resolved', fusion.resolved),
+			event('assistant.fusion_phase_completed', main),
+			event('assistant.fusion_phase_completed', review),
+			event('assistant.message', { messageId: 'final', content: 'Fixed both bugs.', fusion: { ...provisional, commitId: 'commit-1' } }),
+			event('session.fusion_completed', { ...fusion.completed, finalSourcePhaseId: 'phase-0' }),
+		], { fusionInlinePasses: true });
+		const rows = turns[0].responseParts.map(part => part.kind === ResponsePartKind.ToolCall ? readToolCallMeta(part.toolCall).fusionPhase : undefined);
+		const linkedChats = turns[0].responseParts.map(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.status === ToolCallStatus.Completed && part.toolCall.content?.some(content => content.type === ToolResultContentType.Subagent)
+			? subagentTurnsByToolCallId.get(part.toolCall.toolCallId)?.flatMap(turn => turn.responseParts.map(chatPart => chatPart.kind === ResponsePartKind.Markdown ? chatPart.content.split('\n')[0] : chatPart.kind))
+			: undefined);
+		assert.deepStrictEqual({
+			parts: fusionParts(turns[0].responseParts),
+			outputs: rows.map(row => row && { kind: row.phaseKind, output: row.output?.split('\n')[0], saved: row.outputSaved }),
+			linkedChats,
+			childChats: subagentTurnsByToolCallId.size,
+		}, {
+			parts: ['selected', 'succeeded', 'Fixed both bugs.', 'succeeded'],
+			outputs: [undefined, { kind: 'primary', output: undefined, saved: undefined }, undefined, { kind: 'judge', output: '**Approved** \u00b7 Score: 5/5', saved: undefined }],
+			// The answer's text is in the response rather than under its row, yet each pass keeps its read-only chat, as it did live.
+			linkedChats: [undefined, ['Fixed both bugs.'], undefined, ['**Approved** \u00b7 Score: 5/5']],
+			childChats: 2,
+		});
+	});
+
+	test('keeps the read-only chat of each committed Fusion pass shown inline in every turn', async () => {
+		const events: SessionEvent[] = [];
+		for (const index of [1, 2]) {
+			const next = fusionTurnData(index);
+			events.push(
+				event('user.message', { content: `Request ${index}` }, { id: `user-${index}` }),
+				event('session.fusion_resolved', next.resolved, { id: `route-${index}` }),
+				event('assistant.fusion_phase_completed', { ...next.phaseCompleted, phaseKind: 'primary' as const, content: `Answer ${index}` }, { id: `pass-${index}` }),
+				event('assistant.message', { messageId: `answer-${index}`, content: `Answer ${index}` }, { id: `answer-${index}` }),
+				event('session.fusion_completed', next.completed, { id: `completed-${index}` }),
+				event('session.idle', {}, { id: `idle-${index}` }),
+			);
+		}
+		const { turns, subagentTurnsByToolCallId } = await mapSessionEvents(session, undefined, events, { fusionInlinePasses: true });
+		assert.deepStrictEqual(turns.map(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [{
+			output: readToolCallMeta(part.toolCall).fusionPhase?.output,
+			chat: subagentTurnsByToolCallId.get(part.toolCall.toolCallId)?.flatMap(chat => chat.responseParts.map(chatPart => chatPart.kind === ResponsePartKind.Markdown ? chatPart.content : chatPart.kind)),
+		}] : [])), [
+			[{ output: undefined, chat: ['Answer 1'] }],
+			[{ output: undefined, chat: ['Answer 2'] }],
+		]);
+	});
+
+	test('restores a later failed pass below the committed answer without its provisional output, when passes show inline', async () => {
+		const attribution = { fusionId: 'fusion-1', syntheticModel: 'hydrafusion', policy: 'standard', pattern: 'critique' };
+		const revising = { ...attribution, phaseId: 'phase-2' };
+		const { turns } = await mapSessionEvents(session, undefined, [
+			...toSessionEvents([{ type: 'user.message', id: 'user-1', data: { content: 'Compare the strategies.' } }]),
+			event('session.fusion_resolved', { ...fusion.resolved, pattern: 'critique' }),
+			event('assistant.fusion_phase_completed', { ...fusion.phaseCompleted, phaseId: 'phase-0', phaseKind: 'draft', content: 'Draft answer' }),
+			event('assistant.fusion_phase_completed', { ...fusion.phaseCompleted, phaseId: 'phase-1', phaseKind: 'critic', role: 'critic', conversationScope: 'review', content: JSON.stringify({ assessment: 'revise', feedback: 'Handle empty input.' }) }),
+			// A pass's streamed work is provisional; only the winning pass's conversation is committed, after every outcome.
+			event('assistant.message', { messageId: 'revising', content: 'Revising', toolRequests: [{ toolCallId: 'tc-revise', name: 'view', arguments: {} }], fusion: revising }, { ephemeral: true }),
+			event('tool.execution_start', { toolCallId: 'tc-revise', toolName: 'view', fusion: revising }, { ephemeral: true }),
+			event('tool.execution_complete', { toolCallId: 'tc-revise', success: true, result: { content: 'x' }, fusion: revising }, { ephemeral: true }),
+			event('assistant.fusion_phase_failed', { ...fusion.phaseFailed, phaseId: 'phase-2', phaseKind: 'revision' }),
+			event('assistant.message', { messageId: 'final', content: 'Draft answer', fusion: { ...attribution, phaseId: 'phase-0', commitId: 'commit-1' } }),
+			event('session.fusion_completed', { ...fusion.completed, pattern: 'critique', finalSourcePhaseId: 'phase-0' }),
+		], { fusionInlinePasses: true });
+		assert.deepStrictEqual(turns[0].responseParts.map(part => {
+			const phase = part.kind === ResponsePartKind.ToolCall ? readToolCallMeta(part.toolCall).fusionPhase : undefined;
+			return phase ? `${phase.phaseKind} ${phase.status}` : part.kind === ResponsePartKind.ToolCall ? part.toolCall.toolCallId : part.kind === ResponsePartKind.Markdown ? part.content : part.kind;
+		}), [ResponsePartKind.SystemNotification, 'draft succeeded', 'Draft answer', 'critic succeeded', 'revision failed']);
+	});
+
+	test('restores a pass stopped mid-run as Stopped, as it showed live, when passes show inline', async () => {
+		const draft = { ...fusion.phaseFailed, phaseId: 'phase-0', phaseKind: 'draft' as const, status: 'cancelled' as const, reason: 'cancelled', durationMs: 12000 };
+		const events = [
+			...toSessionEvents([{ type: 'user.message', id: 'user-1', data: { content: 'Compare the strategies.' } }]),
+			event('session.fusion_resolved', { ...fusion.resolved, pattern: 'critique' }),
+			event('abort', { reason: 'user_initiated' }, { timestamp: '2026-09-18T12:00:12Z' }),
+			// The runtime records the pass a stop cancelled just after the stop.
+			event('assistant.fusion_phase_failed', draft, { timestamp: '2026-09-18T12:00:12.050Z' }),
+		];
+		const shown = async (fusionInlinePasses: boolean) => (await mapSessionEvents(session, undefined, events, { fusionInlinePasses })).turns[0].responseParts.map(part => {
+			const phase = part.kind === ResponsePartKind.ToolCall ? readToolCallMeta(part.toolCall).fusionPhase : undefined;
+			return phase ? `${phase.phaseKind} ${phase.status} ${phase.duration}` : part.kind === ResponsePartKind.SystemNotification ? `notice ${readAgentSystemNotificationMeta(part).fusionStatus}` : part.kind;
+		});
+		assert.deepStrictEqual({ inline: await shown(true), pills: await shown(false) }, {
+			inline: ['notice selected', 'draft cancelled 11950'],
+			pills: ['notice selected', 'notice cancelled'],
+		});
+	});
+
 	test('restores durable Fusion milestones once without private or provisional content', async () => {
 		const provisional = { fusionId: 'fusion-1', phaseId: 'phase-1', syntheticModel: 'hydrafusion', policy: 'max', pattern: 'cascade' };
 		const resolved = event('session.fusion_resolved', fusion.resolved);

@@ -1,0 +1,262 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Where a pass's line runs: under the middle of its row's logo, as a tool group's line runs under its icon. */
+.interactive-session .interactive-response .value {
+	--chat-fusion-pass-rail-left: var(--chat-persistent-rail-left, calc(var(--vscode-codiconFontSize-compact) * 0.7 - var(--vscode-strokeThickness) / 2));
+	--chat-fusion-pass-indent: var(--vscode-spacing-size240);
+}
+
+/* A Copilot Fusion pass shown inline: a row like the routing line, with the provider's logo, a sentence, the outcome and the time. */
+.interactive-session .interactive-response .value .chat-thinking-box.chat-fusion-pass {
+	> .chat-used-context-label {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+
+		> .monaco-button.monaco-icon-button {
+			min-width: 0;
+			flex: 0 1 auto;
+		}
+
+		.chat-fusion-pass-title {
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+
+		/* The running pass's sentence shimmers like a working row's title. */
+		.chat-fusion-pass-title.chat-fusion-pass-title-running {
+			background: linear-gradient(90deg,
+					var(--vscode-descriptionForeground) 0%,
+					var(--vscode-descriptionForeground) 30%,
+					var(--vscode-chat-thinkingShimmer) 50%,
+					var(--vscode-descriptionForeground) 70%,
+					var(--vscode-descriptionForeground) 100%);
+			background-size: 400% 100%;
+			background-clip: text;
+			-webkit-background-clip: text;
+			-webkit-text-fill-color: transparent;
+			animation: chat-thinking-shimmer 2s linear infinite;
+		}
+
+		.monaco-reduce-motion & .chat-fusion-pass-title.chat-fusion-pass-title-running {
+			animation: none;
+			background: none;
+			-webkit-text-fill-color: currentColor;
+		}
+
+		> .monaco-button > .chat-model-provider-logo.chat-fusion-pass-failed-icon {
+			color: var(--vscode-errorForeground);
+		}
+
+		/* The outcome and the time follow the sentence, each after a middle dot. */
+		.chat-fusion-pass-outcome,
+		.chat-fusion-pass-duration {
+			color: var(--vscode-descriptionForeground);
+			font-variant-numeric: tabular-nums;
+			white-space: nowrap;
+
+			&::before {
+				content: '\00b7';
+				margin: 0 var(--vscode-spacing-size60);
+			}
+		}
+
+		.chat-fusion-pass-outcome.hidden,
+		.chat-fusion-pass-duration:empty {
+			display: none;
+		}
+
+		/* Open in a read-only chat and copy, on the row's end while it is hovered or focused. */
+		.chat-fusion-pass-actions {
+			display: flex;
+			flex: none;
+			gap: var(--vscode-spacing-size20);
+			margin-left: auto;
+			padding-left: var(--vscode-spacing-size80);
+		}
+
+		.chat-fusion-pass-actions .action-item {
+			opacity: 0;
+		}
+
+		.chat-fusion-pass-actions .action-item:focus-within {
+			opacity: 1;
+		}
+
+		> .monaco-button > .chat-model-provider-logo.hidden {
+			display: none;
+		}
+
+		> .monaco-button > .chat-collapsible-hover-chevron {
+			margin-left: var(--vscode-spacing-size40);
+		}
+
+		> .monaco-button:focus:not(:focus-visible) {
+			outline: none;
+		}
+	}
+
+	&:hover > .chat-used-context-label .chat-fusion-pass-actions .action-item,
+	&:focus-within > .chat-used-context-label .chat-fusion-pass-actions .action-item {
+		opacity: 1;
+	}
+
+	/* The pass's own output hangs on its line, so no hook leads into a nested list. */
+	&:not(.chat-used-context-collapsed) > .chat-used-context-label::after {
+		content: none;
+	}
+
+	> .chat-fusion-pass-failure {
+		padding-left: var(--chat-fusion-pass-indent);
+		color: var(--vscode-errorForeground);
+		line-height: 1.5em;
+	}
+
+	> .chat-fusion-pass-failure.hidden {
+		display: none;
+	}
+
+	/* A review's verdict, on the pass's line under its row, in the row's text column. No fill. */
+	.chat-fusion-pass-own-output {
+		position: relative;
+		margin-top: var(--vscode-spacing-size60);
+		padding-left: var(--chat-fusion-pass-indent);
+
+		&::before {
+			content: '';
+			position: absolute;
+			left: var(--chat-fusion-pass-rail-left);
+			top: 0;
+			bottom: 0;
+			border-left: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+			pointer-events: none;
+		}
+	}
+
+	.chat-fusion-pass-own-output:empty {
+		display: none;
+	}
+
+	.chat-fusion-pass-own-output-markdown {
+		> :first-child {
+			margin-top: 0;
+		}
+
+		> :last-child {
+			margin-bottom: 0;
+		}
+
+		> p {
+			margin-block: 0 var(--vscode-spacing-size80);
+		}
+	}
+
+	.chat-fusion-pass-saved-note {
+		margin-top: var(--vscode-spacing-size60);
+		color: var(--vscode-descriptionForeground);
+		font-size: var(--vscode-chat-font-size-body-s);
+	}
+}
+
+/* What a pass wrote, read and ran hangs on its line under its row, in the row's text column. */
+.interactive-session .interactive-item-container.interactive-response :is(.value, .completed-response-disclosure) > .chat-fusion-pass-owned {
+	position: relative;
+	margin-inline-start: var(--chat-fusion-pass-indent);
+
+	&::before {
+		content: '';
+		position: absolute;
+		left: calc(var(--chat-fusion-pass-rail-left) - var(--chat-fusion-pass-indent));
+		/* Reaches up through the gap to the row or the output above, so the line runs unbroken. */
+		top: calc(-1 * var(--chat-persistent-item-gap, var(--vscode-spacing-size160)));
+		bottom: 0;
+		border-left: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+		pointer-events: none;
+	}
+
+	&.chat-fusion-pass-owned-first::before {
+		top: calc(-1 * var(--chat-persistent-item-gap, var(--vscode-spacing-size160)) + var(--vscode-spacing-size40));
+	}
+}
+
+/* The transcript a closed pass owns. */
+.interactive-session .interactive-response .chat-fusion-pass-output-hidden {
+	display: none !important;
+}
+
+/* The response footer opens the AI credits of a Copilot Fusion response's steps; it reads as a link while hovered. */
+.interactive-item-container .chat-footer-details.chat-response-details-fusion-credits {
+	cursor: default;
+
+	&:hover,
+	&:focus-visible {
+		text-decoration: underline;
+
+		> * {
+			text-decoration: underline;
+		}
+	}
+}
+
+/* AI credits per step and model: the step, the model with its provider's logo, and the credits, then the total. */
+.chat-fusion-credits {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr) max-content;
+	align-items: center;
+	column-gap: var(--vscode-spacing-size240);
+	row-gap: var(--vscode-spacing-size80);
+	min-width: 280px;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size20);
+	font-variant-numeric: tabular-nums;
+
+	.chat-fusion-credits-title {
+		grid-column: 1 / 3;
+		font-weight: var(--vscode-fontWeight-semiBold);
+	}
+
+	.chat-fusion-credits-column {
+		justify-self: end;
+		color: var(--vscode-descriptionForeground);
+	}
+
+	.chat-fusion-credits-step {
+		color: var(--vscode-descriptionForeground);
+		white-space: nowrap;
+	}
+
+	.chat-fusion-credits-model {
+		display: flex;
+		align-items: center;
+		gap: var(--vscode-spacing-size60);
+		min-width: 0;
+		white-space: nowrap;
+
+		> .chat-fusion-credits-model-name {
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+	}
+
+	.chat-fusion-credits-amount {
+		justify-self: end;
+	}
+
+	.chat-fusion-credits-divider {
+		grid-column: 1 / -1;
+		height: var(--vscode-strokeThickness);
+		background-color: var(--vscode-editorHoverWidget-border);
+	}
+
+	.chat-fusion-credits-total-label {
+		grid-column: 1 / 3;
+		font-weight: var(--vscode-fontWeight-semiBold);
+	}
+
+	.chat-fusion-credits-total {
+		justify-self: end;
+		font-weight: var(--vscode-fontWeight-semiBold);
+	}
+}

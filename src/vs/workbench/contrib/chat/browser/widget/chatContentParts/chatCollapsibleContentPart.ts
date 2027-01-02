@@ -31,6 +31,12 @@ export abstract class ChatCollapsibleContentPart extends Disposable implements I
 
 	public static readonly userToggleEvent = 'chatCollapsibleUserToggle';
 
+	/**
+	 * Dispatched by a row before it hides or shows content outside its own element, with the
+	 * nodes it is about to hide as `detail.hiding`, so the list keeps the reader's place.
+	 */
+	public static readonly keepReaderPlaceEvent = 'chatCollapsibleKeepReaderPlace';
+
 	private _domNode?: HTMLElement;
 	private readonly _renderedTitleWithWidgets = this._register(new MutableDisposable<IRenderedMarkdown>());
 	protected readonly _titleFileWidgetStore = this._register(new DisposableStore());

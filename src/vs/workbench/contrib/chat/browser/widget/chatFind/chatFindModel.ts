@@ -10,7 +10,7 @@ import { ChatTreeItem } from '../../chat.js';
 import { getChatFindTextParts } from './chatFindContent.js';
 import { isRequestVM, isResponseVM } from '../../../common/model/chatViewModel.js';
 import { annotateSpecialMarkdownContentWithSource } from '../../../common/widget/annotations.js';
-import { moveResponseOutcomeToolsAfterFinalResponse } from '../chatListRenderer.js';
+import { orderCompletedResponseContent } from '../chatListRenderer.js';
 import { getChatRequestText } from '../../chatRequestText.js';
 
 /** Upper bound on tracked matches, mirroring `LIMIT_FIND_COUNT` in `textModelSearch.ts`, so a pathological regex can't pin the UI. */
@@ -77,7 +77,7 @@ function buildSegments(items: readonly ChatTreeItem[]): IChatFindSegment[] {
 			const isFiltered = !!item.errorDetails?.responseIsFiltered;
 			const annotated = isFiltered ? [] : annotateSpecialMarkdownContentWithSource(item.response.value);
 			const renderedContent = item.isComplete
-				? moveResponseOutcomeToolsAfterFinalResponse(annotated.map(entry => entry.content))
+				? orderCompletedResponseContent(annotated.map(entry => entry.content))
 				: annotated.map(entry => entry.content);
 			// Mirrors the renderer, which puts the references slot first and code citations
 			// between the response content and the trailing parts that hold row-level text.

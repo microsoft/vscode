@@ -20,6 +20,8 @@ export interface ICopilotFusionPhaseContext {
 	readonly syntheticModel: string | undefined;
 	/** The workflow pattern resolved for this phase's Fusion run. */
 	readonly pattern: string | undefined;
+	/** Whether the run showed its passes inline, as rows, for a client that shows passes. */
+	readonly inlinePasses?: boolean;
 }
 
 type FusionPhaseCompletedEvent = IAgentHostEventTelemetry & CopilotSessionFailureCorrelation & {
@@ -55,7 +57,7 @@ type FusionPhaseCompletedClassification = IAgentHostEventClassification & {
 	phaseKind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The bounded phase kind, such as primary, judge, repair, draft, critic, revision, or follow_up.' };
 	role: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The bounded semantic role the runtime assigned to the phase, such as solver or judge.' };
 	conversationScope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the phase ran in the root conversation or an isolated review conversation.' };
-	presentation: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the phase was shown inline in the root transcript or in its own child chat.' };
+	presentation: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'How the phase was shown: pass (a row in the root transcript with its output under it), inline (in the root transcript without a row), or childChat (in its own child chat).' };
 	status: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Phase outcome: succeeded, failed, or cancelled.' };
 	failureReason: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The bounded machine-readable failure reason for a failed phase. Raw error messages are not collected.' };
 	degraded: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the runtime continued the turn with a fallback phase after this phase failed.' };
@@ -105,7 +107,7 @@ export function reportCopilotFusionPhase(telemetryService: ITelemetryService, ev
 		phaseKind: boundedIdentifier(data.phaseKind) ?? 'unknown',
 		role: boundedIdentifier(data.role) ?? 'unknown',
 		conversationScope: boundedIdentifier(data.conversationScope) ?? 'unknown',
-		presentation: getFusionPhasePresentation(data.phaseKind),
+		presentation: context.inlinePasses ? 'pass' : getFusionPhasePresentation(data.phaseKind),
 		status: boundedIdentifier(data.status) ?? 'unknown',
 		failureReason: boundedIdentifier(failed?.reason),
 		degraded: failed?.degradedToPhaseId !== undefined,

@@ -3,9 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { SessionEvent } from '@microsoft/copilot-sdk';
-import { ResponsePartKind, type ResponsePart } from '../../common/state/sessionState.js';
-import { CopilotFusionProgress, type CopilotFusionEvent, type ICopilotFusionProgressUpdate } from './copilotFusionProgress.js';
+import type { SessionEvent, SessionEventPayload } from '@microsoft/copilot-sdk';
+import { readToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
+import { ResponsePartKind, ToolCallStatus, type ResponsePart, type ToolCallResponsePart } from '../../common/state/sessionState.js';
+import { CopilotFusionProgress, getFusionPhaseToolCallId, withoutFusionPassSavedOutput, type CopilotFusionEvent, type ICopilotFusionProgressUpdate } from './copilotFusionProgress.js';
 import { CopilotFusionRequestCorrelation, getFusionEventKey, getFusionEventSdkTurnId, isSyntheticUserMessage } from './copilotFusionEventIdentity.js';
 
 /** Owns replayed Fusion workflows across root turn boundaries, including routing before a user message. */
@@ -23,9 +24,20 @@ export class FusionReplayState {
 	private _turn = 0;
 	private _pendingTurn = false;
 	private _requiresCorrelation = false;
+	/** The pass rows of the current turn's runs, in order, when passes show inline. */
+	private readonly _passRowIds: string[] = [];
+	/** A run that committed its answer, so the answer can be placed under the pass it came from. */
+	private _commit: { readonly fusionId: string; readonly finalSourcePhaseId: string } | undefined;
+	/** The pass each stop cancelled, as it started, by the stop's event. */
+	private readonly _passesCancelledByStop = new Map<string, SessionEventPayload<'assistant.fusion_phase_started'>>();
+	/** The saved output each pass gave up under its row to the answer it committed, by row. */
+	private readonly _committedPassOutputs = new Map<string, string>();
 
 	/** Index durable request correlations before applying routing that precedes its user message. */
-	constructor(events: readonly SessionEvent[] = []) {
+	constructor(events: readonly SessionEvent[] = [], options?: { readonly inlinePasses?: boolean }) {
+		// Runs rebuilt from history show their passes the way the setting says now, each with its saved final output.
+		this._progress.setInlinePasses(!!options?.inlinePasses);
+		this._progress.setSavedOutput(true);
 		const requestIdsByInteractionId = new Map<string, string>();
 		const fusionRequests = new CopilotFusionRequestCorrelation();
 		const seenFusions = new Set<string>();
@@ -70,6 +82,43 @@ export class FusionReplayState {
 				if (owner !== undefined) {
 					this._recordSdkTurn(event.data.turnId, owner);
 				}
+			}
+		}
+		this._indexPassesCancelledByStop(events);
+	}
+
+	/**
+	 * History keeps no event for a pass starting, and the runtime records the pass a stop cancelled just after the stop.
+	 * So that the stop closes that pass as Stopped, as it did live, the replay starts it again right before the stop.
+	 */
+	private _indexPassesCancelledByStop(events: readonly SessionEvent[]): void {
+		const patterns = new Map<string, SessionEventPayload<'session.fusion_resolved'>['data']['pattern']>();
+		let stop: string | undefined;
+		for (const event of events) {
+			if (event.agentId) {
+				continue;
+			}
+			if (event.type === 'session.fusion_resolved') {
+				patterns.set(event.data.fusionId, event.data.pattern);
+			} else if (event.type === 'abort') {
+				stop = event.id;
+			} else if (event.type === 'user.message' && !isSyntheticUserMessage(event)) {
+				stop = undefined;
+			} else if (stop !== undefined && event.type === 'assistant.fusion_phase_failed' && event.data.status === 'cancelled') {
+				const d = event.data;
+				const pattern = patterns.get(d.fusionId);
+				const startedAt = Date.parse(event.timestamp) - (d.durationMs ?? 0);
+				if (pattern && Number.isFinite(startedAt)) {
+					this._passesCancelledByStop.set(stop, {
+						type: 'assistant.fusion_phase_started',
+						id: `${event.id}:started`,
+						parentId: null,
+						ephemeral: true,
+						timestamp: new Date(startedAt).toISOString(),
+						data: { fusionId: d.fusionId, phaseId: d.phaseId, phaseKind: d.phaseKind, role: d.role, conversationScope: d.conversationScope, model: d.model, pattern, ...(d.reasoningEffort ? { reasoningEffort: d.reasoningEffort } : {}) },
+					});
+				}
+				stop = undefined;
 			}
 		}
 	}
@@ -123,6 +172,9 @@ export class FusionReplayState {
 		}
 		this._eventTurns.set(key, this._turn);
 		const update = this._progress.accept(event);
+		if (event.type === 'session.fusion_completed' && event.data.finalSourcePhaseId && this._progress.inlinePasses) {
+			this._commit = { fusionId: event.data.fusionId, finalSourcePhaseId: event.data.finalSourcePhaseId };
+		}
 		if (!event.ephemeral) {
 			this._append(update);
 		}
@@ -138,24 +190,34 @@ export class FusionReplayState {
 		this._pendingRequestId = undefined;
 	}
 
-	interrupt(timestamp?: string): void {
+	interrupt(timestamp?: string, stopEventId?: string): void {
 		this._requiresCorrelation = true;
 		if (this._requestId !== undefined && !this._pendingTurn) {
 			this._cancelledRequestIds.add(this._requestId);
+		}
+		const cancelled = stopEventId !== undefined && this._progress.inlinePasses && !this._progress.hasRunningPhase ? this._passesCancelledByStop.get(stopEventId) : undefined;
+		if (cancelled) {
+			this._progress.accept(cancelled);
 		}
 		this._append(this._progress.interrupt(timestamp));
 	}
 
 	/** Applies buffered progress only once its owning root turn has begun. */
 	drain(parts: ResponsePart[]): boolean {
-		if (this._pendingTurn || this._updates.length === 0) {
+		if (this._pendingTurn) {
 			return false;
 		}
+		let changed = false;
+		const commit = this._commit;
+		this._commit = undefined;
+		// A run's own closing notices follow its answer and the passes after it.
+		const notices: ResponsePart[] = [];
 		for (const update of this._updates.splice(0)) {
+			changed = true;
 			if (update.part) {
-				parts.push(update.part);
+				(commit ? notices : parts).push(update.part);
 			}
-			if (update.phase?.presentation === 'childChat') {
+			if (update.phase?.presentation === 'childChat' || update.phase?.presentation === 'pass') {
 				const toolCall = update.phase.toolCall;
 				const part: ResponsePart = { kind: ResponsePartKind.ToolCall, toolCall };
 				const index = parts.findIndex(existing => existing.kind === ResponsePartKind.ToolCall && existing.toolCall.toolCallId === toolCall.toolCallId);
@@ -164,8 +226,56 @@ export class FusionReplayState {
 				} else {
 					parts[index] = part;
 				}
+				if (update.phase.presentation === 'pass' && !this._passRowIds.includes(toolCall.toolCallId)) {
+					this._passRowIds.push(toolCall.toolCallId);
+				}
 			}
 		}
+		if (commit) {
+			changed = this._placeCommittedAnswer(parts, commit) || changed;
+		}
+		parts.push(...notices);
+		return changed;
+	}
+
+	/** The saved output a pass's row gave up to the answer the pass committed, which the pass's own chat still holds. */
+	getCommittedPassOutput(toolCallId: string): string | undefined {
+		return this._committedPassOutputs.get(toolCallId);
+	}
+
+	/**
+	 * The runtime records a run's committed answer after every pass's outcome, so it is rebuilt below the last pass.
+	 * It belongs under the pass it came from, as it showed live: passes that ran after that one, such as the review
+	 * that approved it or a fix that failed, move below the answer, and the pass's saved output gives way to it under its row.
+	 */
+	private _placeCommittedAnswer(parts: ResponsePart[], commit: { readonly fusionId: string; readonly finalSourcePhaseId: string }): boolean {
+		const answerId = getFusionPhaseToolCallId(commit.fusionId, commit.finalSourcePhaseId);
+		const rowIndexes: number[] = [];
+		parts.forEach((part, index) => {
+			if (part.kind === ResponsePartKind.ToolCall && this._passRowIds.includes(part.toolCall.toolCallId)) {
+				rowIndexes.push(index);
+			}
+		});
+		const answerIndex = rowIndexes.find(index => (parts[index] as ToolCallResponsePart).toolCall.toolCallId === answerId);
+		const lastRowIndex = rowIndexes.at(-1);
+		this._passRowIds.length = 0;
+		if (answerIndex === undefined || lastRowIndex === undefined || lastRowIndex === parts.length - 1) {
+			return false;
+		}
+		const answer = parts.splice(lastRowIndex + 1);
+		const later: ResponsePart[] = [];
+		for (const index of rowIndexes.filter(index => index > answerIndex).reverse()) {
+			later.unshift(...parts.splice(index, 1));
+		}
+		const answerRow = parts[answerIndex] as ToolCallResponsePart;
+		if (answerRow.toolCall.status === ToolCallStatus.Completed || answerRow.toolCall.status === ToolCallStatus.Running) {
+			const phase = readToolCallMeta(answerRow.toolCall).fusionPhase;
+			if (phase?.outputSaved && phase.output) {
+				this._committedPassOutputs.set(answerRow.toolCall.toolCallId, phase.output);
+			}
+			parts[answerIndex] = { ...answerRow, toolCall: withoutFusionPassSavedOutput(answerRow.toolCall) };
+		}
+		parts.push(...answer, ...later);
 		return true;
 	}
 
@@ -178,6 +288,8 @@ export class FusionReplayState {
 	private _advanceTurn(): void {
 		this._progress.reset();
 		this._updates.length = 0;
+		this._passRowIds.length = 0;
+		this._commit = undefined;
 		this._turn++;
 	}
 }
