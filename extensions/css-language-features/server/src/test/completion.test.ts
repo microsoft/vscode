@@ -10,6 +10,7 @@ import { WorkspaceFolder } from 'vscode-languageserver';
 import { CompletionList, getCSSLanguageService, getSCSSLanguageService, LanguageServiceOptions, TextDocument, TextEdit } from 'vscode-css-languageservice';
 import { getNodeFSRequestService } from '../node/nodeFs.js';
 import { getDocumentContext } from '../utils/documentContext.js';
+import { fetchDataProviders } from '../customData.js';
 
 export interface ItemDescription {
 	label: string;
@@ -17,6 +18,40 @@ export interface ItemDescription {
 }
 
 suite('Completions', () => {
+
+	test('replaces and restores built-in completions as custom data providers change', async () => {
+		const datasets: Record<string, string> = {
+			extra: JSON.stringify({ version: 1.1, properties: [{ name: 'extra-property' }] }),
+			replacement: JSON.stringify({ version: 1.1, useDefaultDataProvider: false, properties: [{ name: 'platform-property' }] }),
+			broken: JSON.stringify({ version: 1.1, useDefaultDataProvider: false, properties: [null] }),
+		};
+		const requestService = {
+			async getContent(path: string) {
+				if (!(path in datasets)) {
+					throw new Error('Missing custom data');
+				}
+				return datasets[path];
+			},
+		};
+		const languageService = getCSSLanguageService();
+		const document = TextDocument.create('file:///test.css', 'css', 0, 'a { }');
+		const completions = async (paths: string[]) => {
+			const { providers, useDefaultDataProvider } = await fetchDataProviders(paths, requestService);
+			languageService.setDataProviders(useDefaultDataProvider, providers);
+			const labels = languageService.doComplete(document, document.positionAt(4), languageService.parseStylesheet(document)).items.map(item => item.label);
+			return ['color', 'extra-property', 'platform-property'].map(label => labels.includes(label));
+		};
+
+		assert.deepStrictEqual([
+			await completions(['extra']),
+			await completions(['extra', 'replacement']),
+			await completions(['extra', 'broken', 'missing']),
+		], [
+			[true, true, false],
+			[false, true, true],
+			[true, true, false],
+		]);
+	});
 
 	const assertCompletion = function (completions: CompletionList, expected: ItemDescription, document: TextDocument, _offset: number) {
 		const matches = completions.items.filter(completion => {
