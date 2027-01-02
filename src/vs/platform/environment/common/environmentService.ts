@@ -12,6 +12,7 @@ import { env } from '../../../base/common/process.js';
 import { joinPath } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 import { NativeParsedArgs } from './argv.js';
+import { resolveArgvConfigPath } from './argvPath.js';
 import { ExtensionKind, IExtensionHostDebugParams, INativeEnvironmentService } from './environment.js';
 import { IProductService } from '../../product/common/productService.js';
 
@@ -38,6 +39,11 @@ export interface INativeEnvironmentPaths {
 	 * OS tmp dir.
 	 */
 	tmpDir: string;
+
+	/**
+	 * Pre-resolved path to `argv.json` (used to share the fallback decision across processes).
+	 */
+	argvPath?: string;
 }
 
 export abstract class AbstractNativeEnvironmentService implements INativeEnvironmentService {
@@ -99,12 +105,22 @@ export abstract class AbstractNativeEnvironmentService implements INativeEnviron
 
 	@memoize
 	get argvResource(): URI {
+		if (this.paths.argvPath) {
+			return URI.file(this.paths.argvPath);
+		}
+
 		const vscodePortable = env['VSCODE_PORTABLE'];
 		if (vscodePortable) {
 			return URI.file(join(vscodePortable, 'argv.json'));
 		}
 
-		return joinPath(this.userHome, this.productService.dataFolderName, 'argv.json');
+		return URI.file(resolveArgvConfigPath({
+			platform: OS === OperatingSystem.Linux ? 'linux' : OS === OperatingSystem.Windows ? 'win32' : 'darwin',
+			homeDir: this.userHome.fsPath,
+			dataFolderName: this.productService.dataFolderName,
+			vscodePortable,
+			xdgConfigHome: env['XDG_CONFIG_HOME']
+		}, () => false));
 	}
 
 	@memoize

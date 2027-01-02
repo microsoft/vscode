@@ -180,6 +180,7 @@ export class NativeWorkbenchEnvironmentService extends AbstractNativeEnvironment
 				homeDir: configuration.homeDir,
 				tmpDir: configuration.tmpDir,
 				userDataDir: configuration.userDataDir,
+				argvPath: configuration.argvPath,
 			},
 			productService);
 	}

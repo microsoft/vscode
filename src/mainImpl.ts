@@ -14,6 +14,7 @@ import minimist from 'minimist';
 import { product } from './bootstrap-meta.js';
 import { parse } from './vs/base/common/jsonc.js';
 import { getUserDataPath } from './vs/platform/environment/node/userDataPath.js';
+import { getArgvConfigPath as resolveArgvConfigPath } from './vs/platform/environment/node/argvPath.js';
 import * as perf from './vs/base/common/performance.js';
 import { resolveNLSConfiguration } from './vs/base/node/nls.js';
 import { getUNCHost, addUNCHostToAllowlist } from './vs/base/node/unc.js';
@@ -449,7 +450,7 @@ function createDefaultArgvConfigSync(argvConfigPath: string): void {
 		// Ensure argv config parent exists
 		const argvConfigPathDirname = path.dirname(argvConfigPath);
 		if (!fs.existsSync(argvConfigPathDirname)) {
-			fs.mkdirSync(argvConfigPathDirname);
+			fs.mkdirSync(argvConfigPathDirname, { recursive: true });
 		}
 
 		// Default argv content
@@ -476,17 +477,12 @@ function createDefaultArgvConfigSync(argvConfigPath: string): void {
 }
 
 function getArgvConfigPath(): string {
-	const vscodePortable = process.env['VSCODE_PORTABLE'];
-	if (vscodePortable) {
-		return path.join(vscodePortable, 'argv.json');
-	}
-
-	let dataFolderName = product.dataFolderName;
+	let dataFolderName = product.dataFolderName!;
 	if (process.env['VSCODE_DEV']) {
 		dataFolderName = `${dataFolderName}-dev`;
 	}
 
-	return path.join(os.homedir(), dataFolderName!, 'argv.json');
+	return resolveArgvConfigPath(dataFolderName, process.env, os.homedir(), process.platform, fs.existsSync);
 }
 
 function configureCrashReporter(): void {
