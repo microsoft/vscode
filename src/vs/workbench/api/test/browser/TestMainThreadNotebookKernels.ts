@@ -6,7 +6,7 @@
 import { mock } from '../../../test/common/workbenchTestServices.js';
 import { TestInstantiationService } from '../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IExtHostContext } from '../../../services/extensions/common/extHostCustomers.js';
-import { INotebookKernel, INotebookKernelService } from '../../../contrib/notebook/common/notebookKernelService.js';
+import { IKernelSourceActionProvider, INotebookKernel, INotebookKernelService } from '../../../contrib/notebook/common/notebookKernelService.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
 import { INotebookCellExecution, INotebookExecution, INotebookExecutionStateService } from '../../../contrib/notebook/common/notebookExecutionStateService.js';
@@ -19,6 +19,7 @@ import { ExtensionIdentifier } from '../../../../platform/extensions/common/exte
 export class TestMainThreadNotebookKernels extends Disposable {
 	private readonly instantiationService: TestInstantiationService;
 	private readonly registeredKernels = new Map<string, INotebookKernel>();
+	private readonly registeredKernelSourceActionProviders: IKernelSourceActionProvider[] = [];
 	private mainThreadNotebookKernels: MainThreadNotebookKernels;
 	private kernelHandle = 0;
 
@@ -43,6 +44,10 @@ export class TestMainThreadNotebookKernels extends Disposable {
 
 			override registerKernel(kernel: INotebookKernel) {
 				this.builder.registeredKernels.set(kernel.id, kernel);
+				return Disposable.None;
+			}
+			override registerKernelSourceActionProvider(_viewType: string, provider: IKernelSourceActionProvider) {
+				this.builder.registeredKernelSourceActionProviders.push(provider);
 				return Disposable.None;
 			}
 			override onDidChangeSelectedNotebooks = Event.None;
@@ -99,5 +104,9 @@ export class TestMainThreadNotebookKernels extends Disposable {
 
 	getKernel(id: string): INotebookKernel | undefined {
 		return this.registeredKernels.get(id);
+	}
+
+	getKernelSourceActionProviders(): readonly IKernelSourceActionProvider[] {
+		return this.registeredKernelSourceActionProviders;
 	}
 }
