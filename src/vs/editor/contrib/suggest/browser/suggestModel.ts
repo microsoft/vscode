@@ -832,9 +832,12 @@ export class SuggestModel implements IDisposable {
 		if (ctx.leadingWord.word.length !== 0 && ctx.leadingWord.startColumn > this._context.leadingWord.startColumn) {
 			// started a new word while IntelliSense shows -> retrigger but reuse all items that we currently have
 			const shouldAutoTrigger = LineContext.shouldAutoTrigger(this._editor);
-			if (shouldAutoTrigger && this._context) {
+			if (!this._context) {
 				// shouldAutoTrigger forces tokenization, which can cause pending cursor change events to be emitted, which can cause
 				// suggestions to be cancelled, which causes `this._context` to be undefined
+				return;
+			}
+			if (shouldAutoTrigger) {
 				const map = this._completionModel.getItemsByProvider();
 				this.trigger({
 					auto: this._context.triggerOptions.auto,
@@ -842,8 +845,13 @@ export class SuggestModel implements IDisposable {
 					clipboardText: this._completionModel.clipboardText,
 					completionOptions: { providerItemsToReuse: map }
 				});
+				return;
 			}
-			return;
+			if (this._supportsByTriggerCharacter.has(ctx.leadingLineContent.slice(-1))
+				&& canShowSuggestOnTriggerCharacters(this._editor, this._contextKeyService, this._configurationService)) {
+				// typing this character triggers suggestions again, see `checkTriggerCharacter`
+				return;
+			}
 		}
 
 		if (ctx.column > this._context.column && this._completionModel.getIncompleteProvider().size > 0 && ctx.leadingWord.word.length !== 0) {
