@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { getMarkdownLinkEnd } from '../../../../../base/common/htmlContent.js';
 import * as marked from '../../../../../base/common/marked/marked.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -11,6 +12,7 @@ import { IRange, Range } from '../../../../../editor/common/core/range.js';
 import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
 import { PositionOffsetTransformer } from '../../../../../editor/common/core/text/positionToOffset.js';
 import { isLocation } from '../../../../../editor/common/languages.js';
+import { getPromptTitleText } from '../../../../../platform/agentHost/common/promptTitle.js';
 import { chatAgentLeader, ChatRequestDynamicVariablePart, ChatRequestTextPart, ChatRequestToolPart, ChatRequestToolSetPart, chatVariableLeader, IParsedChatRequest, IParsedChatRequestPart } from '../requestParser/chatParserTypes.js';
 import { IChatRequestVariableEntry, isAgentHostCompletionVariableEntry, isPastedTextArtifact } from './chatVariableEntries.js';
 import { IDynamicVariable } from './chatVariables.js';
@@ -265,6 +267,12 @@ export function getAttachmentLabel(attachment: IChatRequestVariableEntry): strin
 	}
 	// The full name of a dropped image is its path.
 	return attachment.kind === 'image' ? attachment.name : attachment.fullName ?? attachment.name;
+}
+
+/** The first line of a request to use as its title, without the attachments that the request starts with. */
+export function getRequestTitleText(text: string, attachments: readonly IChatRequestVariableEntry[] | undefined): string {
+	const names = attachments?.filter(({ kind }) => kind !== 'tool' && kind !== 'toolset').flatMap(attachment => [attachment.name, getAttachmentLabel(attachment)]);
+	return getPromptTitleText(text, names ?? []).split('\n')[0];
 }
 
 /** Where what an attachment stands for is, such as the URI of a file, or the link of a pull request. */
@@ -526,32 +534,6 @@ interface IAttachmentMentionMatch {
 	/** The text by which the mention was found, such as `#attachment:index.ts` or `[index.ts](`. */
 	readonly mention: string;
 }
-
-/**
- * The end of a Markdown link whose destination starts at `offset`, just past
- * the parenthesis that closes the destination, or `undefined` when there is no
- * destination there: it is empty, or not closed before whitespace or `endExclusive`.
- */
-function getMarkdownLinkEnd(text: string, offset: number, endExclusive: number): number | undefined {
-	let depth = 0;
-	for (let i = offset; i < endExclusive; i++) {
-		const character = text.charAt(i);
-		if (character === '\\') {
-			i++;
-		} else if (character === '(') {
-			depth++;
-		} else if (character === ')') {
-			if (depth === 0) {
-				return i > offset ? i + 1 : undefined;
-			}
-			depth--;
-		} else if (isWhitespace(character)) {
-			return undefined;
-		}
-	}
-	return undefined;
-}
-
 
 /**
  * The ranges of a prompt that Markdown renders as code: code blocks and code

@@ -21,7 +21,7 @@ import { NullLogService } from '../../../log/common/log.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { withEphemeralSessionMeta } from '../../common/meta/agentEphemeralSessionMeta.js';
 import { ActionType, NotificationType } from '../../common/state/sessionActions.js';
-import { MessageKind, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallStatus, TurnState, buildChatUri, buildDefaultChatUri, type ResponsePart, type SessionSummary, type ToolCallCompletedState, type Turn } from '../../common/state/sessionState.js';
+import { MessageAttachmentKind, MessageKind, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallStatus, TurnState, buildChatUri, buildDefaultChatUri, type MessageAttachment, type ResponsePart, type SessionSummary, type ToolCallCompletedState, type Turn } from '../../common/state/sessionState.js';
 import { IAgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { AgentHostGitHubService, IAgentHostGitHubService } from '../../node/agentHostGitHubService.js';
@@ -913,6 +913,22 @@ suite('AgentHostSessionTitleController', () => {
 
 		assert.strictEqual(titleActions[0].length, 40);
 		assert.ok(titleActions[0].endsWith('...'));
+	});
+
+	test('fallback titles leave out leading attachments, which the utility model still gets', async () => {
+		const prompt = '[Pasted Image](file:///tmp/Pasted%20Image.png) Screenshot Fix the counter';
+		const attachments = ['Pasted Image', 'Screenshot'].map((label): MessageAttachment => ({ type: MessageAttachmentKind.Resource, label, uri: `file:///host/${label}.png`, displayKind: 'image' }));
+		const activeAgent = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'activeAgent');
+		const utility = setup();
+
+		activeAgent.controller.seedTitleFromFirstMessage(activeAgent.session.toString(), prompt, undefined, undefined, attachments);
+		utility.controller.seedTitleFromFirstMessage(utility.session.toString(), prompt, undefined, undefined, attachments);
+		await waitForCondition(() => utility.copilotUtilityModelService.utilityCalls.length === 1, 'generation should start');
+
+		assert.deepStrictEqual({
+			titles: [activeAgent.titleActions[0], utility.titleActions[0]],
+			modelGetsAttachment: JSON.stringify(utility.copilotUtilityModelService.utilityCalls[0].request).includes('[Pasted Image]'),
+		}, { titles: ['Fix the counter', 'Fix the counter'], modelGetsAttachment: true });
 	});
 
 	test('active-agent fallback omits the ellipsis when the crossing word completes the prompt', () => {

@@ -215,6 +215,31 @@ export function escapeMarkdownLinkLabel(text: string): string {
 }
 
 /**
+ * The end of a Markdown link whose destination starts at `offset`, just past
+ * the parenthesis that closes the destination, or `undefined` when there is no
+ * destination there: it is empty, or not closed before whitespace or `endExclusive`.
+ */
+export function getMarkdownLinkEnd(text: string, offset: number, endExclusive = text.length): number | undefined {
+	let depth = 0;
+	for (let i = offset; i < endExclusive; i++) {
+		const character = text.charAt(i);
+		if (character === '\\') {
+			i++;
+		} else if (character === '(') {
+			depth++;
+		} else if (character === ')') {
+			if (depth === 0) {
+				return i > offset ? i + 1 : undefined;
+			}
+			depth--;
+		} else if (/\s/.test(character)) {
+			return undefined;
+		}
+	}
+	return undefined;
+}
+
+/**
  * Escapes plain text for use as the text of a Markdown link, for example the label of
  * {@link MarkdownString.appendLink}, so that it renders literally. Unlike
  * {@link escapeMarkdownLinkLabel}, this also prevents autolinks, emphasis, code spans and

@@ -1115,7 +1115,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 			try {
 				requestActivity.value = provider.startNewSessionRequest?.(session.sessionId);
 				newSessionConfig = provider.getNewSessionConfig ? await provider.getNewSessionConfig(session.sessionId) : undefined;
-				({ provider, session } = await this._prepareNewSessionForSend(provider, session, requestActivity, true, options.query));
+				({ provider, session } = await this._prepareNewSessionForSend(provider, session, requestActivity, true, options));
 			} finally {
 				this._preparingNewSessionRequests.delete(draft.sessionId);
 				if (preparing?.released) {
@@ -1276,7 +1276,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		session: ISession,
 		requestActivity: MutableDisposable<IDisposable> | undefined,
 		replaceCurrentDraft: boolean,
-		query: string,
+		{ query, attachedContext }: ISendRequestOptions,
 	): Promise<{ provider: ISessionsProvider; session: ISession }> {
 		if (!provider.prepareNewSession) {
 			return { provider, session };
@@ -1300,7 +1300,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		}));
 		let prepared: IPreparedNewSession;
 		try {
-			prepared = await provider.prepareNewSession(session.sessionId, preparationTokenSource.token, query);
+			prepared = await provider.prepareNewSession(session.sessionId, preparationTokenSource.token, query, attachedContext);
 		} finally {
 			preparationListeners.dispose();
 			preparationTokenSource.dispose();
@@ -1556,7 +1556,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		let graduatingSession = session;
 		try {
 			const newSessionConfig = provider.getNewSessionConfig ? await provider.getNewSessionConfig(session.sessionId) : undefined;
-			({ provider: graduatingProvider, session: graduatingSession } = await this._prepareNewSessionForSend(provider, session, undefined, false, options.query));
+			({ provider: graduatingProvider, session: graduatingSession } = await this._prepareNewSessionForSend(provider, session, undefined, false, options));
 			if (graduatingSession !== session) {
 				inFlightRequest.value = this.trackInFlightNewSessionRequest(graduatingSession, options);
 			}

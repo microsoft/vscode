@@ -821,9 +821,10 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 		items: () => [...controllers.values()].flatMap(controller => controller.items),
 		/**
 		 * Send the first turn of a draft to the creation participant, the way the chat widget does
-		 * for a draft locked to it. Option picks are recorded on the draft first.
+		 * for a draft locked to it. Option picks are recorded on the draft first. `modelPrompt` is what
+		 * the model is sent when that differs from the draft's own text.
 		 */
-		startDraft: (prompt: string, draftOptions?: { readonly resource?: URI; readonly options?: ReadonlyChatSessionOptionsMap; readonly token?: CancellationToken; readonly model?: string; readonly modelConfiguration?: Record<string, unknown>; readonly variables?: readonly IChatRequestVariableEntry[]; readonly attachedContext?: readonly IChatRequestVariableEntry[] }) => {
+		startDraft: (prompt: string, draftOptions?: { readonly resource?: URI; readonly options?: ReadonlyChatSessionOptionsMap; readonly token?: CancellationToken; readonly model?: string; readonly modelConfiguration?: Record<string, unknown>; readonly variables?: readonly IChatRequestVariableEntry[]; readonly attachedContext?: readonly IChatRequestVariableEntry[]; readonly modelPrompt?: string }) => {
 			const draft = draftOptions?.resource ?? URI.from({ scheme: CLOUD_SANDBOX_SESSION_TYPE, path: '/untitled-draft' });
 			for (const [optionId, value] of draftOptions?.options ?? []) {
 				chatSessionsService.setSessionOption(draft, optionId, value);
@@ -834,7 +835,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 				sessionResource: draft,
 				requestId: 'draft-request',
 				agentId: agent.id,
-				message: prompt,
+				message: draftOptions?.modelPrompt ?? prompt,
 				variables: { variables: [...(draftOptions?.variables ?? [])] },
 				location: ChatAgentLocation.Chat,
 				userSelectedModelId: draftOptions?.model,
@@ -2937,7 +2938,15 @@ suite('Editor cloud sandbox discovery', () => {
 		h.state.result = { kind: 'complete', sessions: [] };
 		h.state.hostSessions = [];
 		await h.refresh();
-		await h.startDraft('Fix the build\nIt fails on main');
+		// The model reads an image that has no location by only its name, which is not told apart from the message.
+		const modelPrompt = 'Pasted Image [a.ts](file:///a.ts) Fix the build\nIt fails on main';
+		await h.startDraft('#attachment:Pasted Image #attachment:a.ts Fix the build\nIt fails on main', {
+			modelPrompt,
+			variables: [
+				upcastPartial<IChatRequestVariableEntry>({ kind: 'image', id: 'image', name: 'Pasted Image' }),
+				{ kind: 'file', id: 'a', name: 'a.ts', value: URI.file('/a.ts') },
+			],
+		});
 		const newResource = cloudSandboxTaskResource(created.taskId);
 		const newSession = AgentSession.uri('ahp-session', created.sessionId);
 		const label = () => h.items().find(item => isEqual(item.resource, newResource))?.label;
@@ -2952,10 +2961,11 @@ suite('Editor cloud sandbox discovery', () => {
 		h.notifications.fire({ type: NotificationType.SessionSummaryChanged, channel: 'ahp-root://', session: newSession.toString(), changes: { title: created.sessionId } });
 		const unchanged = label();
 		h.notifications.fire({ type: NotificationType.SessionSummaryChanged, channel: 'ahp-root://', session: newSession.toString(), changes: { title: 'Fix the failing build' } });
-		assert.deepStrictEqual({ seeded, listed, unchanged, named: label(), renamedTasks: h.calls.renamedTasks }, {
+		assert.deepStrictEqual({ seeded, listed, unchanged, named: label(), renamedTasks: h.calls.renamedTasks, prompts: h.calls.createRequests.map(({ prompt }) => prompt) }, {
 			seeded: 'Fix the build', listed: 'Fix the build', unchanged: 'Fix the build', named: 'Fix the failing build',
 			// Mission Control lists the task the same way, so discovery agrees with the seed.
 			renamedTasks: [{ taskId: created.taskId, title: 'Fix the build' }],
+			prompts: [modelPrompt],
 		});
 	});
 

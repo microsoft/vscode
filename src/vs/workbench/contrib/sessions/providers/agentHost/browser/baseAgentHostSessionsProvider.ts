@@ -103,6 +103,8 @@ import { openCanvasWithExtensionConsent } from '../../../../canvases/common/agen
 import type { ICanvasOpenOptions } from '../../../../../common/canvasReference.js';
 import { ChatMode } from '../../../../chat/common/chatModes.js';
 import { IChatSendRequestOptions, IChatService, type IChatModelReference } from '../../../../chat/common/chatService/chatService.js';
+import { getRequestTitleText } from '../../../../chat/common/attachments/chatInlineAttachments.js';
+import type { IChatRequestVariableEntry } from '../../../../chat/common/attachments/chatVariableEntries.js';
 import type { IChatResponseModel } from '../../../../chat/common/model/chatModel.js';
 import { IChatSessionsService } from '../../../../chat/common/chatSessionsService.js';
 import { assertAutomationSessionTemplate, IAutomationSessionTemplate } from '../../../../chat/common/automations/automation.js';
@@ -4123,8 +4125,8 @@ class NewSession extends Disposable {
 	setTitle(title: string): void { this._title.set(title, undefined); }
 
 	/** Shows the request as the title until the agent names the session. */
-	setRequestTitle(query: string, title?: string): void {
-		this.setTitle((title || query.split('\n')[0]).substring(0, 100) || this.untitledTitle);
+	setRequestTitle(query: string, attachedContext: readonly IChatRequestVariableEntry[] | undefined, title?: string): void {
+		this.setTitle((title || getRequestTitleText(query, attachedContext)).substring(0, 100) || this.untitledTitle);
 	}
 
 	setWorkspaceLabel(label: string): void {
@@ -10587,7 +10589,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 
 		// Seed the title from the first line of the query so the new-session
 		// tab shows something meaningful immediately.
-		newSession.setRequestTitle(query, options.title);
+		newSession.setRequestTitle(query, attachedContext, options.title);
 		let configValuesAtCommit: Record<string, unknown> | undefined;
 		const committedSession = await this._graduateNewSession(newSession, chatResource, options.title, {
 			sentConfig,

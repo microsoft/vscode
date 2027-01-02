@@ -241,8 +241,8 @@ export class CloudSandboxAgentHostContribution extends CloudSandboxSessionContri
 		return this._instantiationService.createInstance(CloudSandboxSessionsProvider, config);
 	}
 
-	async provisionSession(request: ICloudSandboxCreateSessionRequest, token: CancellationToken, progress?: IProgress<string>, draftResource?: URI): Promise<ICloudSandboxProvisionedSession> {
-		const { provider, ...created } = await this._provisionSandbox(request, token, progress, draftResource);
+	async provisionSession(request: ICloudSandboxCreateSessionRequest, token: CancellationToken, progress?: IProgress<string>, draftResource?: URI, titleText?: string): Promise<ICloudSandboxProvisionedSession> {
+		const { provider, ...created } = await this._provisionSandbox(request, token, progress, draftResource, titleText);
 		const session = provider.getCachedSession(created.sessionId);
 		if (!session) {
 			throw new Error(`Provisioned sandbox session ${created.sessionId} did not surface on its provider`);

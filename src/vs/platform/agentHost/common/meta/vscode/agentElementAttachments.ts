@@ -21,6 +21,11 @@ export function getElementAttachmentCorrelationId(attachment: { readonly _meta?:
 	return isElementAttachmentMetadata(metadata) ? metadata.correlationId : undefined;
 }
 
+/** Reads the name that a prompt mentions an element by, which has more detail than its label. */
+export function getElementAttachmentFullName(modelRepresentation: string | undefined): string | undefined {
+	return modelRepresentation === undefined ? undefined : /^Element:\s*(?<name>.+)$/m.exec(modelRepresentation)?.groups?.name;
+}
+
 function isElementAttachmentMetadata(value: unknown): value is IAgentHostElementAttachmentMetadata {
 	return typeof value === 'object'
 		&& value !== null

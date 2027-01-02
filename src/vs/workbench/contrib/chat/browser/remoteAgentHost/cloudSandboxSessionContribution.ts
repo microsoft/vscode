@@ -1291,8 +1291,10 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 	 *
 	 * The seeded session stays withheld on providers that support it until the caller publishes
 	 * it (or this method fails, in which case the remote task is published so it is not lost).
+	 *
+	 * @param titleText The text to title the session with, when it is not the prompt.
 	 */
-	protected async _provisionSandbox(request: ICloudSandboxCreateSessionRequest, token: CancellationToken, progress?: IProgress<string>, draftResource?: URI): Promise<ICloudSandboxProvisionedEnvironment<T>> {
+	protected async _provisionSandbox(request: ICloudSandboxCreateSessionRequest, token: CancellationToken, progress?: IProgress<string>, draftResource?: URI, titleText = request.prompt): Promise<ICloudSandboxProvisionedEnvironment<T>> {
 		if (!this._isEnabled()) {
 			throw new Error('Copilot cloud sandbox connections are not enabled.');
 		}
@@ -1326,7 +1328,7 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 		}
 		this._logService.info(`${LOG_PREFIX} event=${reused ? 'taskReused' : 'taskSubmitted'} taskCreationPath=${taskCreationPath} taskId=${JSON.stringify(created.taskId)} environmentId=${JSON.stringify(created.environmentId)} reservationWaitMs=${reservationWaitMs} durationMs=${Math.max(0, Date.now() - provisioningStartedAt)}`);
 		const name = request.repoNwo ?? created.taskId;
-		const title = newSessionTitle(request.prompt, name);
+		const title = newSessionTitle(titleText, name);
 		const address = cloudSandboxAddress(created.environmentId);
 		if (!this._isEnabled() || token.isCancellationRequested || enabledToken.isCancellationRequested) {
 			throw new CancellationError();
