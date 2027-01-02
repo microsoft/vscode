@@ -159,10 +159,15 @@ export class ChatStatusWorkspaceIndexingStatus extends Disposable {
 					});
 				}
 
+				const readyRepos = state.remoteIndexState.repos.filter(repo => repo.status === CodeSearchRepoStatus.Ready);
+				const readyReposMessage = readyRepos.length === 1
+					? t`1 repo with index`
+					: t`${readyRepos.length} repos with indexes`;
+
 				if (externalIngestDisabledInWorkspace && !state.remoteIndexState.hasPromptedForExternalIngest) {
 					return this._writeStatusItem({
 						primary: {
-							message: t`Disabled`,
+							message: readyRepos.length > 0 ? readyReposMessage : t`Disabled`,
 							icon: noRepos ? errorCodicon : warningCodicon,
 						},
 						details: {
@@ -174,7 +179,6 @@ export class ChatStatusWorkspaceIndexingStatus extends Disposable {
 				}
 
 				// Check if we have any authorization errors
-				const readyRepos = state.remoteIndexState.repos.filter(repo => repo.status === CodeSearchRepoStatus.Ready);
 				const notAuthorizedRepos = state.remoteIndexState.repos.filter(repo => repo.status === CodeSearchRepoStatus.NotAuthorized);
 				if (notAuthorizedRepos.length > 0) {
 					const inaccessibleRepo = notAuthorizedRepos[0].remoteInfo;
@@ -182,10 +186,8 @@ export class ChatStatusWorkspaceIndexingStatus extends Disposable {
 						// Some repos are ready, some need re-auth
 						return this._writeStatusItem({
 							primary: {
-								message: readyRepos.length === 1
-									? t`1 repo with index`
-									: t`${readyRepos.length} repos with indexes`,
-								icon: '$(warning)',
+								message: readyReposMessage,
+								icon: warningCodicon,
 							},
 							details: {
 								message: `[${t`Sign in?`}](${commandUri(reauthenticateCommandId, [inaccessibleRepo])} "${t('Try signing in again to use the codebase index')}")`,
@@ -227,6 +229,23 @@ export class ChatStatusWorkspaceIndexingStatus extends Disposable {
 				// Check if we have other errors
 				const errorRepos = state.remoteIndexState.repos.filter(repo => repo.status === CodeSearchRepoStatus.CouldNotCheckIndexStatus);
 				if (errorRepos.length > 0) {
+					if (readyRepos.length > 0) {
+						// Search still uses the repos that are ready
+						return this._writeStatusItem({
+							primary: {
+								message: readyReposMessage,
+								icon: warningCodicon,
+							},
+							details: {
+								message: errorRepos.length === 1
+									? t`Could not check 1 additional repo.`
+									: t`Could not check ${errorRepos.length} additional repos.`,
+								busy: false,
+							},
+							tooltip: t`Codebase semantic search is available from indexed repositories. Results may be incomplete.`,
+						});
+					}
+
 					return this._writeStatusItem({
 						primary: {
 							message: t`Not available`,
