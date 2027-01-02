@@ -616,6 +616,21 @@ suite('Color', () => {
 			});
 
 			suite('format', () => {
+				test('formatRGBA preserves every alpha byte when converted back to hex', () => {
+					for (let alpha = 0; alpha <= 255; alpha++) {
+						const hex = '#123456' + alpha.toString(16).padStart(2, '0');
+						const rgba = Color.Format.CSS.formatRGBA(Color.fromHex(hex));
+						assert.strictEqual(Color.Format.CSS.formatHexA(Color.Format.CSS.parse(rgba)!), hex, rgba);
+					}
+				});
+
+				test('formatHSLA keeps near-transparent and near-opaque colors distinct from the endpoints', () => {
+					assert.deepStrictEqual(['#00000001', '#000000fe'].map(hex => Color.Format.CSS.formatHSLA(Color.fromHex(hex))), [
+						'hsla(0, 0%, 0%, 0.004)',
+						'hsla(0, 0%, 0%, 0.996)'
+					]);
+				});
+
 				test('formatHSL should use whole numbers for percentages', () => {
 					// Test case matching the issue: color with fractional percentages that should be rounded
 					const color1 = new Color(new HSLA(0, 0.857, 0.437, 1)); // Should format as hsl(0, 86%, 44%)
