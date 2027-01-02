@@ -272,6 +272,8 @@ export class NotebookSearchService implements INotebookSearchService {
 				};
 				localResults.set(uri, fileMatch);
 			} else {
+				// There is no file match that removes the highlights of this search from the notebook
+				widget.findStop(searchID);
 				localResults.set(uri, null);
 			}
 		}
