@@ -55,6 +55,12 @@ function getTerminalPath(terminalPath: string, edit: IFileEditRecord): string {
 	return edit.kind !== FileEditKind.Rename && isSameFileEditPath(terminalPath, edit.filePath) ? terminalPath : edit.filePath;
 }
 
+function hasNetFileChange(identity: IFileIdentity, beforeText: string, afterText: string): boolean {
+	const hasBefore = identity.firstKind !== FileEditKind.Create;
+	const hasAfter = identity.lastKind !== FileEditKind.Delete;
+	return hasBefore !== hasAfter || (hasBefore && beforeText !== afterText);
+}
+
 function createSessionFileDiff(beforeSessionUri: string, afterSessionUri: string, identity: IFileIdentity, added: number, removed: number): ISessionFileDiff {
 	const hasBefore = identity.firstKind !== FileEditKind.Create;
 	const hasAfter = identity.lastKind !== FileEditKind.Delete;
@@ -288,7 +294,7 @@ export async function computeSessionDiffs(
 			}
 
 			// Skip files with no net change
-			if (beforeText === afterText) {
+			if (!hasNetFileChange(identity, beforeText, afterText)) {
 				return;
 			}
 
@@ -370,7 +376,7 @@ export async function computeUnionedDiffs(
 				afterText = content?.afterContent ? new TextDecoder().decode(content.afterContent) : '';
 			}
 
-			if (beforeText === afterText) {
+			if (!hasNetFileChange(identity, beforeText, afterText)) {
 				return;
 			}
 

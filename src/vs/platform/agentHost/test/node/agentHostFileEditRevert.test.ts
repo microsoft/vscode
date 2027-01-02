@@ -309,10 +309,21 @@ suite('AgentHostFileEditRevert', () => {
 		assert.deepStrictEqual({ reason, content: await read() }, { reason: FileEditRevertConflictReason.ChangedDuringRevert, content: 'concurrent\n' });
 	});
 
-	test('recreates a file that the turn deleted', async () => {
+	test('restores a deleted empty file but does not replace a file recreated by the user', async () => {
+		const { read, run, write } = setup(disposables);
+		await run([step('', undefined)]);
+		const restored = await read();
+		await write('new work\n');
+		const conflict = await run([step('old\n', undefined)]);
+		assert.deepStrictEqual({ restored, conflict, current: await read() }, {
+			restored: '', conflict: FileEditRevertConflictReason.Overlap, current: 'new work\n',
+		});
+	});
+
+	test('recreates a file that the turn deleted in a legacy recording', async () => {
 		const { read, run } = setup(disposables);
 
-		// The edit tracker records a file deleted by a tool as an edit to empty content.
+		// Older trackers recorded deletions as edits to empty content.
 		const outcome = await run([step('old\n', '')]);
 
 		assert.deepStrictEqual({ outcome, content: await read() }, { outcome: FileEditRevertOutcome.Reverted, content: 'old\n' });

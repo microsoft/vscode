@@ -117,7 +117,6 @@ suite('fileEditAccept', () => {
 				edit: db => storeEdit(db, 't1', 'tc1', FileEditKind.Delete, 'old', undefined),
 				change: db => storeEdit(db, 't2', 'tc2', FileEditKind.Create, undefined, 'recreated'),
 			},
-			// The edit tracker records a file deleted by a tool as an edit to empty content.
 			emptied: {
 				edit: db => storeEdit(db, 't1', 'tc1', FileEditKind.Edit, 'old', ''),
 				change: db => storeEdit(db, 't2', 'tc2', FileEditKind.Edit, '', 'refilled'),

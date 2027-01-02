@@ -685,11 +685,14 @@ suite('FileEditTracker', () => {
 		});
 	});
 
-	test('reports a created file without a before state, and an edited empty file with one', async () => {
+	test('distinguishes creation and deletion from edits of empty files in live and persisted changes', async () => {
 		const cases = {
 			created: { before: undefined, after: 'created' },
 			createdEmpty: { before: undefined, after: '' },
 			existingEmpty: { before: '', after: 'filled' },
+			emptied: { before: 'old', after: '' },
+			deleted: { before: 'old', after: undefined },
+			deletedEmpty: { before: '', after: undefined },
 			neverWritten: { before: undefined, after: undefined },
 		};
 		const actual: Record<string, object> = {};
@@ -701,20 +704,32 @@ suite('FileEditTracker', () => {
 			await tracker.trackEditStart(path);
 			if (after !== undefined) {
 				await fileService.writeFile(URI.file(path), VSBuffer.fromString(after));
+			} else if (before !== undefined) {
+				await fileService.del(URI.file(path));
 			}
 			await tracker.completeEdit(path);
 			const fileEdit = await tracker.takeCompletedEdit('turn-1', name, path, '', undefined, undefined, false);
 			// The edit as a client receives it.
 			const live = normalizeFileEdit(JSON.parse(JSON.stringify(fileEdit)));
 			const persisted = (await db.getAllFileEdits()).find(record => record.toolCallId === name);
-			actual[name] = { live: live?.kind, hasBefore: live?.beforeContentUri !== undefined, persisted: persisted?.kind };
+			const stored = await db.readFileEditContent(name, path);
+			actual[name] = {
+				live: live?.kind,
+				hasBefore: live?.beforeContentUri !== undefined,
+				hasAfter: live?.afterContentUri !== undefined,
+				persisted: persisted?.kind,
+				after: stored?.afterContent && VSBuffer.wrap(stored.afterContent).toString(),
+			};
 		}
 
 		assert.deepStrictEqual(actual, {
-			created: { live: 'create', hasBefore: false, persisted: 'create' },
-			createdEmpty: { live: 'create', hasBefore: false, persisted: 'create' },
-			existingEmpty: { live: 'edit', hasBefore: true, persisted: 'edit' },
-			neverWritten: { live: 'edit', hasBefore: true, persisted: 'edit' },
+			created: { live: 'create', hasBefore: false, hasAfter: true, persisted: 'create', after: 'created' },
+			createdEmpty: { live: 'create', hasBefore: false, hasAfter: true, persisted: 'create', after: '' },
+			existingEmpty: { live: 'edit', hasBefore: true, hasAfter: true, persisted: 'edit', after: 'filled' },
+			emptied: { live: 'edit', hasBefore: true, hasAfter: true, persisted: 'edit', after: '' },
+			deleted: { live: 'delete', hasBefore: true, hasAfter: false, persisted: 'delete', after: undefined },
+			deletedEmpty: { live: 'delete', hasBefore: true, hasAfter: false, persisted: 'delete', after: undefined },
+			neverWritten: { live: 'edit', hasBefore: true, hasAfter: true, persisted: 'edit', after: '' },
 		});
 	});
 

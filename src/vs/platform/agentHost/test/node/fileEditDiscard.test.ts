@@ -111,7 +111,6 @@ suite('fileEditDiscard', () => {
 		const cases: Record<string, (db: ISessionDatabase) => Promise<void>> = {
 			created: db => storeEdit(db, 't1', 'tc1', FileEditKind.Create, undefined, 'new'),
 			deleted: db => storeEdit(db, 't1', 'tc1', FileEditKind.Delete, 'old', undefined),
-			// The edit tracker records a file deleted by a tool as an edit to empty content.
 			emptied: db => storeEdit(db, 't1', 'tc1', FileEditKind.Edit, 'old', ''),
 		};
 		for (const [name, store] of Object.entries(cases)) {

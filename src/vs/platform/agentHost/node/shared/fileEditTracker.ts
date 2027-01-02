@@ -297,8 +297,9 @@ export class FileEditTracker extends Disposable {
 		const afterText = after.content.toString();
 		const completionTime = Date.now();
 
-		// Existence, not size, tells a created file from an edited one: either can be empty.
+		// An empty file exists on disk; only a missing snapshot side indicates creation or deletion.
 		const isCreate = !before.existed && after.existed;
+		const isDelete = before.existed && !after.existed;
 
 		let addedLines: number | undefined;
 		let removedLines: number | undefined;
@@ -325,9 +326,9 @@ export class FileEditTracker extends Disposable {
 					turnId,
 					toolCallId,
 					filePath,
-					kind: isCreate ? FileEditKind.Create : FileEditKind.Edit,
+					kind: isCreate ? FileEditKind.Create : isDelete ? FileEditKind.Delete : FileEditKind.Edit,
 					beforeContent: beforeBytes,
-					afterContent: afterBytes,
+					afterContent: isDelete ? undefined : afterBytes,
 					addedLines,
 					removedLines,
 				});
@@ -343,12 +344,11 @@ export class FileEditTracker extends Disposable {
 
 		const content: ToolResultFileEditContent = {
 			type: ToolResultContentType.FileEdit,
-			// A created file has no before state, as when the edit is restored from the database, so undoing it removes the file.
 			before: isCreate ? undefined : {
 				uri: this._paths.toUri(filePath).toString(),
 				content: { uri: buildSessionDbUri(storageUri, toolCallId, filePath, 'before') },
 			},
-			after: {
+			after: isDelete ? undefined : {
 				uri: this._paths.toUri(filePath).toString(),
 				content: { uri: buildSessionDbUri(storageUri, toolCallId, filePath, 'after') },
 			},

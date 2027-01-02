@@ -115,10 +115,12 @@ export class AgentHostFileEditRevert {
 		throwIfCancelled(token);
 
 		const oldestStart = steps[0].start;
-		if (matchesRecorded(current.bytes, oldestStart)) {
+		const latestEnd = steps[steps.length - 1].end;
+		// An explicit deletion of an empty file still needs to restore the file.
+		if (latestEnd === undefined ? bytesEqual(current.bytes, oldestStart) : matchesRecorded(current.bytes, oldestStart)) {
 			return ALREADY_REVERTED;
 		}
-		const target = oldestStart === undefined || (areStepsContiguous(steps) && matchesRecorded(current.bytes, steps[steps.length - 1].end))
+		const target = oldestStart === undefined || (areStepsContiguous(steps) && matchesRecorded(current.bytes, latestEnd))
 			? oldestStart
 			: await this._mergeRevert(current.bytes, steps, token);
 		throwIfCancelled(token);
@@ -302,7 +304,7 @@ function bytesEqual(a: Uint8Array | undefined, b: Uint8Array | undefined): boole
 
 /**
  * Compares recorded contents, where empty content matches a missing file: the
- * edit tracker records a file deleted by a tool as an edit to empty content.
+ * edit tracker used to record a file deleted by a tool as an edit to empty content.
  */
 function contentMatches(a: Uint8Array | undefined, b: Uint8Array | undefined): boolean {
 	if (a === undefined || b === undefined) {

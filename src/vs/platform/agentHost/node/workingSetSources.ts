@@ -158,7 +158,7 @@ async function readStep(db: FileEditContentReader, record: IFileEditRecord): Pro
 	};
 }
 
-/** The text that a Working Set diff compares, a missing file comparing as an empty one. */
-function toText(content: Uint8Array | undefined): string {
-	return content ? new TextDecoder().decode(content) : '';
+/** An absent side differs from an existing file with no text. */
+function toText(content: Uint8Array | undefined): string | undefined {
+	return content && new TextDecoder().decode(content);
 }
