@@ -18,7 +18,7 @@ import { MessageAttachmentKind, ROOT_STATE_URI, withSessionMultiRootMetadata, ty
 import { driveChatTurnToCompletion, initTestGitRepo, resolveGitHubToken } from '../harness/agentHostE2ETestHarness.js';
 import { getActionEnvelope, isActionNotification, defaultChatChannel } from '../../serverIntegrationTestHelpers.js';
 import { conformanceTest, type IAgentHostE2ETestContext } from './e2eTestContext.js';
-import { createTestDirectory } from '../harness/testDirectories.js';
+import { createTestDirectory, ownCodexProtectedDirectories } from '../harness/testDirectories.js';
 import { AgentHostChatUrisCapabilityMetaKey } from '../../../../common/meta/vscode/agentHostSessionUrisMeta.js';
 import { newTestChatUri } from '../../hostDefaultChats.js';
 
@@ -69,6 +69,7 @@ export function defineWorkingDirectoriesTests(context: IAgentHostE2ETestContext)
 		const replacement = URI.file(join(workspace, 'replacement'));
 		for (const directory of [primary, secondary, replacement]) {
 			mkdirSync(directory.fsPath);
+			ownCodexProtectedDirectories(directory.fsPath, config.provider, context.isLinux);
 			writeFileSync(join(directory.fsPath, 'marker.txt'), `${directory.path.split('/').at(-1)}\n`);
 		}
 		const workspaceFile = URI.file(join(workspace, 'test.code-workspace'));

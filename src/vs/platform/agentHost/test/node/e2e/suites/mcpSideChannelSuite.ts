@@ -21,7 +21,7 @@ import { JsonRpcErrorCodes, ProtocolError } from '../../../../common/state/sessi
 import { createRealSession, driveTurnToCompletion } from '../harness/agentHostE2ETestHarness.js';
 import { getActionEnvelope, isActionNotification, defaultChatChannel } from '../../serverIntegrationTestHelpers.js';
 import type { IAgentHostE2ETestContext } from './e2eTestContext.js';
-import { createTestDirectory } from '../harness/testDirectories.js';
+import { createTestDirectory, ownCodexProtectedDirectories } from '../harness/testDirectories.js';
 
 const nodeRequire = createRequire(import.meta.url);
 const { CallToolResultSchema }: Pick<typeof import('@modelcontextprotocol/sdk/types.js'), 'CallToolResultSchema'> = nodeRequire('@modelcontextprotocol/sdk/types.js');
@@ -145,6 +145,7 @@ export function defineMcpSideChannelTests(context: IAgentHostE2ETestContext): vo
 	async function withServer(prefix: string, run: (session: IMcpSession) => Promise<void>): Promise<void> {
 		const workspace = createTestDirectory(join(tmpdir(), 'ahp-mcp-channel-'));
 		context.tempDirs.push(workspace);
+		ownCodexProtectedDirectories(workspace, context.config.provider, context.isLinux);
 		const calls = join(workspace, 'calls.jsonl');
 		const reads = join(workspace, 'reads.jsonl');
 		const listings = join(workspace, 'listings.jsonl');
