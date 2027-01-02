@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { suite, test } from 'node:test';
-import { create } from 'tar';
+import { createSync } from 'tar';
 import { copilotPlatforms, ensureCopilotPlatformPackage, getCopilotExcludeFilter, getCopilotRuntimePrebuildFiles, getCopilotRuntimeVersion, renderCopilotShimLauncher } from '../copilot.ts';
 import { writePnpmLockfile } from './pnpmLockfileFixture.ts';
 
@@ -162,7 +162,7 @@ suite('copilot', () => {
 					fs.writeFileSync(path.join(packageRoot, 'prebuilds', 'darwin-x64', 'copilot-runtime'), '');
 					fs.writeFileSync(path.join(packageRoot, 'prebuilds', 'darwin-x64', 'runtime.node'), '');
 					const tarball = path.join(tempDir, 'copilot-sdk-darwin-x64.tgz');
-					create({ file: tarball, cwd: tempDir, gzip: true, sync: true }, ['package']);
+					createSync({ file: tarball, cwd: tempDir, gzip: true }, ['package']);
 					return tarball;
 				}
 			});
@@ -194,7 +194,7 @@ suite('copilot', () => {
 					fs.mkdirSync(packageRoot, { recursive: true });
 					fs.writeFileSync(path.join(packageRoot, 'package.json'), '{}');
 					const tarball = path.join(tempDir, 'copilot-sdk-darwin-x64.tgz');
-					create({ file: tarball, cwd: tempDir, gzip: true, sync: true }, ['package']);
+					createSync({ file: tarball, cwd: tempDir, gzip: true }, ['package']);
 					return tarball;
 				}
 			}), /is missing SDK runtime files/);

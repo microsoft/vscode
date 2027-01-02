@@ -171,7 +171,7 @@
     "open": "^10.1.2",
     "playwright-core": "1.61.0-alpha-2026-06-04",
     "ssh2": "^1.16.0",
-    "tar": "^7.5.24",
+    "tar": "^8.1.5",
     "tas-client": "0.4.6",
     "undici": "^7.30.5",
     "vscode-oniguruma": "1.7.0",
