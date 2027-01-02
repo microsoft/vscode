@@ -128,6 +128,8 @@ describe('Notebook math', () => {
 		{ source: '<div>$@ + x $ and $? + y $</div>', text: ['@+x', '?+y'] },
 		{ source: 'echo $? $@ Next $ z $', text: ['z'] },
 		{ source: '$(x) / $(y) Next $ z $', text: ['z'] },
+		{ source: '$().hide(); $().show() Next $ z $', text: ['z'] },
+		{ source: '<div>$( ) Next $(x)$ and $() + y $</div>', text: ['(x)', '()+y'] },
 		{ source: '$("#id") Next $ z $', text: ['z'] },
 		{ source: 'Before $a<x-y>b$ and $a<x-2>b$', text: ['a<x\u2212y>b', 'a<x\u22122>b'] },
 		{ source: '<div>$a<x-y>b$</div>', text: ['a<x\u2212y>b'] },
