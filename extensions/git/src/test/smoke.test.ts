@@ -590,6 +590,45 @@ suite('git smoke test', function () {
 		}
 	});
 
+	test('checkout with untracked files that would be overwritten offers the same actions', async function () {
+		const branch = 'untracked-feature';
+		const target = file('untracked-conflict.txt');
+		await repository.createBranch(branch, true);
+		fs.writeFileSync(target, 'feature');
+		await repository.add([target]);
+		await repository.commit('add untracked conflict file');
+		await repository.checkout('main');
+		fs.writeFileSync(target, 'local untracked');
+		await repository.status();
+
+		const sandbox = sinon.createSandbox();
+		try {
+			const error = sandbox.stub(window, 'showErrorMessage').resolves(undefined);
+			const warning = sandbox.stub(window, 'showWarningMessage').resolves(undefined);
+
+			await commands.executeCommand('git.checkout', repository, branch);
+
+			const prompt = ['Your local changes would be overwritten by checkout.', { modal: true }, 'Stash & Checkout', 'Migrate Changes', 'Force Checkout'];
+			assert.deepStrictEqual({
+				errors: error.getCalls().map(call => call.args[0]),
+				warnings: warning.getCalls().map(call => call.args),
+				branch: repository.state.HEAD?.name,
+				content: fs.readFileSync(target, 'utf8')
+			}, {
+				errors: [],
+				warnings: [prompt],
+				branch: 'main',
+				content: 'local untracked'
+			});
+		} finally {
+			sandbox.restore();
+			cp.execSync('git checkout -f main', { cwd });
+			fs.rmSync(target, { force: true });
+			cp.execSync(`git branch -D ${branch}`, { cwd });
+			await repository.status();
+		}
+	});
+
 	// diabled because of https://github.com/microsoft/vscode/issues/327142
 	test.skip('opens notebook diff and file from active notebook editor', async function () {
 		const committed = JSON.stringify({ cells: [{ cell_type: 'code', source: ['x = 1'], metadata: {}, outputs: [], execution_count: null }], metadata: {}, nbformat: 4, nbformat_minor: 5 });

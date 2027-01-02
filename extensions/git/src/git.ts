@@ -374,7 +374,7 @@ function getGitErrorCode(stderr: string): string | undefined {
 		return GitErrorCodes.BranchAlreadyExists;
 	} else if (/'.+' is not a valid branch name/.test(stderr)) {
 		return GitErrorCodes.InvalidBranchName;
-	} else if (/Please,? commit your changes or stash them/.test(stderr)) {
+	} else if (/Please,? commit your changes or stash them|The following untracked working tree files would be overwritten by checkout/.test(stderr)) {
 		return GitErrorCodes.DirtyWorkTree;
 	} else if (/detected dubious ownership in repository at/.test(stderr)) {
 		return GitErrorCodes.NotASafeGitRepository;
@@ -2214,7 +2214,7 @@ export class Repository {
 				await this.exec(args);
 			}
 		} catch (err) {
-			if (/Please,? commit your changes or stash them/.test(err.stderr || '')) {
+			if (/Please,? commit your changes or stash them|The following untracked working tree files would be overwritten by checkout/.test(err.stderr || '')) {
 				err.gitErrorCode = GitErrorCodes.DirtyWorkTree;
 				err.gitTreeish = treeish;
 			} else if (/You are on a branch yet to be born/.test(err.stderr || '')) {
