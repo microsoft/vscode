@@ -29,6 +29,11 @@ export interface INextPromptSelection {
 
 export class ChatSuggestNextWidget extends Disposable {
 	public readonly domNode: HTMLElement;
+	/**
+	 * A live region of its own for {@link announce}. The host keeps it rendered while the actions are hidden,
+	 * and the response is spoken through another region, so neither announcement replaces the other.
+	 */
+	public readonly statusNode: HTMLElement = dom.$('.chat-suggest-next-status', { role: 'status', 'aria-live': 'polite' });
 
 	private readonly _onDidChangeHeight = this._register(new Emitter<void>());
 	public readonly onDidChangeHeight: Event<void> = this._onDidChangeHeight.event;
@@ -52,8 +57,18 @@ export class ChatSuggestNextWidget extends Disposable {
 		this.domNode = this.createSuggestNextWidget();
 	}
 
+	public get isVisible(): boolean {
+		return this.domNode.style.display !== 'none';
+	}
+
+	/** Tells screen reader users which actions it shows, in tab order. */
+	public announce(): void {
+		const labels = Array.from(this.buttonDisposables.keys(), button => button.getAttribute('aria-label') ?? '');
+		this.statusNode.textContent = localize('chat.suggestNext.available', "Next actions available: {0}", labels.join(', '));
+	}
+
 	public get height(): number {
-		return this.domNode.style.display === 'none' ? 0 : this.domNode.offsetHeight;
+		return this.isVisible ? this.domNode.offsetHeight : 0;
 	}
 
 	private createSuggestNextWidget(): HTMLElement {
@@ -79,6 +94,8 @@ export class ChatSuggestNextWidget extends Disposable {
 		}
 
 		this._currentMode = mode;
+		// What was announced may no longer match the actions rendered below.
+		this.statusNode.textContent = '';
 
 		// Update title with mode name: "Proceed from {Mode}"
 		const modeName = mode.name.get() || mode.label.get() || localize('chat.currentMode', 'current mode');
@@ -288,6 +305,7 @@ export class ChatSuggestNextWidget extends Disposable {
 	}
 
 	public hide(): void {
+		this.statusNode.textContent = '';
 		if (this.domNode.style.display !== 'none') {
 			this._currentMode = undefined;
 			this.domNode.style.display = 'none';
