@@ -35,7 +35,6 @@ import { TestContextService, TestLoggerService, TestProductService, TestStorageS
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../chat/common/languageModels.js';
 import { IMcpRegistry } from '../../common/mcpRegistryTypes.js';
 import { McpServerConnection } from '../../common/mcpServerConnection.js';
-import { McpServer } from '../../common/mcpServer.js';
 import { McpService } from '../../common/mcpService.js';
 import { McpSamplingService } from '../../common/mcpSamplingService.js';
 import { ElicitationKind, IMcpElicitationService, IMcpSamplingService, ISamplingResult, McpConnectionState, McpError, McpServerDefinition, McpServerLaunch, McpServerTransportType } from '../../common/mcpTypes.js';
@@ -723,9 +722,6 @@ suite('Workbench - MCP - McpService', () => {
 		}));
 		mcpService.updateCollectedServers();
 		const server = mcpService.servers.get()[0];
-		assert.ok(server instanceof McpServer);
-		const refresh = sinon.stub(server, 'awaitToolRefresh').resolves();
-		store.add(toDisposable(() => refresh.restore()));
 		await server.start();
 		const [tool] = await waitForState(server.tools, tools => tools.length > 0);
 		const meta = {
@@ -758,6 +754,33 @@ suite('Workbench - MCP - McpService', () => {
 			],
 			meta: originalMeta,
 		});
+	});
+
+	test('tool call waits for the changed tools and stops observing them', async () => {
+		const { mcpService, registry } = createMcpService();
+		const transport = store.add(new TestMcpMessageTransport());
+		registry.makeTestTransport = () => transport;
+		const toolNames = ['first'];
+		transport.setResponder('tools/list', message => ({
+			jsonrpc: MCP.JSONRPC_VERSION,
+			id: (message as MCP.JSONRPCRequest).id,
+			result: { tools: toolNames.map(name => ({ name, inputSchema: { type: 'object' } })) },
+		}));
+		transport.setResponder('tools/call', message => {
+			toolNames.push('second');
+			transport.simulateReceiveMessage({ jsonrpc: MCP.JSONRPC_VERSION, method: 'notifications/tools/list_changed' });
+			// Reply at once, while the tools are still being refreshed.
+			transport.simulateReceiveMessage({ jsonrpc: MCP.JSONRPC_VERSION, id: (message as MCP.JSONRPCRequest).id, result: { content: [] } });
+		});
+		mcpService.updateCollectedServers();
+		const server = mcpService.servers.get()[0];
+		await server.start();
+		const [tool] = await waitForState(server.tools, tools => tools.length > 0);
+
+		await tool.call({});
+
+		// The leak check of the suite fails when the autorun that waits for the tools is not disposed.
+		assert.deepStrictEqual(server.tools.get().map(t => t.definition.name), ['first', 'second']);
 	});
 
 	test('app request metadata does not change sampling policy outside chat', async () => {
@@ -801,9 +824,6 @@ suite('Workbench - MCP - McpService', () => {
 		});
 		mcpService.updateCollectedServers();
 		const server = mcpService.servers.get()[0];
-		assert.ok(server instanceof McpServer);
-		const refresh = sinon.stub(server, 'awaitToolRefresh').resolves();
-		store.add(toDisposable(() => refresh.restore()));
 		await server.start();
 		const [tool] = await waitForState(server.tools, tools => tools.length > 0);
 		const results: PromiseSettledResult<ISamplingResult>[] = [];

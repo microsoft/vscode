@@ -1012,6 +1012,7 @@ export class McpServer extends Disposable implements IMcpServer {
 				const promise = this._tools.fromServerPromise.read(reader);
 				const result = promise?.promiseResult.read(reader);
 				if (result) {
+					reader.dispose();
 					resolve();
 				}
 			});
