@@ -6,19 +6,87 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { DeferredPromise } from '../../../../base/common/async.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
-import { mock } from '../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { IConfigurationService } from '../../../configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationService } from '../../../configuration/common/configuration.js';
+import { Extensions, IConfigurationRegistry } from '../../../configuration/common/configurationRegistry.js';
+import { ConfigurationService } from '../../../configuration/common/configurationService.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
+import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { ContextKeyService, setContext } from '../../browser/contextKeyService.js';
-import { ContextKeyExpr, IContextKeyService } from '../../common/contextkey.js';
+import { ContextKeyExpr, ContextKeyValue, IContextKeyService } from '../../common/contextkey.js';
 import { ServiceCollection } from '../../../instantiation/common/serviceCollection.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
+import { NullLogService } from '../../../log/common/log.js';
+import { NullPolicyService } from '../../../policy/common/policy.js';
+import { Registry } from '../../../registry/common/platform.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 
 suite('ContextKeyService', () => {
 	const testDisposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('default changes report only effective changes to cached settings and their nested values', () => {
+		const settings = { options: { enabled: false, list: ['a'] }, other: { enabled: true } };
+		const configuration = new TestConfigurationService(settings);
+		const context = testDisposables.add(new ContextKeyService(configuration));
+		const keys = ['config.options.enabled', 'config.options', 'config.options.list', 'config.other'];
+		const read = (key: string) => context.getContextKeyValue<ContextKeyValue>(key);
+		keys.forEach(read);
+		const changes: Record<string, ContextKeyValue>[] = [];
+		testDisposables.add(context.onDidChangeContext(e => {
+			const changed = keys.filter(key => e.affectsSome(new Set([key])));
+			changes.push(Object.fromEntries(changed.map(key => [key, read(key)])));
+		}));
+		const fire = (key: string) => configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+			source: ConfigurationTarget.DEFAULT, affectedKeys: new Set([key])
+		}));
+
+		settings.other = { enabled: true };
+		fire('unrelated');
+		fire('options.enabled');
+		settings.options = { enabled: true, list: ['a'] };
+		fire('options');
+		settings.options = { enabled: true, list: ['b'] };
+		fire('options.list');
+
+		assert.deepStrictEqual(changes, [
+			{ 'config.options.enabled': true, 'config.options': { enabled: true, list: ['a'] } },
+			{ 'config.options': { enabled: true, list: ['b'] }, 'config.options.list': '["b"]' }
+		]);
+	});
+
+	test('registering and removing settings updates cached missing values but not user overrides', async () => {
+		const files = createInMemoryFileService(testDisposables, Schemas.file);
+		const settings = URI.file('/settings.json');
+		await files.writeFile(settings, VSBuffer.fromString('{ "contextTest.overridden": true }'));
+		const configuration = testDisposables.add(new ConfigurationService(settings, files, new NullPolicyService(), new NullLogService()));
+		await configuration.initialize();
+		const context = testDisposables.add(new ContextKeyService(configuration));
+		const values: [boolean | undefined, boolean][] = [];
+		const read = () => context.getContextKeyValue<boolean>('config.contextTest.enabled');
+		const overridden = new Set(['config.contextTest.overridden']);
+		assert.deepStrictEqual([read(), context.getContextKeyValue('config.contextTest.overridden')], [undefined, true]);
+		testDisposables.add(context.onDidChangeContext(e => {
+			if (e.affectsSome(new Set(['config.contextTest.enabled']))) {
+				values.push([read(), e.affectsSome(overridden)]);
+			}
+		}));
+		const registry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
+		const node = registry.registerConfiguration({
+			properties: {
+				'contextTest.enabled': { type: 'boolean', default: false },
+				'contextTest.overridden': { type: 'boolean', default: false },
+				'contextTest.transient': { type: 'boolean', default: true }
+			}
+		});
+		context.getContextKeyValue('config.contextTest.transient');
+		registry.deregisterConfigurations([node]);
+		assert.deepStrictEqual(values, [[false, false], [undefined, false]]);
+		assert.ok(!Object.hasOwn(context.getContextValuesContainer(context.contextId).collectAllValues(), 'config.contextTest.transient'));
+	});
 
 	test('updateParent', () => {
 		const root = testDisposables.add(new ContextKeyService(new TestConfigurationService()));
