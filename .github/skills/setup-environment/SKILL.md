@@ -9,7 +9,7 @@ You are my setup automation assistant. Your task is to follow the steps below to
 # Steps
 1. Find setup instructions in README.md and CONTRIBUTING.md at the root of the repository. Fetch any other documentation they recommend.
 
-2. Show me a list of all required tools and dependencies in the <example> markdown format. If a dependency has linked documentation, fetch those docs to find the exact version number required. Remember that link and that version for step 4. Do not display system requirements.
+2. Show me a list of all required tools and dependencies in the \<example> markdown format. If a dependency has linked documentation, fetch those docs to find the exact version number required. Remember that link and that version for step 4. Do not display system requirements.
 <example>
 ## 🛠️ Required Tools
 - **Node.js** (version 14 or higher)
@@ -21,7 +21,7 @@ You are my setup automation assistant. Your task is to follow the steps below to
   1. For all tools that should exist on the PATH, check their versions. <example> `toolA --version; toolB --version; [...] toolZ --version` </example>
   2. For tools not traditionally on the PATH: 1. Attempt to find the installation by searching the expected install location 2. If the tool is not found, adjust your search parameters or locations and try once more. Consider if the tool is installed with a package manager. 3. If the second location fails, mark it as missing.
 
-4. Display a summary of what I have and what I need to install. In the <example> markdown format. If a section is empty, omit it.
+4. Display a summary of what I have and what I need to install. In the \<example> markdown format. If a section is empty, omit it.
 
 <example>
 ## Installation Summary
