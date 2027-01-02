@@ -21,7 +21,6 @@ export class EditorWindowCustomViewService implements ICustomViewService {
 
 	readonly activeCustomView: IObservable<ICustomViewDescriptor | undefined> = constObservable(undefined);
 	readonly activeCustomViewOpen: IObservable<ICustomViewOpenRequest | undefined> = constObservable(undefined);
-	readonly desiredCustomViewId = undefined;
 
 	registerCustomView(): IDisposable {
 		return Disposable.None;
