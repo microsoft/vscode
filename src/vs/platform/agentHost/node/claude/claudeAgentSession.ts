@@ -27,7 +27,7 @@ import { ISessionDatabase, ISessionDataService } from '../../common/sessionDataS
 import { ActionType } from '../../common/state/sessionActions.js';
 import { areAdditionalWorkingDirectoriesEqual, areSessionWorkingDirectoriesEqual } from '../../common/state/sessionWorkingDirectories.js';
 import { PendingMessage, ChatInputAnswer, ChatInputRequest, ChatInputResponseKind, ToolCallContributorKind, ToolCallPendingConfirmationState, type AgentSelection, type ModelSelection, type ToolDefinition } from '../../common/state/protocol/state.js';
-import type { ClientPluginCustomization, CustomizationEnablement } from '../../common/state/protocol/channels-session/state.js';
+import type { ClientPluginCustomization } from '../../common/state/protocol/channels-session/state.js';
 import { CustomizationType, type Customization, type ToolCallResult } from '../../common/state/sessionState.js';
 import { IClaudeAgentSdkService } from './claudeAgentSdkService.js';
 import { buildClientMcpServers, buildOptions, toClaudeMcpServers, type ClaudeDeniedMcpServerSpec } from './claudeSdkOptions.js';
@@ -971,7 +971,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 					hasGitHubMcpServer = true;
 				}
 				const candidate = { ...synced.customization, children: parsed.mcpServers.map(definition => definition.customization) };
-				const resolved = resolveCustomizationEnablement(this._customizationEnablementService, owner, [candidate], this._clientChildEnablement, this._clientPluginEnablement);
+				const resolved = this.clientCustomizationsDiff.model.resolveEnablement(this._customizationEnablementService, owner, [candidate]);
 				if (!isCustomizationSdkEligible(resolved, candidate)) {
 					continue;
 				}
@@ -1493,9 +1493,6 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	/** Remove a client's customization contribution from this session. */
 	removeClientCustomizations(clientId: string): void {
 		this.clientCustomizationsDiff.model.removeClient(clientId);
-		if (this._clientCustomizationEnablement.delete(clientId)) {
-			this._rebuildClientCustomizationEnablement();
-		}
 	}
 
 	/**
@@ -1561,20 +1558,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	 * so the next {@link send} pre-flight reloads SDK plugins.
 	 */
 	adoptClientCustomizations(clientId: string, synced: readonly ISyncedCustomization[], customizations: readonly ClientPluginCustomization[]): void {
-		this.clientCustomizationsDiff.model.setSyncedCustomizations(clientId, synced);
-		const pluginEnablement = new Map<string, ClientPluginCustomization>();
-		const childEnablement = new Map<string, Readonly<Record<string, readonly CustomizationEnablement[]>>>();
-		for (const customization of customizations) {
-			pluginEnablement.set(customization.uri.toString(), customization);
-			if (customization.childEnablement !== undefined) {
-				childEnablement.set(customization.uri.toString(), customization.childEnablement);
-			}
-		}
-		// Re-inserting moves the latest client snapshot to the end, preserving
-		// the previous last-write-wins merge precedence across clients.
-		this._clientCustomizationEnablement.delete(clientId);
-		this._clientCustomizationEnablement.set(clientId, { pluginEnablement, childEnablement });
-		this._rebuildClientCustomizationEnablement();
+		this.clientCustomizationsDiff.model.setSyncedCustomizations(clientId, synced, customizations);
 	}
 
 	/**
@@ -1588,25 +1572,6 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 
 	/** Snapshot of the last {@link getSessionCustomizations} result, read by {@link _enrichSignalWithMcpContributor}. */
 	private _lastCustomizations: readonly Customization[] = [];
-	private readonly _clientChildEnablement = new Map<string, Readonly<Record<string, readonly CustomizationEnablement[]>>>();
-	private readonly _clientPluginEnablement = new Map<string, ClientPluginCustomization>();
-	private readonly _clientCustomizationEnablement = new Map<string, {
-		readonly pluginEnablement: ReadonlyMap<string, ClientPluginCustomization>;
-		readonly childEnablement: ReadonlyMap<string, Readonly<Record<string, readonly CustomizationEnablement[]>>>;
-	}>();
-
-	private _rebuildClientCustomizationEnablement(): void {
-		this._clientChildEnablement.clear();
-		this._clientPluginEnablement.clear();
-		for (const enablement of this._clientCustomizationEnablement.values()) {
-			for (const [uri, plugin] of enablement.pluginEnablement) {
-				this._clientPluginEnablement.set(uri, plugin);
-			}
-			for (const [uri, children] of enablement.childEnablement) {
-				this._clientChildEnablement.set(uri, children);
-			}
-		}
-	}
 
 	/**
 	 * Project the union of (a) **client-pushed** customizations and
@@ -1668,7 +1633,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		// Cache for the MCP-contributor signal enrichment (see
 		// {@link _enrichSignalWithMcpContributor}).
 		const projected = applyMcpServerEnablement(result, state);
-		const enabled = resolveCustomizationEnablement(this._customizationEnablementService, this._owner.get(), projected, this._clientChildEnablement, this._clientPluginEnablement);
+		const enabled = this.clientCustomizationsDiff.model.resolveEnablement(this._customizationEnablementService, this._owner.get(), projected);
 		this._lastCustomizations = enabled.customizations;
 		return enabled.customizations;
 	}
@@ -1700,13 +1665,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	}
 
 	private _getDesiredMcpServerEnablement(): Map<string, boolean> {
-		const resolved = resolveCustomizationEnablement(
-			this._customizationEnablementService,
-			this._owner.get(),
-			this._hostCustomizations,
-			this._clientChildEnablement,
-			this._clientPluginEnablement,
-		);
+		const resolved = this.clientCustomizationsDiff.model.resolveEnablement(this._customizationEnablementService, this._owner.get(), this._hostCustomizations);
 		const enabledById = getSdkMcpServerEnablement(resolved);
 		return new Map(resolved.customizations.flatMap(customization => {
 			if (customization.type === CustomizationType.McpServer) {
@@ -1739,7 +1698,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 
 	/** The client plugins enabled for `owner`: the launch owner while a launch builds its options, else the chat's current owner. */
 	private _desiredClientPlugins(owner: URI): readonly ISyncedCustomization[] {
-		const resolved = resolveCustomizationEnablement(this._customizationEnablementService, owner, this.clientCustomizationsDiff.model.state.get().synced.map(item => item.customization), this._clientChildEnablement, this._clientPluginEnablement);
+		const resolved = this.clientCustomizationsDiff.model.resolveEnablement(this._customizationEnablementService, owner, this.clientCustomizationsDiff.model.state.get().synced.map(item => item.customization));
 		const desiredById = new Map(resolved.customizations
 			.filter(customization => isCustomizationSdkEligible(resolved, customization))
 			.map(customization => [customization.id, customization.type === CustomizationType.Directory ? customization.enabled : isCustomizationEnabled(customization)]));
