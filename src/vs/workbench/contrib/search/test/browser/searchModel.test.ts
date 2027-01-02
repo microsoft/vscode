@@ -15,7 +15,7 @@ import { ModelService } from '../../../../../editor/common/services/modelService
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IAITextQuery, IFileMatch, IFileQuery, IFileSearchStats, IFolderQuery, ISearchComplete, ISearchProgressItem, ISearchQuery, ISearchService, ITextQuery, ITextSearchMatch, OneLineRange, QueryType, TextSearchMatch } from '../../../../services/search/common/search.js';
+import { IAITextQuery, IFileMatch, IFileQuery, IFileSearchStats, IFolderQuery, ISearchComplete, ISearchProgressItem, ISearchQuery, ISearchService, ITextQuery, ITextSearchMatch, OneLineRange, QueryType, SearchRange, TextSearchMatch } from '../../../../services/search/common/search.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { SearchModelImpl } from '../../browser/searchTreeModel/searchModel.js';
@@ -783,6 +783,47 @@ suite('SearchModel', () => {
 		testObject.replaceString = 'hello$1';
 		match = testObject.searchResult.matches()[0].matches()[0];
 		assert.strictEqual('helloe', match.replaceString);
+	});
+
+	test('replaceString uses the captures of each match when a line has several matches', async () => {
+		const getReplaceStrings = async (pattern: string, replaceString: string, ...textMatches: ITextSearchMatch[]) => {
+			const results = [aRawMatch('/1', ...textMatches)];
+			instantiationService.stub(ISearchService, searchServiceWithResults(results, { limitHit: false, messages: [], results }));
+			instantiationService.stub(INotebookSearchService, notebookSearchServiceWithInfo([], undefined));
+
+			const testObject = store.add(instantiationService.createInstance(SearchModelImpl));
+			await testObject.search({ contentPattern: { pattern, isRegExp: true, isMultiline: true }, type: QueryType.Text, folderQueries }).asyncResults;
+			testObject.replaceString = replaceString;
+			return testObject.searchResult.matches()[0].matches().map(match => match.replaceString);
+		};
+
+		assert.deepStrictEqual({
+			lookbehind: await getReplaceStrings('(?<=\\.)(\\w+)', 'get_$1',
+				new TextSearchMatch('a.name, b.email', [new OneLineRange(1, 2, 6), new OneLineRange(1, 10, 15)])),
+			lookahead: await getReplaceStrings('(\\w+)(?=[,;])', '_$1',
+				new TextSearchMatch('foo, bar;', [new OneLineRange(1, 0, 3), new OneLineRange(1, 5, 8)])),
+			lineStart: await getReplaceStrings('(^#)|(#)', '[$1|$2]',
+				new TextSearchMatch('#a #b', [new OneLineRange(1, 0, 1), new OneLineRange(1, 3, 4)])),
+			multilineCRLF: await getReplaceStrings('(?<=\\.)(\\w+)\\n', '<$1>',
+				new TextSearchMatch('a.x\r\nb.y\r\nc', [new SearchRange(1, 2, 2, 0), new SearchRange(2, 2, 3, 0)])),
+			lineEndInCRLF: await getReplaceStrings('(foo)(?=\\r$)|(foo)|\\nbar', '[$1|$2]',
+				new TextSearchMatch('foo\r\nbar', [new SearchRange(1, 0, 1, 3)])),
+			endOfFile: await getReplaceStrings('a\\n(?:(foo)(?=\\n)|(foo))', '[$1|$2]',
+				new TextSearchMatch('a\nfoo', [new SearchRange(1, 0, 2, 3)])),
+			elided: await getReplaceStrings('(foo)(?!.*\\d)|(foo)', '$1!',
+				new TextSearchMatch('foo' + ' '.repeat(3000) + 'foo\n', [new OneLineRange(1, 0, 3), new OneLineRange(1, 3003, 3006)], { matchLines: 1, charsPerLine: 1000 })),
+			elidedLookbehind: await getReplaceStrings('(?<=\\.)(\\w+)', 'get_$1',
+				new TextSearchMatch('a.x' + ' '.repeat(3000) + 'b.y\n', [new OneLineRange(1, 2, 3), new OneLineRange(1, 3005, 3006)], { matchLines: 1, charsPerLine: 1000 })),
+		}, {
+			lookbehind: ['get_name', 'get_email'],
+			lookahead: ['_foo', '_bar'],
+			lineStart: ['[#|]', '[|#]'],
+			multilineCRLF: ['<x>', '<y>'],
+			lineEndInCRLF: ['[|foo]'],
+			endOfFile: ['[|foo]'],
+			elided: ['foo!', 'foo!'],
+			elidedLookbehind: ['get_x', 'get_y'],
+		});
 	});
 
 	function aRawMatch(resource: string, ...results: ITextSearchMatch[]): IFileMatch {

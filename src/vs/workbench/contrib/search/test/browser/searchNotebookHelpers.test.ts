@@ -4,9 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { FindMatch, IReadonlyTextBuffer } from '../../../../../editor/common/model.js';
-import { IFileMatch, ISearchRange, ITextSearchMatch, QueryType } from '../../../../services/search/common/search.js';
+import { IFileMatch, ISearchRange, ITextSearchMatch, QueryType, TextSearchMatch } from '../../../../services/search/common/search.js';
+import { ReplacePattern } from '../../../../services/search/common/replace.js';
 import { ICellViewModel } from '../../../notebook/browser/notebookBrowser.js';
 import { CellKind } from '../../../notebook/common/notebookCommon.js';
 import { contentMatchesToTextSearchMatches, webviewMatchesToTextSearchMatches } from '../../browser/notebookSearch/searchNotebookHelpers.js';
@@ -203,6 +205,14 @@ suite('searchNotebookHelpers', () => {
 
 		});
 
+
+		test('replaceString uses the captures of each match when a line has several matches', () => {
+			const cellMatch = new CellMatch(aFileMatch(), codeCell, 0);
+			sinon.stub(cellMatch.parent.parent().searchModel, 'replacePattern').get(() => new ReplacePattern('get_$1', { pattern: '(?<=\\.)(\\w+)', isRegExp: true }));
+
+			const matches = textSearchMatchesToNotebookMatches([new TextSearchMatch('a.name, b.email', [new Range(0, 2, 0, 6), new Range(0, 10, 0, 15)])], cellMatch);
+			assert.deepStrictEqual(matches.map(match => match.replaceString), ['get_name', 'get_email']);
+		});
 
 		function aFileMatch(): INotebookFileInstanceMatch {
 			const rawMatch: IFileMatch = {

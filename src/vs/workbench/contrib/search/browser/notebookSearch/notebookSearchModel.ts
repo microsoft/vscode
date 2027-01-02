@@ -25,13 +25,13 @@ import { ISearchTreeMatch, ISearchTreeFolderMatch, ISearchTreeFolderMatchWorkspa
 import { IReplaceService } from '../replace.js';
 import { FileMatchImpl } from '../searchTreeModel/fileMatch.js';
 import { ICellMatch, IMatchInNotebook, INotebookFileInstanceMatch, isIMatchInNotebook } from './notebookSearchModelBase.js';
-import { MatchImpl, textSearchResultToMatches } from '../searchTreeModel/match.js';
+import { MatchImpl, ReplaceContext, textSearchResultToMatches } from '../searchTreeModel/match.js';
 
 export class MatchInNotebook extends MatchImpl implements IMatchInNotebook {
 	private _webviewIndex: number | undefined;
 
-	constructor(private readonly _cellParent: ICellMatch, _fullPreviewLines: string[], _fullPreviewRange: ISearchRange, _documentRange: ISearchRange, webviewIndex?: number) {
-		super(_cellParent.parent, _fullPreviewLines, _fullPreviewRange, _documentRange, false);
+	constructor(private readonly _cellParent: ICellMatch, _fullPreviewLines: string[], _fullPreviewRange: ISearchRange, _documentRange: ISearchRange, webviewIndex?: number, replaceContext?: ReplaceContext) {
+		super(_cellParent.parent, _fullPreviewLines, _fullPreviewRange, _documentRange, false, replaceContext);
 		this._id = MATCH_PREFIX + this._parent.resource.toString() + '>' + this._cellParent.cellIndex + (webviewIndex ? '_' + webviewIndex : '') + '_' + this.notebookMatchTypeString() + this._range + this.getMatchString();
 		this._webviewIndex = webviewIndex;
 	}
@@ -508,9 +508,10 @@ export function textSearchMatchesToNotebookMatches(textSearchMatches: ITextSearc
 	const notebookMatches: MatchInNotebook[] = [];
 	textSearchMatches.forEach((textSearchMatch) => {
 		const previewLines = textSearchMatch.previewText.split('\n');
+		const replaceContext = new ReplaceContext(textSearchMatch, previewLines);
 		textSearchMatch.rangeLocations.map((rangeLocation) => {
 			const previewRange: ISearchRange = rangeLocation.preview;
-			const match = new MatchInNotebook(cell, previewLines, previewRange, rangeLocation.source, textSearchMatch.webviewIndex);
+			const match = new MatchInNotebook(cell, previewLines, previewRange, rangeLocation.source, textSearchMatch.webviewIndex, replaceContext);
 			notebookMatches.push(match);
 		});
 	});

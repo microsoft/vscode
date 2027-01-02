@@ -17,7 +17,7 @@ function editorMatchToTextSearchResult(matches: FindMatch[], model: ITextModel, 
 	}
 
 	return new TextSearchMatch(
-		lineTexts.join('\n') + '\n',
+		lineTexts.join('\n') + (lastLine < model.getLineCount() ? '\n' : ''),
 		matches.map(m => new Range(m.range.startLineNumber - 1, m.range.startColumn - 1, m.range.endLineNumber - 1, m.range.endColumn - 1)),
 		previewOptions);
 }

@@ -3,16 +3,37 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { equals } from '../../../../base/common/arrays.js';
 import * as strings from '../../../../base/common/strings.js';
 import { IPatternInfo } from './search.js';
 import { CharCode } from '../../../../base/common/charCode.js';
 import { buildReplaceStringWithCasePreserved } from '../../../../base/common/search.js';
+
+/**
+ * Changes a regex source to handle CRLF like search does: `\n` also matches CRLF, and `^` and `$` do not match inside it.
+ */
+function treatCRLFAsLineEnding(source: string): string {
+	// Escapes, group names and character classes are matched to skip them
+	return source.replace(/\\k<[^>]*>|\(\?<[^=!>][^>]*>|\\[^]|\[(?:\\[^]|[^\]\\])*\]|[\n^$]/g, token => {
+		switch (token) {
+			case '\n':
+			case '\\n':
+				return '(?:\\r?\\n)';
+			case '^':
+			case '$':
+				return `(?:${token}(?<!\\r(?=\\n)))`;
+			default:
+				return token;
+		}
+	});
+}
 
 export class ReplacePattern {
 
 	private _replacePattern: string;
 	private _hasParameters: boolean = false;
 	private _regExp: RegExp;
+	private readonly _stickyRegExp: RegExp;
 	private _caseOpsRegExp: RegExp;
 
 	constructor(replaceString: string, searchPatternInfo: IPatternInfo);
@@ -39,6 +60,8 @@ export class ReplacePattern {
 			this._regExp = strings.createRegExp(this._regExp.source, true, { matchCase: !this._regExp.ignoreCase, wholeWord: false, multiline: this._regExp.multiline, global: false });
 		}
 
+		// Used on text that can span lines. Always multiline, because search matches ^ and $ at line boundaries.
+		this._stickyRegExp = new RegExp(treatCRLFAsLineEnding(this._regExp.source), [...new Set(this._regExp.flags + 'my')].join(''));
 		this._caseOpsRegExp = new RegExp(/([\s\S]*?)((?:\\[uUlL])+?|)(\$[0-9]+)([\s\S]*?)/g);
 	}
 
@@ -76,6 +99,35 @@ export class ReplacePattern {
 	}
 
 	/**
+	 * Returns the replace string for the match with the given offset and length in the given text.
+	 * Unlike `getReplaceString`, the match is evaluated with its surrounding text, so that lookarounds
+	 * and anchors work and so that other matches in the text are not mistaken for this one.
+	 * If there is no such match then returns null.
+	 */
+	getReplaceStringAt(text: string, offset: number, length: number, preserveCase?: boolean): string | null {
+		this._stickyRegExp.lastIndex = offset;
+		const match = this._stickyRegExp.exec(text);
+		if (!match || match[0].length !== length) {
+			return null;
+		}
+
+		if (!this.hasParameters) {
+			return this.buildReplaceString(match, preserveCase);
+		}
+
+		// Avoid processing the whole text when the surrounding text makes no difference
+		this._regExp.lastIndex = 0;
+		const matchWithoutContext = this._regExp.exec(match[0]);
+		if (matchWithoutContext && equals(match, matchWithoutContext)) {
+			return this.getReplaceString(match[0], preserveCase);
+		}
+
+		this._stickyRegExp.lastIndex = offset;
+		const replacedText = this.replaceWithCaseOperations(text, this._stickyRegExp, this.buildReplaceString(match, preserveCase));
+		return replacedText.substring(offset, replacedText.length - (text.length - offset - length));
+	}
+
+	/**
 	 * replaceWithCaseOperations applies case operations to relevant replacement strings and applies
 	 * the affected $N arguments. It then passes unaffected $N arguments through to string.replace().
 	 *
@@ -90,7 +142,9 @@ export class ReplacePattern {
 			return text.replace(regex, replaceString);
 		}
 		// Store the values of the search parameters.
+		const startIndex = regex.lastIndex;
 		const firstMatch = regex.exec(text);
+		regex.lastIndex = startIndex; // `exec` advances a sticky regex
 		if (firstMatch === null) {
 			return text.replace(regex, replaceString);
 		}

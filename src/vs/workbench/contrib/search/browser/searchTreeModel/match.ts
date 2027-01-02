@@ -11,10 +11,45 @@ import { Range } from '../../../../../editor/common/core/range.js';
 
 export function textSearchResultToMatches(rawMatch: ITextSearchMatch, fileMatch: ISearchTreeFileMatch, isAiContributed: boolean): ISearchTreeMatch[] {
 	const previewLines = rawMatch.previewText.split('\n');
+	const replaceContext = new ReplaceContext(rawMatch, previewLines);
 	return rawMatch.rangeLocations.map((rangeLocation) => {
 		const previewRange: ISearchRange = rangeLocation.preview;
-		return new MatchImpl(fileMatch, previewLines, previewRange, rangeLocation.source, isAiContributed);
+		return new MatchImpl(fileMatch, previewLines, previewRange, rangeLocation.source, isAiContributed, replaceContext);
 	});
+}
+
+/**
+ * The preview text that the matches of one result are replaced in, computed once for all of them.
+ */
+export class ReplaceContext {
+
+	/**
+	 * Whether parts of the line were left out of the preview, which moves the matches after them.
+	 */
+	readonly isElided: boolean;
+
+	constructor(rawMatch: ITextSearchMatch, private readonly _previewLines: string[]) {
+		this.isElided = rawMatch.rangeLocations.some(({ preview, source }) => preview.startColumn !== source.startColumn);
+	}
+
+	@memoize
+	get text(): string {
+		return this._previewLines.join('\n');
+	}
+
+	@memoize
+	private get _lineOffsets(): number[] {
+		let offset = 0;
+		return this._previewLines.map(line => {
+			const lineOffset = offset;
+			offset += line.length + 1;
+			return lineOffset;
+		});
+	}
+
+	getOffset(range: ISearchRange): number {
+		return this._lineOffsets[range.startLineNumber] + range.startColumn;
+	}
 }
 
 export class MatchImpl implements ISearchTreeMatch {
@@ -27,7 +62,7 @@ export class MatchImpl implements ISearchTreeMatch {
 	// For replace
 	private _fullPreviewRange: ISearchRange;
 
-	constructor(protected _parent: ISearchTreeFileMatch, private _fullPreviewLines: string[], _fullPreviewRange: ISearchRange, _documentRange: ISearchRange, private readonly _isReadonly: boolean = false) {
+	constructor(protected _parent: ISearchTreeFileMatch, private _fullPreviewLines: string[], _fullPreviewRange: ISearchRange, _documentRange: ISearchRange, private readonly _isReadonly: boolean = false, private readonly _replaceContext?: ReplaceContext) {
 		this._oneLinePreviewText = _fullPreviewLines[_fullPreviewRange.startLineNumber];
 		const adjustedEndCol = _fullPreviewRange.startLineNumber === _fullPreviewRange.endLineNumber ?
 			_fullPreviewRange.endColumn :
@@ -86,8 +121,20 @@ export class MatchImpl implements ISearchTreeMatch {
 			throw new Error('searchModel.replacePattern must be set before accessing replaceString');
 		}
 
+		if (!searchModel.replacePattern.hasParameters && !searchModel.preserveCase) {
+			return searchModel.replacePattern.pattern;
+		}
+
 		const fullMatchText = this.fullMatchText();
-		let replaceString = searchModel.replacePattern.getReplaceString(fullMatchText, searchModel.preserveCase);
+		const replaceInContext = () => this._replaceContext
+			? searchModel.replacePattern!.getReplaceStringAt(this._replaceContext.text, this._replaceContext.getOffset(this._fullPreviewRange), fullMatchText.length, searchModel.preserveCase)
+			: null;
+		const replaceOnItsOwn = () => searchModel.replacePattern!.getReplaceString(fullMatchText, searchModel.preserveCase);
+
+		// An elided preview is not the text of the file, so only use it when the match needs its surroundings
+		let replaceString = this._replaceContext?.isElided
+			? replaceOnItsOwn() ?? replaceInContext()
+			: replaceInContext() ?? replaceOnItsOwn();
 		if (replaceString !== null) {
 			return replaceString;
 		}

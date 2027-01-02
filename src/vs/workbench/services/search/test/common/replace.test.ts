@@ -259,4 +259,39 @@ suite('Replace Pattern test', () => {
 		actual = testObject.getReplaceString('Test-Regex', true);
 		assert.strictEqual(actual, 'New-Regex');
 	});
+
+	test('get replace string at offset', () => {
+		const replaceAt = (replaceString: string, pattern: string, text: string, offset: number, length: number, preserveCase?: boolean) =>
+			new ReplacePattern(replaceString, { pattern, isRegExp: true }).getReplaceStringAt(text, offset, length, preserveCase);
+
+		assert.deepStrictEqual({
+			lookbehind: replaceAt('get_$1', '(?<=\\.)(\\w+)', 'a.name, b.email', 10, 5),
+			lookahead: replaceAt('_$1', '(\\w+)(?=[,;])', 'foo, bar;', 5, 3),
+			caseOperation: replaceAt('\\u$1', '(?<=_)(\\w)', 'user_name user_mail', 15, 1),
+			preserveCase: replaceAt('new', '(?<=\\.)(\\w+)', 'a.old, b.OLD', 9, 3, true),
+			differentAlternative: replaceAt('[$1|$2]', '(^#)|(#)', '#a #b', 3, 1),
+			lineEnd: replaceAt('[$1|$2]', '(b)(?=c$)|(b)', 'bc\n', 0, 1),
+			lineEndInCRLF: replaceAt('[$1|$2]', '(foo)(?=\\r$)|(foo)', 'foo\r\n', 0, 3),
+			explicitCRLF: replaceAt('[$1|$2]', '(foo)(?=\\r\\n)|(foo)', 'foo\r\n', 0, 3),
+			newlineInCRLF: replaceAt('[$1|$2]', '(foo)(?=\\n)|(foo)', 'foo\r\n', 0, 3),
+			notAnchors: replaceAt('<$1>', '(?<=[$^])(?<$a>[^\\n]\\$\\^)', '^a$^', 1, 3),
+			emptyMatch: replaceAt('-', '(?<=b)', 'ab', 2, 0),
+			noMatchAtOffset: replaceAt('get_$1', '(?<=\\.)(\\w+)', 'a.name, b.email', 8, 1),
+			differentLength: replaceAt('get_$1', '(?<=\\.)(\\w+)', 'a.name, b.email', 10, 3),
+		}, {
+			lookbehind: 'get_email',
+			lookahead: '_bar',
+			caseOperation: 'M',
+			preserveCase: 'NEW',
+			differentAlternative: '[|#]',
+			lineEnd: '[b|]',
+			lineEndInCRLF: '[|foo]',
+			explicitCRLF: '[foo|]',
+			newlineInCRLF: '[foo|]',
+			notAnchors: '<a$^>',
+			emptyMatch: '-',
+			noMatchAtOffset: null,
+			differentLength: null,
+		});
+	});
 });

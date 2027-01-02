@@ -16,6 +16,9 @@ suite('SearchHelpers', () => {
 		const mockTextModel = {
 			getLineContent(lineNumber: number): string {
 				return '' + lineNumber;
+			},
+			getLineCount(): number {
+				return 100;
 			}
 		} as ITextModel;
 
@@ -70,6 +73,11 @@ suite('SearchHelpers', () => {
 				new Range(8, 0, 9, 2),
 			]);
 			assert.strictEqual(results[1].previewText, '9\n10\n');
+		});
+
+		test('last line has no line ending', () => {
+			const results = editorMatchesToTextSearchResults([new FindMatch(new Range(99, 1, 100, 2), null)], mockTextModel);
+			assert.deepStrictEqual(results.map(r => r.previewText), ['99\n100']);
 		});
 	});
 
