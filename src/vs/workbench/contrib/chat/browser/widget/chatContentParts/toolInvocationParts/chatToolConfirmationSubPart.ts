@@ -122,7 +122,7 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 					data: async () => {
 						const shouldConfirm = await action.select();
 						if (shouldConfirm) {
-							this.confirmWith(this.toolInvocation, { type: ToolConfirmKind.UserAction });
+							this.confirmWith(this.toolInvocation, { type: ToolConfirmKind.UserAction, savedApproval: true });
 						}
 					}
 				});

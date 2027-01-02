@@ -1023,7 +1023,13 @@ export type ConfirmedReason =
 	| { type: ToolConfirmKind.ConfirmationNotNeeded; reason?: string | IMarkdownString }
 	| { type: ToolConfirmKind.Setting; id: string }
 	| { type: ToolConfirmKind.LmServicePerTool; scope: 'session' | 'workspace' | 'profile' }
-	| { type: ToolConfirmKind.UserAction; selectedButton?: string; selectedButtonKind?: ConfirmationOptionKind };
+	| {
+		type: ToolConfirmKind.UserAction;
+		selectedButton?: string;
+		selectedButtonKind?: ConfirmationOptionKind;
+		/** Set when the user's choice also saved an approval for later calls, unlike "Allow Once". */
+		savedApproval?: boolean;
+	};
 
 /**
  * Active-only controls for a tool call executing on another connected client.

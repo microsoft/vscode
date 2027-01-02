@@ -6340,7 +6340,7 @@ suite('LanguageModelToolsService', () => {
 						assert.ok(action);
 						await action.select();
 					}
-					IChatToolInvocation.confirmWith(invocations.get(callId), { type: ToolConfirmKind.UserAction });
+					IChatToolInvocation.confirmWith(invocations.get(callId), { type: ToolConfirmKind.UserAction, savedApproval: !!label });
 					await timeout(0);
 				},
 				finish: async () => {
@@ -6370,6 +6370,33 @@ suite('LanguageModelToolsService', () => {
 				waiting: ['otherTool', 'otherSession', 'hookAsks', 'userEdited', 'terminal'],
 				completed: ['approved', 'matching'],
 			});
+			await calls.finish();
+		}));
+
+		test('an approval saved in another session does not confirm calls the user did not approve', () => runWithFakedTimers({}, async () => {
+			const calls = await startCalls({
+				otherSession: {},
+				once: { sessionId: 'session2' },
+				otherTool: { sessionId: 'session2', toolId: 'toolB' },
+				approved: { sessionId: 'session2' },
+				matching: { sessionId: 'session2' },
+			});
+			const waiting: string[][] = [];
+			await calls.allow('otherSession', 'Allow in this Session');
+			waiting.push(calls.getWaiting());
+			await calls.allow('once');
+			waiting.push(calls.getWaiting());
+			await calls.allow('otherTool', 'Allow in this Session');
+			waiting.push(calls.getWaiting());
+			await calls.allow('approved', 'Allow in this Session');
+			waiting.push(calls.getWaiting());
+
+			assert.deepStrictEqual(waiting, [
+				['once', 'otherTool', 'approved', 'matching'],
+				['otherTool', 'approved', 'matching'],
+				['approved', 'matching'],
+				[],
+			]);
 			await calls.finish();
 		}));
 

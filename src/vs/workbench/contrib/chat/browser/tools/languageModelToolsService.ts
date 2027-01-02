@@ -78,6 +78,8 @@ interface IPendingConfirmation {
 	readonly tool: IToolData;
 	readonly dto: IToolInvocation;
 	readonly confirmationMessages: IToolConfirmationMessages;
+	/** Whether an approval saved in another session covers this call, which the user didn't choose here. */
+	approvedInOtherSession?: boolean;
 }
 
 export const enum AutoApproveStorageKeys {
@@ -1487,8 +1489,8 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 	}
 
 	/**
-	 * Waits until the tool call is confirmed or denied. When the user confirms it, other calls
-	 * waiting in the same session are confirmed too if the user's choice also covers them.
+	 * Waits until the tool call is confirmed or denied. When the user saves an approval for it, other
+	 * calls waiting in the same session are confirmed too if that approval covers them.
 	 */
 	private async _awaitConfirmation(pending: IPendingConfirmation, token: CancellationToken): Promise<ConfirmedReason> {
 		this._pendingConfirmations.add(pending);
@@ -1499,21 +1501,21 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 			this._pendingConfirmations.delete(pending);
 		}
 
-		if (reason.type === ToolConfirmKind.UserAction) {
-			this._confirmPendingWithSavedApproval(pending.dto.context?.sessionResource);
+		if (reason.type === ToolConfirmKind.UserAction && reason.savedApproval) {
+			this._confirmPendingWithSavedApproval(pending);
 		}
 		return reason;
 	}
 
 	/**
 	 * Confirms the calls waiting in the session that a saved approval now covers, such as after the
-	 * user chose "Allow in this Session" for one of several parallel calls.
+	 * user chose "Allow in this Session" for one of several parallel calls. Saved approvals are
+	 * shared between sessions, so calls that one covers in other sessions are only marked. Otherwise
+	 * an unrelated approval there would confirm them later.
 	 */
-	private _confirmPendingWithSavedApproval(sessionResource: URI | undefined): void {
-		for (const { invocation, tool, dto, confirmationMessages } of [...this._pendingConfirmations]) {
-			if (!isEqual(dto.context?.sessionResource, sessionResource)) {
-				continue;
-			}
+	private _confirmPendingWithSavedApproval(approved: IPendingConfirmation): void {
+		for (const pending of [...this._pendingConfirmations]) {
+			const { invocation, tool, dto, confirmationMessages } = pending;
 
 			// Keep asking when this call needs an explicit choice, e.g. because a hook asked for it, or
 			// when the user edited the input, since the approval may not cover what they typed. Terminal
@@ -1531,12 +1533,18 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				toolId: tool.id,
 				source: tool.source,
 				parameters: dto.parameters,
-				chatSessionResource: sessionResource,
+				chatSessionResource: dto.context?.sessionResource,
 				workingDirectory: dto.context?.workingDirectory,
 				combination: this._getApproveCombination(confirmationMessages),
 				externalReadTarget: confirmationMessages.externalReadTarget,
 			});
-			if (reason) {
+			if (!reason) {
+				continue;
+			}
+
+			if (!isEqual(dto.context?.sessionResource, approved.dto.context?.sessionResource)) {
+				pending.approvedInOtherSession = true;
+			} else if (!pending.approvedInOtherSession || tool.id === approved.tool.id) {
 				IChatToolInvocation.confirmWith(invocation, reason);
 			}
 		}

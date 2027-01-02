@@ -31,11 +31,11 @@ import { CodeBlockPart, ICodeBlockData } from '../../../../browser/widget/chatCo
 import { ToolConfirmationSubPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatToolConfirmationSubPart.js';
 import { ChatTerminalToolConfirmationSubPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatTerminalToolConfirmationSubPart.js';
 import { renderToolConfirmationFeedback } from '../../../../browser/widget/chatContentParts/toolInvocationParts/toolConfirmationFeedback.js';
-import { IChatTerminalToolInvocationData, IChatToolInvocation } from '../../../../common/chatService/chatService.js';
+import { IChatTerminalToolInvocationData, IChatToolInvocation, ToolConfirmKind } from '../../../../common/chatService/chatService.js';
 import { ChatToolInvocation } from '../../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { IChatResponseViewModel } from '../../../../common/model/chatViewModel.js';
 import { IChatSessionsService } from '../../../../common/chatSessionsService.js';
-import { ILanguageModelToolsConfirmationService } from '../../../../common/tools/languageModelToolsConfirmationService.js';
+import { ILanguageModelToolConfirmationActions, ILanguageModelToolsConfirmationService } from '../../../../common/tools/languageModelToolsConfirmationService.js';
 import { ILanguageModelToolsService, IToolConfirmationFeedback, ToolDataSource } from '../../../../common/tools/languageModelToolsService.js';
 import { MockChatSessionsService } from '../../../common/mockChatSessionsService.js';
 import { ITerminalChatService } from '../../../../../terminal/browser/terminal.js';
@@ -53,7 +53,7 @@ suite('ToolConfirmationSubPart', () => {
 		readonly autoApproveEnabled?: boolean;
 	}
 
-	function renderConfirmation(message: string | MarkdownString, rawInput?: object, disclaimer?: MarkdownString, terminalData?: IChatTerminalToolInvocationData, feedback?: IToolConfirmationFeedback, host?: IHostConfirmation, editableInput = false) {
+	function renderConfirmation(message: string | MarkdownString, rawInput?: object, disclaimer?: MarkdownString, terminalData?: IChatTerminalToolInvocationData, feedback?: IToolConfirmationFeedback, host?: IHostConfirmation, editableInput = false, confirmActions: ILanguageModelToolConfirmationActions[] = []) {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		const menus: IAction[][] = [];
 		const openedSettings: unknown[] = [];
@@ -64,10 +64,10 @@ suite('ToolConfirmationSubPart', () => {
 			instantiationService.stub(IPreferencesService, { openSettings: async options => { openedSettings.push(options); return undefined; } });
 		}
 		instantiationService.stub(ILanguageModelToolsService, { getTool: () => undefined });
-		instantiationService.stub(ILanguageModelToolsConfirmationService, { getPreConfirmActions: () => [] });
+		instantiationService.stub(ILanguageModelToolsConfirmationService, { getPreConfirmActions: () => confirmActions });
 		instantiationService.stub(IChatToolRiskAssessmentService, { isEnabled: () => false });
 		instantiationService.stub(IChatPetService, { unlockAchievement: () => false });
-		instantiationService.stub(IChatWidgetService, {});
+		instantiationService.stub(IChatWidgetService, { getWidgetBySessionResource: () => undefined });
 		instantiationService.stub(ITerminalChatService, {});
 		instantiationService.stub(IChatSessionsService, new MockChatSessionsService());
 		instantiationService.stub(IChatMarkdownAnchorService, store.add(new ChatMarkdownAnchorService()));
@@ -171,6 +171,22 @@ suite('ToolConfirmationSubPart', () => {
 			shownInFull: { text: JSON.stringify(rawInput, null, 2), rawInput, userEdited: undefined },
 			formatted: { rawInput, userEdited: undefined },
 			edited: { rawInput: { ...rawInput, path: 'secrets.txt' }, userEdited: true },
+		});
+	});
+
+	test('reports a saved approval unless the call is only allowed once', async () => {
+		const allow = async (confirmActions: ILanguageModelToolConfirmationActions[]) => {
+			const { part, invocation } = renderConfirmation('Run the tool?', undefined, undefined, undefined, undefined, undefined, false, confirmActions);
+			part.domNode.querySelector<HTMLElement>('.chat-buttons .monaco-button')!.click();
+			return IChatToolInvocation.awaitConfirmation(invocation);
+		};
+
+		assert.deepStrictEqual({
+			session: await allow([{ label: 'Allow in this Session', scope: 'session', select: async () => true }]),
+			once: await allow([]),
+		}, {
+			session: { type: ToolConfirmKind.UserAction, savedApproval: true },
+			once: { type: ToolConfirmKind.UserAction },
 		});
 	});
 
