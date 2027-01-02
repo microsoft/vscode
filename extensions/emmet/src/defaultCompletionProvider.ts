@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import jsTokens from 'js-tokens';
 import { Node, Stylesheet } from 'EmmetFlatNode';
 import { isValidLocationForEmmetAbbreviation, getSyntaxFromArgs } from './abbreviationActions';
 import { getEmmetHelper, getMappingForIncludedLanguages, parsePartialStylesheet, getEmmetConfiguration, getEmmetMode, isStyleSheet, getFlatNode, allowedMimeTypesInScriptTag, toLSTextDocument, getHtmlFlatNode, getEmbeddedCssNodeIfAny } from './util';
@@ -167,6 +168,10 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 		// Check for document symbols in js/ts/jsx/tsx and avoid triggering emmet for abbreviations of the form symbolName.sometext
 		// Presence of > or * or + in the abbreviation denotes valid abbreviation that should trigger emmet
 		if (!isStyleSheet(syntax) && (document.languageId === 'javascript' || document.languageId === 'javascriptreact' || document.languageId === 'typescript' || document.languageId === 'typescriptreact')) {
+			if (isInNamedImportOrModulePath(lsDoc.getText(), offset, document.languageId)) {
+				return;
+			}
+
 			const abbreviation: string = extractAbbreviationResults.abbreviation;
 			// For the second condition, we don't want abbreviations that have [] characters but not ='s in them to expand
 			// In turn, users must explicitly expand abbreviations of the form Component[attr1 attr2], but it means we don't try to expand a[i].
@@ -210,6 +215,202 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 			return new vscode.CompletionList(newItems, true);
 		});
 	}
+}
+
+/** Stop at the cursor so that auto-inserted closing quotes and braces are ignored. */
+function isInNamedImportOrModulePath(text: string, offset: number, languageId: string): boolean {
+	// A short suffix can rule out both contexts, but cannot tell us whether this is JSX text.
+	const recent = text.slice(Math.max(0, offset - 500), offset);
+	const quote = Math.max(recent.lastIndexOf('\''), recent.lastIndexOf('"'));
+	// A string can cross a line break only with a backslash continuation.
+	const possiblePath = quote >= 0 && /\b(?:import|from|require)\b/.test(recent.slice(0, quote))
+		&& (recent.lastIndexOf('\n') < quote || recent.includes('\\', quote));
+	// Let the tokenizer handle comments and quoted names, which can contain '}' or ';'.
+	const possibleNames = recent.includes('{') && /\bimport\b[^;{}'"]*(?:\/[*/]|\{[^;}]*(?:['"/]|$))/.test(recent);
+	if (!possiblePath && !possibleNames) {
+		return false;
+	}
+
+	// Start in a known lexical context. If the prefix is too large to tokenize on
+	// a keystroke, keep completions available instead of guessing at a boundary.
+	if (offset > 100_000) {
+		return false;
+	}
+
+	let prefix = text.slice(0, offset);
+	if (languageId === 'typescriptreact') {
+		prefix = maskTsxTypeParameters(prefix);
+	}
+
+	let end = 0;
+	let previous: string | undefined;
+	let groupDepth = 0;
+	let optionalRequire = false;
+	let inDeclaration = false;
+	let importClause: 'beforeList' | 'inList' | undefined;
+	let expectsPath = false;
+	const tokens = languageId === 'typescript' ? jsTokens(prefix) : jsTokens(prefix, { jsx: true });
+	for (const token of tokens) {
+		end += token.value.length;
+		if (end === offset) {
+			return (importClause === 'inList' && token.type === 'IdentifierName')
+				|| (expectsPath && token.type === 'StringLiteral' && !token.closed);
+		}
+
+		if (isTrivia(token.type)) {
+			continue;
+		}
+
+		// Exclude property names such as obj.require and obj?.import.
+		const isMember = previous === '.' || previous === '?.';
+		const value = isMember && token.type === 'IdentifierName' ? '' : token.value;
+
+		// Named imports can include keywords and quoted names. Skip them until the closing brace.
+		if (importClause === 'inList' && (token.type === 'IdentifierName' || token.type === 'StringLiteral' || value === ',')) {
+			continue;
+		}
+
+		// Allow a type modifier or default binding before the list. Other punctuation
+		// ends the clause, including the '(' in import() and the '.' in import.meta.
+		if (token.type === 'IdentifierName' && value === 'import') {
+			importClause = 'beforeList';
+		} else if (token.type !== 'IdentifierName' && value !== ',') {
+			const opensList = value === '{' && (previous === 'import' || previous === 'type' || previous === ',');
+			importClause = importClause === 'beforeList' && opensList ? 'inList' : undefined;
+		}
+
+		if (value === 'import' || value === 'export') {
+			inDeclaration = true;
+		} else if (value === ';' || value === '(' || value === '=' || (expectsPath && token.type === 'StringLiteral')) {
+			inDeclaration = false;
+		}
+
+		// Unwrap grouping parentheses around require. A call such as f(require) must keep its own callee.
+		if (value === ')' && previous === 'require' && groupDepth > 0) {
+			groupDepth--;
+			continue;
+		}
+
+		if (value === '(') {
+			const isGroup = previous === undefined || /[([{=,:;?&|+*/%~^-]$/.test(previous)
+				|| /^(?:=>|return|await|yield|void|typeof|throw|case|default)$/.test(previous);
+			groupDepth = isGroup ? groupDepth + 1 : 0;
+			expectsPath = previous === 'import' || previous === 'require' || optionalRequire || (previous === '(' && expectsPath);
+		} else {
+			if (value !== 'require') {
+				groupDepth = 0;
+			}
+			expectsPath = value === 'import' || (value === 'from' && inDeclaration);
+		}
+		optionalRequire = previous === 'require' && value === '?.';
+		previous = value;
+	}
+	return false;
+}
+
+function isTrivia(type: string): boolean {
+	return type === 'WhiteSpace' || type === 'LineTerminatorSequence' || type === 'SingleLineComment' || type === 'MultiLineComment';
+}
+
+// Limit the extra work per ambiguous '<' while typing.
+const maxTypeLookahead = 500;
+
+/** Mask type delimiters without losing the tokenizer's enclosing JSX or template context. */
+function maskTsxTypeParameters(prefix: string): string {
+	// Match <List< for a component or the start of <T,>, <T = U> or <T extends U>.
+	const candidates = /<[$.\p{ID_Continue}-]+\s*<|<\s*(?:const\s+)?[$_\p{ID_Start}][$\p{ID_Continue}]*(?:\s*[,=]|\s+extends\b(?!\s*[=>-]))/gu;
+	let result = '';
+	let start = 0;
+	for (const match of prefix.matchAll(candidates)) {
+		if (match.index < start) {
+			continue;
+		}
+		const head = match[0];
+		const component = head.endsWith('<');
+		const open = component ? match.index + head.length - 1 : match.index;
+		let end = open + 1;
+		if (component) {
+			const close = findTypeListEnd(prefix, open);
+			if (close === -1) {
+				continue;
+			}
+			end = close + 1;
+		} else if (head.endsWith('extends')) {
+			// A constraint can look like JSX boolean attributes (<div extends hidden>).
+			const close = findTypeListEnd(prefix, open);
+			if (close === -1) {
+				// Only assume an unfinished constraint if we scanned all the way to the cursor.
+				if (prefix.length - end > maxTypeLookahead) {
+					continue;
+				}
+			} else if (!startsArrowParameters(prefix, close + 1)) {
+				continue;
+			}
+		}
+
+		// Keep offsets and the contents of strings, comments and expressions intact.
+		result += prefix.slice(start, open) + prefix.slice(open, end).replace(/[<>]/g, ' ');
+		start = end;
+	}
+	return result + prefix.slice(start);
+}
+
+/** Skip strings, comments and function arrows when matching nested type arguments. */
+function findTypeListEnd(text: string, open: number): number {
+	let depth = 1;
+	let position = open + 1;
+	for (const { type, value } of jsTokens(text.slice(position, position + maxTypeLookahead))) {
+		if (type === 'Punctuator' && value !== '=>') {
+			for (let i = 0; i < value.length; i++) {
+				if (value[i] === '<') {
+					depth++;
+				} else if (value[i] === '>' && --depth === 0) {
+					return position + i;
+				}
+			}
+		}
+		position += value.length;
+	}
+	return -1;
+}
+
+/** Distinguish arrow parameters from parenthesized JSX text after an 'extends' attribute. */
+function startsArrowParameters(text: string, start: number): boolean {
+	let depth: number | undefined;
+	let hasTypeOrDefault = false;
+	let previousReturnToken: string | undefined;
+	const end = start + maxTypeLookahead;
+	for (const { type, value } of jsTokens(text.slice(start, end), { jsx: true })) {
+		if (isTrivia(type)) {
+			continue;
+		}
+		if (depth === undefined) {
+			if (value !== '(') {
+				return false;
+			}
+			depth = 1;
+		} else if (depth === 0) {
+			// After the matching ')', require an arrow or an import() in a return type.
+			if (value === '=>' || (previousReturnToken === 'import' && value === '(')) {
+				return true;
+			}
+			if (previousReturnToken === undefined && value !== ':') {
+				return false;
+			}
+			previousReturnToken = value;
+		} else if (type !== 'Punctuator') {
+			continue;
+		} else if (value === '(') {
+			depth++;
+		} else if (value === ')') {
+			depth--;
+		} else if (value === ':' || value === '=') {
+			hasTypeOrDefault = true;
+		}
+	}
+
+	// An import in a parameter type or default can precede the closing parenthesis.
+	return end >= text.length && depth !== undefined && depth > 0 && hasTypeOrDefault;
 }
 
 function toRange(lsRange: LSRange) {
