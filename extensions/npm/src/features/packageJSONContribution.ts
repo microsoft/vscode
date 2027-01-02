@@ -153,7 +153,7 @@ export class PackageJSONContribution implements IJSONContribution {
 			if (name.length < 4) {
 				name = '';
 			}
-			const queryUrl = `https://registry.npmjs.com/-/v1/search?text=scope:${scope}%20${name}&size=250`;
+			const queryUrl = `https://registry.npmjs.org/-/v1/search?text=scope:${encodeURIComponent(scope)}%20${encodeURIComponent(name)}&size=250`;
 			return this.xhr({
 				url: queryUrl,
 				headers: { agent: USER_AGENT }
