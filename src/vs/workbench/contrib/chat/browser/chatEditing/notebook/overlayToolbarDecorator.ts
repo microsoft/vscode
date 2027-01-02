@@ -93,7 +93,7 @@ export class OverlayToolbarDecorator extends Disposable {
 				}
 			}));
 
-			const scopedInstaService = this._register(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, this.notebookEditor.scopedContextKeyService])));
+			const scopedInstaService = this.overlayDisposables.add(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, this.notebookEditor.scopedContextKeyService])));
 			const toolbarWidget = scopedInstaService.createInstance(MenuWorkbenchToolBar, toolbar, MenuId.ChatEditingEditorHunk, {
 				telemetrySource: 'chatEditingNotebookHunk',
 				hiddenItemStrategy: HiddenItemStrategy.NoHide,
