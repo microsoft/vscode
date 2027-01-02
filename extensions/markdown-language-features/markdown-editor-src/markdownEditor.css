@@ -39,6 +39,10 @@ body[data-vscode-theme-kind="vscode-high-contrast-light"] {
 	scrollbar-color: var(--vscode-scrollbarSlider-background) transparent;
 }
 
+.md-editor-content .md-paragraph {
+	unicode-bidi: plaintext;
+}
+
 .md-document-readonly-toast {
 	position: fixed;
 	top: 12px;

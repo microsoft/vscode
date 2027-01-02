@@ -12,9 +12,9 @@ import { chromium } from 'playwright';
 
 const content = Array.from({ length: 60 }, (_, i) => `Paragraph ${i}. ${'Some wrapping text. '.repeat(5)}`).join('\n\n');
 
-async function openEditor(t: TestContext) {
+async function openEditor(t: TestContext, contentText = content) {
 	const initialState = {
-		content, readonly: false, documentReadonly: false, readonlyMessage: '', lineBreak: '\n', renderWhitespace: false, highlightActiveBlock: true, insertActionsEnabled: false, zoomPercent: 100,
+		content: contentText, readonly: false, documentReadonly: false, readonlyMessage: '', lineBreak: '\n', renderWhitespace: false, highlightActiveBlock: true, insertActionsEnabled: false, zoomPercent: 100,
 		richLinksEnabled: false, linkPresentationRules: [], taskProgressLabels: { title: 'Tasks', summary: '{0}/{1}', language: 'en' },
 	};
 	const secret = 'zoom-test';
@@ -30,7 +30,7 @@ async function openEditor(t: TestContext) {
 				const wire = value => JSON.parse(JSON.stringify(value));
 				const connection = HubRpcConnection.fromTransport(new MarkdownEditorRpcTransport('${secret}',
 					message => window.postMessage(wire(message), '*'), listener => { receive = listener; return { dispose() {} }; }));
-				const host = new WebEditorHost({ connection, initialText: ${JSON.stringify(content)} });
+				const host = new WebEditorHost({ connection, initialText: ${JSON.stringify(contentText)} });
 				host.onDidChangeText(() => { document.body.dataset.edited = 'true'; });
 				const renderer = connection.get(markdownEditorRenderer);
 				const start = host.getText().indexOf('Paragraph 30');
@@ -143,4 +143,16 @@ it('keeps diagnostic hovers, comments and suggestions anchored to zoomed text', 
 	const widget = await page.locator('.md-suggest-widget').boundingBox();
 	assert.ok(widget && widget.y >= 0 && widget.y + widget.height <= 481, 'suggestions fit inside the viewport');
 	assert.deepEqual(errors, []);
+});
+
+it('aligns mixed-direction paragraphs independently', async t => {
+	const { page } = await openEditor(t, 'السلام عليكم (API)!\n\nParagraph 30');
+	const alignedRight = await page.locator('.md-paragraph').evaluateAll(paragraphs => paragraphs.map(p => {
+		const range = document.createRange();
+		range.selectNodeContents(p);
+		const text = range.getBoundingClientRect();
+		const block = p.getBoundingClientRect();
+		return block.right - text.right < text.left - block.left;
+	}));
+	assert.deepEqual(alignedRight, [true, false]);
 });
