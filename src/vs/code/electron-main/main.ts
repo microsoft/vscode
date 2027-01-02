@@ -6,7 +6,8 @@
 import '../../platform/update/common/update.config.contribution.js';
 
 import { app, dialog } from 'electron';
-import { unlinkSync, promises } from 'fs';
+import { existsSync, readlinkSync, unlinkSync, promises } from 'fs';
+import { tmpdir } from 'os';
 import { URI } from '../../base/common/uri.js';
 import { coalesce, distinct } from '../../base/common/arrays.js';
 import { Promises, retry } from '../../base/common/async.js';
@@ -463,6 +464,11 @@ class CodeMain {
 				await this.windowsAllowSetForegroundWindow(otherInstanceLaunchMainService, logService);
 			}
 
+			if (isLinux) {
+				// Allow the running instance to focus its window
+				await this.linuxSendActivationToken(otherInstanceLaunchMainService, logService);
+			}
+
 			// Send environment over...
 			logService.trace('Sending env to running instance...');
 			await otherInstanceLaunchMainService.start(environmentMainService.args, process.env as IProcessEnvironment);
@@ -483,6 +489,11 @@ class CodeMain {
 			console.log(localize('statusWarning', "Warning: The --status argument can only be used if {0} is already running. Please run it again after {0} has started.", productService.nameShort));
 
 			throw new ExpectedError('Terminating...');
+		}
+
+		if (isLinux) {
+			// Hold the lock to receive activation tokens from other instances
+			this.linuxRequestSingleInstanceLock();
 		}
 
 		// Set the VSCODE_PID variable here when we are sure we are the first
@@ -529,6 +540,49 @@ class CodeMain {
 			} catch (error) {
 				logService.error(error);
 			}
+		}
+	}
+
+	private async linuxSendActivationToken(launchMainService: ILaunchMainService, logService: ILogService): Promise<void> {
+
+		const processId = await launchMainService.getMainProcessId();
+
+		logService.trace('Sending the activation token to the running instance:', processId);
+
+		if (this.linuxRequestSingleInstanceLock(processId)) {
+			app.releaseSingleInstanceLock(); // the running instance does not hold the lock
+		}
+	}
+
+	private linuxRequestSingleInstanceLock(runningInstanceProcessId?: number): boolean {
+
+		// Electron crashes if the path of the lock's socket is too long
+		// (https://issues.chromium.org/issues/599825292)
+		if (Buffer.byteLength(join(tmpdir(), 'scoped_dirXXXXXX', 'SingletonSocket')) > 107) {
+			return false;
+		}
+
+		// Electron kills the process which holds the lock if it does not respond
+		// (https://github.com/electron/electron/issues/56472), so it has to be the
+		// running instance, which has just responded
+		const holder = this.linuxGetSingleInstanceLockHolder();
+		if (holder !== undefined && holder !== runningInstanceProcessId) {
+			return false;
+		}
+
+		// If another process holds the lock, Electron sends it our activation token
+		return app.requestSingleInstanceLock();
+	}
+
+	private linuxGetSingleInstanceLockHolder(): number | undefined {
+		try {
+
+			// The lock is a symbolic link to <hostname>-<process ID>
+			const processId = Number(readlinkSync(join(app.getPath('userData'), 'SingletonLock')).split('-').pop());
+
+			return existsSync(`/proc/${processId}`) ? processId : undefined;
+		} catch {
+			return undefined; // nobody holds the lock
 		}
 	}
 
