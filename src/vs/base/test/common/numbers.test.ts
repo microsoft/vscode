@@ -24,6 +24,11 @@ suite('isPointWithinTriangle', () => {
 		const result = isPointWithinTriangle(0.5, 0, 0, 0, 1, 0, 0, 1);
 		assert.ok(result);
 	});
+
+	test('should return true if the point is on the hypotenuse of the triangle', () => {
+		const result = isPointWithinTriangle(0.5, 0.5, 0, 0, 1, 0, 0, 1);
+		assert.ok(result);
+	});
 });
 
 suite('formatTokenCount', () => {
