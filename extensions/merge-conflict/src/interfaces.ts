@@ -34,6 +34,8 @@ export interface IDocumentMergeConflictDescriptor {
 	incoming: IMergeRegion;
 	commonAncestors: IMergeRegion[];
 	splitter: vscode.Range;
+	/** The text of the whole conflict when it was found, which identifies it after the document changes. */
+	text: string;
 }
 
 export interface IDocumentMergeConflictTracker {
