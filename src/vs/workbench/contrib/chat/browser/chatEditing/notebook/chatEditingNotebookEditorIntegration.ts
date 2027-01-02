@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ActionViewItem } from '../../../../../../base/browser/ui/actionbar/actionViewItems.js';
-import { Disposable, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, debouncedObservable, IObservable, ISettableObservable, observableFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { basename } from '../../../../../../base/common/resources.js';
 import { assertType } from '../../../../../../base/common/types.js';
@@ -100,7 +100,7 @@ class ChatEditingNotebookEditorWidgetIntegration extends Disposable implements I
 	private modifiedCellDecorator: NotebookModifiedCellDecorator | undefined;
 	private overlayToolbarDecorator: OverlayToolbarDecorator | undefined;
 
-	private readonly cellEditorIntegrations = new Map<NotebookCellTextModel, { integration: ChatEditingCodeEditorIntegration; diff: ISettableObservable<IDocumentDiff2> }>();
+	private readonly cellEditorIntegrations = this._register(new DisposableMap<NotebookCellTextModel, IDisposable & { readonly integration: ChatEditingCodeEditorIntegration; readonly diff: ISettableObservable<IDocumentDiff2> }>());
 
 	private readonly markdownEditState = observableValue<string>(this, '');
 
@@ -212,9 +212,9 @@ class ChatEditingNotebookEditorWidgetIntegration extends Disposable implements I
 			const changes = sortedCellChanges.filter(c => c.type !== 'delete');
 			onDidChangeVisibleRanges.read(r);
 			if (!changes.length) {
-				this.cellEditorIntegrations.forEach(({ diff }) => {
+				for (const { diff } of this.cellEditorIntegrations.values()) {
 					diff.set({ ...diff.read(undefined), ...nullDocumentDiff }, undefined);
-				});
+				}
 				return;
 			}
 			this.markdownEditState.read(r);
@@ -261,29 +261,24 @@ class ChatEditingNotebookEditorWidgetIntegration extends Disposable implements I
 					}
 				} else {
 					const diff2 = observableValue(`diff${cell.handle}`, diff);
-					const integration = this.instantiationService.createInstance(ChatEditingCodeEditorIntegration, _entry, editor, diff2, true);
-					this.cellEditorIntegrations.set(cell, { integration, diff: diff2 });
-					this._register(integration);
-					this._register(editor.onDidDispose(() => {
-						this.cellEditorIntegrations.get(cell)?.integration.dispose();
-						this.cellEditorIntegrations.delete(cell);
-					}));
-					this._register(editor.onDidChangeModel(() => {
+					const store = new DisposableStore();
+					const integration = store.add(this.instantiationService.createInstance(ChatEditingCodeEditorIntegration, _entry, editor, diff2, true));
+					this.cellEditorIntegrations.set(cell, { integration, diff: diff2, dispose: () => store.dispose() });
+					store.add(editor.onDidDispose(() => this.cellEditorIntegrations.deleteAndDispose(cell)));
+					store.add(editor.onDidChangeModel(() => {
 						if (editor.getModel() !== cell.textModel) {
-							this.cellEditorIntegrations.get(cell)?.integration.dispose();
-							this.cellEditorIntegrations.delete(cell);
+							this.cellEditorIntegrations.deleteAndDispose(cell);
 						}
 					}));
 				}
 			});
 
 			// Dispose old integrations as the editors are no longer valid.
-			this.cellEditorIntegrations.forEach((v, cell) => {
+			for (const cell of this.cellEditorIntegrations.keys()) {
 				if (!validCells.has(cell)) {
-					v.integration.dispose();
-					this.cellEditorIntegrations.delete(cell);
+					this.cellEditorIntegrations.deleteAndDispose(cell);
 				}
-			});
+			}
 		}));
 
 		const cellsAreVisible = onDidChangeVisibleRanges.map(v => v.length > 0);
