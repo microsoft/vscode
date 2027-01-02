@@ -847,6 +847,7 @@ interface IWorkingDirectoryChangeTransactionOptions {
 /** Stable empty host-customization snapshot used before the host publishes one. */
 const NO_HOST_CUSTOMIZATIONS: readonly Customization[] = Object.freeze([]);
 const CHAT_QUEUE_STALL_WARNING_MS = 60_000;
+const CLIENT_PLUGIN_SYNC_WAIT_MS = 30_000;
 const EXTENSION_RECONCILIATION_LIFECYCLE_FAILED = 'extension_reconciliation_lifecycle_failed';
 
 class IncompleteCopilotSessionMarkerError extends Error { }
@@ -13846,8 +13847,10 @@ interface IClientCustomizationState {
 	revision: number;
 	/** This client's resolved customizations (Loading/Loaded/Error per item). */
 	customizations: readonly IResolvedCustomization[];
-	/** This client's in-flight (or settled) sync promise. */
-	sync: Promise<readonly IResolvedCustomization[]>;
+	/** Serializes revisions, including transfers that outlive the chat's wait. */
+	transfer: Promise<void>;
+	/** Bounded wait shared by session creation, chat preparation and SDK snapshots. */
+	sync: Promise<void>;
 	/** The raw inputs last passed to {@link SessionPluginController.sync} for this client. */
 	inputs: readonly ClientPluginCustomization[];
 }
@@ -14509,7 +14512,7 @@ class SessionPluginController extends Disposable {
 
 	/**
 	 * Settled variant of {@link getCustomizations}: awaits the in-flight
-	 * host sync, every in-flight client sync, and the discovered entry's
+	 * host sync, the bounded client sync waits, and the discovered entry's
 	 * initial scan + parse before snapshotting the list. Callers that
 	 * publish customizations into session state at session creation time
 	 * MUST use this — the synchronous variant can return an empty list
@@ -14543,10 +14546,7 @@ class SessionPluginController extends Disposable {
 				this._logService.warn('[Copilot:SessionPluginController] Host customization update failed', err);
 				return this._parent.hostCustomizations();
 			}),
-			...[...this._clients.values()].map(client => client.sync.catch(err => {
-				this._logService.warn('[Copilot:SessionPluginController] Client customization sync failed', err);
-				return client.customizations;
-			})),
+			...[...this._clients.values()].map(client => client.sync.catch(err => this._logService.warn('[Copilot:SessionPluginController] Client customization sync failed', err))),
 			anchor?.discoveredEntry()?.whenSettled(),
 			anchor?.mcpDiscoveryEntry()?.refresh(),
 			this._refreshRuntimePlugins(),
@@ -14715,38 +14715,36 @@ class SessionPluginController extends Disposable {
 	 *   session listener yet; the session-state snapshot picks up the
 	 *   final view directly when the session materializes.
 	 */
-	public async sync(clientId: string, customizations: ClientPluginCustomization[], options?: { quiet?: boolean; force?: boolean }) {
+	public async sync(clientId: string, customizations: ClientPluginCustomization[], options?: { quiet?: boolean; force?: boolean }): Promise<void> {
 		if (!this._isEnablementReady) {
 			await this._enablementReady;
 		}
-		const quiet = options?.quiet === true;
+		let quiet = options?.quiet === true;
 		let client = this._clients.get(clientId);
 		if (!client) {
-			client = { revision: 0, customizations: [], sync: Promise.resolve([]), inputs: [] };
+			client = { revision: 0, customizations: [], transfer: Promise.resolve(), sync: Promise.resolve(), inputs: [] };
 			this._clients.set(clientId, client);
 		} else if (!options?.force && equals(client.inputs, customizations)) {
-			// No-op re-sync: a window re-subscribing (e.g. navigating away from
-			// and back to a session) re-publishes customizations. Skip
-			// the revision bump, the `SessionCustomizationsChanged` emit, and the
-			// redundant plugin-manager re-sync (which otherwise re-parses plugins
-			// from disk on every navigation). Failed inputs are retried explicitly
-			// before an operation; genuine changes still publish, and `_projectForPublish`
-			// keeps live MCP state intact across those.
-			return client.sync.then(results => results.map(item => ({
-				customization: this._resolveCustomizationForPublish(item.customization),
-				...(item.pluginDir ? { pluginDir: item.pluginDir } : {}),
-			})));
+			// Re-subscribing republishes identical inputs. Only an explicit retry should re-sync them.
+			return client.sync;
 		}
+
 		const revision = ++client.revision;
+		const previousByUri = new Map(client.customizations.map(item => [item.customization.uri, item]));
+		const pending: ClientPluginCustomization[] = [];
 		client.inputs = customizations;
-		client.customizations = customizations.map(customization => ({
-			customization: {
-				...customization,
-				clientId,
-				load: { kind: CustomizationLoadStatus.Loading },
-			},
-			input: customization,
-		}));
+		const current = client.customizations = customizations.map((customization): IResolvedCustomization => {
+			// Recopying an unchanged plugin can remove its working directory while another input stalls.
+			const previous = previousByUri.get(customization.uri);
+			if (previous?.plugin && equals(previous.input, customization)) {
+				return previous;
+			}
+			pending.push(customization);
+			return {
+				customization: { ...customization, clientId, load: { kind: CustomizationLoadStatus.Loading } },
+				input: customization,
+			};
+		});
 		if (!quiet) {
 			this._publish(() => ({
 				type: ActionType.SessionCustomizationsChanged,
@@ -14759,25 +14757,25 @@ class SessionPluginController extends Disposable {
 			published.set(enabled.uri, enabled);
 		}
 		const publishUpdate = (item: IResolvedCustomization) => {
+			if (quiet) {
+				return;
+			}
 			const customization = this._resolveCustomizationForPublish(item.customization);
 			if (equals(published.get(customization.uri), customization)) {
 				return;
 			}
 			published.set(customization.uri, customization);
-			if (!quiet) {
-				this._publish(() => ({
-					type: ActionType.SessionCustomizationUpdated,
-					customization,
-				}));
-			}
+			this._publish(() => ({
+				type: ActionType.SessionCustomizationUpdated,
+				customization,
+			}));
 		};
 
-		const prev = client.sync;
-		const promise = client.sync = prev.catch(err => {
+		client.transfer = client.transfer.catch(err => {
 			this._logService.warn('[Copilot:SessionPluginController] Previous customization sync failed', err);
 		}).then(async () => {
-			const inputByUri = new Map(customizations.map(c => [c.uri, c]));
-			const result = await this._parent.pluginManager.syncCustomizations(clientId, customizations, status => {
+			const inputByUri = new Map(pending.map(c => [c.uri, c]));
+			const result = await this._parent.pluginManager.syncCustomizations(clientId, pending, status => {
 				if (revision !== client.revision) {
 					return;
 				}
@@ -14788,20 +14786,25 @@ class SessionPluginController extends Disposable {
 				});
 			});
 
-			const resolved = await Promise.all(result.map(item => this._parent.resolveSyncedCustomization(item, clientId, inputByUri.get(item.customization.uri))));
+			const synced = await Promise.all(result.map(item => this._parent.resolveSyncedCustomization(item, clientId, inputByUri.get(item.customization.uri))));
+			const syncedByUri = new Map(synced.map(item => [item.customization.uri, item]));
+			const resolved = current.map(item => item.plugin ? item : syncedByUri.get(item.customization.uri)).filter(isDefined);
 			if (revision === client.revision) {
 				client.customizations = resolved;
 				for (const item of resolved) {
 					publishUpdate(item);
 				}
 			}
-			return resolved;
 		});
 
-		return promise.then(results => results.map(item => ({
-			customization: this._resolveCustomizationForPublish(item.customization),
-			...(item.pluginDir ? { pluginDir: item.pluginDir } : {}),
-		})));
+		client.sync = raceTimeout(client.transfer, CLIENT_PLUGIN_SYNC_WAIT_MS, () => {
+			if (!this._store.isDisposed && revision === client.revision) {
+				// Eager creation can now publish its initial snapshot before the transfer finishes.
+				quiet = false;
+				this._logService.warn(`[Copilot:SessionPluginController] Continuing without pending plugins from ${clientId} after ${CLIENT_PLUGIN_SYNC_WAIT_MS}ms`);
+			}
+		});
+		return client.sync;
 	}
 
 	/**
@@ -14832,28 +14835,30 @@ class SessionPluginController extends Disposable {
 	}
 
 	/**
-	 * Retries each failed client's full customization sync without dropping its healthy plugins.
+	 * Retries failed client customizations without recopying healthy plugins.
 	 * Cancellation releases the caller's wait, not the sync shared by other chats.
 	 */
 	public async retryFailedClientSyncIfNeeded(token: CancellationToken = CancellationToken.None): Promise<void> {
-		await raceCancellationError(Promise.all([...this._clients.values()].map(client => client.sync.catch(() => { }))), token);
-		for (const [clientId, client] of [...this._clients]) {
+		await raceCancellationError(Promise.all([...this._clients].map(async ([clientId, client]) => {
+			await client.sync.catch(err => this._logService.warn('[Copilot:SessionPluginController] Client customization sync failed', err));
 			if (token.isCancellationRequested) {
 				throw new CancellationError();
+			}
+			if (this._clients.get(clientId) !== client) {
+				return;
 			}
 			const errored = client.customizations.filter(item =>
 				item.customization.load?.kind === CustomizationLoadStatus.Error
 				&& item.input !== undefined
 			);
 			if (errored.length === 0) {
-				continue;
+				return;
 			}
-			const inputs = [...client.inputs];
 			this._logService.info(`[Copilot:SessionPluginController] Retrying ${errored.length} previously-failed client customization(s) for ${clientId}`);
-			await raceCancellationError(this.sync(clientId, inputs, { force: true }).catch(err => {
+			await this.sync(clientId, [...client.inputs], { force: true }).catch(err => {
 				this._logService.warn('[Copilot:SessionPluginController] Retried client customization sync failed', err);
-			}), token);
-		}
+			});
+		})), token);
 	}
 
 	private _publish(action: () => SessionAction): void {

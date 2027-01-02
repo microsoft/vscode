@@ -16,7 +16,7 @@ import { readRuntimePluginEnablement } from '../../common/meta/pluginEnablementM
 import { X509Certificate } from 'crypto';
 import { rootCertificates } from 'tls';
 import { agentEntitlementHintMeta } from '../../common/meta/agentEntitlementHintMeta.js';
-import { spy, stub, useFakeTimers } from 'sinon';
+import { type SinonFakeTimersConfig, spy, stub, useFakeTimers } from 'sinon';
 import { workspacelessChatsRoot, workspacelessScratchDir } from '../../common/workspacelessScratchDir.js';
 import { isCustomizationEnabled } from '../../common/customizationEnablement.js';
 import { constants as fsConstants } from 'fs';
@@ -29101,19 +29101,23 @@ suite('CopilotAgent', () => {
 	});
 
 	suite('MCP configuration preparation', () => {
-		async function createHarness(options: { cold?: boolean; failSync?: boolean; syncGate?: Promise<void>; telemetryService?: ITelemetryService; sdkSessionId?: string; workspaceless?: boolean } = {}) {
+		async function createHarness(options: { cold?: boolean; failSync?: boolean; deferSync?: boolean; syncGate?: Promise<void>; telemetryService?: ITelemetryService; sdkSessionId?: string; workspaceless?: boolean } = {}) {
 			const fileService = createInMemoryFileService(disposables, Schemas.file);
 			const pluginDirectory = URI.file('/late-plugin');
 			const healthyDirectory = URI.file('/healthy-plugin');
 			await fileService.writeFile(URI.joinPath(pluginDirectory, '.mcp.json'), VSBuffer.fromString('{"mcpServers":{"late-server":{"command":"late-server"},"other-server":{"command":"other-server"}}}'));
 			await fileService.writeFile(URI.joinPath(healthyDirectory, '.mcp.json'), VSBuffer.fromString('{"mcpServers":{}}'));
 			const syncStarted = new DeferredPromise<void>();
+			const syncBlocked = new DeferredPromise<void>();
 			const syncCalls: string[][] = [];
 			class PluginManager extends TestAgentPluginManager {
 				override async syncCustomizations(_clientId: string, customizations: ClientPluginCustomization[]): Promise<ISyncedCustomization[]> {
 					syncCalls.push(customizations.map(item => item.uri));
 					syncStarted.complete();
-					await options.syncGate;
+					if (options.syncGate && (!options.failSync || syncCalls.length > 1)) {
+						syncBlocked.complete();
+						await options.syncGate;
+					}
 					return customizations.map(customization => options.failSync && syncCalls.length === 1 && customization.uri === pluginDirectory.toString()
 						? { customization: { ...customization, load: { kind: CustomizationLoadStatus.Error, message: 'sync failed' } } }
 						: { customization: { ...customization, load: { kind: CustomizationLoadStatus.Loaded } }, pluginDir: URI.parse(customization.uri) });
@@ -29184,12 +29188,17 @@ suite('CopilotAgent', () => {
 				await agent.materializeChat(chat, context, JSON.stringify({ sdkSessionId }));
 				await agent.chats.getMessages(chat, context);
 			}
-			agent.getOrCreateActiveClient(chat, session, { clientId: 'late-client' }).customizations = [pluginDirectory, healthyDirectory].map(uri => ({
-				type: CustomizationType.Plugin, id: customizationId(uri.toString()), uri: uri.toString(), name: uri.path,
-			}));
-			await syncStarted.p;
+			const startSync = () => {
+				agent.getOrCreateActiveClient(chat, session, { clientId: 'late-client' }).customizations = [pluginDirectory, healthyDirectory].map(uri => ({
+					type: CustomizationType.Plugin, id: customizationId(uri.toString()), uri: uri.toString(), name: uri.path,
+				}));
+				return syncStarted.p;
+			};
+			if (!options.deferSync) {
+				await startSync();
+			}
 			return {
-				agent, session, chat, context, oldRuntime, newRuntime, resumeConfigs, resumedIds, syncCalls, pluginDirectory, healthyDirectory, refreshStarted, disconnectStarted, sessionDataService, worktreeIsolation, configurationService,
+				agent, session, chat, context, oldRuntime, newRuntime, resumeConfigs, resumedIds, syncCalls, startSync, syncBlocked, pluginDirectory, healthyDirectory, refreshStarted, disconnectStarted, sessionDataService, worktreeIsolation, configurationService,
 				serverId: `${URI.joinPath(pluginDirectory, '.mcp.json')}#mcp=late-server`,
 				otherId: `${URI.joinPath(pluginDirectory, '.mcp.json')}#mcp=other-server`,
 				live: () => chatEntriesBySdkId(agent).get(sdkSessionId)!.chatSession,
@@ -29340,7 +29349,7 @@ suite('CopilotAgent', () => {
 				}, {
 					resumes: ending === 'idle' ? 2 : 1,
 					starts: ending === 'idle' ? ['late-server'] : [],
-					retries: [0, 1].map(() => [h.pluginDirectory.toString(), h.healthyDirectory.toString()]),
+					retries: [[h.pluginDirectory.toString(), h.healthyDirectory.toString()], [h.pluginDirectory.toString()]],
 				});
 			});
 		}
@@ -29450,12 +29459,109 @@ suite('CopilotAgent', () => {
 					plugins: (cold ? h.createConfig() : h.resumeConfigs[1])?.plugins?.directories,
 					turns: h.newRuntime.sendCalls,
 				}, {
-					syncs: [0, 1].map(() => [h.pluginDirectory.toString(), h.healthyDirectory.toString()]),
+					syncs: [[h.pluginDirectory.toString(), h.healthyDirectory.toString()], [h.pluginDirectory.toString()]],
 					plugins: [h.pluginDirectory.fsPath, h.healthyDirectory.fsPath],
 					turns: 1,
 				});
 			});
 		}
+
+		for (const retry of [false, true]) {
+			test(`Send bounds the wait for another client's ${retry ? 'retried' : 'pending'} plugin sync and accepts its late result`, async () => {
+				const gate = new DeferredPromise<void>();
+				const h = await createHarness({ failSync: retry, deferSync: !retry, syncGate: gate.p });
+				const options: Partial<SinonFakeTimersConfig> & { shouldClearNativeTimers: boolean } = { toFake: ['setTimeout', 'clearTimeout'], shouldClearNativeTimers: true };
+				const clock = useFakeTimers(options);
+				try {
+					h.agent.getOrCreateActiveClient(h.chat, h.session, { clientId: 'foreground' });
+					if (retry) {
+						await getDefaultChatCustomizations(h.agent, h.session);
+					} else {
+						await h.startSync();
+					}
+					const sending = h.agent.chats.sendMessage(h.chat, 'hello', undefined, undefined, 'turn-1', 'foreground', h.context);
+					await h.syncBlocked.p;
+					await clock.tickAsync(29_999);
+					const sendsBeforeDeadline = h.oldRuntime.sendCalls + h.newRuntime.sendCalls;
+					// Stop virtual time here so a second wait during snapshotting cannot finish.
+					await clock.tickAsync(1_001);
+					await sending;
+					const atDeadline = h.resumeConfigs.at(-1)?.plugins?.directories;
+					const active = h.agent['_getOrCreateActiveClient'](h.session, undefined);
+					const published = Event.toPromise(Event.filter(active.pluginController.onDidPublish, action => action.type === ActionType.SessionCustomizationUpdated
+						&& action.customization.type === CustomizationType.Plugin && action.customization.uri === h.pluginDirectory.toString() && action.customization.load?.kind === CustomizationLoadStatus.Loaded));
+					gate.complete();
+					await published;
+					const snapshot = await active.snapshot(h.chat.toString());
+					assert.deepStrictEqual({
+						sendsBeforeDeadline, atDeadline,
+						sends: h.oldRuntime.sendCalls + h.newRuntime.sendCalls,
+						syncs: h.syncCalls.length,
+						recovered: snapshot.plugins.map(plugin => plugin.pluginDir?.fsPath),
+					}, {
+						sendsBeforeDeadline: 0, atDeadline: retry ? [h.healthyDirectory.fsPath] : [],
+						sends: 1, syncs: retry ? 2 : 1,
+						recovered: [h.pluginDirectory.fsPath, h.healthyDirectory.fsPath],
+					});
+				} finally {
+					clock.restore();
+					gate.complete();
+					await disposeAgent(h.agent);
+				}
+			});
+		}
+
+		test('a delayed eager sync publishes late plugins and keeps unchanged inputs available across revisions', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const fileService = createInMemoryFileService(disposables, Schemas.file);
+			const healthy = URI.file('/healthy');
+			await fileService.writeFile(URI.joinPath(healthy, '.mcp.json'), VSBuffer.fromString('{"mcpServers":{}}'));
+			const gate = new DeferredPromise<void>();
+			const calls: string[][] = [];
+			class PluginManager extends TestAgentPluginManager {
+				override async syncCustomizations(_clientId: string, inputs: ClientPluginCustomization[], progress?: (status: PluginCustomization) => void): Promise<ISyncedCustomization[]> {
+					calls.push(inputs.map(input => input.name));
+					return Promise.all(inputs.map(async (customization): Promise<ISyncedCustomization> => {
+						if (customization.name === 'failed') {
+							const failed: PluginCustomization = { ...customization, load: { kind: CustomizationLoadStatus.Error, message: 'unavailable' } };
+							progress?.(failed);
+							return { customization: failed };
+						}
+						await gate.p;
+						return { customization: { ...customization, load: { kind: CustomizationLoadStatus.Loaded } }, pluginDir: healthy };
+					}));
+				}
+			}
+			const { agent } = createTestAgentContext(disposables, { fileService, pluginManager: new PluginManager(), sessionDataService: disposables.add(new TestSessionDataService()) });
+			try {
+				const session = AgentSession.uri('copilotcli', 'late-eager-sync');
+				const plugin: ClientPluginCustomization = { type: CustomizationType.Plugin, id: 'healthy', name: 'healthy', uri: healthy.toString() };
+				const failed = { ...plugin, id: 'failed', name: 'failed', uri: URI.file('/failed').toString() };
+				const client = { clientId: 'client', tools: [], customizations: [failed, plugin] };
+				await provisionSession(agent, { session, workingDirectories: [URI.file('/workspace')], activeClient: client });
+				const controller = agent['_getOrCreateActiveClient'](session, undefined).pluginController;
+				const initial = (await getDefaultChatCustomizations(agent, session)).find((item): item is PluginCustomization => item.type === CustomizationType.Plugin && item.uri === plugin.uri);
+				const updates: [string, CustomizationLoadStatus | undefined][] = [];
+				disposables.add(controller.onDidPublish(action => {
+					if (action.type === ActionType.SessionCustomizationUpdated && action.customization.type === CustomizationType.Plugin) {
+						updates.push([action.customization.name, action.customization.load?.kind]);
+					}
+				}));
+				const published = Event.toPromise(Event.filter(controller.onDidPublish, action => action.type === ActionType.SessionCustomizationUpdated && action.customization.uri === plugin.uri));
+				gate.complete();
+				await published;
+				assert.deepStrictEqual(updates, [['failed', CustomizationLoadStatus.Error], ['healthy', CustomizationLoadStatus.Loaded]]);
+
+				const update = controller.sync(client.clientId, [{ ...plugin, id: 'new', name: 'new', uri: URI.file('/new').toString() }, { ...plugin }]);
+				const retained = controller.currentAppliedCustomizations().plugins.map(item => item.sourceUri?.toString());
+				await update;
+				assert.deepStrictEqual({ initial: initial?.load?.kind, retained, calls }, {
+					initial: CustomizationLoadStatus.Loading, retained: [plugin.uri], calls: [['failed', 'healthy'], ['new']],
+				});
+			} finally {
+				gate.complete();
+				await disposeAgent(agent);
+			}
+		}));
 
 		test('Stop releases a send waiting for shared plugin sync without cancelling its replacement', async () => {
 			const gate = new DeferredPromise<void>();

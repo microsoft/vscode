@@ -48,7 +48,6 @@ import { URI } from '../../../base/common/uri.js';
 import { ArtifactIntegrationServer, isArtifactIntegrationRequest } from '../../artifactIntegrations/common/artifactIntegrationProtocol.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
-import { createFileSystemProviderError, FileSystemProviderErrorCode } from '../../files/common/files.js';
 import { ILogService } from '../../log/common/log.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AHPFileSystemProvider } from '../common/agentHostFileSystemProvider.js';
@@ -180,7 +179,6 @@ const CLIENT_PING_INTERVAL = 10_000;
 const CLIENT_LIVENESS_TIMEOUT = 20_000;
 
 const CLIENT_ACTION_ACKNOWLEDGEMENT_TIMEOUT = 30_000;
-const CLIENT_RESOURCE_READ_TIMEOUT = 30_000;
 /** The longest a client's decisions request runs, and how long past its own timeout the host waits for the runtime. */
 const MAX_DECISIONS_TIMEOUT_MS = 30_000;
 const DECISIONS_TIMEOUT_GRACE_MS = 5_000;
@@ -3294,24 +3292,22 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	 * Sends a JSON-RPC request over one connection and waits for its response.
 	 * Rejects without sending once the connection has ended, and rejects a
 	 * pending request when the connection ends or the server is disposed.
-	 * Client filesystem reads have a deadline because plugin sync waits for every client.
+	 * With a `timeout`, it also stops waiting after that many milliseconds
+	 * and forgets the request.
 	 */
-	private _sendReverseRequestToConnection<T>(client: IConnectedClient, method: string, params: unknown, timeoutMs?: number): Promise<T> {
+	private _sendReverseRequestToConnection<T>(client: IConnectedClient, method: string, params: unknown, timeout?: number): Promise<T> {
 		const record = this._clients.get(client.clientId);
 		if (record?.state !== 'active' || !record.connections.includes(client)) {
 			return Promise.reject(new Error(`Client ${client.clientId} disconnected`));
 		}
 		const checkAuthorization = this._captureRelayAuthorization(client);
 		const id = ++this._reverseRequestId;
-		const isResourceRead = method === 'resourceResolve' || method === 'resourceList' || method === 'resourceRead';
-		const timeout = timeoutMs ?? (isResourceRead ? CLIENT_RESOURCE_READ_TIMEOUT : undefined);
 		return new Promise<T>((resolve, reject) => {
 			const deadline = timeout === undefined ? undefined : disposableTimeout(() => {
 				if (this._pendingReverseRequests.delete(id)) {
-					const message = `Client ${client.clientId} did not respond to '${method}' within ${timeout}ms`;
-					reject(isResourceRead ? createFileSystemProviderError(message, FileSystemProviderErrorCode.Unavailable) : new Error(message));
+					reject(new Error(`Client ${client.clientId} did not respond to '${method}' within ${timeout}ms`));
 				}
-			}, timeout, this._store);
+			}, timeout);
 			this._pendingReverseRequests.set(id, {
 				client,
 				resolve: value => {
