@@ -27,15 +27,16 @@ export function isICellRange(candidate: unknown): candidate is ICellRange {
 		&& typeof (candidate as ICellRange).end === 'number';
 }
 
-export function cellIndexesToRanges(indexes: number[]) {
-	indexes.sort((a, b) => a - b);
-	const first = indexes.shift();
+export function cellIndexesToRanges(indexes: readonly number[]) {
+	// Sort a copy: callers such as the selections of the editor history pass arrays that they keep
+	const sorted = [...indexes].sort((a, b) => a - b);
+	const first = sorted.shift();
 
 	if (first === undefined) {
 		return [];
 	}
 
-	return indexes.reduce(function (ranges, num) {
+	return sorted.reduce(function (ranges, num) {
 		if (num <= ranges[0][1]) {
 			ranges[0][1] = num + 1;
 		} else {

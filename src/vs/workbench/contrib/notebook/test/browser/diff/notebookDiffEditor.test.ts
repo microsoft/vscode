@@ -21,6 +21,7 @@ import { IDiffEditorHeightCalculatorService } from '../../../browser/diff/editor
 import { NotebookDiffEditorEventDispatcher } from '../../../browser/diff/eventDispatcher.js';
 import { NotebookTextDiffEditor } from '../../../browser/diff/notebookDiffEditor.js';
 import { NotebookDiffViewModel } from '../../../browser/diff/notebookDiffViewModel.js';
+import { INotebookEditorOptions } from '../../../browser/notebookBrowser.js';
 import { CellKind, INotebookDiffEditorModel, INotebookDiffResult, IResolvedNotebookEditorModel } from '../../../common/notebookCommon.js';
 import { NotebookDiffEditorInput } from '../../../common/notebookDiffEditorInput.js';
 import { INotebookService } from '../../../common/notebookService.js';
@@ -31,7 +32,7 @@ suite('NotebookTextDiffEditor', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	type TestEditor = Pick<NotebookTextDiffEditor, 'clearInput' | 'setInput' | 'currentChangedIndex' | 'input'> & {
+	type TestEditor = Pick<NotebookTextDiffEditor, 'clearInput' | 'setInput' | 'currentChangedIndex' | 'input' | 'getSelection'> & {
 		_currentChangedIndex: ISettableObservable<number>;
 		_localStore: DisposableStore;
 		_modifiedResourceDisposableStore: DisposableStore;
@@ -43,7 +44,7 @@ suite('NotebookTextDiffEditor', () => {
 		configurationService: IConfigurationService;
 		notebookService: INotebookService;
 		diffEditorCalcuator: IDiffEditorHeightCalculatorService;
-		_list: { length: number; rowsContainer: HTMLElement; onDidChangeContentHeight: Event<void>; onDidChangeFocus: Event<{ indexes: number[] }>; clear(): void; splice(start: number, deleteCount: number): void };
+		_list: { length: number; rowsContainer: HTMLElement; onDidChangeContentHeight: Event<void>; onDidChangeFocus: Event<{ indexes: number[] }>; clear(): void; splice(start: number, deleteCount: number): void; getFocus(): number[] };
 		_listViewContainer: { style: { display: string } };
 		_notebookOptions: { computeDiffWebviewOptions(): object };
 		instantiationService: Pick<IInstantiationService, 'createInstance'>;
@@ -62,7 +63,7 @@ suite('NotebookTextDiffEditor', () => {
 		editor._localStore = store.add(new DisposableStore());
 		editor._modifiedResourceDisposableStore = store.add(new DisposableStore());
 		editor._model = null;
-		editor._list = { length: 0, rowsContainer: document.createElement('div'), onDidChangeContentHeight: Event.None, onDidChangeFocus: Event.None, clear() { }, splice() { } };
+		editor._list = { length: 0, rowsContainer: document.createElement('div'), onDidChangeContentHeight: Event.None, onDidChangeFocus: Event.None, clear() { }, splice() { }, getFocus: () => [] };
 		editor._listViewContainer = { style: { display: '' } };
 		editor._attachModel = model => { editor._model = model; };
 		editor._createOriginalWebview = async () => { };
@@ -215,6 +216,20 @@ suite('NotebookTextDiffEditor', () => {
 
 		await editor.setInput(createInput(), undefined, { newInGroup: true }, CancellationToken.None);
 		assert.strictEqual(editor.currentChangedIndex.get(), -1);
+	});
+
+	test('restoring a selection again restores the same cells', () => {
+		const editor = createEditor();
+		const focus = [3, 1];
+		editor._list.getFocus = () => focus;
+		const selection = editor.getSelection()!;
+		const restore = () => (selection.restore({}) as INotebookEditorOptions).cellSelections;
+
+		assert.deepStrictEqual({ first: restore(), second: restore(), focus }, {
+			first: [{ start: 1, end: 2 }, { start: 3, end: 4 }],
+			second: [{ start: 1, end: 2 }, { start: 3, end: 4 }],
+			focus: [3, 1]
+		});
 	});
 
 	class TestWebview extends Disposable {
