@@ -3,8 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { hasDriveLetter } from '../../../../base/common/extpath.js';
+import { OperatingSystem } from '../../../../base/common/platform.js';
 import { isNumber, isObject } from '../../../../base/common/types.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { TerminalCapability } from '../../../../platform/terminal/common/capabilities/capabilities.js';
 import { IEditorSerializer } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { ISerializedTerminalEditorInput, ITerminalEditorService, ITerminalInstance, type IDeserializedTerminalEditorInput } from './terminal.js';
@@ -40,7 +43,7 @@ export class TerminalInputSerializer implements IEditorSerializer {
 			pid: instance.processId || 0,
 			title: instance.title,
 			titleSource: instance.titleSource,
-			cwd: '',
+			cwd: getRestorableCwd(instance),
 			icon: instance.icon,
 			color: instance.color,
 			hasChildProcesses: instance.hasChildProcesses,
@@ -50,6 +53,19 @@ export class TerminalInputSerializer implements IEditorSerializer {
 			shellIntegrationNonce: instance.shellIntegrationNonce
 		};
 	}
+}
+
+/**
+ * The directory a restored terminal starts in when its process is gone. Only a cwd the shell
+ * reported with its shell integration nonce is used, as any program can print a cwd sequence.
+ */
+function getRestorableCwd(instance: ITerminalInstance): string {
+	const cwdDetection = instance.capabilities.get(TerminalCapability.CwdDetection);
+	let trustedCwd = cwdDetection?.isTrusted ? cwdDetection.getCwd() : undefined;
+	if (trustedCwd && instance.os === OperatingSystem.Windows && trustedCwd.startsWith('/') && hasDriveLetter(trustedCwd.substring(1), true)) {
+		trustedCwd = trustedCwd.substring(1);
+	}
+	return trustedCwd || instance.initialCwd || '';
 }
 
 function isDeserializedTerminalEditorInput(obj: unknown): obj is IDeserializedTerminalEditorInput {

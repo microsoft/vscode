@@ -25,9 +25,11 @@ import { RemoteTerminalChannelClient } from '../../common/remote/remoteTerminalC
 import { IEnvironmentVariableService } from '../../common/environmentVariable.js';
 import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
 import { IRemoteAgentEnvironment } from '../../../../../platform/remote/common/remoteAgentEnvironment.js';
-import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { TestPathService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
+import { IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
 
 function listenerCount(emitter: Emitter<unknown>): number {
 	return (emitter as unknown as { _size: number })._size ?? 0;
@@ -78,7 +80,7 @@ class TestTerminalInstanceService implements Partial<ITerminalInstanceService> {
 	readonly ptyHostRestartEmitter = new Emitter<void>();
 	readonly revivedAttachArgs: [id: number, pid: number][] = [];
 	readonly createdProcesses: TestTerminalChildProcess[] = [];
-	readonly createProcessRequests: { env: IProcessEnvironment; options: ITerminalProcessOptions }[] = [];
+	readonly createProcessRequests: { cwd: string; env: IProcessEnvironment; options: ITerminalProcessOptions }[] = [];
 	refuseRevivedAttach = false;
 	async getBackend() {
 		return {
@@ -98,7 +100,7 @@ class TestTerminalInstanceService implements Partial<ITerminalInstanceService> {
 				options: ITerminalProcessOptions,
 				shouldPersist: boolean
 			) => {
-				this.createProcessRequests.push({ env: { ...env }, options });
+				this.createProcessRequests.push({ cwd, env: { ...env }, options });
 				const childProcess = new TestTerminalChildProcess(shouldPersist);
 				childProcess.id = this.createdProcesses.push(childProcess);
 				return childProcess;
@@ -373,6 +375,56 @@ suite('Workbench - TerminalProcessManager', () => {
 
 		strictEqual(historicalManager.environmentVariableInfo, undefined);
 		deepStrictEqual(environmentInfoChanges, [undefined]);
+	});
+
+	test('starts a terminal whose process is gone in its saved cwd, or in the default cwd when that is no longer a directory', async () => {
+		const files = new Map([['/saved/kept', true], ['/saved/replaced', false]]);
+		instantiationService.stub(IFileService, upcastPartial<IFileService>({
+			stat: async resource => {
+				const isDirectory = files.get(resource.path);
+				if (isDirectory === undefined) {
+					throw new Error('not found');
+				}
+				return upcastPartial<IFileStatWithMetadata>({ isDirectory });
+			}
+		}));
+		terminalInstanceService.refuseRevivedAttach = true;
+
+		const launchedCwds: string[] = [];
+		for (const [instanceId, cwd] of [[4, '/saved/kept'], [5, '/saved/deleted'], [6, '/saved/replaced']] as const) {
+			const restored = store.add(instantiationService.createInstance(TerminalProcessManager, instanceId, undefined, undefined, undefined));
+			await restored.createProcess({
+				cwd,
+				attachPersistentProcess: { id: instanceId, pid: 100, findRevivedId: true, title: 'bash', titleSource: TitleEventSource.Process, cwd, shellIntegrationNonce: '' }
+			}, 80, 24, false);
+			launchedCwds.push(terminalInstanceService.createProcessRequests.at(-1)!.cwd);
+		}
+
+		deepStrictEqual({ kept: launchedCwds[0], deletedReused: launchedCwds[1] === '/saved/deleted', replacedReused: launchedCwds[2] === '/saved/replaced' }, { kept: '/saved/kept', deletedReused: false, replacedReused: false });
+	});
+
+	test('checks the saved cwd of a terminal whose process is gone with the terminal host\'s path rules', async () => {
+		// A Windows terminal host reads a UNC path as a server and a share
+		const hostUri = URI.from({ scheme: Schemas.file, authority: 'server', path: '/share/dir' });
+		const checked: URI[] = [];
+		const pathService = new TestPathService();
+		pathService.fileURI = async () => hostUri;
+		instantiationService.stub(IPathService, pathService);
+		instantiationService.stub(IFileService, upcastPartial<IFileService>({
+			stat: async resource => {
+				checked.push(resource);
+				return upcastPartial<IFileStatWithMetadata>({ isDirectory: true });
+			}
+		}));
+		terminalInstanceService.refuseRevivedAttach = true;
+
+		const restored = store.add(instantiationService.createInstance(TerminalProcessManager, 7, undefined, undefined, undefined));
+		await restored.createProcess({
+			cwd: '\\\\server\\share\\dir',
+			attachPersistentProcess: { id: 7, pid: 100, findRevivedId: true, title: 'pwsh', titleSource: TitleEventSource.Process, cwd: '\\\\server\\share\\dir', shellIntegrationNonce: '' }
+		}, 80, 24, false);
+
+		deepStrictEqual(checked.map(uri => uri.toString()), [hostUri.toString()]);
 	});
 
 	test('ignores collection changes that affect only another terminal host', async () => {
