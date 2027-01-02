@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import assert from 'assert';
+import sinon from 'sinon';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { join } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -1256,6 +1257,7 @@ export class TestConfiguration extends Configuration {
 suite('Configuration', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+	teardown(() => sinon.restore());
 
 	test('Test inspect for overrideIdentifiers', () => {
 		const defaultConfigurationModel = parseConfigurationModel({ '[l1]': { 'a': 1 }, '[l2]': { 'b': 1 } });
@@ -1266,6 +1268,25 @@ suite('Configuration', () => {
 		const { overrideIdentifiers } = testObject.inspect('a', {}, undefined);
 
 		assert.deepStrictEqual(overrideIdentifiers, ['l1', 'l3', 'l4']);
+	});
+
+	test('inspect resolves override identifiers only on demand from the original configuration', () => {
+		const defaults = parseConfigurationModel({ 'editor.wordWrap': 'off', '[css][html]': { 'editor.wordWrap': 'on' }, '[html]': { 'editor.wordWrap': 'bounded' } });
+		const merge = sinon.spy(defaults, 'merge');
+		const configuration = new TestConfiguration(defaults, parseConfigurationModel({}), parseConfigurationModel({}), parseConfigurationModel({}));
+		configuration.getValue('editor.wordWrap', {}, undefined);
+		const lookup = sinon.spy(merge.firstCall.returnValue, 'getOverrideValue');
+
+		const inspected = configuration.inspect('editor.wordWrap', {}, undefined);
+		const value = inspected.value;
+		const eagerLookups = lookup.callCount;
+		configuration.updateLocalUserConfiguration(parseConfigurationModel({ '[javascript]': { 'editor.wordWrap': 'on' } }));
+		const original = inspected.overrideIdentifiers;
+		const current = configuration.inspect('editor.wordWrap', {}, undefined).overrideIdentifiers;
+
+		assert.deepStrictEqual({ value, eagerLookups, original, reused: original === inspected.overrideIdentifiers, current }, {
+			value: 'off', eagerLookups: 0, original: ['css', 'html'], reused: true, current: ['css', 'html', 'javascript'],
+		});
 	});
 
 	test('Test update value', () => {

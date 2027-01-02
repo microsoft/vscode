@@ -7,14 +7,15 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Application, ApplicationOptions, Logger } from '../../../../automation';
-import { installAllHandlers } from '../../utils';
+import { installAllHandlers, preseedChatExtensionEnablement } from '../../utils';
 
 export function setup(logger: Logger) {
 	describe('Chat Disabled at Startup', () => {
 
-		installAllHandlers(logger, disableAIFeaturesBeforeStart);
+		// Simulate a profile where Chat was already enabled before the setting changed on disk.
+		installAllHandlers(logger, disableAIFeaturesBeforeStart, app => preseedChatExtensionEnablement(app.userDataPath));
 
-		it('does not start the agent host', async function () {
+		it('preserves the AI opt-out and does not start the agent host', async function () {
 			const app = this.app as Application;
 
 			// Startup work that could start the agent host (plugin and MCP discovery, prewarm)
@@ -22,11 +23,15 @@ export function setup(logger: Logger) {
 			await app.workbench.quickaccess.getVisibleCommandNames('chat');
 			await new Promise(resolve => setTimeout(resolve, 10_000));
 
+			assert.ok(app.userDataPath);
+			const settings = JSON.parse(fs.readFileSync(path.join(app.userDataPath, 'User', 'settings.json'), 'utf8'));
 			const mainLog = fs.readFileSync(path.join(app.logsPath, 'main.log'), 'utf8');
 			assert.deepStrictEqual({
+				aiDisabled: settings['chat.disableAIFeatures'],
 				startedByMain: mainLog.includes('agent host started'),
 				agentHostLog: fs.existsSync(path.join(app.logsPath, 'agenthost.log')),
 			}, {
+				aiDisabled: true,
 				startedByMain: false,
 				agentHostLog: false,
 			});

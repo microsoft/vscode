@@ -39,8 +39,9 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 	private _shownContext: IChatInputNotificationContext | undefined;
 	/** The warnings shown in {@link _shownContext}. */
 	private readonly _shownIds = new Set<string>();
-	/** Whether the user dismissed a warning, which then stays hidden until the window reloads, whichever variant applies. */
+	/** Dismissing either variant hides both in this window. */
 	private _dismissedByUser = false;
+	private readonly _remoteWorkspaceDismissalKey: string | undefined;
 	/** Whether this contribution is dismissing a shown warning that no longer applies, rather than the user dismissing it. */
 	private _dismissingIneligible = false;
 
@@ -74,6 +75,8 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 
 		const remoteConnection = this._remoteAgentService.getConnection();
 		if (this._environmentService.remoteAuthority && remoteConnection) {
+			this._remoteWorkspaceDismissalKey = `chat.agentHost.remoteByokNotification.dismissed.${encodeURIComponent(this._environmentService.remoteAuthority)}`;
+			this._register(this._storageService.onDidChangeValue(StorageScope.PROFILE, this._remoteWorkspaceDismissalKey, this._store)(() => this._refresh()));
 			this._register(remoteConnection.onDidStateChange(() => this._refresh()));
 		}
 
@@ -146,8 +149,12 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 	}
 
 	private _onDidDismiss(): void {
-		if (!this._dismissingIneligible) {
-			this._dismissedByUser = true;
+		if (this._dismissingIneligible) {
+			return;
+		}
+		this._dismissedByUser = true;
+		if (this._remoteWorkspaceDismissalKey && this._shownContext?.sessionType && !isRemoteAgentHostSessionType(this._shownContext.sessionType)) {
+			this._storageService.store(this._remoteWorkspaceDismissalKey, true, StorageScope.PROFILE, StorageTarget.MACHINE);
 		}
 	}
 
@@ -211,6 +218,7 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 				agentHostAuthority(connection.address) === authority && RemoteAgentHostConnectionStatus.isConnected(connection.status));
 		}
 		// The otherwise-local Copilot harness runs remotely when the editor workspace has a live remote connection.
-		return this._remoteAgentService.getConnection()?.isConnected === true;
+		return this._remoteAgentService.getConnection()?.isConnected === true
+			&& !(this._remoteWorkspaceDismissalKey && this._storageService.getBoolean(this._remoteWorkspaceDismissalKey, StorageScope.PROFILE, false));
 	}
 }

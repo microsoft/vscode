@@ -9,6 +9,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import {
 	AGENT_HOST_ENDPOINT_REGISTRY_SCHEMA_VERSION,
 	IAgentHostEndpointMetadata,
+	classifyAgentHostEndpointOrigin,
 	dedupeAgentHostEndpointMetadata,
 	getAgentHostEndpointIdentityHashInput,
 	getAgentHostEndpointIdentityKey,
@@ -112,6 +113,22 @@ suite('Agent Host Endpoint Registry (schema v2)', () => {
 	test('a non-array top-level value yields an empty registry', () => {
 		assert.deepStrictEqual(parseAgentHostEndpointRegistry({ not: 'an array' }), []);
 		assert.deepStrictEqual(parseAgentHostEndpointRegistry(null), []);
+	});
+
+	test('classifies whose PID namespace an entry belongs to', () => {
+		const origin = (machineNonce: string | undefined, localMachineNonce: string | undefined) =>
+			classifyAgentHostEndpointOrigin({ machineNonce }, localMachineNonce);
+		assert.deepStrictEqual([
+			origin(undefined, 'n1'),
+			origin('n1', undefined),
+			origin('n1', 'n1'),
+			origin('n1', 'n2'),
+		], ['local', 'local', 'local', 'foreign']);
+	});
+
+	test('round-trips machineNonce through the entry parser', () => {
+		const parsed = parseAgentHostEndpointMetadataEntry(createEntry({ machineNonce: 'nonce-1' }));
+		assert.strictEqual(parsed?.machineNonce, 'nonce-1');
 	});
 
 	test('dedupes by (type, pid, instanceId), the later entry winning', () => {

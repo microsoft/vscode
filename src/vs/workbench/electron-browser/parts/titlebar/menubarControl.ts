@@ -56,6 +56,9 @@ export class NativeMenubarControl extends MenubarControl {
 		})();
 
 		this.registerListeners();
+
+		// Native menus embed shortcuts; custom menus look them up when opened.
+		this._register(this.keybindingService.onDidUpdateKeybindings(() => this.updateMenubar()));
 	}
 
 	protected override setupMainMenu(): void {

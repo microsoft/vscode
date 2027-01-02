@@ -337,6 +337,8 @@ export interface ILanguageModelChatMetadata {
 	readonly modelRouterRoutes?: readonly IAgentModelRouterRoute[];
 	/** Whether a chat on a model router can move to another route after its first message (`auto`) or keeps that route (`first-turn`). Absent when there is nothing to switch between. */
 	readonly modelRouterSwitching?: ModelRouterSwitching;
+	/** The name of the icon the user gave a model router. Absent when it has none. */
+	readonly modelRouterIcon?: string;
 	/**
 	 * For an agent-host copy of an extension-provided BYOK model, the identifier the
 	 * original model is registered under in the renderer's LM service
@@ -630,6 +632,12 @@ export interface ILanguageModelsGroup {
 		readonly message: string;
 		readonly severity: Severity;
 	};
+}
+
+/** Whether the setting's schema lists `value` as one that can't be chosen. */
+export function isDisabledEnumValue(value: unknown, schema: { enum?: unknown[]; enumItemDisabled?: boolean[] } & IJSONSchema): boolean {
+	const index = Array.isArray(schema.enum) ? schema.enum.indexOf(value) : -1;
+	return index >= 0 && schema.enumItemDisabled?.[index] === true;
 }
 
 /** Read/write access to model-specific configuration, globally or within one conversation. */

@@ -82,12 +82,17 @@ function handlePermission(call: string): object | number | undefined {
 
 suite('Issue Triage', () => {
 
-	test('keeps activation limited to contents read for this non-reusable workflow', () => {
-		const workflow = load(readFileSync(new URL('../../../.github/workflows/issue-triage.lock.yml', import.meta.url), 'utf8')) as {
-			on: Record<string, object>;
+	const workflow = load(readFileSync(new URL('../../../.github/workflows/issue-triage.lock.yml', import.meta.url), 'utf8')) as {
+		on: Record<string, object>;
+		env?: Record<string, string>;
+		jobs: Record<string, {
+			permissions: Record<string, string>;
 			env?: Record<string, string>;
-			jobs: Record<string, { permissions: Record<string, string>; env?: Record<string, string>; steps: { id?: string; env?: Record<string, string> }[] }>;
-		};
+			steps: { id?: string; uses?: string; env?: Record<string, string> }[];
+		}>;
+	};
+
+	test('keeps activation limited to contents read for this non-reusable workflow', () => {
 		const activation = workflow.jobs.activation;
 		const env = (id: string) => ({ ...workflow.env, ...activation.env, ...activation.steps.find(step => step.id === id)?.env });
 		assert.deepStrictEqual({
@@ -105,10 +110,25 @@ suite('Issue Triage', () => {
 		});
 	});
 
+	test('runs threat detection on issue outputs without repository access', () => {
+		const detection = workflow.jobs.detection;
+		const env = (id: string) => detection.steps.find(step => step.id === id)?.env;
+		assert.deepStrictEqual({
+			permissions: detection.permissions,
+			checkout: detection.steps.some(step => step.uses?.startsWith('actions/checkout@')),
+			outputTypes: env('detection_guard')?.OUTPUT_TYPES,
+			copilotToken: env('detection_agentic_execution')?.COPILOT_GITHUB_TOKEN,
+			continueOnError: env('detection_conclusion')?.GH_AW_DETECTION_CONTINUE_ON_ERROR,
+		}, {
+			permissions: { 'copilot-requests': 'write' },
+			checkout: false,
+			outputTypes: '${{ needs.agent.outputs.output_types }}',
+			copilotToken: '${{ github.token }}',
+			continueOnError: 'false',
+		});
+	});
+
 	test('keeps the conclusion job unprivileged while issue reporting is disabled', () => {
-		const workflow = load(readFileSync(new URL('../../../.github/workflows/issue-triage.lock.yml', import.meta.url), 'utf8')) as {
-			jobs: Record<string, { permissions: Record<string, string>; steps: { id?: string; env?: Record<string, string> }[] }>;
-		};
 		const conclusion = workflow.jobs.conclusion;
 		const env = (id: string) => conclusion.steps.find(step => step.id === id)?.env;
 		assert.deepStrictEqual({

@@ -165,11 +165,6 @@ export class ImageCarouselEditor extends EditorPane implements IImageViewerEdito
 		return this._isCurrentVideo() || this._markUp ? undefined : this._viewer;
 	}
 
-	/** Whether the editor shows the markup of an image instead of its preview. */
-	get isMarkingUp(): boolean {
-		return !!this._markUp;
-	}
-
 	protected override createEditor(parent: HTMLElement): void {
 		this._container = h('div.image-carousel-editor').root;
 		parent.appendChild(this._container);

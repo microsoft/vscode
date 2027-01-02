@@ -149,6 +149,15 @@ suite('UriTemplate', () => {
 		testResolution('X{#hello}', variables, 'X#Hello%20World!');
 	});
 
+	test('query expansion skips lists with no members', () => {
+		const variables = { tags: [], q: 'test', empty: '' };
+		testResolution('{?tags}', variables, '');
+		testResolution('{?tags*,q}', variables, '?q=test');
+		testResolution('{&q,tags,empty}', variables, '&q=test&empty=');
+		testResolution('{&tags*}', variables, '');
+		testResolution('{?tags}', { tags: [''] }, '?tags=');
+	});
+
 	test('Level 3 - String expansion with multiple variables', () => {
 		// Test cases from RFC 6570 Section 1.2
 		const variables = {
@@ -454,6 +463,35 @@ suite('UriTemplate', () => {
 
 		// Form-style query continuation
 		testResolution('{&defined,undef,null,empty}', variables, '&defined=value&undef=&null=&empty=');
+	});
+
+	test('empty maps are treated as undefined', () => {
+		// RFC 6570 section 2.3: a map with no members is undefined
+		const variables = { x: '1024', y: '768', empty_keys: {} };
+
+		// Simple string, reserved and fragment expansion
+		testResolution('{empty_keys}', variables, '');
+		testResolution('{x,empty_keys}', variables, '1024');
+		testResolution('{+x,empty_keys*}', variables, '1024');
+		testResolution('{#empty_keys}', variables, '');
+		testResolution('{#empty_keys*}', variables, '');
+		testResolution('{#x,empty_keys}', variables, '#1024');
+
+		// Label expansion
+		testResolution('X{.empty_keys}', variables, 'X');
+		testResolution('X{.empty_keys*}', variables, 'X');
+
+		// Path-style parameters
+		testResolution('{;empty_keys}', variables, '');
+		testResolution('{;empty_keys*}', variables, '');
+		testResolution('{;x,empty_keys*,y}', variables, ';x=1024;y=768');
+
+		// Form-style query and continuation
+		testResolution('{?empty_keys}', variables, '');
+		testResolution('{?empty_keys*}', variables, '');
+		testResolution('{?x,empty_keys*,y}', variables, '?x=1024&y=768');
+		testResolution('{&empty_keys*}', variables, '');
+		testResolution('?fixed=yes{&x,empty_keys}', variables, '?fixed=yes&x=1024');
 	});
 
 	test('complex templates', () => {

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IAction, toAction } from '../../../../../../../base/common/actions.js';
+import { toAction } from '../../../../../../../base/common/actions.js';
 import { RunOnceScheduler } from '../../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
@@ -27,12 +27,9 @@ import { SessionType } from '../../../../common/chatSessionsService.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../../../common/languageModels.js';
 import { runLocalModelErrorAction } from '../../../agentSessions/agentHost/localModelErrorActions.js';
 import { formatLocalModelBytes, getLocalModelDrainingStreams, getLocalModelLoad, isLocalModelReload, LocalModelEntryPath, logLocalModelFlow } from '../../../agentSessions/agentHost/localModelSetupFlow.js';
-import { getModelConfigProperty, getModelConfigValueLabel, IModelConfigProperty, IModelConfigurationAccess, MODEL_CONFIG_GROUP_EFFORT, ModelConfigChangeListener } from './modelPickerModelConfig.js';
+import { createTabDetailsAction, getTabDetailsRowId, TAB_DETAILS_ACTION_ID } from '../../../languageModels/languageModelPickerTab.js';
+import { getModelConfigProperty, getModelConfigValueLabel, IModelConfigProperty, IModelConfigurationAccess, MODEL_CONFIG_GROUP_EFFORT, ModelConfigChangeListener } from '../../../languageModels/modelPickerModelConfig.js';
 
-/** Prefix of the ids of the "On This Device" rows that don't select a model; the rest is the family id. */
-export const LOCAL_MODEL_PICKER_ITEM_PREFIX = 'localModel:';
-/** Id of the row action that opens a family's detail page. */
-export const LOCAL_MODEL_DETAILS_ACTION_ID = 'chat.modelPicker.localModelDetails';
 const LOCAL_MODEL_ROW_CLASS = 'chat-model-picker-local-model';
 /** CSS class of the rows of families that aren't downloaded, which can't be selected. */
 const LOCAL_MODEL_UNAVAILABLE_ROW_CLASS = 'chat-model-picker-local-model-unavailable';
@@ -521,18 +518,6 @@ function isDirectModelOf(model: ILanguageModelChatMetadataAndIdentifier, family:
 	return model.metadata.targetChatSessionType === SessionType.AgentHostCopilot && matchesLocalModelRowId(family.install?.modelId, model.metadata.id);
 }
 
-/** The action on a family's row that opens its detail page, labelled with `summary` like a cloud model's. */
-export function createLocalModelDetailsAction(displayName: string, run: () => void, summary?: string): IAction {
-	return toAction({
-		id: LOCAL_MODEL_DETAILS_ACTION_ID,
-		label: summary ?? localize('localModel.action.details', "Details"),
-		tooltip: summary
-			? localize('localModel.action.detailsTooltipWithSummary', "{0} Details, {1}", displayName, summary)
-			: localize('localModel.action.detailsTooltip', "{0} Details", displayName),
-		run,
-	});
-}
-
 /** What the row of a family that isn't downloaded shows in place of an installed model's thinking level and context size. */
 export interface ILocalModelDownloadSlot {
 	/** "Download", "Set Up", the download's progress, e.g. "42%", "Paused", or a short error. */
@@ -605,7 +590,7 @@ function buildFamilyRow(family: ILocalModelFamilyV1, readiness: LocalModelReadin
 		tooltip,
 		run: () => host.select(model),
 	} : {
-		id: `${LOCAL_MODEL_PICKER_ITEM_PREFIX}${family.familyId}`,
+		id: getTabDetailsRowId(family.familyId),
 		enabled: true,
 		checked: false,
 		class: undefined,
@@ -631,10 +616,10 @@ function buildFamilyRow(family: ILocalModelFamilyV1, readiness: LocalModelReadin
 			...(slot?.action ? [LOCAL_MODEL_SLOT_ACTION_ROW_CLASS[slot.action]] : []),
 		].join(' '),
 		toolbarActions: [slot
-			? toAction({ id: LOCAL_MODEL_DETAILS_ACTION_ID, label: slot.label, tooltip: slot.tooltip, run: showDetails })
-			: createLocalModelDetailsAction(family.displayName, showDetails, summary?.label)],
+			? toAction({ id: TAB_DETAILS_ACTION_ID, label: slot.label, tooltip: slot.tooltip, run: showDetails })
+			: createTabDetailsAction(family.displayName, showDetails, summary?.label)],
 		toolbarLabels: true,
-		toolbarDialogActionIds: [LOCAL_MODEL_DETAILS_ACTION_ID],
+		toolbarDialogActionIds: [TAB_DETAILS_ACTION_ID],
 	};
 }
 

@@ -593,6 +593,31 @@ suite('Buffer', () => {
 			}
 		});
 
+		test('uses the Node Buffer encoder only for standard padded base64 when toBase64 is unavailable', function () {
+			const buffer = VSBuffer.fromByteArray([0xfb, 0xff]);
+			if (!VSBuffer.isNativeBuffer(buffer.buffer)) {
+				this.skip();
+			}
+
+			// Probe delegation on this instance only, including on runtimes that already have toBase64.
+			Object.defineProperties(buffer.buffer, {
+				toBase64: { value: undefined },
+				toString: { value: (encoding: string) => `native:${encoding}` },
+			});
+			assert.deepStrictEqual([
+				encodeBase64(buffer),
+				encodeBase64(buffer, false),
+				encodeBase64(buffer, true, true),
+				encodeBase64(buffer, false, true),
+			], ['native:base64', '+/8', '-_8=', '-_8']);
+		});
+
+		test('encodes a plain Uint8Array without toBase64 even when Node Buffers are available', () => {
+			const buffer = VSBuffer.fromString('hello', { dontUseNodeBuffer: true });
+			Object.defineProperty(buffer.buffer, 'toBase64', { value: undefined });
+			assert.strictEqual(encodeBase64(buffer), 'aGVsbG8=');
+		});
+
 		test('encodes and decodes base64 variants and large payloads', () => {
 			const payload = new Uint8Array(257);
 			for (let i = 0; i < payload.length; i++) {
