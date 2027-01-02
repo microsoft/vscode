@@ -9,9 +9,10 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as cp from 'child_process';
 import { LogOutputChannel, window } from 'vscode';
 import { getGitErrorHint, isGitHubFileSizeLimitError } from '../notification';
-import { fromNow, isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
+import { fromNow, isDescendant, pathEquals, realpathNative, relativePathWithNoFallback, splitInChunks } from '../util';
 
 suite('git', () => {
 	suite('isGitHubFileSizeLimitError', () => {
@@ -123,6 +124,66 @@ suite('git', () => {
 				assert.strictEqual(path.basename(await git.getRepositoryRoot(clone)), 'repo%20name');
 			} finally {
 				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
+		test('resolves subst drive repository roots accurately on Windows', async function () {
+			if (process.platform !== 'win32') {
+				this.skip();
+				return;
+			}
+
+			const usedLetters = new Set(
+				cp.execFileSync('subst', { encoding: 'utf8' })
+					.split(/\r?\n/)
+					.map(line => /^([A-Za-z]):/.exec(line)?.[1].toUpperCase())
+					.filter((l): l is string => !!l)
+			);
+			const driveLetter = ['Z', 'Y', 'X', 'W', 'V', 'U', 'T']
+				.find(letter => !usedLetters.has(letter) && !fs.existsSync(`${letter}:\\`));
+			if (!driveLetter) {
+				this.skip();
+				return;
+			}
+
+			const drive = `${driveLetter}:`;
+			const base = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-subst-'));
+			const repo = path.join(base, 'repo');
+			const sub = path.join(repo, 'sub');
+			let mounted = false;
+
+			const mount = (target: string) => {
+				if (mounted) {
+					cp.execFileSync('subst', [drive, '/D']);
+				}
+				cp.execFileSync('subst', [drive, target]);
+				mounted = true;
+			};
+
+			try {
+				await fs.promises.mkdir(sub, { recursive: true });
+				await git.init(repo);
+				const repoRealPath = await realpathNative(repo);
+
+				// Case 1: subst maps to a parent directory of the repository
+				mount(base);
+				assert.ok(pathEquals(await git.getRepositoryRoot(`${drive}\\repo`), `${drive}\\repo`));
+				assert.ok(pathEquals(await git.getRepositoryRoot(`${drive}\\repo\\sub`), `${drive}\\repo`));
+				assert.ok(pathEquals(await realpathNative(`${drive}\\repo`), repoRealPath));
+
+				// Case 2: subst maps directly to the repository root
+				mount(repo);
+				assert.ok(pathEquals(await git.getRepositoryRoot(`${drive}\\`), `${drive}\\`));
+				assert.ok(pathEquals(await realpathNative(`${drive}\\`), repoRealPath));
+
+				// Case 3: subst maps to a subdirectory inside the repository (must not clamp to Z:\)
+				mount(sub);
+				assert.ok(pathEquals(await git.getRepositoryRoot(`${drive}\\`), repoRealPath));
+			} finally {
+				if (mounted) {
+					cp.execFileSync('subst', [drive, '/D']);
+				}
+				await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 			}
 		});
 

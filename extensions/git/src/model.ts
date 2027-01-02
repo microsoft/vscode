@@ -7,7 +7,7 @@ import { workspace, WorkspaceFoldersChangeEvent, Uri, window, Event, EventEmitte
 import TelemetryReporter from '@vscode/extension-telemetry';
 import { IRepositoryResolver, Repository, RepositoryState } from './repository';
 import { memoize, sequentialize, debounce } from './decorators';
-import { dispose, anyEvent, filterEvent, isDescendant, Limiter, pathEquals, toDisposable, eventToPromise } from './util';
+import { dispose, anyEvent, filterEvent, isDescendant, Limiter, pathEquals, realpathNative, toDisposable, eventToPromise } from './util';
 import { Git } from './git';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -327,6 +327,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	 * Value - canonical path of the workspace folder
 	 */
 	private _workspaceFolders = new Map<string, string>();
+	private _repositoryAliases = new WeakMap<Repository, { aliasPath: string; canonicalPath: string }[]>();
 
 	private readonly _repositoryCache: RepositoryCache;
 	get repositoryCache(): RepositoryCache {
@@ -686,6 +687,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		const existingRepository = await this.getRepositoryExact(repoPath);
 		if (existingRepository) {
 			this.logger.trace(`[Model][openRepository] Repository for path ${repoPath} already exists: ${existingRepository.root}`);
+			await this.recordAliasIfDisjoint(existingRepository, repoPath);
 			return existingRepository;
 		}
 
@@ -709,6 +711,8 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			const existingRepository = await this.getRepositoryExact(repositoryRoot);
 			if (existingRepository) {
 				this.logger.trace(`[Model][openRepository] Repository for path ${repositoryRoot} already exists: ${existingRepository.root}`);
+				await this.recordAliasIfDisjoint(existingRepository, repositoryRoot);
+				await this.recordAliasIfDisjoint(existingRepository, repoPath);
 				return existingRepository;
 			}
 
@@ -789,6 +793,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 			this.open(repository, isFolderLocation);
 			this._closedRepositoriesManager.deleteRepository(repository.root);
+			await this.recordAliasIfDisjoint(repository, repoPath);
 
 			this.logger.info(`[Model][openRepository] Opened repository (path): ${repository.root}`);
 			this.logger.info(`[Model][openRepository] Opened repository (real path): ${repository.rootRealPath ?? repository.root}`);
@@ -830,9 +835,41 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		}
 	}
 
+	private recordRepositoryAlias(repository: Repository, aliasPath: string, canonicalPath?: string): void {
+		const normalizedAlias = Uri.file(aliasPath).fsPath;
+		if (pathEquals(repository.root, normalizedAlias) || (repository.rootRealPath && pathEquals(repository.rootRealPath, normalizedAlias))) {
+			return;
+		}
+		const normalizedCanonical = Uri.file(canonicalPath ?? repository.rootRealPath ?? repository.root).fsPath;
+		const aliases = this._repositoryAliases.get(repository) ?? [];
+		const existing = aliases.find(a => pathEquals(a.aliasPath, normalizedAlias));
+		if (existing) {
+			existing.canonicalPath = normalizedCanonical;
+		} else {
+			aliases.push({ aliasPath: normalizedAlias, canonicalPath: normalizedCanonical });
+		}
+		this._repositoryAliases.set(repository, aliases);
+	}
+
+	private async recordAliasIfDisjoint(repository: Repository, candidatePath: string, canonicalPath?: string): Promise<void> {
+		const normalizedCandidate = Uri.file(candidatePath).fsPath;
+		if (isDescendant(repository.root, normalizedCandidate) || (repository.rootRealPath && isDescendant(repository.rootRealPath, normalizedCandidate))) {
+			return;
+		}
+		let resolvedCanonical = canonicalPath;
+		if (!resolvedCanonical) {
+			try {
+				resolvedCanonical = await realpathNative(normalizedCandidate);
+			} catch {
+				resolvedCanonical = repository.rootRealPath ?? repository.root;
+			}
+		}
+		this.recordRepositoryAlias(repository, normalizedCandidate, resolvedCanonical);
+	}
+
 	private async getRepositoryRootRealPath(repositoryRoot: string): Promise<string | undefined> {
 		try {
-			const repositoryRootRealPath = await fs.promises.realpath(repositoryRoot);
+			const repositoryRootRealPath = await realpathNative(repositoryRoot);
 			return !pathEquals(repositoryRoot, repositoryRootRealPath) ? repositoryRootRealPath : undefined;
 		} catch (err) {
 			this.logger.warn(`[Model][getRepositoryRootRealPath] Failed to get repository realpath for "${repositoryRoot}": ${err}`);
@@ -1085,8 +1122,8 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		}
 
 		try {
-			// Use the repository real path
-			const repoPathRealPath = await fs.promises.realpath(repoPath, { encoding: 'utf8' });
+			// Use the repository real path (realpathNative also resolves Windows subst drives)
+			const repoPathRealPath = await realpathNative(repoPath);
 			const openRepositoryRealPath = this.openRepositories
 				.find(r => pathEquals(r.repository.rootRealPath ?? r.repository.root, repoPathRealPath));
 
@@ -1128,16 +1165,40 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 				resourcePath = hint.fsPath;
 			}
 
-			outer:
-			for (const liveRepository of this.openRepositories.sort((a, b) => b.repository.root.length - a.repository.root.length)) {
-				if (!isDescendant(liveRepository.repository.root, resourcePath)) {
-					continue;
+			const candidateResourcePaths = new Set<string>([resourcePath]);
+			for (const liveRepository of this.openRepositories) {
+				for (const alias of this._repositoryAliases?.get(liveRepository.repository) ?? []) {
+					if (isDescendant(alias.aliasPath, resourcePath)) {
+						candidateResourcePaths.add(path.join(alias.canonicalPath, path.relative(alias.aliasPath, resourcePath)));
+					}
+				}
+			}
+
+			const matches: { liveRepository: OpenRepository; matchedRoot: string; matchedResourcePath: string }[] = [];
+			for (const liveRepository of this.openRepositories) {
+				const repository = liveRepository.repository;
+				let bestMatch: { matchedRoot: string; matchedResourcePath: string } | undefined;
+				for (const candidatePath of candidateResourcePaths) {
+					for (const root of [repository.root, repository.rootRealPath]) {
+						if (root && isDescendant(root, candidatePath) && (!bestMatch || root.length > bestMatch.matchedRoot.length)) {
+							bestMatch = { matchedRoot: root, matchedResourcePath: candidatePath };
+						}
+					}
 				}
 
-				for (const submodule of liveRepository.repository.submodules) {
-					const submoduleRoot = path.join(liveRepository.repository.root, submodule.path);
+				if (bestMatch) {
+					matches.push({ liveRepository, matchedRoot: bestMatch.matchedRoot, matchedResourcePath: bestMatch.matchedResourcePath });
+				}
+			}
 
-					if (isDescendant(submoduleRoot, resourcePath)) {
+			matches.sort((a, b) => b.matchedRoot.length - a.matchedRoot.length);
+
+			outer:
+			for (const { liveRepository, matchedRoot, matchedResourcePath } of matches) {
+				for (const submodule of liveRepository.repository.submodules) {
+					const submoduleRoot = path.join(matchedRoot, submodule.path);
+
+					if (isDescendant(submoduleRoot, matchedResourcePath)) {
 						continue outer;
 					}
 				}
@@ -1301,7 +1362,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 		if (!result) {
 			try {
-				result = await fs.promises.realpath(workspaceFolder.uri.fsPath, { encoding: 'utf8' });
+				result = await realpathNative(workspaceFolder.uri.fsPath);
 				this._workspaceFolders.set(workspaceFolder.uri.fsPath, result);
 			} catch (err) {
 				// noop - Workspace folder does not exist

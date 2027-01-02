@@ -6,7 +6,7 @@
 import { Event, Disposable, EventEmitter, SourceControlHistoryItemRef, l10n, workspace, Uri, DiagnosticSeverity, env, SourceControlHistoryItem } from 'vscode';
 import { basename, dirname, normalize, parse, sep, relative } from 'path';
 import { Readable } from 'stream';
-import { promises as fs, createReadStream } from 'fs';
+import { promises as fs, createReadStream, realpath } from 'fs';
 import byline from 'byline';
 import { Stash } from './git';
 
@@ -343,6 +343,22 @@ export function isDescendant(parent: string, descendant: string): boolean {
 
 export function pathEquals(a: string, b: string): boolean {
 	return normalizePath(a) === normalizePath(b);
+}
+
+/**
+ * Resolves a path to its canonical OS path. Unlike `fs.promises.realpath`,
+ * `fs.realpath.native` also resolves Windows `subst` drives.
+ */
+export function realpathNative(filePath: string): Promise<string> {
+	return new Promise((resolve, reject) => {
+		realpath.native(filePath, { encoding: 'utf8' }, (err, resolvedPath) => {
+			if (err) {
+				reject(err);
+			} else {
+				resolve(resolvedPath);
+			}
+		});
+	});
 }
 
 /**
