@@ -90,6 +90,10 @@ describe('Notebook math', () => {
 		{ source: `<div><span><div>one</span></div>\n\n${probe}\n\n</div>`, text: ['&lt;'] },
 		{ source: '<div>$a &lt b$ and $c &#60 d$</div>', text: ['a<b', 'c<d'] },
 		{ source: '<div><svg><p>$x$</p></svg> $y$</div>', text: ['x', 'y'] },
+		{ source: '<div><svg><font \u00a0color=red>$x$</font></svg> $y$</div>', text: ['y'] },
+		{ source: '<table><tr><td><pre>literal<th>$x$<td><code>literal<td>$y$</table>', text: ['x', 'y'] },
+		{ source: '[$ a<br>b $](url) then $ z $', text: ['z'] },
+		{ source: '<div>$ a<br>b $ then $ z $</div>', text: ['z'] },
 		{ source: '<div><svg><!--\n\n--><svg></svg></svg> $a<b>c$</b> then $z$', text: ['z'] },
 		{ source: 'Before <svg>label  \n$x$</svg> and <math> *label $y$* </math>', text: ['x', 'y'] },
 		{ source: '<svg>\n\n~~~\ncode\n~~~\n\n$$x$$', text: ['x'] },
@@ -186,9 +190,9 @@ describe('Notebook math', () => {
 				const renderer = await openNotebook();
 				const inputs = prefixes.map(prefix => {
 					const source = `${prefix}\n\n${probe}`;
-					return { source, preview: previewParser.render(source), reference: plain.render(`${prefix}\n\nPROBE`) };
+					return { prefix, source, preview: previewParser.render(source), reference: plain.render(`${prefix}\n\nPROBE`) };
 				});
-				const results = await renderer.evaluate((render, inputs) => inputs.map(({ source, preview, reference }) => {
+				const results = await renderer.evaluate((render, inputs) => inputs.map(({ prefix, source, preview, reference }) => {
 					const parse = (html: string) => new DOMParser().parseFromString(html, 'text/html').body;
 					const stock = parse(reference);
 					const paragraph = Array.from(stock.querySelectorAll('p')).find(p => p.textContent === 'PROBE')!;
@@ -197,14 +201,16 @@ describe('Notebook math', () => {
 						formulas: Array.from(root.querySelectorAll('.katex-html'), node => node.textContent),
 					});
 					return {
+						prefix,
 						expected: { heading: read(stock).heading, formulas: [paragraph.closest('select') ? '&lt;' : '&amp;lt;'] },
 						preview: read(parse(preview)),
 						notebook: read(render(source, 'text/markdown')),
 					};
 				}), inputs);
-				for (const { expected, preview, notebook } of results) {
-					assert.deepStrictEqual({ preview, notebook }, { preview: expected, notebook: expected });
-				}
+				assert.deepStrictEqual(
+					results.map(({ prefix, preview, notebook }) => ({ prefix, preview, notebook })),
+					results.map(({ prefix, expected }) => ({ prefix, preview: expected, notebook: expected }))
+				);
 			});
 		}
 
@@ -269,7 +275,14 @@ describe('Notebook math', () => {
 				const images = render(`![${tex}](a.png) ![caption\n${tex}](b.png)`, 'text/markdown');
 				const root = render('Before\n\\begin{equation}x\\end{equation} after $y$', 'text/markdown');
 				const display = root.querySelector('p > span.katex-block');
+				const matrix = '\\begin{bmatrix}1\\end{bmatrix}';
 				return {
+					continuations: ['\\operatorname*{rank}(A)', '\\verb|x|'].map(command => {
+						const tex = `${matrix} + ${command}`;
+						const displayHtml = (source: string) => render(source, 'text/markdown').querySelector('.katex-display .katex-html')?.innerHTML;
+						const bare = displayHtml(tex);
+						return !!bare && bare === displayHtml(`$$${tex}$$`);
+					}),
 					alt: Array.from(images.querySelectorAll('img'), img => img.alt),
 					paragraphs: root.querySelectorAll('p').length,
 					before: display?.previousSibling?.textContent,
@@ -278,6 +291,7 @@ describe('Notebook math', () => {
 				};
 			});
 			assert.deepStrictEqual(actual, {
+				continuations: [true, true],
 				alt: ['\\begin{equation}x\\end{equation}', 'caption\n\\begin{equation}x\\end{equation}'],
 				paragraphs: 1, before: 'Before', after: ' after ', formulas: ['x', 'y'],
 			});
