@@ -30,8 +30,10 @@ import { toErrorMessage } from '../../../../util/common/errorMessage';
 import { getImageMimeTypeFromBytes } from '../../../../util/common/imageUtils';
 import { CancellationToken } from '../../../../util/vs/base/common/cancellation';
 import { isCancellationError } from '../../../../util/vs/base/common/errors';
+import { IDisposable } from '../../../../util/vs/base/common/lifecycle';
 import { getExtensionForMimeType } from '../../../../util/vs/base/common/mime';
 import { URI, UriComponents } from '../../../../util/vs/base/common/uri';
+import { generateUuid } from '../../../../util/vs/base/common/uuid';
 import { IInstantiationService, ServicesAccessor } from '../../../../util/vs/platform/instantiation/common/instantiation';
 import { ServiceCollection } from '../../../../util/vs/platform/instantiation/common/serviceCollection';
 import { LanguageModelDataPart, LanguageModelDataPart2, LanguageModelPartAudience, LanguageModelPromptTsxPart, LanguageModelTextPart, LanguageModelTextPart2, LanguageModelToolMCPSource, LanguageModelToolResult } from '../../../../vscodeTypes';
@@ -342,7 +344,16 @@ function buildToolResultElement(accessor: ServicesAccessor, props: ToolResultOpt
 						sessionTranscriptService.logToolExecutionStart(transcriptSessionId, props.toolCall.id, props.toolCall.name, parsedArgs);
 					}
 
-					toolResult = await toolsService.invokeToolWithEndpoint(props.toolCall.name, invocationOptions, promptEndpoint, props.token);
+					let invocationContext: IDisposable | undefined;
+					try {
+						if (copilotTool?.registerInvocationContext) {
+							invocationOptions.chatInteractionId = generateUuid();
+							invocationContext = copilotTool.registerInvocationContext(invocationOptions.chatInteractionId, promptContext, props.token);
+						}
+						toolResult = await toolsService.invokeToolWithEndpoint(props.toolCall.name, invocationOptions, promptEndpoint, props.token);
+					} finally {
+						invocationContext?.dispose();
+					}
 					sendInvokedToolTelemetry(instantiationService, promptEndpoint, telemetryService, props.toolCall.name, toolResult, {
 						conversationId: promptContext.conversation?.sessionId,
 						requestId: props.requestId,

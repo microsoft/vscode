@@ -26,10 +26,10 @@ import { findLast } from '../../../util/vs/base/common/arraysFind';
 import { raceCancellation, StatefulPromise } from '../../../util/vs/base/common/async';
 import { isCancellationError } from '../../../util/vs/base/common/errors';
 import { createSingleCallFunction } from '../../../util/vs/base/common/functional';
-import { DisposableStore, toDisposable } from '../../../util/vs/base/common/lifecycle';
+import { combinedDisposable, DisposableStore, toDisposable } from '../../../util/vs/base/common/lifecycle';
 import { isEqual } from '../../../util/vs/base/common/resources';
 import { IInstantiationService } from '../../../util/vs/platform/instantiation/common/instantiation';
-import { EndOfLine, EventEmitter, LanguageModelPromptTsxPart, LanguageModelTextPart, LanguageModelToolResult, MarkdownString, NotebookCellData, NotebookCellKind, NotebookEdit, NotebookRange, Position, Range, TextEdit } from '../../../vscodeTypes';
+import { EndOfLine, EventEmitter, LanguageModelError, LanguageModelPromptTsxPart, LanguageModelTextPart, LanguageModelToolResult, MarkdownString, NotebookCellData, NotebookCellKind, NotebookEdit, NotebookRange, Position, Range, TextEdit, WorkspaceEdit } from '../../../vscodeTypes';
 import { IBuildPromptContext } from '../../prompt/common/intents';
 import { renderPromptElementJSON } from '../../prompts/node/base/promptRenderer';
 import { Tag } from '../../prompts/node/base/tag';
@@ -59,9 +59,32 @@ class ErrorWithTelemetrySafeReason extends Error {
 		super(message);
 	}
 }
+
+type NotebookEditStream = Pick<vscode.ChatResponseStream, 'notebookEdit' | 'textEdit'>;
+
+/**
+ * Collects the notebook and cell edits that would otherwise go to a chat response stream, so they
+ * can be applied to the notebook document when the tool is invoked without a stream.
+ */
+class WorkspaceEditStream implements NotebookEditStream {
+	readonly edit = new WorkspaceEdit();
+
+	notebookEdit(target: vscode.Uri, edits: NotebookEdit | NotebookEdit[] | true): void {
+		if (edits !== true) {
+			this.edit.set(target, asArray(edits));
+		}
+	}
+
+	textEdit(target: vscode.Uri, edits: TextEdit | TextEdit[] | true): void {
+		if (edits !== true) {
+			this.edit.set(target, asArray(edits));
+		}
+	}
+}
+
 export class EditNotebookTool implements ICopilotTool<IEditNotebookToolParams> {
 	public static toolName = ToolName.EditNotebook;
-	private promptContext?: IBuildPromptContext;
+	private readonly invocationContexts = new Map<string, IBuildPromptContext>();
 
 	constructor(
 		@IPromptPathRepresentationService protected readonly promptPathRepresentationService: IPromptPathRepresentationService,
@@ -75,21 +98,24 @@ export class EditNotebookTool implements ICopilotTool<IEditNotebookToolParams> {
 	) { }
 
 	async invoke(options: vscode.LanguageModelToolInvocationOptions<IEditNotebookToolParams>, token: vscode.CancellationToken) {
+		const { chatRequestId } = options;
+		const telemetryModel = this.getTelemetryModel(options);
+		const report = (send: (model: string | undefined) => void | Promise<void>) => {
+			void telemetryModel.then(send).catch(() => this.logger.error('[Notebook] Failed to send edit telemetry.'));
+		};
 		let uri = this.promptPathRepresentationService.resolveFilePath(options.input.filePath);
 		if (!uri) {
-			sendEditNotebookToolOutcomeTelemetry(this.telemetryService, this.endpointProvider, options, 'invalid_file_path');
+			report(model => sendEditNotebookToolOutcomeTelemetry(this.telemetryService, chatRequestId, model, 'invalid_file_path'));
 			throw new ErrorWithTelemetrySafeReason(`Invalid file path`, 'invalid_file_path');
 		}
 		// Sometimes we get the notebook cell Uri in the resource.
 		// Resolve this to notebook.
 		uri = findNotebook(uri, this.workspaceService.notebookDocuments)?.uri || uri;
 
-		// Validate parameters
-		const stream = this.promptContext?.stream;
-		if (!stream) {
-			sendEditNotebookToolOutcomeTelemetry(this.telemetryService, this.endpointProvider, options, 'invalid_input_no_stream');
-			throw new ErrorWithTelemetrySafeReason(`Invalid input, no stream`, 'invalid_input_no_stream');
-		}
+		const promptContext = options.chatInteractionId ? this.invocationContexts.get(options.chatInteractionId) : undefined;
+
+		// Standalone calls edit the live notebook without saving unrelated dirty cells.
+		const stream: NotebookEditStream = promptContext?.stream ?? new WorkspaceEditStream();
 
 		let notebook: vscode.NotebookDocument;
 		try {
@@ -100,7 +126,7 @@ export class EditNotebookTool implements ICopilotTool<IEditNotebookToolParams> {
 			} else {
 				// Possible the notebook does not exist and model is trying to create a new notebook.
 				// Edit tool doesn't support creating a new notebook.
-				const editFileToolExists = this.promptContext?.tools?.availableTools?.some(t => t.name === ToolName.EditFile);
+				const editFileToolExists = promptContext?.tools?.availableTools?.some(t => t.name === ToolName.EditFile);
 				const toolToCreateFile = editFileToolExists ? ToolName.EditFile : ToolName.CreateFile;
 				const message = error.message || error.toString();
 				throw new Error(`${message}\nIf trying to create a Notebook, then first use the ${toolToCreateFile} tool to create an empty notebook.`);
@@ -108,9 +134,9 @@ export class EditNotebookTool implements ICopilotTool<IEditNotebookToolParams> {
 		}
 
 		const notebookUri = notebook.uri;
-		const provider = this.alternativeNotebookContent.create(this.alternativeNotebookContent.getFormat(this.promptContext?.request?.model));
+		const provider = this.alternativeNotebookContent.create(this.alternativeNotebookContent.getFormat(promptContext?.request?.model));
 		if (token.isCancellationRequested) {
-			sendEditNotebookToolOutcomeTelemetry(this.telemetryService, this.endpointProvider, options, 'cancelled');
+			report(model => sendEditNotebookToolOutcomeTelemetry(this.telemetryService, chatRequestId, model, 'cancelled'));
 			return;
 		}
 
@@ -214,7 +240,7 @@ export class EditNotebookTool implements ICopilotTool<IEditNotebookToolParams> {
 					}
 					const existingCell = notebook.cellAt(cellIndex);
 					expectedCellEdits.push({ type: 'existing', cell: existingCell, index: cellIndex });
-					sendEditNotebookCellTelemetry(this.telemetryService, false, existingCell.document.uri, options, this.endpointProvider);
+					report(model => sendEditNotebookCellTelemetry(this.telemetryService, false, existingCell.document.uri, chatRequestId, model));
 					const edit = new TextEdit(new Range(new Position(0, 0), existingCell.document.lineAt(existingCell.document.lineCount - 1).range.end), newCode);
 					stream.textEdit(existingCell.document.uri, edit);
 					expectedCellTextEdits.push([existingCell.document.uri, edit]);
@@ -229,6 +255,10 @@ export class EditNotebookTool implements ICopilotTool<IEditNotebookToolParams> {
 				return;
 			}
 
+			if (stream instanceof WorkspaceEditStream && !await this.workspaceService.applyEdit(stream.edit)) {
+				throw new ErrorWithTelemetrySafeReason('None of the edits were applied as the notebook could not be updated', 'apply_edit_failed');
+			}
+
 			done.fire();
 
 			// Possible this logic for waiting for edits is wrong.
@@ -240,7 +270,7 @@ export class EditNotebookTool implements ICopilotTool<IEditNotebookToolParams> {
 						const summaryOfPendingEdits = summarizeEdits(expectedCellEdits);
 						this.logger.error(`[Notebook] Timed out waiting for cell operations to complete.`, `${summaryOfExpectedEdits}. Pending Cell Edits ${summaryOfPendingEdits}`);
 					}
-					if (expectedCellEdits.length) {
+					if (expectedCellTextEdits.length) {
 						const summaryOfPendingEdits = summarizeTextEdits(notebook, expectedCellTextEdits);
 						this.logger.error(`[Notebook] Timed out waiting for cell text edit operations to complete.`, `${summaryOfExpectedEdits}. Pending Text Edits ${summaryOfPendingEdits}`);
 					}
@@ -254,21 +284,19 @@ export class EditNotebookTool implements ICopilotTool<IEditNotebookToolParams> {
 				return;
 			}
 
-			// If we timedout waiting for edit operations to complete, we don't want to return the result.
 			if (timeoutPromise.isResolved) {
-				return new LanguageModelToolResult([
-					new LanguageModelTextPart(
-						`Notebook edited successfully. Use the ${ToolName.ReadFile} file tool to get the latest content of the notebook file`
-					)
-				]);
+				throw new ErrorWithTelemetrySafeReason(`The notebook edit was submitted, but VS Code could not confirm that it was applied. Use ${ToolName.GetNotebookSummary} to check the open notebook before retrying.`, 'edit_not_confirmed');
 			}
 
+			const appliedToDocumentPart = stream instanceof WorkspaceEditStream
+				? [new LanguageModelTextPart('The edit was applied to the notebook open in VS Code and may not be saved to disk yet. Do not edit the notebook file on disk; keep using this tool to change the notebook.')]
+				: [];
 			return new LanguageModelToolResult([
 				new LanguageModelPromptTsxPart(
 					await renderPromptElementJSON(
 						this.instantiationService,
 						EditFileResult,
-						{ document: notebook, changes: cells, languageModel: this.promptContext?.request?.model },
+						{ document: notebook, changes: cells, languageModel: promptContext?.request?.model },
 						// If we are not called with tokenization options, have _some_ fake tokenizer
 						// otherwise we end up returning the entire document
 						options.tokenizationOptions ?? {
@@ -277,7 +305,8 @@ export class EditNotebookTool implements ICopilotTool<IEditNotebookToolParams> {
 						},
 						token,
 					),
-				)
+				),
+				...appliedToDocumentPart,
 			]);
 		} catch (error) {
 			if (isCancellationError(error)) {
@@ -290,17 +319,18 @@ export class EditNotebookTool implements ICopilotTool<IEditNotebookToolParams> {
 		} finally {
 			disposables.dispose();
 			if (!failureReason) {
-				sendEditNotebookCellOperationsTelemetry(this.telemetryService, this.endpointProvider, options, editOperation);
+				report(model => sendEditNotebookCellOperationsTelemetry(this.telemetryService, chatRequestId, model, editOperation));
 			}
-			sendEditNotebookToolOutcomeTelemetry(this.telemetryService, this.endpointProvider, options, failureReason ?? 'success', failureData);
-			sendEditNotebookTelemetry(this.telemetryService, this.endpointProvider, 'notebookEdit', notebookUri, this.promptContext?.requestId, options.model ?? this.promptContext?.request?.model);
+			report(model => sendEditNotebookToolOutcomeTelemetry(this.telemetryService, chatRequestId, model, failureReason ?? 'success', failureData));
+			report(model => sendEditNotebookTelemetry(this.telemetryService, this.endpointProvider, 'notebookEdit', notebookUri, promptContext?.requestId, model ?? promptContext?.request?.model));
 		}
 
 	}
 
-	async resolveInput(input: IEditNotebookToolParams, promptContext: IBuildPromptContext): Promise<IEditNotebookToolParams> {
-		this.promptContext = promptContext;
-		return input;
+	registerInvocationContext(id: string, promptContext: IBuildPromptContext, token: vscode.CancellationToken): vscode.Disposable {
+		this.invocationContexts.set(id, promptContext);
+		const clear = () => this.invocationContexts.delete(id);
+		return combinedDisposable(token.onCancellationRequested(clear), toDisposable(clear));
 	}
 
 	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<IEditNotebookToolParams>, token: vscode.CancellationToken): Promise<vscode.PreparedToolInvocation> {
@@ -309,7 +339,7 @@ export class EditNotebookTool implements ICopilotTool<IEditNotebookToolParams> {
 		const confirmation = await this.instantiationService.invokeFunction(
 			createEditConfirmation,
 			[uri],
-			this.promptContext?.allowedEditUris,
+			(options.chatInteractionId ? this.invocationContexts.get(options.chatInteractionId) : undefined)?.allowedEditUris,
 			async () => {
 				const codeblock = '\n\n' + createFencedCodeBlock(options.input.language || 'python', asArray(options.input.newCode || '').join('\n'));
 				switch (options.input.editType) {
@@ -332,6 +362,18 @@ export class EditNotebookTool implements ICopilotTool<IEditNotebookToolParams> {
 			...confirmation,
 			invocationMessage: new MarkdownString(l10n.t('Edit {0}', formatUriForFileWidget(uri)))
 		};
+	}
+
+	private async getTelemetryModel(options: vscode.LanguageModelToolInvocationOptions<IEditNotebookToolParams>): Promise<string | undefined> {
+		try {
+			const model = options.model;
+			return model && (await this.endpointProvider.getChatEndpoint(model)).model;
+		} catch (error) {
+			if (!(error instanceof LanguageModelError && error.code === LanguageModelError.NotFound.name)) {
+				this.logger.error('[Notebook] Failed to resolve the model for edit telemetry.');
+			}
+			return undefined;
+		}
 	}
 
 	private validateInput({ editType, cellId, newCode }: { editType: 'edit' | 'insert' | 'delete'; cellId: string; newCode: string | undefined }, notebook: vscode.NotebookDocument) {
@@ -647,9 +689,7 @@ export async function sendEditNotebookTelemetry(telemetryService: ITelemetryServ
 	);
 }
 
-async function sendEditNotebookToolOutcomeTelemetry(telemetryService: ITelemetryService, endpointProvider: IEndpointProvider | undefined, options: vscode.LanguageModelToolInvocationOptions<IEditNotebookToolParams>, outcome: string, failureData?: string) {
-	const model = (options.model && endpointProvider && (await endpointProvider.getChatEndpoint(options.model)).model);
-
+function sendEditNotebookToolOutcomeTelemetry(telemetryService: ITelemetryService, requestId: string | undefined, model: string | undefined, outcome: string, failureData?: string) {
 	/* __GDPR__
 		"editNotebook.toolOutcome" : {
 			"owner": "donjayamanne",
@@ -662,12 +702,11 @@ async function sendEditNotebookToolOutcomeTelemetry(telemetryService: ITelemetry
 		}
 	*/
 	telemetryService.sendMSFTTelemetryEvent('editNotebook.toolOutcome',
-		{ requestId: options.chatRequestId, outcome, model, failureData }, { isNotebook: 1 }
+		{ requestId, outcome, model, failureData }, { isNotebook: 1 }
 	);
 }
 
-async function sendEditNotebookCellOperationsTelemetry(telemetryService: ITelemetryService, endpointProvider: IEndpointProvider | undefined, options: vscode.LanguageModelToolInvocationOptions<IEditNotebookToolParams>, editOperation: 'insert' | 'edit' | 'delete' | undefined) {
-	const model = (options.model && endpointProvider && (await endpointProvider.getChatEndpoint(options.model)).model);
+function sendEditNotebookCellOperationsTelemetry(telemetryService: ITelemetryService, requestId: string | undefined, model: string | undefined, editOperation: 'insert' | 'edit' | 'delete' | undefined) {
 	/* __GDPR__
 		"editNotebook.cellEditOps" : {
 			"owner": "donjayamanne",
@@ -681,7 +720,7 @@ async function sendEditNotebookCellOperationsTelemetry(telemetryService: ITeleme
 		}
 	*/
 	telemetryService.sendMSFTTelemetryEvent('editNotebook.cellEditOps',
-		{ requestId: options.chatRequestId, model },
+		{ requestId, model },
 		{
 			isNotebook: 1,
 			insert: editOperation === 'insert' ? 1 : 0,
@@ -691,9 +730,8 @@ async function sendEditNotebookCellOperationsTelemetry(telemetryService: ITeleme
 	);
 }
 
-async function sendEditNotebookCellTelemetry(telemetryService: ITelemetryService, hasCodeMarker: boolean, resource: vscode.Uri, options: vscode.LanguageModelToolInvocationOptions<IEditNotebookToolParams>, endpointProvider: IEndpointProvider) {
+async function sendEditNotebookCellTelemetry(telemetryService: ITelemetryService, hasCodeMarker: boolean, resource: vscode.Uri, requestId: string | undefined, model: string | undefined) {
 	const resourceHash = await createSha256Hash(resource.fsPath);
-	const model = options.model && (await endpointProvider.getChatEndpoint(options.model)).model;
 
 	/* __GDPR__
 		"editNotebook.editCellWithCodeMarker" : {
@@ -707,7 +745,7 @@ async function sendEditNotebookCellTelemetry(telemetryService: ITelemetryService
 		}
 	*/
 	telemetryService.sendMSFTTelemetryEvent('editNotebook.editCellWithCodeMarker',
-		{ requestId: options.chatRequestId, resourceHash, model }, { hasCodeMarker: hasCodeMarker ? 1 : 0, isNotebook: 1 }
+		{ requestId, resourceHash, model }, { hasCodeMarker: hasCodeMarker ? 1 : 0, isNotebook: 1 }
 	);
 }
 
