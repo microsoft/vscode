@@ -12630,6 +12630,39 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+	test('refreshes the session total for Next Action Prediction usage during an abort without reporting the turn\'s usage', async () => {
+		const logService = new CapturingLogService();
+		const { session, mockSession, signals } = await createAgentSession(disposables, { logService });
+
+		session.resetTurnState('turn-usage');
+		mockSession.fire('assistant.usage', {
+			model: 'claude-sonnet-4.6',
+			inputTokens: 10,
+			outputTokens: 20,
+			copilotUsage: { totalNanoAiu: 500_000_000, tokenDetails: [] },
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		await timeout(0);
+		await session.abort();
+		mockSession.fire('assistant.usage', {
+			model: 'gpt-6.1-sol',
+			inputTokens: 5000,
+			outputTokens: 30,
+			initiator: 'next-action-prediction',
+			copilotUsage: { totalNanoAiu: 300_000_000, tokenDetails: [] },
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			active: session.hasActiveTurn,
+			sessionTotal: signals.flatMap(signal => signal.kind === 'chat_usage' ? [signal.usage.totalNanoAiu] : []).at(-1),
+			droppedUsageErrors: logService.errors.filter(error => /usage emitted after cancellation/i.test(String(error.first))).length,
+		}, {
+			active: true,
+			sessionTotal: 800_000_000,
+			droppedUsageErrors: 0,
+		});
+	});
+
 	test('restores non-Opus prompt cache expiration from usage metrics on initialize', async () => {
 		const cacheExpiresAt = '2026-07-24T12:00:00.000Z';
 		const { dispatchedActions } = await createAgentSession(disposables, {
