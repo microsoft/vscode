@@ -355,6 +355,11 @@ function configureCommandlineSwitchesSync(cliArgs: NativeParsedArgs) {
 		}
 	});
 
+	// Chromium checks for the presence of this switch, so don't forward string values such as "false".
+	if (process.platform === 'linux' && argvConfig['disable-font-subpixel-positioning'] === true) {
+		app.commandLine.appendSwitch('disable-font-subpixel-positioning');
+	}
+
 	// On Linux, --disable-gpu alone still lets Chromium load VA-API drivers at startup (#204159).
 	if (process.platform === 'linux' && app.commandLine.hasSwitch('disable-gpu')) {
 		app.commandLine.appendSwitch('disable-accelerated-video-decode');
@@ -405,6 +410,7 @@ function configureCommandlineSwitchesSync(cliArgs: NativeParsedArgs) {
 interface IArgvConfig {
 	[key: string]: string | string[] | boolean | undefined;
 	readonly locale?: string;
+	readonly 'disable-font-subpixel-positioning'?: boolean;
 	readonly 'disable-lcd-text'?: boolean;
 	readonly 'proxy-bypass-list'?: string;
 	readonly 'disable-hardware-acceleration'?: boolean;
