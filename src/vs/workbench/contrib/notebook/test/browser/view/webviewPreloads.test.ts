@@ -5,8 +5,11 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../../../../../base/browser/window.js';
+import { timeout } from '../../../../../../base/common/async.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { RenderOutputType } from '../../../browser/notebookBrowser.js';
+import { ToWebviewMessage } from '../../../browser/view/renderers/webviewMessages.js';
 import { preloadsScriptStr } from '../../../browser/view/renderers/webviewPreloads.js';
 
 interface IPostedWebviewMessage {
@@ -34,6 +37,7 @@ interface IWebviewHarness {
 	createOutputCell(cellId: string): HTMLElement;
 	createScrollableBox(parent: HTMLElement, id: string, overflowY: string, scrollHeight: number, clientHeight: number, scrollTop: number): HTMLElement;
 	dispatchWheel(target: Element, deltaY: number, preventDefault?: boolean): number;
+	sendMessage(message: ToWebviewMessage): Promise<void>;
 }
 
 function installIframeClock(win: ITestWebviewWindow): IFakeClock {
@@ -76,7 +80,7 @@ function installIframeClock(win: ITestWebviewWindow): IFakeClock {
 	};
 }
 
-suite('Notebook Webview Preloads Wheel Scrolling', () => {
+suite('Notebook Webview Preloads', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	async function setupWebview(): Promise<IWebviewHarness> {
@@ -183,6 +187,10 @@ suite('Notebook Webview Preloads Wheel Scrolling', () => {
 				}
 				target.dispatchEvent(event);
 				return postedMessages.filter(m => m.type === 'did-scroll-wheel').length - before;
+			},
+			async sendMessage(message: ToWebviewMessage): Promise<void> {
+				win.dispatchEvent(new MessageEvent('message', { data: message }));
+				await timeout(0); // outputs are created in a microtask
 			}
 		};
 	}
@@ -376,6 +384,51 @@ suite('Notebook Webview Preloads Wheel Scrolling', () => {
 		assert.deepStrictEqual(
 			{ innerScroll, innerSwallows, outerScrolls, outerSwallows, notebookScrolls },
 			{ innerScroll: 0, innerSwallows: 0, outerScrolls: 0, outerSwallows: 0, notebookScrolls: 1 }
+		);
+	});
+
+	test('a removed output no longer listens to the window', async () => {
+		const wv = await setupWebview();
+		const showOutput = async (outputId: string) => {
+			await wv.sendMessage({
+				type: 'html',
+				content: { type: RenderOutputType.Html, htmlContent: '<b>output</b>' },
+				cellId: 'cell-1',
+				outputId,
+				cellTop: 0,
+				outputOffset: 0,
+				left: 0,
+				requiredPreloads: [],
+				createOnIdle: false
+			});
+			return wv.doc.getElementById(outputId)!;
+		};
+		const removed = await showOutput('output-1');
+		const visible = await showOutput('output-2');
+
+		await wv.sendMessage({ type: 'clearOutput', cellId: 'cell-1', outputId: 'output-1', cellUri: '', rendererId: undefined });
+
+		// Start from the opposite value, so that it only changes if the output still listens
+		const getDraggableAfter = (event: Event, draggable: boolean) => {
+			removed.draggable = draggable;
+			visible.draggable = draggable;
+			wv.doc.defaultView!.dispatchEvent(event);
+			return { removed: removed.draggable, visible: visible.draggable };
+		};
+
+		assert.deepStrictEqual(
+			{
+				removedIsConnected: removed.isConnected,
+				keydown: getDraggableAfter(new KeyboardEvent('keydown', { altKey: true }), false),
+				keyup: getDraggableAfter(new KeyboardEvent('keyup'), true),
+				blur: getDraggableAfter(new FocusEvent('blur'), true)
+			},
+			{
+				removedIsConnected: false,
+				keydown: { removed: false, visible: true },
+				keyup: { removed: true, visible: false },
+				blur: { removed: true, visible: false }
+			}
 		);
 	});
 });

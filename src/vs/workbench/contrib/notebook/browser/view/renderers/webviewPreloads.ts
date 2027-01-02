@@ -2928,6 +2928,7 @@ async function webviewPreloads(ctx: PreloadContext) {
 
 		private renderTaskAbort?: AbortController;
 		private isImageOutput = false;
+		private readonly windowListeners = new AbortController();
 
 		constructor(
 			private readonly outputId: string,
@@ -2963,25 +2964,27 @@ async function webviewPreloads(ctx: PreloadContext) {
 			});
 
 			// Add alt key handlers
+			const { signal } = this.windowListeners;
 			window.addEventListener('keydown', (e) => {
 				if (e.altKey) {
 					this.element.draggable = true;
 				}
-			});
+			}, { signal });
 
 			window.addEventListener('keyup', (e) => {
 				if (!e.altKey) {
 					this.element.draggable = this.isImageOutput;
 				}
-			});
+			}, { signal });
 
 			// Handle window blur to reset draggable state
 			window.addEventListener('blur', () => {
 				this.element.draggable = this.isImageOutput;
-			});
+			}, { signal });
 		}
 
 		public dispose() {
+			this.windowListeners.abort();
 			this.renderTaskAbort?.abort();
 			this.renderTaskAbort = undefined;
 		}
