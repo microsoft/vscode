@@ -13,6 +13,7 @@ import { mock } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ILabelService } from '../../../../../../../platform/label/common/label.js';
 import { isResourceDiffEditorInput, isResourceMultiDiffEditorInput } from '../../../../../../common/editor.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { IEditorService } from '../../../../../../services/editor/common/editorService.js';
@@ -258,8 +259,15 @@ suite('ChatCheckpointFileChangesSummaryContentPart', () => {
 		]);
 	});
 
-	test('opens row diffs using snapshots and missing create or delete sides', () => {
+	test('formats file labels but opens row diffs using snapshots and missing create or delete sides', () => {
 		const instantiationService = workbenchInstantiationService(undefined, store);
+		const edited = URI.parse('file:///c:/src/edited.ts');
+		const created = URI.parse('vscode-remote://ssh-remote+host/src/created.ts');
+		const labels = new Map([
+			[edited, 'C:\\src\\edited.ts'],
+			[created, 'host:/src/created.ts'],
+		]);
+		instantiationService.stub(ILabelService, 'getUriLabel', (resource: URI) => labels.get(resource) ?? resource.path);
 		const opened: unknown[] = [];
 		const editorService = new class extends mock<IEditorService>() {
 			override async openEditor(...args: unknown[]): Promise<undefined> {
@@ -272,10 +280,10 @@ suite('ChatCheckpointFileChangesSummaryContentPart', () => {
 		configurationService.setUserConfiguration(ChatConfiguration.OpenChangedFileInDiffEditor, true);
 		const container = document.createElement('div');
 		const diffs = observableValue<readonly IEditSessionEntryDiff[]>('testFileChanges', [{
-			...emptySessionEntryDiff(URI.file('/edited-before.ts'), URI.file('/edited.ts')),
+			...emptySessionEntryDiff(URI.file('/edited-before.ts'), edited),
 			modifiedSnapshotURI: URI.file('/edited-snapshot.ts'),
 		}, {
-			...emptySessionEntryDiff(URI.file('/created.ts'), URI.file('/created.ts')),
+			...emptySessionEntryDiff(created, created),
 			modifiedSnapshotURI: URI.file('/created-snapshot.ts'),
 			isCreated: true,
 		}, {
@@ -284,7 +292,17 @@ suite('ChatCheckpointFileChangesSummaryContentPart', () => {
 		}]);
 		store.add(renderChangesSummaryFileList(container, diffs, instantiationService));
 
-		for (const row of container.querySelectorAll<HTMLElement>('.monaco-list-row')) {
+		const rows = Array.from(container.querySelectorAll<HTMLElement>('.monaco-list-row'));
+		assert.deepStrictEqual(rows.map(row => [
+			row.querySelector('.monaco-icon-label')?.getAttribute('aria-label'),
+			row.getAttribute('aria-label'),
+		]), [
+			['C:\\src\\edited.ts', 'C:\\src\\edited.ts, 0 lines added, 0 lines removed'],
+			['host:/src/created.ts', 'host:/src/created.ts, added, 0 lines added, 0 lines removed'],
+			['/deleted.ts', '/deleted.ts, deleted, 0 lines added, 0 lines removed'],
+		]);
+
+		for (const row of rows) {
 			row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
 		}
 
@@ -314,7 +332,7 @@ suite('ChatCheckpointFileChangesSummaryContentPart', () => {
 			resources: [{
 				original: undefined,
 				modified: 'file:///created-snapshot.ts',
-				goToFile: 'file:///created.ts',
+				goToFile: created.toString(),
 			}],
 		}, {
 			kind: 'multiDiff',
