@@ -201,6 +201,7 @@ export class NotificationsModel extends Disposable implements INotificationsMode
 		global: NotificationsFilter.OFF,
 		sources: new Map<string, NotificationsFilter>()
 	};
+	get globalFilter(): NotificationsFilter { return this.filter.global; }
 
 	setFilter(filter: Partial<INotificationsFilter>): void {
 		let globalChanged = false;
