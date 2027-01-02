@@ -10,7 +10,7 @@ import { EditorAction } from '../../../../browser/editorExtensions.js';
 import { Position } from '../../../../common/core/position.js';
 import { Selection } from '../../../../common/core/selection.js';
 import { Handler } from '../../../../common/editorCommon.js';
-import { ITextModel } from '../../../../common/model.js';
+import { EndOfLineSequence, ITextModel } from '../../../../common/model.js';
 import { ViewModel } from '../../../../common/viewModel/viewModelImpl.js';
 import { CamelCaseAction, PascalCaseAction, DeleteAllLeftAction, DeleteAllRightAction, DeleteDuplicateLinesAction, DeleteLinesAction, IndentLinesAction, InsertLineAfterAction, InsertLineBeforeAction, JoinLinesAction, KebabCaseAction, LowerCaseAction, SnakeCaseAction, SortLinesAscendingAction, SortLinesDescendingAction, TitleCaseAction, TransposeAction, UpperCaseAction, ReverseLinesAction } from '../../browser/linesOperations.js';
 import { withTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
@@ -924,6 +924,21 @@ suite('Editor Contrib - Line Operations', () => {
 				assertSelection(editor, new Selection(8, 12, 8, 12));
 			}
 		);
+	});
+
+	test('camel case starts each line independently after underscores and hyphens', function () {
+		for (const eol of [EndOfLineSequence.LF, EndOfLineSequence.CRLF]) {
+			withTestCodeEditor(['first_name', 'Last_Name', '', 'User-Id', 'Order-Total'], {}, editor => {
+				const model = editor.getModel()!;
+				model.setEOL(eol);
+				editor.setSelection(model.getFullModelRange());
+				executeAction(new CamelCaseAction(), editor);
+
+				const separator = eol === EndOfLineSequence.LF ? '\n' : '\r\n';
+				assert.strictEqual(model.getValue(), ['firstName', 'lastName', '', 'userId', 'orderTotal'].join(separator));
+				assertSelection(editor, new Selection(1, 1, 5, 11));
+			});
+		}
 	});
 
 	test('toggle case', function () {
