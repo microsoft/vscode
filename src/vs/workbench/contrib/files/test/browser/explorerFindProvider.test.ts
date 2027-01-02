@@ -256,4 +256,34 @@ suite('Find Provider - ExplorerView', () => {
 
 		disposables.dispose();
 	});
+
+	test('a filter session does not change which folders are expanded', async () => {
+		const dataSource = new DataSource();
+		const filter = instantiationService.createInstance(TestFilesFilter) as unknown as FilesFilter;
+		const findProvider: ExplorerFindProvider = instantiationService.createInstance(ExplorerFindProvider, filter, () => tree);
+		const tree = disposables.add(instantiationService.createInstance(WorkbenchCompressibleAsyncDataTree<ExplorerItem | ExplorerItem[], ExplorerItem, FuzzyScore>, 'test', document.createElement('div'), new VirtualDelegate(), new CompressionDelegate(dataSource), [new Renderer()], dataSource, {
+			identityProvider: { getId: stat => stat.getId() },
+			accessibilityProvider: new AccessibilityProvider(),
+			collapseByDefault: stat => findProvider.isCollapsedByDefault(stat)
+		}));
+		tree.layout(200);
+		await tree.setInput(root);
+		const a = find(root, 'a')!;
+		const b = find(root, 'b')!;
+		await tree.expand(b);
+
+		const isCollapsed = () => [a, b].map(folder => tree.isCollapsed(folder));
+		const states = [isCollapsed()];
+
+		findProvider.startSession();
+		// the second search has no results, so the folders get their own ids back during the session
+		for (const pattern of ['bb', 'x']) {
+			await findProvider.find(pattern, { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
+			states.push(isCollapsed());
+		}
+		await findProvider.endSession();
+		states.push(isCollapsed());
+
+		assert.deepStrictEqual(states, [[true, false], [false, false], [true, false], [true, false]]);
+	});
 });

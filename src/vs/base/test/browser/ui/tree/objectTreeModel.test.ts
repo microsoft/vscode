@@ -341,4 +341,28 @@ suite('ObjectTreeModel', function () {
 
 		disposable.dispose();
 	});
+
+	test('memory leak: does not keep the node of an element whose id changed', () => {
+		const model = new ObjectTreeModel<{ id: string }>('test', { identityProvider: { getId: element => element.id } });
+		const renamed = { id: 'old' };
+
+		model.setChildren(null, [{ element: renamed, collapsed: true }]);
+		renamed.id = 'new';
+		model.setChildren(null, [{ element: renamed }]);
+
+		// a kept node would pass its collapse state on to another element with the old id
+		const other = { id: 'old' };
+		model.setChildren(null, [{ element: renamed }, { element: other }]);
+		assert.deepStrictEqual([model.isCollapsed(renamed), model.isCollapsed(other)], [true, false]);
+	});
+
+	test('keeps the collapse state by id when the elements are replaced several times', () => {
+		const model = new ObjectTreeModel<{ id: string }>('test', { identityProvider: { getId: element => element.id } });
+		const element = { id: 'folder' };
+
+		model.setChildren(null, [{ element: { id: 'folder' }, collapsed: true }]);
+		model.setChildren(null, [{ element: { id: 'folder' } }]);
+		model.setChildren(null, [{ element }]);
+		assert.strictEqual(model.isCollapsed(element), true);
+	});
 });

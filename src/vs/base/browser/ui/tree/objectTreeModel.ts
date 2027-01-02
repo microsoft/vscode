@@ -31,6 +31,8 @@ export class ObjectTreeModel<T, TFilterData = void> implements IObjectTreeModel<
 	private model: IndexTreeModel<T | null, TFilterData>;
 	private nodes = new Map<T | null, ITreeNode<T, TFilterData>>();
 	private readonly nodesByIdentity = new Map<string, ITreeNode<T, TFilterData>>();
+	/** The id each node is stored under, since the id of an element can change, for example when a file is renamed. */
+	private readonly nodeIdentities = new Map<ITreeNode<T, TFilterData>, string>();
 	private readonly identityProvider?: IIdentityProvider<T>;
 	private sorter?: ITreeSorter<{ element: T }>;
 
@@ -77,7 +79,6 @@ export class ObjectTreeModel<T, TFilterData = void> implements IObjectTreeModel<
 		options: IObjectTreeModelSetChildrenOptions<T, TFilterData>,
 	): void {
 		const insertedElements = new Set<T | null>();
-		const insertedElementIds = new Set<string>();
 
 		const onDidCreateNode = (node: ITreeNode<T | null, TFilterData>) => {
 			if (node.element === null) {
@@ -91,8 +92,8 @@ export class ObjectTreeModel<T, TFilterData = void> implements IObjectTreeModel<
 
 			if (this.identityProvider) {
 				const id = this.identityProvider.getId(tnode.element).toString();
-				insertedElementIds.add(id);
 				this.nodesByIdentity.set(id, tnode);
+				this.nodeIdentities.set(tnode, id);
 			}
 
 			options.onDidCreateNode?.(tnode);
@@ -109,9 +110,11 @@ export class ObjectTreeModel<T, TFilterData = void> implements IObjectTreeModel<
 				this.nodes.delete(tnode.element);
 			}
 
-			if (this.identityProvider) {
-				const id = this.identityProvider.getId(tnode.element).toString();
-				if (!insertedElementIds.has(id)) {
+			const id = this.nodeIdentities.get(tnode);
+			if (id !== undefined) {
+				this.nodeIdentities.delete(tnode);
+				// the id can already belong to a new node, since new nodes are created before old nodes are deleted
+				if (this.nodesByIdentity.get(id) === tnode) {
 					this.nodesByIdentity.delete(id);
 				}
 			}
