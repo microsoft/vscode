@@ -127,6 +127,7 @@ suite('Webview service worker', () => {
 		const writes: Promise<void>[] = [];
 
 		return {
+			caches,
 			async activate() {
 				let activation: Promise<void> | undefined;
 				dispatch('activate', { waitUntil: (value: Promise<void>) => activation = value });
@@ -225,6 +226,29 @@ suite('Webview service worker', () => {
 		const retained = (await cache.keys()).map(key => Number(new URL(key.url).searchParams.get('t')));
 		assert.deepStrictEqual(retained.sort((a, b) => a - b), Array.from({ length: 64 }, (_, i) => i + 2));
 	});
+
+	for (const operation of ['open', 'match']) {
+		test(`uses the host response without caching when cache ${operation} fails`, async () => {
+			const fail = async () => { throw new Error('Cache storage is unavailable'); };
+			const cache = createResourceCache();
+			const worker = startWorker(cache);
+			if (operation === 'open') {
+				worker.caches.open = fail;
+			} else {
+				cache.match = fail;
+			}
+			const view = worker.addWebview('view', request => worker.answer(request, request.path === '/index.js' ? 200 : 401, { etag: 'tag' }));
+
+			const script = await view.fetch('/index.js');
+			const denied = await view.fetch('/denied');
+			assert.deepStrictEqual({
+				script: [script.status, await script.text()],
+				denied: denied.status,
+				validators: view.requests.map(request => request.ifNoneMatch),
+				writes: (await worker.finishWrites()).length,
+			}, { script: [200, 'content'], denied: 401, validators: [undefined, undefined], writes: 0 });
+		});
+	}
 
 	test('revalidates before serving a cached body and bypasses the cache for ranges', async () => {
 		const worker = startWorker();
