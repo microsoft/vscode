@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { importAMDNodeModule } from '../../../../../amdX.js';
+import { WeakCachedFunction } from '../../../../../base/common/cache.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { IObservable, autorun, keepObserved } from '../../../../../base/common/observable.js';
 import { Proxied } from '../../../../../base/common/worker/webWorker.js';
@@ -21,7 +22,7 @@ import { MonotonousIndexTransformer } from '../indexTransformer.js';
 import type { StateDeltas, TextMateTokenizationWorker } from './worker/textMateTokenizationWorker.worker.js';
 import type { applyStateStackDiff, StateStack } from 'vscode-textmate';
 import { linesLengthEditFromModelContentChange } from '../../../../../editor/common/model/textModelStringEdit.js';
-import { StringEdit } from '../../../../../editor/common/core/edits/stringEdit.js';
+import { StringEdit, StringReplacement } from '../../../../../editor/common/core/edits/stringEdit.js';
 import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
 import { AnnotationsUpdate, ISerializedAnnotation } from '../../../../../editor/common/model/tokens/annotations.js';
 
@@ -30,6 +31,7 @@ export class TextMateWorkerTokenizerController extends Disposable {
 
 	public readonly controllerId;
 	private readonly _pendingChanges: IModelContentChangedEvent[];
+	private readonly _lineEdits;
 
 	/**
 	 * These states will eventually equal the worker states.
@@ -50,10 +52,12 @@ export class TextMateWorkerTokenizerController extends Disposable {
 		private readonly _configurationService: IConfigurationService,
 		private readonly _maxTokenizationLineLength: IObservable<number>,
 		private readonly _getTextMateLib?: () => Promise<typeof import('vscode-textmate')>,
+		computeLineEdit = linesLengthEditFromModelContentChange,
 	) {
 		super();
 		this.controllerId = TextMateWorkerTokenizerController._id++;
 		this._pendingChanges = [];
+		this._lineEdits = new WeakCachedFunction(computeLineEdit);
 		this._states = new TokenizationStateStore<StateStack>();
 		this._loggingEnabled = observableConfigValue('editor.experimental.asyncTokenizationLogging', false, this._configurationService);
 
@@ -150,45 +154,32 @@ export class TextMateWorkerTokenizerController extends Disposable {
 			this._states.acceptChanges(change.changes);
 		}
 
-		if (this._pendingChanges.length > 0) {
+		// Token and state transformers advance independently, but can reuse the line edits across worker replies.
+		const pendingLineEdits = this._pendingChanges.map(change => this._lineEdits.get(change.changes));
+		if (pendingLineEdits.length > 0) {
 			if (this._shouldLog) {
 				const changes = this._pendingChanges.map(c => c.changes).map(c => changesToString(c)).join(' then ');
 				console.log('Considering non-processed changes', changes);
 			}
 
-			const curToFutureTransformerTokens = MonotonousIndexTransformer.fromMany(
-				this._pendingChanges.map((c) => linesLengthEditFromModelContentChange(c.changes))
-			);
+			const curToFutureTransformerTokens = MonotonousIndexTransformer.fromMany(pendingLineEdits);
 
-			// Filter tokens in lines that got changed in the future to prevent flickering
-			// These tokens are recomputed anyway.
+			// Only untouched lines survive, so their tokens can move directly to the mapped line.
 			const b = new ContiguousMultilineTokensBuilder();
 			for (const t of tokens) {
 				for (let i = t.startLineNumber; i <= t.endLineNumber; i++) {
-					const result = curToFutureTransformerTokens.transform(i - 1);
-					// If result is undefined, the current line got touched by an edit.
-					// The webworker will send us new tokens for all the new/touched lines after it received the edits.
-					if (result !== undefined) {
-						b.add(i, t.getLineTokens(i) as Uint32Array);
+					const newLineIndex = curToFutureTransformerTokens.transform(i - 1);
+					if (newLineIndex !== undefined) {
+						b.add(newLineIndex + 1, t.getLineTokens(i) as Uint32Array);
 					}
 				}
 			}
 			tokens = b.finalize();
 
-			// Apply future changes to tokens
-			for (const change of this._pendingChanges) {
-				for (const innerChanges of change.changes) {
-					for (let j = 0; j < tokens.length; j++) {
-						tokens[j].applyEdit(innerChanges.range, innerChanges.text);
-					}
-				}
-			}
 			fontTokensUpdate.rebase(this._stringEditFromChanges(this._model, this._pendingChanges));
 		}
 
-		const curToFutureTransformerStates = MonotonousIndexTransformer.fromMany(
-			this._pendingChanges.map((c) => linesLengthEditFromModelContentChange(c.changes))
-		);
+		const curToFutureTransformerStates = MonotonousIndexTransformer.fromMany(pendingLineEdits);
 
 		if (!this._applyStateStackDiffFn || !this._initialState) {
 			const { applyStateStackDiff, INITIAL } = await (this._getTextMateLib ? this._getTextMateLib() : importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js'));
@@ -230,17 +221,17 @@ export class TextMateWorkerTokenizerController extends Disposable {
 	}
 
 	private _stringEditFromChanges(model: ITextModel, pendingChanges: IModelContentChangedEvent[]): StringEdit {
-		const edits: StringEdit[] = [];
+		const replacements: StringReplacement[] = [];
 		for (const change of pendingChanges) {
 			for (const innerChanges of change.changes) {
 				const range = Range.lift(innerChanges.range);
 				const text = innerChanges.text;
 				const offsetEditStart = model.getOffsetAt(range.getStartPosition());
 				const offsetEditEnd = model.getOffsetAt(range.getEndPosition());
-				edits.push(StringEdit.replace(new OffsetRange(offsetEditStart, offsetEditEnd), text));
+				replacements.push(StringReplacement.replace(new OffsetRange(offsetEditStart, offsetEditEnd), text));
 			}
 		}
-		return StringEdit.compose(edits);
+		return StringEdit.composeSequentialReplacements(replacements);
 	}
 
 	private get _shouldLog() { return this._loggingEnabled.get(); }
