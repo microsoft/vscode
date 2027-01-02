@@ -116,8 +116,16 @@ async fn get_github_user(
 	client: &reqwest::Client,
 	access_token: &str,
 ) -> Result<reqwest::Response, reqwest::Error> {
+	get_github_user_from(client, access_token, GH_USER_ENDPOINT).await
+}
+
+async fn get_github_user_from(
+	client: &reqwest::Client,
+	access_token: &str,
+	endpoint: &str,
+) -> Result<reqwest::Response, reqwest::Error> {
 	client
-		.get(GH_USER_ENDPOINT)
+		.get(endpoint)
 		.header("Authorization", format!("token {access_token}"))
 		.header("User-Agent", get_default_user_agent())
 		.send()
@@ -148,24 +156,40 @@ impl StoredCredential {
 			// only on a verifiable 4xx code. We don't error on any failed
 			// request since then a drop in connection could "require" a refresh
 			AuthProvider::Github => {
-				let res = get_github_user(client, &self.access_token).await;
-				let res = match res {
-					Ok(r) => r,
-					Err(e) => {
-						warning!(log, "failed to check GitHub token: {}", e);
-						return false;
-					}
-				};
-
-				if res.status().is_success() {
-					return false;
-				}
-
-				let err = StatusError::from_res(res).await;
-				debug!(log, "GitHub token looks expired: {:?}", err);
-				true
+				self.is_github_token_expired(log, client, GH_USER_ENDPOINT)
+					.await
 			}
 		}
+	}
+
+	async fn is_github_token_expired(
+		&self,
+		log: &log::Logger,
+		client: &reqwest::Client,
+		endpoint: &str,
+	) -> bool {
+		let res = get_github_user_from(client, &self.access_token, endpoint).await;
+		let res = match res {
+			Ok(r) => r,
+			Err(e) => {
+				warning!(log, "failed to check GitHub token: {}", e);
+				return false;
+			}
+		};
+
+		let status = res.status();
+		if status.is_success() {
+			return false;
+		}
+
+		let err = StatusError::from_res(res).await;
+		if !status.is_client_error() {
+			warning!(log, "failed to check GitHub token: {:?}", err);
+			return false;
+		}
+
+		debug!(log, "GitHub token looks expired: {:?}", err);
+		true
 	}
 
 	fn from_response(auth: AuthenticationResponse, provider: AuthProvider) -> Self {
@@ -973,5 +997,82 @@ mod tests {
 		});
 
 		assert_eq!(actual, cases.map(|(_, expected)| expected));
+	}
+
+	async fn spawn_status_server(status_line: &'static str, body: &'static str) -> String {
+		use tokio::io::{AsyncReadExt, AsyncWriteExt};
+		use tokio::net::TcpListener;
+
+		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+
+		tokio::spawn(async move {
+			let (mut socket, _) = listener.accept().await.unwrap();
+			let mut req = Vec::new();
+			let mut buf = [0u8; 1024];
+			loop {
+				let n = socket.read(&mut buf).await.unwrap();
+				if n == 0 {
+					break;
+				}
+				req.extend_from_slice(&buf[..n]);
+				if req.windows(4).any(|w| w == b"\r\n\r\n") {
+					break;
+				}
+			}
+
+			let response = if body.is_empty() {
+				format!("HTTP/1.1 {status_line}\r\nConnection: close\r\n\r\n")
+			} else {
+				format!(
+					"HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+					body.len()
+				)
+			};
+			socket.write_all(response.as_bytes()).await.unwrap();
+			socket.flush().await.unwrap();
+			let _ = socket.shutdown().await;
+		});
+
+		format!("http://{addr}/user")
+	}
+
+	#[tokio::test]
+	async fn github_token_expiry_only_marks_4xx_responses_as_expired() {
+		let client = reqwest::Client::builder().no_proxy().build().unwrap();
+		let log = log::Logger::test();
+		let cred = StoredCredential {
+			provider: AuthProvider::Github,
+			access_token: "test-token".to_string(),
+			refresh_token: None,
+			expires_at: None,
+		};
+
+		let cases = [
+			("200 OK", "{}", false),
+			("304 Not Modified", "", false),
+			("401 Unauthorized", r#"{"message":"Bad credentials"}"#, true),
+			("403 Forbidden", r#"{"message":"Forbidden"}"#, true),
+			("500 Internal Server Error", "server error", false),
+			("502 Bad Gateway", "bad gateway", false),
+			("503 Service Unavailable", "unavailable", false),
+		];
+
+		for (status_line, body, expected) in cases {
+			let endpoint = spawn_status_server(status_line, body).await;
+			let actual = cred.is_github_token_expired(&log, &client, &endpoint).await;
+			assert_eq!(actual, expected, "unexpected expiry for {status_line}");
+		}
+
+		// Connection failure should also not mark the credential as expired.
+		let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let closed_addr = closed_listener.local_addr().unwrap();
+		drop(closed_listener);
+		let closed_endpoint = format!("http://{closed_addr}/user");
+		assert!(
+			!cred
+				.is_github_token_expired(&log, &client, &closed_endpoint)
+				.await
+		);
 	}
 }
