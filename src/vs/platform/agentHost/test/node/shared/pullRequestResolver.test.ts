@@ -76,7 +76,7 @@ suite('AgentHostPullRequestResolver', () => {
 			resolved: await resolver.resolve('https://github.com/microsoft/vscode/pull/42'),
 			requested,
 		}, {
-			resolved: { url: 'https://github.com/microsoft/vscode/pull/42', webHost: 'github.com', owner: 'microsoft', repo: 'vscode', number: 42, headRef: 'feature/pr', baseRef: 'main' },
+			resolved: { url: 'https://github.com/microsoft/vscode/pull/42', webHost: 'github.com', owner: 'microsoft', repo: 'vscode', number: 42, headRef: 'feature/pr', baseRef: 'main', isFork: false },
 			requested: [{ host: 'api.github.com', accountId: '1', owner: 'microsoft', repo: 'vscode', number: 42 }],
 		});
 	});
@@ -92,6 +92,20 @@ suite('AgentHostPullRequestResolver', () => {
 			number: 42,
 			headRef: 'feature/pr',
 			baseRef: 'main',
+			isFork: false,
+		});
+	});
+
+	test('resolves pull requests from forks and deleted forks', async () => {
+		const ready = (overrides: Partial<PullRequestCore>): FragmentState<PullRequestCore> => ({ status: 'ready', complete: true, value: core(overrides) });
+		const url = 'https://github.com/microsoft/vscode/pull/42';
+
+		assert.deepStrictEqual({
+			fork: await createResolver(ready({ headRepositoryNameWithOwner: 'someone/vscode' })).resolve(url),
+			deletedFork: await createResolver(ready({ headRepositoryNameWithOwner: undefined })).resolve(url),
+		}, {
+			fork: { url, webHost: 'github.com', owner: 'microsoft', repo: 'vscode', number: 42, headRef: 'feature/pr', baseRef: 'main', isFork: true },
+			deletedFork: { url, webHost: 'github.com', owner: 'microsoft', repo: 'vscode', number: 42, headRef: 'feature/pr', baseRef: 'main', isFork: true },
 		});
 	});
 
@@ -104,15 +118,11 @@ suite('AgentHostPullRequestResolver', () => {
 			otherHost: await messageOf(createResolver(ready({}), 'api.tenant.ghe.com').resolve(url)),
 			unavailable: await messageOf(createResolver({ status: 'error', complete: false, error: { message: 'Not Found', kind: 'notFound', statusCode: 404 } }).resolve(url)),
 			merged: await messageOf(createResolver(ready({ state: 'merged' })).resolve(url)),
-			fork: await messageOf(createResolver(ready({ headRepositoryNameWithOwner: 'someone/vscode' })).resolve(url)),
-			deletedFork: await messageOf(createResolver(ready({ headRepositoryNameWithOwner: undefined })).resolve(url)),
 		}, {
 			invalidUrl: `'https://github.com/microsoft/vscode/issues/42' is not a valid pull request URL.`,
 			otherHost: 'Pull request #42 is not on the GitHub instance of the signed-in account.',
 			unavailable: 'Pull request #42 could not be loaded: Not Found',
 			merged: 'Pull request #42 has already been merged.',
-			fork: 'Pull request #42 comes from a fork, which is not supported yet.',
-			deletedFork: 'Pull request #42 comes from a fork, which is not supported yet.',
 		});
 	});
 });

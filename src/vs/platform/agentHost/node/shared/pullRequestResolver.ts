@@ -13,7 +13,7 @@ import { IAgentHostGitHubService } from '../agentHostGitHubService.js';
 
 export const IAgentHostPullRequestResolver = createDecorator<IAgentHostPullRequestResolver>('agentHostPullRequestResolver');
 
-/** A same-repository pull request resolved from its URL. */
+/** A pull request resolved from its URL. */
 export interface IResolvedPullRequest {
 	readonly url: string;
 	readonly webHost: string;
@@ -22,6 +22,7 @@ export interface IResolvedPullRequest {
 	readonly number: number;
 	readonly headRef: string;
 	readonly baseRef: string;
+	readonly isFork?: boolean;
 }
 
 /** Resolves pull request URLs a session is created from. */
@@ -30,8 +31,8 @@ export interface IAgentHostPullRequestResolver {
 	captureSessionCredentialSource(session: string, source?: IAgentHostCredentialSource): IAgentHostCredentialSource | undefined;
 	/**
 	 * Parses `pullRequestUrl` and fetches the pull request from GitHub. Throws a
-	 * localized error for malformed URLs, other GitHub hosts, inaccessible or
-	 * merged pull requests, and pull requests from forks.
+	 * localized error for malformed URLs, other GitHub hosts, and inaccessible or
+	 * merged pull requests.
 	 */
 	resolve(pullRequestUrl: string, source?: IAgentHostCredentialSource, session?: string): Promise<IResolvedPullRequest>;
 }
@@ -75,9 +76,7 @@ export class AgentHostPullRequestResolver extends Disposable implements IAgentHo
 			if (pullRequest.state === 'merged') {
 				throw new Error(localize('agentHost.pullRequest.merged', "Pull request #{0} has already been merged.", parsed.number));
 			}
-			if (pullRequest.headRepositoryNameWithOwner?.toLowerCase() !== pullRequest.repositoryNameWithOwner.toLowerCase()) {
-				throw new Error(localize('agentHost.pullRequest.fork', "Pull request #{0} comes from a fork, which is not supported yet.", parsed.number));
-			}
+			const isFork = pullRequest.headRepositoryNameWithOwner?.toLowerCase() !== pullRequest.repositoryNameWithOwner.toLowerCase();
 
 			const webHost = new URL(pullRequestUrl).hostname.toLowerCase();
 			return {
@@ -88,6 +87,7 @@ export class AgentHostPullRequestResolver extends Disposable implements IAgentHo
 				number: parsed.number,
 				headRef: pullRequest.headRef,
 				baseRef: pullRequest.baseRef,
+				isFork,
 			};
 		} finally {
 			store.dispose();

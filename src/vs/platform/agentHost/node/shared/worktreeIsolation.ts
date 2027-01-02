@@ -1453,9 +1453,10 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 			: undefined;
 		const preferredBranchName = getPullRequestSessionBranchName(pullRequest.number, sessionId, worktreeBranchPrefix);
 		const baseBranch = `refs/remotes/${remote.name}/${pullRequest.baseRef}`;
+		const head = resolvePullRequestHeadBranch(remote.name, pullRequest);
 		const { worktreePath, branchName, gitLfsPointerFiles } = await this._worktreeCreationSequencer.queue(repositoryRoot.toString(), async () => {
 			try {
-				await this._gitService.fetch(repositoryRoot, toRemoteBranch(remote.name, pullRequest.headRef), { timeout: 60_000 });
+				await this._gitService.fetch(repositoryRoot, head.branch, { timeout: 60_000, ...(head.sourceRef ? { sourceRef: head.sourceRef } : {}) });
 			} catch (error) {
 				throw new Error(localize('agentHost.pullRequest.fetchFailed', "Couldn't fetch branch '{0}' of pull request #{1} from remote '{2}': {3}", pullRequest.headRef, pullRequest.number, remote.name, errorMessage(error)));
 			}
@@ -1480,12 +1481,14 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 			await fs.mkdir(worktreesRoot.fsPath, { recursive: true });
 			// Git's default `branch.autoSetupMerge` makes a branch started from a
 			// remote-tracking branch track it, whatever the local branch is named.
+			// Fork PRs are fetched from `refs/pull/<n>/head` and must not track a
+			// remote branch on the base repository.
 			const { gitLfsPointerFiles } = await withPercentProgress(WorktreeCreationPhase.CheckingOut, onProgress, progress =>
 				this._gitService.addWorktree(repositoryRoot, {
 					path: worktreePath,
-					commitish: toRemoteBranch(remote.name, pullRequest.headRef).ref,
+					commitish: head.branch.ref,
 					newBranchName: branchName,
-					track: true,
+					track: head.track,
 					onProgress: progress,
 				}));
 			return { worktreePath, branchName, gitLfsPointerFiles };
@@ -1589,9 +1592,9 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 			if (previous === undefined) {
 				throw cannotCheckOut();
 			}
-			const headBranch = toRemoteBranch(remote.name, pullRequest.headRef);
+			const head = resolvePullRequestHeadBranch(remote.name, pullRequest);
 			try {
-				await this._gitService.fetch(repositoryRoot, headBranch, { timeout: 60_000 });
+				await this._gitService.fetch(repositoryRoot, head.branch, { timeout: 60_000, ...(head.sourceRef ? { sourceRef: head.sourceRef } : {}) });
 			} catch (error) {
 				throw new Error(localize('agentHost.pullRequest.fetchFailed', "Couldn't fetch branch '{0}' of pull request #{1} from remote '{2}': {3}", pullRequest.headRef, pullRequest.number, remote.name, errorMessage(error)));
 			}
@@ -1606,7 +1609,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 				throw cannotCheckOut();
 			}
 			try {
-				await this._gitService.createBranch(repositoryRoot, branchName, { checkout: true, startPoint: headBranch.ref, track: true });
+				await this._gitService.createBranch(repositoryRoot, branchName, { checkout: true, startPoint: head.branch.ref, track: head.track });
 			} catch (error) {
 				// Git can fail after it switched, such as when a post-checkout hook fails.
 				try {
@@ -2692,6 +2695,20 @@ function normalizeRemoteHost(host: string): string {
 
 export function toRemoteBranch(remote: string, branchName: string): IRemoteBranch {
 	return { kind: GitRefType.RemoteHead, remote, name: `${remote}/${branchName}`, ref: `refs/remotes/${remote}/${branchName}` };
+}
+
+function resolvePullRequestHeadBranch(remote: string, pullRequest: IResolvedPullRequest): { readonly branch: IRemoteBranch; readonly sourceRef?: string; readonly track: boolean } {
+	if (pullRequest.isFork) {
+		return {
+			branch: toRemoteBranch(remote, `pr/${pullRequest.number}`),
+			sourceRef: `refs/pull/${pullRequest.number}/head`,
+			track: false,
+		};
+	}
+	return {
+		branch: toRemoteBranch(remote, pullRequest.headRef),
+		track: true,
+	};
 }
 
 async function fileExists(path: string): Promise<boolean> {
