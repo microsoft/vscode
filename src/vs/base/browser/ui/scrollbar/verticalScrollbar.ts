@@ -129,8 +129,12 @@ export class VerticalScrollbar extends AbstractScrollbar {
 		this._scrollByPage = options.scrollByPage;
 	}
 
+	public isEnabled(): boolean {
+		return this.visibility !== ScrollbarVisibility.Hidden;
+	}
+
 	public canDelegatePointerDown(): boolean {
-		return this.visibility !== ScrollbarVisibility.Hidden && this.isNeeded();
+		return this.isEnabled() && this.isNeeded();
 	}
 
 	public delegateEdgePointerDown(event: PointerEvent): void {
