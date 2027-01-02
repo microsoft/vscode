@@ -31,7 +31,7 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/28743055f10abdf3c0a7809b2b3e830b7a04dc65157febf48215eecdf8b03772)
 
 #### chat/chatQuestionCarousel/MarkdownLinks/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/ad8812b5df1fb2b0d49c8a66085bb6846cd7cf1caa3a2906fed847a95a770527)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/b77583e3576cd2a18ad73939f0d19282144560bb23c8a5c6e2c2ecfbda2bf6fc)
 
 #### chat/input/chatInput/CompactWithProviderIcon/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/ab12c4c49e12b1dcbf6c44ab2f356243ae2a2a2891fee1a705b362640c22ce07)

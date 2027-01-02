@@ -118,10 +118,10 @@ async function renderSuggestion(context: ComponentFixtureContext, options: IConn
 	});
 
 	const renderContext = createMockContext();
-	const toolPartFactory: ToolInvocationPartFactory = tool => instantiationService.createInstance(
+	const toolPartFactory: ToolInvocationPartFactory = (tool, confirmationButtonsHost) => instantiationService.createInstance(
 		ChatToolInvocationPart,
 		tool,
-		renderContext,
+		{ ...renderContext, confirmationButtonsHost },
 		undefined!, // renderer: unused by the connector suggestion confirmation
 		undefined!, // listPool: unused by the connector suggestion confirmation
 		undefined!, // editorPool: unused by the connector suggestion confirmation
@@ -129,7 +129,7 @@ async function renderSuggestion(context: ComponentFixtureContext, options: IConn
 		undefined,
 		0,
 	);
-	const carousel = disposableStore.add(new ChatToolConfirmationCarouselPart(toolPartFactory, [createToolInvocation(options)]));
+	const carousel = disposableStore.add(instantiationService.createInstance(ChatToolConfirmationCarouselPart, toolPartFactory, [createToolInvocation(options)]));
 
 	container.style.width = `${options.width ?? 680}px`;
 	container.style.padding = '8px';

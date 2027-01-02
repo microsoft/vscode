@@ -29,7 +29,7 @@ import { ChatInputPart, IChatInputPartOptions, IChatInputStyles } from '../../..
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IChatWidget, IChatWidgetService } from '../../../../contrib/chat/browser/chat.js';
-import { ChatMcpServersStarting, ChatRequestQueueKind, ElicitationState, IChatAutoModeResolutionPart, IChatExternalEdit, IChatGeneratedImageData, IChatQuestion, IChatQuestionAnswers, IChatSearchToolInvocationData, IChatService, IChatSimpleToolInvocationData, IChatSystemNotificationPart, IChatToolInputInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../contrib/chat/common/chatService/chatService.js';
+import { ChatMcpServersStarting, ChatRequestQueueKind, ElicitationState, IChatAutoModeResolutionPart, IChatExternalEdit, IChatGeneratedImageData, IChatModifiedFilesConfirmationData, IChatQuestion, IChatQuestionAnswers, IChatSearchToolInvocationData, IChatService, IChatSimpleToolInvocationData, IChatSystemNotificationPart, IChatToolInputInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../contrib/chat/common/chatService/chatService.js';
 import { IChatSideChatService } from '../../../../contrib/chat/common/chatSideChatService.js';
 import { ChatElicitationRequestPart } from '../../../../contrib/chat/common/model/chatProgressTypes/chatElicitationRequestPart.js';
 import { ChatQuestionCarouselData } from '../../../../contrib/chat/common/model/chatProgressTypes/chatQuestionCarouselData.js';
@@ -93,7 +93,7 @@ export interface IFixtureMessage {
 		| IChatExternalEdit
 		| IChatAutoModeResolutionPart
 		| { kind: 'systemNotification'; notification: IChatSystemNotificationPart }
-		| { kind: 'tool'; toolId: string; displayName: string; invocationMessage: string; pastTenseMessage?: string; progressMessage?: string; streaming?: boolean; complete?: boolean; source?: ToolDataSource; approval?: 'pre' | 'post' | 'denied'; toolSpecificData?: IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatGeneratedImageData | IChatToolInputInvocationData; resultDetails?: IToolResultInputOutputDetails; resultError?: string | true }
+		| { kind: 'tool'; toolId: string; displayName: string; invocationMessage: string; pastTenseMessage?: string; progressMessage?: string; streaming?: boolean; complete?: boolean; source?: ToolDataSource; approval?: 'pre' | 'post' | 'denied'; confirmationTitle?: string; subAgentInvocationId?: string; toolSpecificData?: IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatGeneratedImageData | IChatToolInputInvocationData | IChatModifiedFilesConfirmationData; resultDetails?: IToolResultInputOutputDetails; resultError?: string | true }
 		| { kind: 'questionCarousel'; questions: IChatQuestion[]; message?: string; allowSkip?: boolean; data?: IChatQuestionAnswers; isUsed?: boolean; autoReply?: boolean; answerPresentation?: 'conversation' }
 		| { kind: 'planReview'; title: string; content: string }
 		| { kind: 'mcpStarting'; servers: readonly string[]; local?: boolean; blocking?: boolean; background?: boolean }
@@ -505,7 +505,7 @@ export async function renderChatWidget(context: ComponentFixtureContext, options
 						invocationMessage: new MarkdownString(part.invocationMessage),
 						pastTenseMessage: new MarkdownString(part.pastTenseMessage ?? part.invocationMessage),
 						toolSpecificData: part.toolSpecificData,
-					}, toolData, generateUuid(), undefined, {}, {}, request.id);
+					}, toolData, generateUuid(), part.subAgentInvocationId, {}, {}, request.id);
 				if (part.streaming) {
 					toolInvocation.updateStreamingMessage(new MarkdownString(part.invocationMessage));
 				}
@@ -515,7 +515,8 @@ export async function renderChatWidget(context: ComponentFixtureContext, options
 				model.acceptResponseProgress(request, toolInvocation);
 				if (part.approval) {
 					toolInvocation.requestConfirmation({
-						confirmationMessages: { title: 'Approve tool call?', message: new MarkdownString(part.invocationMessage), confirmResults: part.approval === 'post' },
+						confirmationMessages: { title: part.confirmationTitle ?? 'Approve tool call?', message: new MarkdownString(part.invocationMessage), confirmResults: part.approval === 'post' },
+						toolSpecificData: part.toolSpecificData,
 					});
 					if (part.approval === 'post' || part.approval === 'denied') {
 						const state = toolInvocation.state.get();
@@ -1032,6 +1033,60 @@ const PENDING_TERMINAL_APPROVAL_WITH_INTENTION: IFixtureMessage[] = [
 		responseComplete: false,
 	},
 ];
+
+// Pending requests shown above the chat input: agent questions and tool permissions share one card.
+const PENDING_REQUEST_QUESTION_SCOPE: IChatQuestion = {
+	id: 'scope',
+	type: 'singleSelect',
+	title: 'Which tests should I run first?',
+	options: [
+		{ id: 'focused', label: 'Focused unit tests', value: 'focused' },
+		{ id: 'all', label: 'The full test suite', value: 'all' },
+	],
+};
+
+const PENDING_REQUEST_QUESTIONS: IChatQuestion[] = [
+	PENDING_REQUEST_QUESTION_SCOPE,
+	{ id: 'name', type: 'text', title: 'What should the new config file be called?', required: true },
+	{
+		id: 'checks',
+		type: 'multiSelect',
+		title: 'Which checks should run before committing?',
+		options: [
+			{ id: 'lint', label: 'Lint', value: 'lint' },
+			{ id: 'typecheck', label: 'Type check', value: 'typecheck' },
+		],
+	},
+];
+
+const PENDING_REQUEST_CREATE_FILE = { kind: 'tool', toolId: 'createFile', displayName: 'Create File', invocationMessage: 'Create `config.json`', approval: 'pre', confirmationTitle: 'Create file?' } as const;
+const PENDING_REQUEST_FETCH = { kind: 'tool', toolId: 'fetch', displayName: 'Fetch Web Page', invocationMessage: 'Fetch https://code.visualstudio.com/docs', approval: 'pre', confirmationTitle: 'Fetch web page?' } as const;
+const PENDING_REQUEST_TERMINAL = { kind: 'terminalConfirmation', command: 'npm run lint' } as const;
+
+function pendingRequestMessages(assistant: NonNullable<IFixtureMessage['assistant']>): IFixtureMessage[] {
+	return [{ user: 'Set up the new config and verify it', assistant, responseComplete: false }];
+}
+
+const PENDING_REQUESTS = {
+	singleQuestion: pendingRequestMessages([{ kind: 'questionCarousel', questions: [PENDING_REQUEST_QUESTION_SCOPE] }]),
+	multipleQuestions: pendingRequestMessages([{ kind: 'questionCarousel', questions: PENDING_REQUEST_QUESTIONS }]),
+	singlePermission: pendingRequestMessages([PENDING_REQUEST_CREATE_FILE]),
+	filePermission: pendingRequestMessages([{
+		...PENDING_REQUEST_CREATE_FILE,
+		toolSpecificData: {
+			kind: 'modifiedFilesConfirmation',
+			options: ['Allow Once'],
+			modifiedFiles: [{ uri: URI.file('/workspace/config.json'), editKind: 'create', insertions: 1, deletions: 0 }],
+		},
+	}, PENDING_REQUEST_FETCH]),
+	terminalPermission: pendingRequestMessages([PENDING_REQUEST_TERMINAL]),
+	multiplePermissions: pendingRequestMessages([PENDING_REQUEST_TERMINAL, PENDING_REQUEST_CREATE_FILE, PENDING_REQUEST_FETCH]),
+	mixed: pendingRequestMessages([{ kind: 'questionCarousel', questions: PENDING_REQUEST_QUESTIONS.slice(0, 2) }, PENDING_REQUEST_CREATE_FILE]),
+	subagentPermission: pendingRequestMessages([
+		{ kind: 'subagent', id: 'fixture-config-subagent', description: 'Prepare the config file' },
+		{ ...PENDING_REQUEST_CREATE_FILE, subAgentInvocationId: 'fixture-config-subagent' },
+	]),
+} satisfies Record<string, IFixtureMessage[]>;
 
 // https://github.com/microsoft/vscode/issues/309796
 const ISSUE_309796_MISSING_BACKSLASH: IFixtureMessage[] = [
@@ -2817,6 +2872,47 @@ async function renderDisabledPetResizeObserverProbe(context: ComponentFixtureCon
 	status.textContent = 'Completed disabled pet observer probe';
 }
 
+interface IPendingRequestsOptions {
+	readonly collapseQuestions?: boolean;
+	readonly expandFileReview?: boolean;
+	/** Moves the card to the next pending request with the keyboard. */
+	readonly showNextRequest?: boolean;
+}
+
+/** Renders requests waiting on the user in the card above the chat input. */
+async function renderPendingRequests(context: ComponentFixtureContext, messages: readonly IFixtureMessage[], options: IPendingRequestsOptions = {}): Promise<void> {
+	await renderChatWidget(context, {
+		messages,
+		agentHostSession: messages.some(message => message.assistant?.some(part => part.kind === 'subagent')),
+		height: 520,
+		listHeight: 200,
+	});
+	const container = context.container;
+	await waitForFixtureDomCondition(container, () => !!container.querySelector('.chat-tool-confirmation-carousel-container .chat-card-large'), context.disposableStore);
+	if (options.showNextRequest) {
+		const card = container.querySelector<HTMLElement>('.chat-tool-confirmation-carousel-container .chat-card-large')!;
+		card.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, bubbles: true }));
+		await waitForFixtureDomCondition(container, () => !!container.querySelector('.chat-tool-confirmation-carousel-container .chat-question-carousel-container'), context.disposableStore);
+	}
+	if (options.collapseQuestions) {
+		const toggle = container.querySelector<HTMLElement>('.chat-question-collapse-toggle');
+		if (!toggle) {
+			throw new Error('Collapsing requires a pending question');
+		}
+		toggle.click();
+		await waitForFixtureDomCondition(container, () => !!container.querySelector('.chat-question-carousel-collapsed'), context.disposableStore);
+	}
+	if (options.expandFileReview) {
+		const fileReview = container.querySelector('.chat-tool-confirmation-carousel-container .chat-modified-files-confirmation-list');
+		const toggle = fileReview?.querySelector<HTMLElement>('.working-set-title .monaco-button');
+		if (!toggle) {
+			throw new Error('Expanding requires a pending file review');
+		}
+		toggle.click();
+		await waitForFixtureDomCondition(container, () => !!fileReview?.querySelector('.chat-editing-session-list:not(.collapsed) .monaco-list-row'), context.disposableStore);
+	}
+}
+
 async function renderPendingDivider(context: ComponentFixtureContext, kind: ChatRequestQueueKind, isSystemInitiated = false, scheduledWidth?: number): Promise<void> {
 	await renderChatWidget(context, {
 		width: scheduledWidth,
@@ -2880,6 +2976,18 @@ export default defineThemedFixtureGroup({ path: 'chat/widget/' }, {
 	Streaming: defineComponentFixture({ labels: { kind: 'animated' }, render: ctx => renderChatWidget(ctx, { messages: STREAMING }) }),
 	PendingToolApproval: defineComponentFixture({ additionalThemes: ['darkHighContrast', 'lightHighContrast'], render: ctx => renderChatWidget(ctx, { messages: PENDING_TOOL_APPROVAL }) }),
 	PendingTerminalApprovalWithIntention: defineComponentFixture({ render: ctx => renderChatWidget(ctx, { messages: PENDING_TERMINAL_APPROVAL_WITH_INTENTION, sideChatSupported: true }) }),
+	PendingRequests: defineThemedFixtureGroup({
+		SingleQuestion: defineComponentFixture({ render: ctx => renderPendingRequests(ctx, PENDING_REQUESTS.singleQuestion) }),
+		MultipleQuestions: defineComponentFixture({ render: ctx => renderPendingRequests(ctx, PENDING_REQUESTS.multipleQuestions) }),
+		CollapsedQuestions: defineComponentFixture({ render: ctx => renderPendingRequests(ctx, PENDING_REQUESTS.multipleQuestions, { collapseQuestions: true }) }),
+		SinglePermission: defineComponentFixture({ render: ctx => renderPendingRequests(ctx, PENDING_REQUESTS.singlePermission) }),
+		ExpandedFilePermission: defineComponentFixture({ render: ctx => renderPendingRequests(ctx, PENDING_REQUESTS.filePermission, { expandFileReview: true }) }),
+		TerminalPermission: defineComponentFixture({ render: ctx => renderPendingRequests(ctx, PENDING_REQUESTS.terminalPermission) }),
+		MultiplePermissions: defineComponentFixture({ render: ctx => renderPendingRequests(ctx, PENDING_REQUESTS.multiplePermissions) }),
+		QuestionsAndPermission: defineComponentFixture({ render: ctx => renderPendingRequests(ctx, PENDING_REQUESTS.mixed) }),
+		QuestionsAndPermissionOnQuestion: defineComponentFixture({ render: ctx => renderPendingRequests(ctx, PENDING_REQUESTS.mixed, { showNextRequest: true }) }),
+		SubagentPermission: defineComponentFixture({ render: ctx => renderPendingRequests(ctx, PENDING_REQUESTS.subagentPermission) }),
+	}),
 	PendingMessages: defineThemedFixtureGroup({
 		Scheduled: defineComponentFixture({
 			additionalThemes: ['darkHighContrast', 'lightHighContrast'],

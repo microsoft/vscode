@@ -174,9 +174,9 @@ suite('ChatModifiedFilesConfirmationSubPart', () => {
 			manyCreated: getModifiedFilesSummaryLabel([created, { ...created, uri: URI.file('/workspace/other.ts') }]),
 			mixed: getModifiedFilesSummaryLabel([created, edited]),
 		}, {
-			oneCreated: '1 file created',
-			manyCreated: '2 files created',
-			mixed: '2 files changed',
+			oneCreated: '1 file to create',
+			manyCreated: '2 files to create',
+			mixed: '2 files to change',
 		});
 	});
 

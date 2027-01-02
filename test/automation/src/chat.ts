@@ -566,43 +566,28 @@ export class Chat {
 }
 
 /**
- * Click the "Allow" button of a pending terminal tool confirmation if one is
+ * Click the "Allow" button of a pending tool confirmation if one is
  * present. No-op when there is no confirmation (e.g. the session auto-approved
  * its shell command). Shared by {@link Chat} and the Agents Window driver so
  * shell-tool tests can drive the real confirmation flow without per-agent
  * special-casing.
  *
- * The terminal confirmation renders as a `.chat-confirmation-widget2` whose
- * action buttons are `.monaco-button.monaco-text-button` anchors — the primary
- * "Allow" (rendered first), then "Skip". The dropdown chevron next to "Allow"
- * is a `.monaco-dropdown-button.codicon` (no `.monaco-text-button`) and the
- * carousel's "Allow All" lives on `.chat-tool-carousel-allow-all-button`, so
- * neither is matched here. We verify the first text button actually reads
- * "Allow" before clicking to avoid ever hitting "Skip".
- *
- * Uses the VS Code driver (`getElements`/`click`) rather than a raw Playwright
- * locator: the confirmation renders outside the chat response/editor
- * containers, and the driver reliably resolves it workbench-wide.
+ * Match the single-request Allow action by its exact label, whether it is
+ * inline or hosted in the pending-request footer.
  */
 export async function acceptToolConfirmationIfPresent(code: Code): Promise<void> {
-	const allowButtonSelector = '.chat-confirmation-widget2 .monaco-button.monaco-text-button';
+	const allowButtonSelector = ':is(.chat-confirmation-widget2, .chat-tool-carousel-footer-actions) .monaco-button.monaco-text-button';
 	// Agent Host confirmations offer "Allow Once" as their primary action; builds
 	// before that default offered "Allow in this Session" for client tools.
 	const allowLabel = /^Allow( Once| in this Session)?$/;
 	try {
-		const buttons = await code.driver.getElements(allowButtonSelector, /* recursive */ true);
-		// The first text button in the widget is "Allow"; only proceed when
-		// that holds so we never accidentally hit "Skip".
-		if (!buttons || buttons.length === 0 || !allowLabel.test((buttons[0].textContent ?? '').trim())) {
-			return;
-		}
 		// Filter to only visible "Allow" buttons: the DOM can contain multiple
 		// widgets (e.g. a stale one plus the currently active one, or a
 		// sandbox-prerequisite confirmation plus the terminal one), and only
 		// one is user-actionable at a time. `.first()` alone would race on
 		// element order and often pick a hidden one.
 		const allowButtons = code.driver.currentPage
-			.locator('.chat-confirmation-widget2 .monaco-button.monaco-text-button')
+			.locator(allowButtonSelector)
 			.filter({ hasText: allowLabel });
 		const total = await allowButtons.count();
 		for (let i = 0; i < total; i++) {

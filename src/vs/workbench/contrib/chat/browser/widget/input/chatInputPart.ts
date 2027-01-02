@@ -5480,7 +5480,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		}
 
 		const key = this._currentSessionKey;
-		const part = new ChatToolConfirmationCarouselPart();
+		const part = this.instantiationService.createInstance(ChatToolConfirmationCarouselPart, undefined, []);
 		this._requestCarousels.set(key, part);
 		part.addDisposable(part.onDidChangeActiveSubagent(id => {
 			if (this._currentSessionKey === key) {
