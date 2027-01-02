@@ -204,6 +204,30 @@ export function parseProviderMarketplaceReference(source: string): IMarketplaceR
 	return parseMarketplaceReference(labeledSource ?? source);
 }
 
+/**
+ * Turns an absolute local path into the `file://` URI that
+ * {@link parseMarketplaceReference} accepts for a local marketplace. Other
+ * values are returned trimmed.
+ *
+ * Windows paths (`C:\...`, `\\server\share\...`) and POSIX paths (`/...`) are
+ * both recognized, whatever the local OS, because the marketplace may belong
+ * to an agent host on another OS.
+ */
+export function normalizeMarketplaceSource(value: string): string {
+	const trimmed = value.trim();
+	if (/^[A-Za-z]:[\\/]/.test(trimmed)) {
+		return URI.from({ scheme: Schemas.file, path: `/${trimmed.replace(/\\/g, '/')}` }).toString();
+	}
+	const uncPath = /^[\\/]{2}([^\\/]+)([\\/].*)?$/.exec(trimmed);
+	if (uncPath) {
+		return URI.from({ scheme: Schemas.file, authority: uncPath[1], path: uncPath[2]?.replace(/\\/g, '/') || '/' }).toString();
+	}
+	if (trimmed.startsWith('/')) {
+		return URI.from({ scheme: Schemas.file, path: trimmed }).toString();
+	}
+	return trimmed;
+}
+
 export function parseMarketplaceReference(value: string): IMarketplaceReference | undefined {
 	const rawValue = value.trim();
 	if (!rawValue) {
