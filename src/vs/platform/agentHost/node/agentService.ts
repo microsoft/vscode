@@ -117,6 +117,7 @@ import { AgentHostLocalTurns, interleaveLocalTurns } from './agentHostLocalTurns
 import { AgentHostSavedChatService, type AgentHostSavedChatArchiveTarget } from './agentHostSavedChatService.js';
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from '../common/agentHostSavedChat.js';
 import { hasSingleUserChat, ISessionWorkspaceConversionService } from './chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
+import { setChatDraftAgent } from './chatContributions/chatDraft/chatDraftAgent.js';
 import { persistSideChatSourceContext } from './chatContributions/sideChat/sideChatContext.js';
 import type { IAgentHostResumeAfterRestart } from './chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { AgentSessionResidency } from './agentSessionResidency.js';
@@ -2651,6 +2652,7 @@ export class AgentService extends Disposable implements IAgentService {
 				}
 				await this._restoreSessionChat(session, chat, 'Message delivery', credentials);
 			},
+			getChatModel: (session, chat) => this._providerService.getProviderForChat(session, chat)?.chats.getModel?.(chat, this._chatContext(session, chat, this._chatStorageResource(session, chat))),
 			startPrompt: (session, chat, prompt, delegation, credentials, model) => this._startSessionPrompt(session, chat, prompt, delegation, credentials, model),
 			getChatHarnesses: session => this._getServerToolChatHarnesses(session),
 			canCreateSessions: provider => this._canCreateServerToolSessions(provider),
@@ -3456,6 +3458,11 @@ export class AgentService extends Disposable implements IAgentService {
 			...(model ? { model } : {}),
 			...(delegation ? { _meta: toAgentMessageDelegationMeta(delegation) } : {}),
 		};
+		if (model) {
+			// A client that opened the chat before this turn may have published the model its picker showed.
+			await setChatDraftAgent(this._stateManager, this._sessionStateStore, session.toString(), chat.toString(), this._stateManager.getChatState(chat.toString())?.draft?.agent, model)
+				.catch(err => this._logService.warn(`[AgentService] Failed to persist the draft of ${chat.toString()}`, err));
+		}
 		await this._startSessionMessage(chat, message, credentials);
 	}
 

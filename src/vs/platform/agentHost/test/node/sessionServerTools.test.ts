@@ -114,6 +114,7 @@ suite('SessionServerTools', () => {
 			getModelsForCredentials: overrides?.getModelsForCredentials ?? (async () => []),
 			getCreationDefaults: overrides?.getCreationDefaults ?? (() => undefined),
 			restoreChat: overrides?.restoreChat ?? (async () => { }),
+			getChatModel: overrides?.getChatModel ?? (() => undefined),
 			startPrompt: overrides?.startPrompt ?? (async (session, chat, prompt, delegation, credentials, model) => { overrides?.onPrompt?.(session, chat, prompt, delegation, credentials, model); }),
 			createChat: overrides?.createChat ?? (async (session, chat, options, credentials) => { overrides?.onCreateChat?.(session, chat, options, credentials); }),
 			prepareChatWorkingDirectory: overrides?.prepareChatWorkingDirectory ?? (async (_session, directory) => prepared(directory)),
@@ -2748,17 +2749,29 @@ suite('SessionServerTools', () => {
 			}, { independent: expected, currentSession: expected, offIndependent: expectedOff, offCurrentSession: expectedOff });
 		});
 
-		test('starts a chat requested with a model router on that router, so its first turn is routed', async () => {
-			const prompted = async (relationship: 'currentSession' | 'independent') => {
+		test('records the model a chat starts on with its first prompt: a router as requested, else the one its agent bound', async () => {
+			const bound: ModelSelection = { id: 'gpt-bound' };
+			const prompted = async (relationship: 'currentSession' | 'independent', chatModel?: ModelSelection) => {
 				const models: (ModelSelection | undefined)[] = [];
-				const { accessor } = recordingAccessor({ startPrompt: async (_session, _chat, _prompt, _delegation, _credentials, model) => { models.push(model); } });
-				for (const model of [modelRouterModelId('daily'), 'gpt-other', undefined]) {
+				const { accessor } = recordingAccessor({ getChatModel: () => chatModel, startPrompt: async (_session, _chat, _prompt, _delegation, _credentials, model) => { models.push(model); } });
+				for (const model of [modelRouterModelId('daily'), 'auto', 'gpt-other', undefined]) {
 					await applyCreateSessionTool(accessor, { relationship, prompt: 'p', title: 'T', ...(model !== undefined ? { model } : {}) }, source);
 				}
 				return models;
 			};
-			const expected = [{ id: modelRouterModelId('daily') }, undefined, undefined];
-			assert.deepStrictEqual({ independent: await prompted('independent'), currentSession: await prompted('currentSession') }, { independent: expected, currentSession: expected });
+			const router = { id: modelRouterModelId('daily') };
+			const requested = [router, { id: 'auto' }, { id: 'gpt-other' }, inherited];
+			assert.deepStrictEqual({
+				independent: await prompted('independent'),
+				currentSession: await prompted('currentSession'),
+				boundIndependent: await prompted('independent', bound),
+				boundCurrentSession: await prompted('currentSession', bound),
+			}, {
+				independent: requested,
+				currentSession: requested,
+				boundIndependent: [router, bound, bound, bound],
+				boundCurrentSession: [router, bound, bound, bound],
+			});
 		});
 
 		const explicit = (key: string) => ({ [modelConfigurationSourceKey(key)]: 'explicit' });
