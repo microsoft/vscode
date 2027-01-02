@@ -464,6 +464,12 @@ export class AgentHostSessionListStore extends Disposable {
 			if (changes.workingDirectories) {
 				changes.workingDirectories = changes.workingDirectories.map(directory => this._connection.resourceUris.fromAgentHost(URI.parse(directory)).toString());
 			}
+			if (changes.project?.uri) {
+				const project = URI.parse(changes.project.uri);
+				if (project.scheme === Schemas.file) {
+					changes.project = { ...changes.project, uri: this._connection.resourceUris.fromAgentHost(project).toString() };
+				}
+			}
 			const updated: IAgentHostSessionListEntry = {
 				provider,
 				rawId: cached.rawId,
@@ -538,6 +544,7 @@ export class AgentHostSessionListStore extends Disposable {
 			return undefined;
 		}
 		this._connectionsService.registerSessionResource(URI.parse(summary.resource), this._options.connectionAuthority, provider);
+		const project = summary.project?.uri ? URI.parse(summary.project.uri) : undefined;
 		return {
 			provider,
 			rawId: AgentSession.id(summary.resource),
@@ -545,6 +552,7 @@ export class AgentHostSessionListStore extends Disposable {
 			summary: {
 				...summary,
 				...(summary.workingDirectories ? { workingDirectories: summary.workingDirectories.map(directory => this._connection.resourceUris.fromAgentHost(URI.parse(directory)).toString()) } : {}),
+				...(summary.project && project?.scheme === Schemas.file ? { project: { ...summary.project, uri: this._connection.resourceUris.fromAgentHost(project).toString() } } : {}),
 			},
 		};
 	}
