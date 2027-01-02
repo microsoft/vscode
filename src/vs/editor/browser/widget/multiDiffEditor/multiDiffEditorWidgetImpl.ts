@@ -56,6 +56,9 @@ export class MultiDiffEditorWidgetImpl extends Disposable {
 	/** Diff items whose content intersects the viewport, in document order. */
 	public readonly visibleDiffItems: IObservable<readonly DocumentDiffItemViewModel[]>;
 
+	/** Whether the viewport shows the end of the content, so that it cannot scroll further down. */
+	public readonly isScrolledToEnd: IObservable<boolean>;
+
 	private readonly _viewItemsInfo;
 
 	private readonly _viewItems;
@@ -230,6 +233,10 @@ export class MultiDiffEditorWidgetImpl extends Disposable {
 			return this._viewItems.read(reader)
 				.filter((_item, index) => layout.items[index]?.visibility === 'visible')
 				.map(item => item.viewModel);
+		});
+		this.isScrolledToEnd = derived(this, reader => {
+			const layout = this._scrollView.layout.read(reader);
+			return layout.contentViewport.endExclusive >= layout.logicalScrollHeight;
 		});
 		const variantClassNames = this._variantConfiguration.classNames.map(className => `.${className}`).join('');
 		this._elements = h(`div.monaco-component.multiDiffEditor${variantClassNames}`, {}, [

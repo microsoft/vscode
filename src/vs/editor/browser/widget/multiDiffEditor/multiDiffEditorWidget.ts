@@ -227,6 +227,12 @@ export class MultiDiffEditorWidget extends Disposable {
 	 */
 	public readonly visibleDiffItems: IObservable<readonly DocumentDiffItemViewModel[]> = derived(this, reader => this._widgetImpl.read(reader).visibleDiffItems.read(reader));
 
+	/** The scroll position of the diffs. */
+	public readonly scrollTop: IObservable<number> = derived(this, reader => this._widgetImpl.read(reader).scrollTop.read(reader));
+
+	/** Whether the viewport shows the end of the diffs, so that they cannot scroll further down. */
+	public readonly isScrolledToEnd: IObservable<boolean> = derived(this, reader => this._widgetImpl.read(reader).isScrolledToEnd.read(reader));
+
 	public getActiveControl(): DiffEditorWidget | undefined {
 		return this._activeControl.get();
 	}
