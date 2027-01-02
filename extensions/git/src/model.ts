@@ -925,10 +925,21 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			if (repository.worktrees.length > worktreesLimit) {
 				window.showWarningMessage(l10n.t('The "{0}" repository has {1} worktrees which won\'t be opened automatically. You can still open each one individually by opening a file within.', path.basename(repository.root), repository.worktrees.length), { notificationId: 'git.worktreeLimit' });
 				statusListener.dispose();
+				return;
 			}
 
 			repository.worktrees
 				.slice(0, worktreesLimit)
+				.filter(w => {
+					const worktreeRoot = Uri.file(w.path).fsPath;
+					if (this._closedRepositoriesManager.isRepositoryClosed(worktreeRoot)) {
+						return false;
+					}
+					return !this.openRepositories.some(r =>
+						pathEquals(r.repository.root, w.path) ||
+						(r.repository.rootRealPath !== undefined && pathEquals(r.repository.rootRealPath, w.path))
+					);
+				})
 				.forEach(w => {
 					this.logger.trace(`[Model][open] Opening worktree: '${w.path}'`);
 					this.eventuallyScanPossibleGitRepository(w.path);
