@@ -60,6 +60,8 @@ export class ShellManager extends Disposable {
 	private _sandboxEngine: AgentHostSandboxEngine | undefined;
 	private _workingDirectory: URI | undefined;
 	private _pendingShellCreations = 0;
+	/** Terminals of replaced shells. Earlier tool calls link to their output, so they are kept until the chat is deleted. */
+	private readonly _exitedTerminalUris = new Set<string>();
 	/** Set of shell ids currently executing a command and unsafe to share. */
 	private readonly _busyShellIds = new Set<string>();
 	/** Release listeners for shells held after a tool returns while the command is still running. */
@@ -87,11 +89,12 @@ export class ShellManager extends Disposable {
 				store.dispose();
 			}
 			this._heldShellReleaseListeners.clear();
-			for (const shell of this._shells.values()) {
-				if (this._terminalManager.hasTerminal(shell.terminalUri)) {
-					this._terminalManager.disposeTerminal(shell.terminalUri);
+			for (const terminalUri of [...this._exitedTerminalUris, ...[...this._shells.values()].map(shell => shell.terminalUri)]) {
+				if (this._terminalManager.hasTerminal(terminalUri)) {
+					this._terminalManager.disposeTerminal(terminalUri);
 				}
 			}
+			this._exitedTerminalUris.clear();
 			this._shells.clear();
 			this._toolCallShells.clear();
 			this._busyShellIds.clear();
@@ -178,6 +181,7 @@ export class ShellManager extends Disposable {
 			}
 			const lifecycle = this._terminalManager.getTerminalState(shell.terminalUri)?.lifecycle;
 			if (lifecycle?.status === TerminalLifecycleStatus.Exited) {
+				this._exitedTerminalUris.add(shell.terminalUri);
 				this._shells.delete(shell.id);
 				continue;
 			}

@@ -27,7 +27,7 @@ import { AgentHostSandboxConfigKey, AgentHostSandboxKey } from '../../common/san
 import { AgentSandboxEnabledValue } from '../../../sandbox/common/settings.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import type { CreateTerminalParams } from '../../common/state/protocol/commands.js';
-import { TerminalClaimKind, type TerminalClaim, type TerminalInfo } from '../../common/state/protocol/state.js';
+import { TerminalClaimKind, TerminalLifecycleStatus, type TerminalClaim, type TerminalInfo, type TerminalState } from '../../common/state/protocol/state.js';
 import { buildChatUri, buildDefaultChatUri } from '../../common/state/sessionState.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
 import { formatTerminalText, IAgentHostTerminalManager, type ICommandFinishedEvent, type ISendTextOptions } from '../../node/agentHostTerminalManager.js';
@@ -97,7 +97,7 @@ class TestAgentHostTerminalManager implements IAgentHostTerminalManager {
 		this.existingTerminalUris.delete(uri);
 	}
 	getTerminalInfos(): TerminalInfo[] { return []; }
-	getTerminalState(): undefined { return undefined; }
+	getTerminalState(): TerminalState | undefined { return undefined; }
 	async getDefaultShell(): Promise<string> { return this.defaultShell; }
 	createOutputTerminal(): void { }
 	appendOutputTerminalData(): void { }
@@ -443,6 +443,25 @@ suite('CopilotShellTools', () => {
 		assert.strictEqual(second.object.id, first.object.id, 'should reuse idle shell');
 		assert.strictEqual(terminalManager.created.length, 1);
 		second.dispose();
+	});
+
+	test('keeps the terminal of a shell that exited until the shell manager is disposed', async () => {
+		const { instantiationService, terminalManager } = createServices();
+		const shellManager = disposables.add(instantiationService.createInstance(ShellManager, URI.parse('copilot:/session-1'), TEST_CHAT_URI, URI.parse('copilot:/session-1'), undefined));
+		const first = await shellManager.getOrCreateShell('bash', TEST_CHAT_URI, 'turn-1', 'tool-1');
+		first.dispose();
+		terminalManager.existingTerminalUris.add(first.object.terminalUri);
+		terminalManager.getTerminalState = () => upcastPartial<TerminalState>({ lifecycle: { status: TerminalLifecycleStatus.Exited } });
+
+		const second = await shellManager.getOrCreateShell('bash', TEST_CHAT_URI, 'turn-2', 'tool-2');
+		second.dispose();
+		const disposedBefore = [...terminalManager.disposedTerminalUris];
+		shellManager.dispose();
+
+		assert.deepStrictEqual(
+			{ created: terminalManager.created.length, disposedBefore, disposed: terminalManager.disposedTerminalUris },
+			{ created: 2, disposedBefore: [], disposed: [first.object.terminalUri] }
+		);
 	});
 
 	test('getOrCreateShell creates a new shell when the existing reference is still held', async () => {
