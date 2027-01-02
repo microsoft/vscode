@@ -4,9 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../../../base/common/async.js';
-import { Emitter } from '../../../../../../base/common/event.js';
-import { observableValue } from '../../../../../../base/common/observable.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
+import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/runWithFakedTimers.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -15,7 +15,8 @@ import { IAgentHostActiveClientService } from '../../../browser/agentSessions/ag
 import { ServiceIdentifier } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INotificationHandle, INotificationService } from '../../../../../../platform/notification/common/notification.js';
-import { IChatViewOpenOptions, ModeOpenChatGlobalAction } from '../../../browser/actions/chatActions.js';
+import { IChatViewOpenOptions, ModeOpenChatGlobalAction, registerCustomModeActions } from '../../../browser/actions/chatActions.js';
+import { MockChatModeService } from '../../common/mockChatModeService.js';
 import { IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent } from '../../../browser/chat.js';
 import { IChatViewModel } from '../../../common/model/chatViewModel.js';
 import { IChatRequestVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
@@ -38,7 +39,7 @@ import { ContinueInlineChatInChatViewAction } from '../../../../inlineChat/brows
 import { CTX_INLINE_CHAT_HAS_AGENT, CTX_INLINE_CHAT_TERMINATED, CTX_INLINE_CHAT_VISIBLE } from '../../../../inlineChat/common/inlineChat.js';
 
 import { IChatAgentData, IChatAgentService } from '../../../common/participants/chatAgents.js';
-import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { ISCMService } from '../../../../scm/common/scm.js';
@@ -51,6 +52,41 @@ import { MockContextKeyService } from '../../../../../../platform/keybinding/tes
 suite('Open Chat', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('custom open actions track local modes before focus and only the session modes while focused', async () => {
+		const name = observableValue('mode name', 'Plan');
+		const plan = upcastPartial<IChatMode>({ id: 'plan', name, label: name, kind: ChatModeKind.Agent });
+		const local = new MockChatModeService({ builtin: [], custom: [plan] });
+		const custom: IChatMode[] = [];
+		const session = new MockChatModeService({ builtin: [], custom });
+		const focus = disposables.add(new Emitter<void>());
+		let widget: IChatWidget | undefined;
+		const widgets = upcastPartial<IChatWidgetService>({
+			onDidChangeFocusedSession: focus.event,
+			get lastFocusedWidget() { return widget; }
+		});
+		const hasPlan = () => !!CommandsRegistry.getCommand('workbench.action.chat.openPlan');
+		const registration = disposables.add(registerCustomModeActions(widgets, local));
+		await local.getLocalModes();
+		assert.ok(hasPlan(), 'Plan is available before a widget is focused');
+
+		widget = upcastPartial<IChatWidget>({ input: upcastPartial<IChatWidget['input']>({ currentChatModesObs: constObservable(await session.getLocalModes()) }) });
+		focus.fire();
+		local.fireDidChange();
+		assert.ok(!hasPlan(), 'local updates cannot override the focused session');
+		custom.push(plan);
+		session.fireDidChange();
+		assert.ok(hasPlan(), 'Plan can arrive after focus');
+		name.set('Design', undefined);
+		session.fireDidChange();
+		assert.ok(!hasPlan(), 'a renamed mode no longer registers Plan');
+		name.set('Plan', undefined);
+		widget = undefined;
+		focus.fire();
+		assert.ok(hasPlan(), 'local modes resume when the widget is removed');
+		registration.dispose();
+		assert.ok(!hasPlan());
+	});
 
 	test('while the Agents view replaces the Chat view, Open Chat asked for what only local chat serves shows that it is not available, and opens nothing', async () => {
 		const calls: string[] = [];
@@ -83,6 +119,69 @@ suite('Open Chat', () => {
 
 		assert.deepStrictEqual(calls, ['notification', 'notification', 'revealWidget']);
 	});
+
+	test('opening Plan prefers the same ID, then the last matching name as destination modes load', () => runWithFakedTimers({}, async () => {
+		const name = constObservable('Plan');
+		const plan = upcastPartial<IChatMode>({ id: 'local-plan', name, label: name, kind: ChatModeKind.Agent });
+		const custom: IChatMode[] = [];
+		const session = new MockChatModeService({ builtin: [ChatMode.Agent, ChatMode.Ask], custom });
+		const cached = new MockChatModeService({ builtin: [ChatMode.Agent], custom: [plan] });
+		const modes = observableValue('widget modes', await cached.getLocalModes());
+		const modelChanged = disposables.add(new Emitter<IChatWidgetViewModelChangeEvent>());
+		let viewModel: IChatViewModel | undefined;
+		const selected: string[] = [];
+		const afterRestore: string[] = [];
+		let currentMode: IChatMode = ChatMode.Agent;
+		const widget = upcastPartial<IChatWidget>({
+			get viewModel() { return viewModel; },
+			onDidChangeViewModel: modelChanged.event,
+			input: upcastPartial<IChatWidget['input']>({
+				get currentModeKind() { return currentMode.kind; },
+				currentChatModesObs: modes,
+				setChatMode: id => {
+					currentMode = modes.get().findModeById(id) ?? ChatMode.Agent;
+					selected.push(id);
+				},
+			}),
+			focusInput: () => { },
+		});
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IContextKeyService, new MockContextKeyService());
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+			onDidRemoveWidget: Event.None,
+			revealWidget: async () => widget,
+		}));
+		const unrelatedServices: ServiceIdentifier<unknown>[] = [IChatService, ILanguageModelToolsService, IHostService, IChatAgentService, ICommandService, IFileService, ILanguageModelsService, ISCMService, ILogService, IConfigurationService];
+		for (const service of unrelatedServices) {
+			instantiationService.stub(service, {});
+		}
+		const open = () => instantiationService.invokeFunction(accessor => new class extends ModeOpenChatGlobalAction {
+			constructor() { super(plan); }
+		}().run(accessor));
+		for (const restoredMode of [ChatMode.Agent, ChatMode.Ask]) {
+			viewModel = undefined;
+			modes.set(await cached.getLocalModes(), undefined);
+			custom.length = 0;
+			const opening = open();
+			await timeout(10);
+			modes.set(await session.getLocalModes(), undefined);
+			currentMode = restoredMode;
+			viewModel = upcastPartial<IChatViewModel>({});
+			modelChanged.fire({ previousSessionResource: undefined, currentSessionResource: URI.parse('chat:shown') });
+			await timeout(10);
+			custom.push(upcastPartial<IChatMode>({ id: 'other-plan', name, label: name, kind: ChatModeKind.Agent }));
+			custom.push(upcastPartial<IChatMode>({ id: 'session-plan', name, label: name, kind: ChatModeKind.Agent }));
+			session.fireDidChange();
+			await opening;
+			afterRestore.push(currentMode.id);
+		}
+		custom.unshift(upcastPartial<IChatMode>({ id: plan.id, name, label: name, kind: ChatModeKind.Agent }));
+		await open();
+		assert.deepStrictEqual({ afterRestore, selected }, {
+			afterRestore: ['session-plan', 'session-plan'],
+			selected: ['session-plan', 'session-plan', 'local-plan'],
+		});
+	}));
 
 	test('a partial query waits until the chat it opens is shown, or that chat\'s input would replace it, but sets it after 5 seconds if the chat is never shown', () => runWithFakedTimers({}, async () => {
 		const calls: string[] = [];
