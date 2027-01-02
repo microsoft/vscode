@@ -230,6 +230,7 @@ interface IDiffElementLayoutState {
 
 export class NotebookDocumentMetadataElement extends Disposable {
 	private readonly _editor: DiffEditorWidget;
+	private _isEditorInitialized = false;
 	private _editorViewStateChanged: boolean;
 	private _toolbar!: ToolBar;
 	private readonly _cellHeaderContainer: HTMLElement;
@@ -319,6 +320,15 @@ export class NotebookDocumentMetadataElement extends Disposable {
 				return;
 			}
 
+			this._editor.layout({
+				width: this.notebookEditor.getLayoutInfo().width - 2 * DIFF_CELL_MARGIN,
+				height: editorHeight
+			});
+			if (this._isEditorInitialized) {
+				return;
+			}
+			this._isEditorInitialized = true;
+
 			// If there is only 1 line, then ensure we have the necessary padding to display the button for whitespaces.
 			// E.g. assume we have a cell with 1 line and we add some whitespace,
 			// Then diff editor displays the button `Show Whitespace Differences`, however with 12 paddings on the top, the
@@ -336,10 +346,6 @@ export class NotebookDocumentMetadataElement extends Disposable {
 				options.hideUnchangedRegions = unchangedRegions.options;
 				this._editor.updateOptions(options);
 			}));
-			this._editor.layout({
-				width: this.notebookEditor.getLayoutInfo().width - 2 * DIFF_CELL_MARGIN,
-				height: editorHeight
-			});
 			this._register(this._editor.onDidContentSizeChange((e) => {
 				if (this.viewModel.cellFoldingState === PropertyFoldingState.Expanded && e.contentHeightChanged && this.viewModel.layoutInfo.editorHeight !== e.contentHeight) {
 					this.viewModel.editorHeight = e.contentHeight;
