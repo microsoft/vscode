@@ -86,6 +86,11 @@ export class TestExplorerFilterState extends Disposable implements ITestExplorer
 	 */
 	private termFilterState: { [K in TestFilterTerm]?: true } = {};
 
+	/**
+	 * Where the {@link text} includes each filter term, outside of tags.
+	 */
+	private termRanges: { term: TestFilterTerm; start: number; end: number }[] = [];
+
 	/** @inheritdoc */
 	public globList: { include: boolean; text: string }[] = [];
 
@@ -136,6 +141,7 @@ export class TestExplorerFilterState extends Disposable implements ITestExplorer
 		}
 
 		this.termFilterState = {};
+		this.termRanges = [];
 		this.globList = [];
 		this.includeTags.clear();
 		this.excludeTags.clear();
@@ -143,12 +149,17 @@ export class TestExplorerFilterState extends Disposable implements ITestExplorer
 		let globText = '';
 		let lastIndex = 0;
 		for (const match of text.matchAll(tagRe)) {
+			if (match.index < lastIndex) {
+				continue;
+			}
+
 			let nextIndex = match.index + match[0].length;
 
 			const tag = match[0];
 			const isFilterTerm = allTestFilterTerms.includes(tag as TestFilterTerm);
 			if (isFilterTerm) {
 				this.termFilterState[tag as TestFilterTerm] = true;
+				this.termRanges.push({ term: tag as TestFilterTerm, start: match.index, end: nextIndex });
 			}
 
 			// recognize and parse @ctrlId:tagId or quoted like @ctrlId:"tag \\"id"
@@ -219,7 +230,12 @@ export class TestExplorerFilterState extends Disposable implements ITestExplorer
 		if (shouldFilter !== false && !this.termFilterState[term]) {
 			this.setText(text ? `${text} ${term}` : term);
 		} else if (shouldFilter !== true && this.termFilterState[term]) {
-			this.setText(trimExtraWhitespace(text.replace(term, '')));
+			// Remove the term where it was parsed as one, not where it is part of a tag
+			let remaining = this.text.value;
+			for (const { start, end } of this.termRanges.filter(r => r.term === term && remaining.slice(r.start, r.end) === term).reverse()) {
+				remaining = remaining.slice(0, start) + remaining.slice(end);
+			}
+			this.setText(trimExtraWhitespace(remaining));
 		}
 	}
 }
