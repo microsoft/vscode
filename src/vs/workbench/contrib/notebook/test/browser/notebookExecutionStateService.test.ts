@@ -6,12 +6,13 @@
 import assert from 'assert';
 import { AsyncIterableProducer, DeferredPromise } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { PLAINTEXT_LANGUAGE_ID } from '../../../../../editor/common/languages/modesRegistry.js';
+import { IAccessibilitySignalService } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { IMenu, IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -35,6 +36,7 @@ suite('NotebookExecutionStateService', () => {
 	let kernelService: INotebookKernelService;
 	let disposables: DisposableStore;
 	let testNotebookModel: NotebookTextModel | undefined;
+	let onWillRemoveNotebookDocument: Emitter<NotebookTextModel>;
 
 	teardown(() => {
 		disposables.dispose();
@@ -47,10 +49,11 @@ suite('NotebookExecutionStateService', () => {
 		disposables = new DisposableStore();
 
 		instantiationService = setupInstantiationService(disposables);
+		onWillRemoveNotebookDocument = disposables.add(new Emitter<NotebookTextModel>());
 
 		instantiationService.stub(INotebookService, new class extends mock<INotebookService>() {
 			override onDidAddNotebookDocument = Event.None;
-			override onWillRemoveNotebookDocument = Event.None;
+			override onWillRemoveNotebookDocument = onWillRemoveNotebookDocument.event;
 			override getNotebookTextModels() { return []; }
 			override getNotebookTextModel(uri: URI): NotebookTextModel | undefined {
 				return testNotebookModel;
@@ -65,6 +68,9 @@ suite('NotebookExecutionStateService', () => {
 					override dispose() { }
 				};
 			}
+		});
+		instantiationService.stub(IAccessibilitySignalService, new class extends mock<IAccessibilitySignalService>() {
+			override async playSignal() { }
 		});
 		instantiationService.stub(INotebookLoggingService, new class extends mock<INotebookLoggingService>() {
 			override debug(category: string, output: string): void {
@@ -353,6 +359,27 @@ suite('NotebookExecutionStateService', () => {
 			const exe2 = executionStateService.getExecution(viewModel.uri);
 			assert.strictEqual(cellExe2, undefined);
 			assert.strictEqual(exe2, undefined);
+		});
+	});
+
+	test('forgets the last failed cell when the notebook is removed', async function () {
+		return withTestNotebook([['var c = 3', 'javascript', CellKind.Code, [], {}]], async (_viewModel, notebook, disposables) => {
+			testNotebookModel = notebook;
+
+			const executionStateService: INotebookExecutionStateService = instantiationService.get(INotebookExecutionStateService);
+			const failStates: boolean[] = [];
+			disposables.add(executionStateService.onDidChangeLastRunFailState(e => failStates.push(e.visible)));
+
+			const { handle } = notebook.cells[0];
+			executionStateService.createCellExecution(notebook.uri, handle).complete({ lastRunSuccess: false });
+			const beforeRemoval = executionStateService.getLastFailedCellForNotebook(notebook.uri);
+
+			onWillRemoveNotebookDocument.fire(notebook);
+			const afterRemoval = executionStateService.getLastFailedCellForNotebook(notebook.uri);
+
+			// Deleting the failed cell would fire again if it was only hidden
+			notebook.applyEdits([{ editType: CellEditType.Replace, index: 0, count: 1, cells: [] }], true, undefined, () => undefined, undefined, false);
+			assert.deepStrictEqual({ beforeRemoval, afterRemoval, failStates }, { beforeRemoval: handle, afterRemoval: undefined, failStates: [true, false] });
 		});
 	});
 });

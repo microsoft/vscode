@@ -42,6 +42,12 @@ export class NotebookExecutionStateService extends Disposable implements INotebo
 		@IAccessibilitySignalService private readonly _accessibilitySignalService: IAccessibilitySignalService
 	) {
 		super();
+
+		this._register(this._notebookService.onWillRemoveNotebookDocument(notebook => {
+			if (this._lastFailedCells.has(notebook.uri)) {
+				this._clearLastFailedCell(notebook.uri);
+			}
+		}));
 	}
 
 	getLastFailedCellForNotebook(notebook: URI): number | undefined {
