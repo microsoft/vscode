@@ -70,6 +70,7 @@ export class SnippetController2 implements IEditorContribution {
 	private _session?: SnippetSession;
 	private readonly _snippetListener = new DisposableStore();
 	private _modelVersionId: number = -1;
+	private _isMoving: boolean = false;
 	private _currentChoice?: Choice;
 
 	private _choiceCompletions?: { provider: CompletionItemProvider; enable(): void; disable(): void };
@@ -228,6 +229,12 @@ export class SnippetController2 implements IEditorContribution {
 	}
 
 	private _updateState(): void {
+		if (this._isMoving) {
+			// Transformations change the text, and thereby the selection, while only some
+			// of the cursors have moved. `_move` updates the state when all are done.
+			return;
+		}
+
 		if (!this._session || !this._editor.hasModel()) {
 			// canceled in the meanwhile
 			return;
@@ -315,12 +322,24 @@ export class SnippetController2 implements IEditorContribution {
 	}
 
 	prev(): void {
-		this._session?.prev();
-		this._updateState();
+		this._move(false);
 	}
 
 	next(): void {
-		this._session?.next();
+		this._move(true);
+	}
+
+	private _move(fwd: boolean): void {
+		this._isMoving = true;
+		try {
+			if (fwd) {
+				this._session?.next();
+			} else {
+				this._session?.prev();
+			}
+		} finally {
+			this._isMoving = false;
+		}
 		this._updateState();
 	}
 
