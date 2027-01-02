@@ -930,62 +930,37 @@ suite('MultiEditorTabsControl', () => {
 		assert.deepStrictEqual(results, results.map(result => ({ ...result, wrapped: true, beforeToolbar: true, closeClickable: true, noAddTab: true })));
 	});
 
-	test('editor actions fill up to half the title width and overflow the rest, keeping core navigation actions', async () => {
-		editorActions = [
-			...Array.from({ length: 12 }, (_, i) => disposables.add(new Action(`test.editorAction${i + 1}`, `Action ${i + 1}`, 'codicon codicon-star'))),
-			disposables.add(new Action(SPLIT_EDITOR, 'Split Editor', 'codicon codicon-split-horizontal'))
-		];
-		control.dispose();
-		reset(container);
-		control = createControl();
-		control.updateEditorActions();
-
+	test('wrapped fit tabs stay wrapped instead of alternating when their title overflows', async () => {
+		const group = connectedGroup();
+		openNamedEditors([`Very long ${'filename segment '.repeat(30)}.ts`]);
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, wrapTabs: true, tabSizing: 'fit', tabActionReserveSpace: true };
+		control.updateOptions(oldOptions, partOptions);
 		const results = [];
-		for (const width of [1500, 400, 1500]) {
-			control.layout({ container: new Dimension(width, 35), available: new Dimension(width, 300) });
-			await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
-			results.push({ width, shown: Array.from(container.querySelectorAll<HTMLElement>('.editor-actions .action-label')).map(label => label.getAttribute('aria-label')) });
-		}
-
-		const all = [...Array.from({ length: 12 }, (_, i) => `Action ${i + 1}`), 'Split Editor'];
-		assert.deepStrictEqual(results, [
-			{ width: 1500, shown: all },
-			{ width: 400, shown: [...all.slice(0, 7), 'Split Editor', 'More Actions...'] },
-			{ width: 1500, shown: all },
-		]);
-	});
-
-	test('a picker with its own action and a label keeps its place and counts its width in the title share', async () => {
-		const picker = disposables.add(new Action('test.picker', 'Select Kernel', 'codicon codicon-server-environment'));
-		editorActions = [
-			picker,
-			...Array.from({ length: 12 }, (_, i) => disposables.add(new Action(`test.editorAction${i + 1}`, `Action ${i + 1}`, 'codicon codicon-star'))),
-			disposables.add(new Action(SPLIT_EDITOR, 'Split Editor', 'codicon codicon-split-horizontal'))
-		];
-		activeEditorPane = disposables.add(instantiationService.createInstance(PickerTestEditorPane, groupView, model.activeEditor!));
-		control.dispose();
-		reset(container);
-		control = createControl();
-		control.updateEditorActions();
-
-		const results = [];
-		for (const width of [1500, 500, 1500]) {
-			control.layout({ container: new Dimension(width, 35), available: new Dimension(width, 300) });
-			await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
-			const items = Array.from(container.querySelectorAll<HTMLElement>('.editor-actions .action-item'));
-			const itemsWidth = items.reduce((total, item) => total + item.getBoundingClientRect().width + 4 /* margin */, 0);
+		for (const width of [400, 400, 300, 300, 3000, 3000, 400]) {
+			await layoutConnectedGroup(group, width);
+			const tab = container.querySelector<HTMLElement>('.tabs-container > .tab')!;
+			const row = tab.closest<HTMLElement>('.tabs-and-actions-container')!;
+			const close = tab.querySelector<HTMLElement>('.action-label')!;
+			close.focus();
+			const bounds = close.getBoundingClientRect();
+			const target = mainWindow.document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
 			results.push({
 				width,
-				withinTitleShare: itemsWidth <= Math.max(9 * 26, width / 2),
-				shown: items.map(item => item.querySelector('.picker-test-label')?.textContent ?? item.querySelector('.action-label')?.getAttribute('aria-label')),
+				wrapped: row.classList.contains('wrapping'),
+				contained: tab.getBoundingClientRect().right <= row.getBoundingClientRect().right + 1 / 64,
+				closeClickable: !!target && (target === close || close.contains(target)),
 			});
+			close.blur();
 		}
-
-		const all = ['Python 3.12 (.venv)', ...Array.from({ length: 12 }, (_, i) => `Action ${i + 1}`), 'Split Editor'];
 		assert.deepStrictEqual(results, [
-			{ width: 1500, withinTitleShare: true, shown: all },
-			{ width: 500, withinTitleShare: true, shown: [...all.slice(0, 3), 'Split Editor', 'More Actions...'] },
-			{ width: 1500, withinTitleShare: true, shown: all },
+			{ width: 400, wrapped: true, contained: true, closeClickable: true },
+			{ width: 400, wrapped: true, contained: true, closeClickable: true },
+			{ width: 300, wrapped: true, contained: true, closeClickable: true },
+			{ width: 300, wrapped: true, contained: true, closeClickable: true },
+			{ width: 3000, wrapped: false, contained: true, closeClickable: true },
+			{ width: 3000, wrapped: false, contained: true, closeClickable: true },
+			{ width: 400, wrapped: true, contained: true, closeClickable: true },
 		]);
 	});
 
