@@ -196,6 +196,8 @@ export class WindowsShellHelper extends Disposable implements IWindowsShellHelpe
 				return GeneralShellType.Copilot;
 			case 'gemini.exe':
 				return GeneralShellType.Gemini;
+			case 'kiro-cli.exe':
+				return GeneralShellType.Kiro;
 			case 'wsl.exe':
 			case 'ubuntu.exe':
 			case 'ubuntu1804.exe':

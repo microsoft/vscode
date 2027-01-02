@@ -162,6 +162,7 @@ export const enum GeneralShellType {
 	CommandCode = 'commandcode',
 	Copilot = 'copilot',
 	Gemini = 'gemini',
+	Kiro = 'kiro',
 	PowerShell = 'pwsh',
 	Python = 'python',
 	Julia = 'julia',

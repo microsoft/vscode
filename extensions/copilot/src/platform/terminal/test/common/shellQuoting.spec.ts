@@ -103,8 +103,9 @@ describe('buildGitCommitCommand', () => {
 		expect([
 			buildGitCommitCommand('plain message', 'copilot'),
 			buildGitCommitCommand('plain message', 'claude'),
+			buildGitCommitCommand('plain message', 'kiro'),
 			buildGitCommitCommand('\x1b\x07', 'bash'),
 			buildGitCommitCommand('$!%', 'cmd'),
-		]).toEqual([undefined, undefined, undefined, undefined]);
+		]).toEqual([undefined, undefined, undefined, undefined, undefined]);
 	});
 });
