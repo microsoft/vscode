@@ -146,11 +146,8 @@ export function activateEmmetExtension(context: vscode.ExtensionContext) {
 	}));
 
 	context.subscriptions.push(vscode.workspace.onDidCloseTextDocument((e) => {
-		const emmetMode = getEmmetMode(e.languageId, {}, []) ?? '';
-		const syntaxes = getSyntaxes();
-		if (syntaxes.markup.includes(emmetMode) || syntaxes.stylesheet.includes(emmetMode)) {
-			removeFileFromParseCache(e);
-		}
+		// The cache can contain files of any language, e.g. because of `emmet.includeLanguages`
+		removeFileFromParseCache(e);
 	}));
 }
 

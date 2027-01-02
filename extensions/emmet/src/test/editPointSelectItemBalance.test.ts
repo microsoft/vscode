@@ -4,11 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { Selection } from 'vscode';
-import { withRandomFileEditor, closeAllEditors } from './testUtils';
+import { commands, Selection, window, workspace } from 'vscode';
+import { withRandomFileEditor, closeAllEditors, createRandomFile, deleteFile } from './testUtils';
 import { fetchEditPoint } from '../editPoint';
 import { fetchSelectItem } from '../selectItem';
 import { balanceOut, balanceIn } from '../balance';
+import { getRootNode } from '../parseDocument';
 
 suite('Tests for Next/Previous Select/Edit point and Balance actions', () => {
 	teardown(closeAllEditors);
@@ -347,6 +348,41 @@ suite('Tests for Next/Previous Select/Edit point and Balance actions', () => {
 
 			return Promise.resolve();
 		});
+	});
+
+	test('Emmet Balance Out in text file that is opened again with other contents', async () => {
+		const file = await createRandomFile('<p>old</p>');
+		const openAndBalanceOut = async () => {
+			// Avoid the temporary model reference of `openTextDocument`, which keeps the document open
+			await commands.executeCommand('vscode.open', file);
+			const editor = window.activeTextEditor!;
+			editor.selection = new Selection(0, 3, 0, 3);
+			// Run the command, because the running extension can be another module instance on Windows
+			await commands.executeCommand('editor.emmet.action.balanceOut');
+			return editor;
+		};
+
+		const editor = await openAndBalanceOut();
+		assert.strictEqual(editor.document.getText(editor.selection), 'old');
+
+		const closed = new Promise<void>(resolve => {
+			const listener = workspace.onDidCloseTextDocument(document => {
+				if (document === editor.document) {
+					listener.dispose();
+					resolve();
+				}
+			});
+		});
+		await closeAllEditors();
+		await closed;
+		assert.notStrictEqual(getRootNode(editor.document, true), getRootNode(editor.document, true), 'the parsed content of a closed document should not be stored');
+		await workspace.fs.writeFile(file, Buffer.from('<p>changed</p>'));
+
+		const reopenedEditor = await openAndBalanceOut();
+		assert.deepStrictEqual(
+			{ version: reopenedEditor.document.version, selected: reopenedEditor.document.getText(reopenedEditor.selection) },
+			{ version: editor.document.version, selected: 'changed' });
+		await deleteFile(file);
 	});
 });
 

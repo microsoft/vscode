@@ -29,7 +29,8 @@ export function getRootNode(document: TextDocument, useCache: boolean): FlatNode
 
 	const parseContent = isStyleSheet(document.languageId) ? parseStylesheet : parse;
 	const rootNode = parseContent(document.getText());
-	if (useCache) {
+	// A closed document gets no other close event that would remove the entry
+	if (useCache && !document.isClosed) {
 		_parseCache.set(key, { key: documentVersion, value: rootNode });
 	}
 	return rootNode;
