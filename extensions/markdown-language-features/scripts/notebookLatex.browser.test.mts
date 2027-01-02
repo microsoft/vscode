@@ -88,6 +88,11 @@ describe('Notebook math', () => {
 		{ source: `<div><span><div>one</span></div>\n\n${probe}\n\n</div>`, text: ['&lt;'] },
 		{ source: '<div>$a &lt b$ and $c &#60 d$</div>', text: ['a<b', 'c<d'] },
 		{ source: '<div><svg><p>$x$</p></svg> $y$</div>', text: ['x', 'y'] },
+		{ source: '<div><svg><!--\n\n--><svg></svg></svg> $a<b>c$</b> then $z$', text: ['z'] },
+		{ source: 'Before <svg>label  \n$x$</svg> and <math> *label $y$* </math>', text: ['x', 'y'] },
+		{ source: `Before <a href="outer">[link](inner) ${probe}`, text: ['&amp;lt;'] },
+		{ source: `<li><span>one<li>two</li>\n\n${probe}`, text: ['&amp;lt;'] },
+		{ source: '<div><x$foo title="$x$">$y$</x$foo></div>', text: ['y'] },
 		{ source: '<div><?note> $x$ <![CDATA[> $y$</div>\n\n$z$', text: ['x', 'y', 'z'] },
 		{ source: `# <span>title\n\n${probe}`, text: ['&amp;lt;'], heading: 'title' },
 		{ source: `| a | b |\n|---|---|\n| <span>one | ${probe} |`, text: ['&amp;lt;'] },
@@ -95,6 +100,7 @@ describe('Notebook math', () => {
 		{ source: '<div><textarea>$x$</textarea/> $y$</div>\n\n$z$', text: ['y', 'z'] },
 		{ source: '<div><pre>\n\n$$\nliteral\n</div>\n\n# After\n\n$z$', text: ['z'], heading: 'After' },
 		{ source: 'What is $ x $? Next $ y $.', text: ['x', 'y'] },
+		{ source: 'What is $(2)(3)$?', text: ['(2)(3)'] },
 	].map(test => ({ ...test, preview: previewParser.render(test.source) }));
 
 	for (const trusted of [true, false]) {
@@ -147,6 +153,7 @@ describe('Notebook math', () => {
 			const actual = await renderer.evaluate((render, transitions) => transitions.map(({ source, preview }) => {
 				const read = (root: HTMLElement) => ({
 					text: Array.from(root.querySelectorAll('.katex-html'), node => node.textContent),
+					inForeignContent: !!root.querySelector('svg .katex, math .katex'),
 					heading: root.querySelector('h1')?.textContent,
 				});
 				return {
@@ -155,7 +162,7 @@ describe('Notebook math', () => {
 				};
 			}), transitions);
 			assert.deepStrictEqual(actual, transitions.map(({ text, heading }) => {
-				const expected = { text, heading };
+				const expected = { text, heading, inForeignContent: false };
 				return { preview: expected, notebook: expected };
 			}));
 		});
@@ -217,16 +224,22 @@ describe('Notebook math', () => {
 		it(`keeps prose and following math in the same paragraph as a bare equation (${mode})`, async () => {
 			const renderer = await openNotebook();
 			const actual = await renderer.evaluate(render => {
+				const tex = '\\begin{equation}x\\end{equation}';
+				const images = render(`![${tex}](a.png) ![caption\n${tex}](b.png)`, 'text/markdown');
 				const root = render('Before\n\\begin{equation}x\\end{equation} after $y$', 'text/markdown');
 				const display = root.querySelector('p > span.katex-block');
 				return {
+					alt: Array.from(images.querySelectorAll('img'), img => img.alt),
 					paragraphs: root.querySelectorAll('p').length,
 					before: display?.previousSibling?.textContent,
 					after: display?.nextSibling?.textContent,
 					formulas: Array.from(root.querySelectorAll('p math'), node => node.querySelector('mi')?.textContent),
 				};
 			});
-			assert.deepStrictEqual(actual, { paragraphs: 1, before: 'Before', after: ' after ', formulas: ['x', 'y'] });
+			assert.deepStrictEqual(actual, {
+				alt: ['\\begin{equation}x\\end{equation}', 'caption\n\\begin{equation}x\\end{equation}'],
+				paragraphs: 1, before: 'Before', after: ' after ', formulas: ['x', 'y'],
+			});
 		});
 
 		it(`renders IPython Latex matrices without treating all LaTeX or Markdown as math (${mode})`, async () => {
