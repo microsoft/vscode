@@ -24,7 +24,7 @@ import { TestNotificationService } from '../../../../../platform/notification/te
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent, isResponseSelectionSupported } from '../../../../../workbench/contrib/chat/browser/chat.js';
-import { AskSelectionInSideChatAction, EditorResponseSelectionSideChatContribution, ResponseSelectionSideChatController } from '../../../../../workbench/contrib/chat/browser/responseSelectionSideChatController.js';
+import { AskSelectionInSideChatAction, EditorResponseSelectionSideChatContribution, QuoteSelectionInChatAction, ResponseSelectionSideChatController } from '../../../../../workbench/contrib/chat/browser/responseSelectionSideChatController.js';
 import { resolveResponseSelection } from '../../../../../workbench/contrib/chat/browser/responseSelectionResolver.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { ChatSideChatService, IChatSideChatService } from '../../../../../workbench/contrib/chat/common/chatSideChatService.js';
@@ -488,6 +488,39 @@ suite('ResponseSelectionSideChatController', () => {
 				focused: dom.getActiveElement() === inputTextArea(controller),
 				telemetryEvents,
 			}, { selectionSurfaces: ['none', 'none'], menuVisible: false, inputVisible: true, focused: true, telemetryEvents: [] });
+		});
+
+		test('quotes the selection offered through the context menu', () => {
+			const { contribution, inputValue, focusInputCalls, telemetryEvents, widget, setSelection } = setupEditor({ initialInput: 'Existing prompt' });
+			setSelection('first line\nsecond line');
+			const selection = resolveResponseSelection(widget);
+			assert.ok(selection);
+			contribution.quoteSelection(selection);
+
+			assert.deepStrictEqual({
+				inputValue: inputValue(),
+				focusInputCalls: focusInputCalls(),
+				telemetryEvents,
+			}, {
+				inputValue: 'Existing prompt\n> first line\n> second line\n\n',
+				focusInputCalls: 1,
+				telemetryEvents: [],
+			});
+		});
+
+		test('quotes the selection from the Quote context menu command', () => {
+			const { instantiationService, inputValue, focusInputCalls, widget, setSelection } = setupEditor({ initialInput: 'Existing prompt' });
+			setSelection('hello world');
+			const selection = resolveResponseSelection(widget);
+			assert.ok(selection);
+			instantiationService.invokeFunction(accessor => new QuoteSelectionInChatAction().run(accessor, {
+				$chatContextMenu: true,
+				item: selection.response,
+				responseSelection: selection,
+			}));
+
+			assert.strictEqual(inputValue(), 'Existing prompt\n> hello world\n\n');
+			assert.strictEqual(focusInputCalls(), 1);
 		});
 
 		test('keeps the captured selection when opening the context menu collapses the native selection', async () => {

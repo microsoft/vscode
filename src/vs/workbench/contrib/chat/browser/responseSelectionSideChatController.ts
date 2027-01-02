@@ -472,6 +472,16 @@ export class ResponseSelectionSideChatController extends Disposable {
 		this._openQuestionInput();
 	}
 
+	/** Quotes a selection captured by the response context menu into the chat input. */
+	quoteSelection(selection: IResolvedResponseSelection): void {
+		if (!this._responseSelectionSupported || !this._chatResource || this._isReadOnly.get()
+			|| !isEqual(selection.response.sessionResource, this._chatResource) || !selection.range.startContainer.isConnected) {
+			return;
+		}
+		this._resolved = selection;
+		this._quoteSelection();
+	}
+
 	private _quoteSelection(): void {
 		const resolved = this._resolved;
 		if (!resolved || !this._chatResource || this._isReadOnly.get()) {
@@ -719,6 +729,10 @@ export class EditorResponseSelectionSideChatContribution extends Disposable impl
 	openQuestionInput(selection: IResolvedResponseSelection): void {
 		this._controller?.openQuestionInput(selection);
 	}
+
+	quoteSelection(selection: IResolvedResponseSelection): void {
+		this._controller?.quoteSelection(selection);
+	}
 }
 
 export class AskSelectionInSideChatAction extends Action2 {
@@ -742,6 +756,30 @@ export class AskSelectionInSideChatAction extends Action2 {
 		const selection = context.responseSelection;
 		const widget = accessor.get(IChatWidgetService).getWidgetBySessionResource(selection.response.sessionResource);
 		widget?.getContrib<EditorResponseSelectionSideChatContribution>(EditorResponseSelectionSideChatContribution.ID)?.openQuestionInput(selection);
+	}
+}
+
+export class QuoteSelectionInChatAction extends Action2 {
+	constructor() {
+		super({
+			id: 'workbench.action.chat.quoteSelection',
+			title: localize2('chat.quoteSelection', "Quote"),
+			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ChatContextKeys.readOnly.negate()),
+			menu: {
+				id: MenuId.ChatContext,
+				group: 'chat',
+				when: ContextKeyExpr.and(IsSessionsWindowContext.negate(), ChatContextKeys.isResponse, ChatContextKeys.contextMenuHasResponseSelection),
+			},
+		});
+	}
+
+	run(accessor: ServicesAccessor, context: unknown): void {
+		if (!isChatContextMenuActionContext(context) || !context.responseSelection) {
+			return;
+		}
+		const selection = context.responseSelection;
+		const widget = accessor.get(IChatWidgetService).getWidgetBySessionResource(selection.response.sessionResource);
+		widget?.getContrib<EditorResponseSelectionSideChatContribution>(EditorResponseSelectionSideChatContribution.ID)?.quoteSelection(selection);
 	}
 }
 
