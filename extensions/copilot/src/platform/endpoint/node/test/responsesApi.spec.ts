@@ -2107,6 +2107,23 @@ describe('processResponseFromChatEndpoint terminal events', () => {
 		return completions;
 	}
 
+	it.each([
+		{ summary: [] },
+		{ content: [{ type: 'output_text', text: 'Thinking' }] },
+	])('completes a response containing a reasoning item with an extra role (%j)', async fields => {
+		const reasoning = { type: 'reasoning', id: 'rs_1', role: 'assistant', encrypted_content: 'opaque', ...fields };
+		const message = { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'Hello' }] };
+		const event = { type: 'response.completed', response: { id: 'resp_1', model: 'test', created_at: 123, output: [reasoning, message] } };
+
+		const [completion] = await runStream(`data: ${JSON.stringify(event)}\n\n`);
+
+		expect(completion).toMatchObject({
+			finishReason: FinishedCompletionReason.Stop,
+			message: { role: Raw.ChatRole.Assistant, content: [{ type: Raw.ChatCompletionContentPartKind.Text, text: 'Hello' }] },
+			telemetryMessages: [reasoning, { role: 'assistant', content: 'Hello' }],
+		});
+	});
+
 	it('maps response.incomplete with reason=content_filter to ContentFilter + Copyright', async () => {
 		const incompleteEvent = {
 			type: 'response.incomplete',
