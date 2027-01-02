@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { importAMDNodeModule } from '../../../../../amdX.js';
+import { WeakCachedFunction } from '../../../../../base/common/cache.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { IObservable, autorun, keepObserved } from '../../../../../base/common/observable.js';
 import { Proxied } from '../../../../../base/common/worker/webWorker.js';
@@ -30,6 +31,7 @@ export class TextMateWorkerTokenizerController extends Disposable {
 
 	public readonly controllerId;
 	private readonly _pendingChanges: IModelContentChangedEvent[];
+	private readonly _lineEdits = new WeakCachedFunction(linesLengthEditFromModelContentChange);
 
 	/**
 	 * These states will eventually equal the worker states.
@@ -150,45 +152,32 @@ export class TextMateWorkerTokenizerController extends Disposable {
 			this._states.acceptChanges(change.changes);
 		}
 
-		if (this._pendingChanges.length > 0) {
+		// Token and state transformers advance independently, but can reuse the line edits across worker replies.
+		const pendingLineEdits = this._pendingChanges.map(change => this._lineEdits.get(change.changes));
+		if (pendingLineEdits.length > 0) {
 			if (this._shouldLog) {
 				const changes = this._pendingChanges.map(c => c.changes).map(c => changesToString(c)).join(' then ');
 				console.log('Considering non-processed changes', changes);
 			}
 
-			const curToFutureTransformerTokens = MonotonousIndexTransformer.fromMany(
-				this._pendingChanges.map((c) => linesLengthEditFromModelContentChange(c.changes))
-			);
+			const curToFutureTransformerTokens = MonotonousIndexTransformer.fromMany(pendingLineEdits);
 
-			// Filter tokens in lines that got changed in the future to prevent flickering
-			// These tokens are recomputed anyway.
+			// Only untouched lines survive, so their tokens can move directly to the mapped line.
 			const b = new ContiguousMultilineTokensBuilder();
 			for (const t of tokens) {
 				for (let i = t.startLineNumber; i <= t.endLineNumber; i++) {
-					const result = curToFutureTransformerTokens.transform(i - 1);
-					// If result is undefined, the current line got touched by an edit.
-					// The webworker will send us new tokens for all the new/touched lines after it received the edits.
-					if (result !== undefined) {
-						b.add(i, t.getLineTokens(i) as Uint32Array);
+					const newLineIndex = curToFutureTransformerTokens.transform(i - 1);
+					if (newLineIndex !== undefined) {
+						b.add(newLineIndex + 1, t.getLineTokens(i) as Uint32Array);
 					}
 				}
 			}
 			tokens = b.finalize();
 
-			// Apply future changes to tokens
-			for (const change of this._pendingChanges) {
-				for (const innerChanges of change.changes) {
-					for (let j = 0; j < tokens.length; j++) {
-						tokens[j].applyEdit(innerChanges.range, innerChanges.text);
-					}
-				}
-			}
 			fontTokensUpdate.rebase(this._stringEditFromChanges(this._model, this._pendingChanges));
 		}
 
-		const curToFutureTransformerStates = MonotonousIndexTransformer.fromMany(
-			this._pendingChanges.map((c) => linesLengthEditFromModelContentChange(c.changes))
-		);
+		const curToFutureTransformerStates = MonotonousIndexTransformer.fromMany(pendingLineEdits);
 
 		if (!this._applyStateStackDiffFn || !this._initialState) {
 			const { applyStateStackDiff, INITIAL } = await (this._getTextMateLib ? this._getTextMateLib() : importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js'));

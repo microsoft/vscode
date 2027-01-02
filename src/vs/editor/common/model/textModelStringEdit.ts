@@ -49,13 +49,11 @@ export function offsetEditFromLineRangeMapping(original: ITextModel, modified: I
 	return new StringEdit(edits);
 }
 
-export function linesLengthEditFromModelContentChange(c: IModelContentChange[]): LengthEdit {
-	const contentChanges = c.slice().reverse();
-	const lengthEdits = contentChanges.map(c => LengthEdit.replace(
+export function linesLengthEditFromModelContentChange(contentChanges: readonly IModelContentChange[]): LengthEdit {
+	// Compose in model event order: later ranges are relative to the result of earlier changes.
+	return LengthEdit.compose(contentChanges.map(c => LengthEdit.replace(
 		// Expand the edit range to include the entire line
 		new OffsetRange(c.range.startLineNumber - 1, c.range.endLineNumber),
 		countEOL(c.text)[0] + 1)
-	);
-	const lengthEdit = LengthEdit.compose(lengthEdits);
-	return lengthEdit;
+	));
 }
