@@ -5,13 +5,17 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../../../../../base/browser/window.js';
+import { timeout } from '../../../../../../base/common/async.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { RenderOutputType } from '../../../browser/notebookBrowser.js';
+import { ICodeBlockHighlightRequest, ToWebviewMessage } from '../../../browser/view/renderers/webviewMessages.js';
 import { preloadsScriptStr } from '../../../browser/view/renderers/webviewPreloads.js';
 
 interface IPostedWebviewMessage {
 	__vscode_notebook_message: boolean;
 	type: string;
+	codeBlocks?: readonly ICodeBlockHighlightRequest[];
 }
 
 interface ITestWebviewWindow extends Window {
@@ -21,6 +25,7 @@ interface ITestWebviewWindow extends Window {
 		postMessage(msg: IPostedWebviewMessage): void;
 	};
 	Date: DateConstructor;
+	MessageEvent: typeof MessageEvent;
 	WheelEvent: typeof WheelEvent;
 }
 
@@ -31,9 +36,11 @@ interface IFakeClock {
 interface IWebviewHarness {
 	readonly doc: Document;
 	readonly clock: IFakeClock;
+	readonly postedMessages: readonly IPostedWebviewMessage[];
 	createOutputCell(cellId: string): HTMLElement;
 	createScrollableBox(parent: HTMLElement, id: string, overflowY: string, scrollHeight: number, clientHeight: number, scrollTop: number): HTMLElement;
 	dispatchWheel(target: Element, deltaY: number, preventDefault?: boolean): number;
+	sendMessage(message: ToWebviewMessage): Promise<void>;
 }
 
 function installIframeClock(win: ITestWebviewWindow): IFakeClock {
@@ -76,7 +83,7 @@ function installIframeClock(win: ITestWebviewWindow): IFakeClock {
 	};
 }
 
-suite('Notebook Webview Preloads Wheel Scrolling', () => {
+suite('Notebook Webview Preloads', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	async function setupWebview(): Promise<IWebviewHarness> {
@@ -142,6 +149,7 @@ suite('Notebook Webview Preloads Wheel Scrolling', () => {
 		return {
 			doc,
 			clock,
+			postedMessages,
 			createOutputCell(cellId: string): HTMLElement {
 				const container = doc.getElementById('container')!;
 				const cell = doc.createElement('div');
@@ -183,6 +191,10 @@ suite('Notebook Webview Preloads Wheel Scrolling', () => {
 				}
 				target.dispatchEvent(event);
 				return postedMessages.filter(m => m.type === 'did-scroll-wheel').length - before;
+			},
+			async sendMessage(message: ToWebviewMessage): Promise<void> {
+				win.dispatchEvent(new win.MessageEvent('message', { data: message }));
+				await timeout(0);
 			}
 		};
 	}
@@ -377,5 +389,35 @@ suite('Notebook Webview Preloads Wheel Scrolling', () => {
 			{ innerScroll, innerSwallows, outerScrolls, outerSwallows, notebookScrolls },
 			{ innerScroll: 0, innerSwallows: 0, outerScrolls: 0, outerSwallows: 0, notebookScrolls: 1 }
 		);
+	});
+
+	function renderOutput(wv: IWebviewHarness, outputId: string, htmlContent: string): Promise<void> {
+		return wv.sendMessage({
+			type: 'html',
+			content: { type: RenderOutputType.Html, htmlContent },
+			cellId: 'cell-1',
+			outputId,
+			cellTop: 0,
+			outputOffset: 0,
+			left: 0,
+			requiredPreloads: [],
+			createOnIdle: false
+		});
+	}
+
+	test('only code blocks that were removed are released when another output renders', async () => {
+		const wv = await setupWebview();
+		const codeBlock = '<div class="vscode-code-block" data-vscode-code-block-lang="js">code</div>';
+		await renderOutput(wv, 'output-1', codeBlock + codeBlock);
+		const [removed, shown] = wv.doc.querySelectorAll('.vscode-code-block');
+		const requests = wv.postedMessages.flatMap(message => message.codeBlocks ?? []);
+		removed.remove();
+		await renderOutput(wv, 'output-2', 'text');
+
+		for (const { id } of requests) {
+			await wv.sendMessage({ type: 'tokenizedCodeBlock', codeBlockId: id, html: 'highlighted' });
+		}
+
+		assert.deepStrictEqual([removed.innerHTML, shown.innerHTML], ['code', 'highlighted']);
 	});
 });

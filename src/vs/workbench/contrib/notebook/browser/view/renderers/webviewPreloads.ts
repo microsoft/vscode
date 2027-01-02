@@ -2486,6 +2486,13 @@ async function webviewPreloads(ctx: PreloadContext) {
 		}
 
 		public static requestHighlightCodeBlock(root: HTMLElement | ShadowRoot) {
+			// Forget code blocks that were removed from the page
+			for (const [id, el] of MarkdownCodeBlock.pendingCodeBlocksToHighlight) {
+				if (!el.isConnected) {
+					MarkdownCodeBlock.pendingCodeBlocksToHighlight.delete(id);
+				}
+			}
+
 			const codeBlocks: Array<{ value: string; lang: string; id: string }> = [];
 			let i = 0;
 			for (const el of root.querySelectorAll('.vscode-code-block')) {
