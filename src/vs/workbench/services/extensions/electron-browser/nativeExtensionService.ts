@@ -12,7 +12,7 @@ import { isCI } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import * as nls from '../../../../nls.js';
 import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
-import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
@@ -754,7 +754,12 @@ class RestartExtensionHostAction extends Action2 {
 			id: 'workbench.action.restartExtensionHost',
 			title: nls.localize2('restartExtensionHost', "Restart Extension Host"),
 			category: Categories.Developer,
-			f1: true
+			f1: true,
+			menu: {
+				id: MenuId.MenubarFileMenu,
+				group: '6_close',
+				order: 6
+			}
 		});
 	}
 
