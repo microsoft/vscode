@@ -343,7 +343,7 @@ Do not mirror observable state with events or use storage and provider internals
 
 ## Provider checklist
 
-1. Implement `ISessionsProvider` under `contrib/providers/<provider>/browser/`.
+1. Implement `ISessionsProvider` under `vs/workbench/contrib/sessions/providers/<provider>/browser/`. Put Agents-window-specific registration and presentation under `vs/sessions/contrib/providers/<provider>/`, in `browser/` or, for desktop-only code, `electron-browser/`.
 2. Adapt backend state into stable `ISession` and `IChat` facades.
 3. Advertise types and capabilities truthfully and reactively.
 4. Register through the appropriate `sessions.*.main.ts` entry point.

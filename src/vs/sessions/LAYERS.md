@@ -92,9 +92,9 @@ Feature contributions like `chat`, `sessions`, `changes`, `terminal`, etc.
 
 ### `sessions/contrib/providers/*/~` — Session Providers
 
-**Path:** `src/vs/sessions/contrib/providers/*/{browser,common}/**`
+**Path:** `src/vs/sessions/contrib/providers/*/{browser,common,electron-browser}/**`
 
-Provider implementations (`agentHost`, `copilotChatSessions`, `remoteAgentHost`). These are the compute backends that register with `ISessionsProvidersService`.
+Agents window provider contributions (`agentHost`, `copilotChatSessions`, `remoteAgentHost`). They wire the shared provider implementations, which live under `vs/workbench/contrib/sessions/providers/<provider>/`, into the Agents window and add window-specific behavior.
 
 **Can import from:**
 - Everything `sessions/contrib/*/~` can import, plus:
@@ -128,8 +128,12 @@ The shared sessions code lives in `vs/workbench` so that other workbench windows
 | `vs/workbench/contrib/sessions/` | The management and provider contracts, the services and UI that build on chat or canvases, the session grid content, and the session providers | What any workbench contribution may import |
 | `vs/workbench/contrib/sessionChanges/` | The Changes editor and view | What any workbench contribution may import. It depends on `contrib/sessions`, never the reverse |
 
-- `vs/workbench/contrib/sessions/providers/*/~` may additionally import sibling providers. Nothing else in `vs/workbench` may import a provider; in `vs/sessions`, only provider contributions and the entry points may.
-- Modules there register nothing at module level. Their services, contributions, actions, menus, keybindings and Sessions part content kinds are registered from `vs/sessions` (for example `services/sessions/browser/sessionsServices.registration.ts`, `browser/parts/sessionsPartContent.registration.ts` and the `*.contribution.ts` modules), so only the windows whose entry points import those modules load them.
+- `vs/workbench/contrib/sessions/providers/*/~` may additionally import sibling providers. Other `vs/workbench` code may not import a provider, except `workbench.common.main.ts`, which loads the providers of editor windows, and the test-only component fixtures. In `vs/sessions`, only provider contributions and the entry points may.
+- Each window registers the shared code it uses, so importing a module that registers at module level loads its registrations into every window that imports it:
+  - The Agents window registers its services, contributions and Sessions part content kinds from `vs/sessions`, for example `services/sessions/browser/sessionsServices.registration.ts`, `browser/parts/sessionsPartContent.registration.ts` and the `vs/sessions` `*.contribution.ts` modules.
+  - Editor windows register the shared sessions services they need in `contrib/sessions/browser/editorWindow/editorWindowSessions.contribution.ts`, which `workbench.common.main.ts` imports.
+  - Some shared modules register themselves at module level: `contrib/sessions/browser/sessionAttentionService.ts` and `contrib/sessions/browser/views/sessionsView.ts` register singletons, and `contrib/sessions/browser/chatBackgroundActions.ts`, `contrib/sessions/browser/github/gitHubReferenceActions.ts` and `contrib/sessionChanges/browser/changesEditorActions.ts` register actions. Editor windows and the desktop and web Agents windows load all five; the phone Agents bundle loads all but `chatBackgroundActions.ts`.
+  - The shared `*.contribution.ts` modules under `contrib/sessions/` and `contrib/sessionChanges/` register their contributions themselves. Each window imports the ones it needs, directly from an entry point or through another contribution. For example, editor windows load `workspaceEditor/sessionWorkspaceEditor.contribution.ts` through `editorWindowSessions.contribution.ts`, and only the desktop Agents window imports `electron-browser/sessionDiskSpace.contribution.ts`.
 
 ## Key Constraint
 
