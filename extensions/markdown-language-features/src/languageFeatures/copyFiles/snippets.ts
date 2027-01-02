@@ -5,8 +5,11 @@
 
 /**
  * Resolves variables in a VS Code snippet style string
+ *
+ * @param transformValue Called with each resolved variable value, after any `${name/pattern/replacement/}`
+ * transform has been applied to it.
  */
-export function resolveSnippet(snippetString: string, vars: ReadonlyMap<string, string>): string {
+export function resolveSnippet(snippetString: string, vars: ReadonlyMap<string, string>, transformValue: (name: string, value: string) => string = (_name, value) => value): string {
 	return snippetString.replaceAll(/(?<escape>\\\$)|(?<!\\)\$\{(?<name>\w+)(?:\/(?<pattern>(?:\\\/|[^\}])+?)\/(?<replacement>(?:\\\/|[^\}])+?)\/)?\}/g, (match, _escape, name, pattern, replacement, _offset, _str, groups) => {
 		if (groups?.escape) {
 			return '$';
@@ -18,10 +21,10 @@ export function resolveSnippet(snippetString: string, vars: ReadonlyMap<string, 
 		}
 
 		if (pattern && replacement) {
-			return entry.replace(new RegExp(replaceTransformEscapes(pattern)), replaceTransformEscapes(replacement));
+			return transformValue(name, entry.replace(new RegExp(replaceTransformEscapes(pattern)), replaceTransformEscapes(replacement)));
 		}
 
-		return entry;
+		return transformValue(name, entry);
 	});
 }
 

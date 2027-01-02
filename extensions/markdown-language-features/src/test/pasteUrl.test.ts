@@ -144,6 +144,26 @@ suite('createEditAddingLinksForUriList', () => {
 			assert.strictEqual(edit?.edits?.[0].snippet.value, '[${1:text}](https://www.example.com/cat.png)');
 		});
 
+		test('Should escape snippet syntax in the path and title of a video or audio file', () => {
+			const video = createInsertUriListEdit(makeTestDoc(''), [new vscode.Range(0, 0, 0, 0)], UriList.from('https://www.example.com/clip$1}.mp4'));
+			assert.strictEqual(video?.edits?.[0].snippet.value, '<video controls src="https://www.example.com/clip\\$1\\}.mp4" title="${1:Title}"></video>');
+
+			const audio = createInsertUriListEdit(makeTestDoc('Costs $5 {a}'), [new vscode.Range(0, 0, 0, 12)], UriList.from('https://www.example.com/sound.mp3'));
+			assert.strictEqual(audio?.edits?.[0].snippet.value, '<audio controls src="https://www.example.com/sound.mp3" title="${2:Costs \\$5 {a\\}}"></audio>');
+		});
+
+		test('Should apply a transform in a custom media snippet to the unescaped path', async () => {
+			const config = vscode.workspace.getConfiguration('markdown');
+			const previous = config.inspect<string>('editor.filePaste.videoSnippet')?.globalValue;
+			await config.update('editor.filePaste.videoSnippet', '<video src="${src/[$]/%24/}"></video>', vscode.ConfigurationTarget.Global);
+			try {
+				const edit = createInsertUriListEdit(makeTestDoc(''), [new vscode.Range(0, 0, 0, 0)], UriList.from('https://www.example.com/clip$.mp4'));
+				assert.strictEqual(edit?.edits?.[0].snippet.value, '<video src="https://www.example.com/clip%24.mp4"></video>');
+			} finally {
+				await config.update('editor.filePaste.videoSnippet', previous, vscode.ConfigurationTarget.Global);
+			}
+		});
+
 		test('Should be able to override insert style to use images', () => {
 			const edit = createInsertUriListEdit(makeTestDoc(''), [new vscode.Range(0, 0, 0, 0)], UriList.from('https://www.example.com/'), {
 				linkKindHint: imageEditKind,
