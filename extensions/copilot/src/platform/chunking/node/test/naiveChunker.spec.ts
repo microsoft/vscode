@@ -5,7 +5,9 @@
 
 import * as assert from 'assert';
 import { suite, test } from 'vitest';
-import { trimCommonLeadingWhitespace } from '../naiveChunker';
+import { CancellationToken } from '../../../../util/vs/base/common/cancellation';
+import { URI } from '../../../../util/vs/base/common/uri';
+import { NaiveChunker, trimCommonLeadingWhitespace } from '../naiveChunker';
 
 suite('trimCommonLeadingWhitespace', () => {
 	test('should trim common leading spaces', () => {
@@ -51,5 +53,28 @@ suite('trimCommonLeadingWhitespace', () => {
 			'\t      const baz = 3;',
 		]);
 		assert.strictEqual(shortestLeadingCommonWhitespace, '  ');
+	});
+});
+
+function createChunker(): NaiveChunker {
+	// Count one token per character so chunk boundaries are easy to predict.
+	const tokenizerProvider = { acquireTokenizer: () => ({ tokenLength: async (text: string) => text.length }) };
+	return new NaiveChunker({} as any, tokenizerProvider as any);
+}
+
+suite('NaiveChunker chunk boundaries', () => {
+	test('keeps the first line of a new chunk whole when the next line is more indented', async () => {
+		const chunks = await createChunker().chunkFile(URI.file('/a.ts'), 'aaaaaaaa\nbbbbbbbb\n    cccc', { maxTokenLength: 10 }, CancellationToken.None);
+		assert.deepStrictEqual(chunks.map(c => c.text), ['aaaaaaaa', 'bbbbbbbb', 'cccc']);
+	});
+
+	test('dedents a new chunk by the indentation its own lines share', async () => {
+		const chunks = await createChunker().chunkFile(URI.file('/a.ts'), 'foo()\n  barbaz\n    qux1', { maxTokenLength: 8 }, CancellationToken.None);
+		assert.deepStrictEqual(chunks.map(c => c.text), ['foo()', 'barbaz', 'qux1']);
+	});
+
+	test('does not drop a whole line', async () => {
+		const chunks = await createChunker().chunkFile(URI.file('/a.ts'), 'aaaaaaaa\nbbbb\n    cc11', { maxTokenLength: 10 }, CancellationToken.None);
+		assert.ok(chunks.some(c => c.text.split('\n').includes('bbbb')), JSON.stringify(chunks.map(c => c.text)));
 	});
 });
