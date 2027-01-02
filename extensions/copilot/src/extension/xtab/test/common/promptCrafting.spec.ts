@@ -907,11 +907,11 @@ describe('getUserPrompt', () => {
 		}
 	});
 
-	test.each([PromptingStrategy.PatchBased02, PromptingStrategy.PatchBased02UnifiedEagernessLowMedium])('%s low/medium prompting omits the high tag and preserves the medium prompt', strategy => {
+	test('PatchBased02 low/medium prompting omits the high tag and preserves the medium prompt', () => {
 		const prompts = Object.values(AggressivenessLevel).map(aggressivenessLevel => getUserPrompt(createTestPromptPieces({
 			cursorLine: 2,
 			cursorColumn: 9,
-			strategy,
+			strategy: PromptingStrategy.PatchBased02,
 			eagernessPrompt: 'aggressionLowMedium',
 			aggressivenessLevel,
 		})).prompt);

@@ -607,8 +607,6 @@ export enum PromptingStrategy {
 	PatchBased02Unified = 'patchBased02Unified',
 	/** PatchBased02 unified variant trained for eagerness prompting. */
 	PatchBased02UnifiedEagerness = 'patchBased02UnifiedEagerness',
-	/** Unified eagerness prompting for low/medium; high uses timing instead. */
-	PatchBased02UnifiedEagernessLowMedium = 'patchBased02UnifiedEagernessLowMedium',
 	/** PatchBased02 variant: no line numbers on recent docs. */
 	PatchBased02WithoutRecentLineNumbers = 'patchBased02WithoutRecentLineNumbers',
 	/**
@@ -640,7 +638,6 @@ export function isEagernessPrompt(options: PromptOptions, aggressivenessLevel: A
 		PromptingStrategy.PatchBased02WithRecentLineNumbers,
 		PromptingStrategy.PatchBased02Unified,
 		PromptingStrategy.PatchBased02UnifiedEagerness,
-		PromptingStrategy.PatchBased02UnifiedEagernessLowMedium,
 		PromptingStrategy.PatchBased02WithoutRecentLineNumbers,
 	].includes(options.promptingStrategy)) // eagerness prompt option is only supported for patch-based strategies
 		|| [PromptingStrategy.XtabAggressiveness,
@@ -682,7 +679,6 @@ export namespace ResponseFormat {
 			case PromptingStrategy.PatchBased02WithRecentLineNumbers:
 			case PromptingStrategy.PatchBased02Unified:
 			case PromptingStrategy.PatchBased02UnifiedEagerness:
-			case PromptingStrategy.PatchBased02UnifiedEagernessLowMedium:
 			case PromptingStrategy.PatchBased02WithoutRecentLineNumbers:
 				return ResponseFormat.CustomDiffPatch;
 			case PromptingStrategy.Xtab275EditIntent:
@@ -912,10 +908,6 @@ const STRATEGY_CONFIG: Partial<Record<PromptingStrategy, Partial<ModelConfigurat
 	[PromptingStrategy.PatchBased02UnifiedEagerness]: {
 		...PATCH_BASED_02_UNIFIED_CONFIG,
 		eagernessPrompt: 'aggressionHighLow',
-	},
-	[PromptingStrategy.PatchBased02UnifiedEagernessLowMedium]: {
-		...PATCH_BASED_02_UNIFIED_CONFIG,
-		eagernessPrompt: 'aggressionLowMedium',
 	},
 };
 
