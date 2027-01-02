@@ -279,6 +279,9 @@ export class InlineCompletionsSource extends Disposable {
 								disposable?.dispose();
 								s.dispose();
 							});
+							// Items that are not shown never get another reference, so make sure they are disposed as well
+							i.identity.addRef();
+							store.add(toDisposable(() => i.identity.removeRef()));
 						}
 
 						item.addPerformanceMarker('itemCreated');

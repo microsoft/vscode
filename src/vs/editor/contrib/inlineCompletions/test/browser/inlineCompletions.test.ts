@@ -7,6 +7,7 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { observableValue } from '../../../../../base/common/observable.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IDataChannelService } from '../../../../../platform/dataChannel/common/dataChannel.js';
@@ -14,6 +15,8 @@ import { ServiceCollection } from '../../../../../platform/instantiation/common/
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { Range } from '../../../../common/core/range.js';
 import { InlineCompletionTriggerKind, InlineCompletions, InlineCompletionsProvider, ProviderId } from '../../../../common/languages.js';
+import { IModelService } from '../../../../common/services/model.js';
+import { ITextModelService } from '../../../../common/services/resolverService.js';
 import { InlineCompletionsModel } from '../../browser/model/inlineCompletionsModel.js';
 import { InlineCompletionEditorType } from '../../browser/model/provideInlineCompletions.js';
 import { InlineCompletionsSource } from '../../browser/model/inlineCompletionsSource.js';
@@ -635,6 +638,33 @@ suite('Inline Completions', () => {
 					'buzz\nbaz[z]',
 					'bla\nbazz',
 				]);
+			}
+		);
+	});
+
+	test('Releases the text models of suggestions for other files that are not shown', async function () {
+		const provider = new MockInlineCompletionsProvider();
+		await withAsyncTestCodeEditorAndInlineCompletionsModel('foo',
+			{ fakeClock: true, provider },
+			async ({ model, store, instantiationService }) => {
+				const uri = URI.parse('test://other-file');
+				store.add(instantiationService.get(IModelService).createModel('bar', null, uri));
+				const textModelService = instantiationService.get(ITextModelService);
+				const { object } = await textModelService.createModelReference(uri);
+				const log: string[] = [];
+				textModelService.createModelReference = async () => {
+					log.push('create');
+					return { object, dispose: () => { log.push('dispose'); } };
+				};
+
+				// only one of the equal suggestions is shown
+				const suggestion = { insertText: 'baz', range: new Range(1, 1, 1, 4), uri, isInlineEdit: true };
+				provider.setReturnValues([suggestion, suggestion]);
+				await model.triggerExplicitly();
+				log.push('stop');
+				model.stop();
+
+				assert.deepStrictEqual(log, ['create', 'create', 'dispose', 'stop', 'dispose']);
 			}
 		);
 	});
