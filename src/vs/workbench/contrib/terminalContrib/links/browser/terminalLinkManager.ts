@@ -335,7 +335,8 @@ export class TerminalLinkManager extends DisposableStore {
 		};
 	}
 
-	private async _getLinksForLine(y: number): Promise<IDetectedLinks | undefined> {
+	private async _getLinksForLine(lineIndex: number): Promise<IDetectedLinks | undefined> {
+		const y = lineIndex + 1; // xterm link providers take one-based buffer line numbers.
 		const unfilteredWordLinks = await this._getLinksForType(y, 'word');
 		const webLinks = await this._getLinksForType(y, 'url');
 		const fileLinks = await this._getLinksForType(y, 'localFile');

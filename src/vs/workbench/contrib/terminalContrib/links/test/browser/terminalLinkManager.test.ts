@@ -60,11 +60,11 @@ class TestLinkManager extends TerminalLinkManager {
 	protected override async _getLinksForType(y: number, type: 'word' | 'url' | 'localFile'): Promise<ILink[] | undefined> {
 		switch (type) {
 			case 'word':
-				return this._links?.wordLinks?.[y] ? [this._links?.wordLinks?.[y]] : undefined;
+				return this._links?.wordLinks?.filter(link => link.range.start.y === y);
 			case 'url':
-				return this._links?.webLinks?.[y] ? [this._links?.webLinks?.[y]] : undefined;
+				return this._links?.webLinks?.filter(link => link.range.start.y === y);
 			case 'localFile':
-				return this._links?.fileLinks?.[y] ? [this._links?.fileLinks?.[y]] : undefined;
+				return this._links?.fileLinks?.filter(link => link.range.start.y === y);
 		}
 	}
 	setLinks(links: IDetectedLinks): void {
@@ -338,6 +338,14 @@ suite('TerminalLinkManager', () => {
 			const fileLink = await linkManager.openRecentLink('localFile');
 			strictEqual(fileLink, undefined);
 		});
+		test('includes a link on the last row of the buffer', async () => {
+			const y = xterm.rows;
+			const link = { text: 'https://vscode.dev', range: { start: { x: 1, y }, end: { x: 18, y } }, activate: () => { } };
+			linkManager.setLinks({ webLinks: [link] });
+			const { viewport, all } = await linkManager.getLinks();
+			deepStrictEqual([viewport.webLinks, (await all).webLinks], [[link], [link]]);
+		});
+
 		test('should return word links in order', async () => {
 			const link1 = {
 				range: {
