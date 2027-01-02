@@ -1561,12 +1561,21 @@ provider should honor them at the SDK seam:
 |---|---|---|
 | `sendMessage` | `'next'` (or unset — `'next'` is the SDK default) | New turn; should run after the current turn finishes if one is in flight. |
 | `setPendingMessages` Steering | `'now'` | Preempt the current turn (this is the whole point of the steering operation). |
+| Steering that starts with a slash command | n/a | Handed back to the host, which runs it as the next turn. See [Slash commands are handed back](#slash-commands-are-handed-back). |
 | `setPendingMessages` Queued | n/a at agent boundary | Host consumes server-side and re-issues as `sendMessage` (which is `'next'`) when the turn ends. |
 
 So the IAgent Claude provider doesn't mirror the reference impl's
 "everything is `'now'`" \u2014 it uses the richer information the host
 already gives it. The reference impl isn't wrong; it's just
 operating without the distinction the protocol exposes.
+
+##### Slash commands are handed back
+
+Preempting a turn only works if the model runs again afterwards. The SDK handles commands such as `/usage` and `/compact` itself and runs a `context: fork` skill in a subagent, so nothing resumes the turn that the `'now'` message aborted. `ClaudeAgent.sendSteeringMessage` therefore returns `false` for a message that starts with a slash command. The message stays pending on the host, a client can still remove it (which is what the `withdrawSteeringMessage` hook is for), and it runs as the next turn when the current one ends.
+
+This applies to every slash command, because the SDK's `SlashCommand` doesn't say how a command runs. A custom command that expands into a prompt could be steered, but it waits as well. The SDK makes the same choice for `priority: 'next'`: it holds every message that starts with a slash command until the turn is over.
+
+Yielding the command with `priority: 'next'` would also keep the turn alive. But the SDK would take it at once, so the pending pill would clear before the command runs, and the command would run inside the current protocol turn instead of getting its own.
 
 ##### Steering ack semantics
 
@@ -1699,6 +1708,7 @@ me first" — via different transports:
   must yield via `priority: 'now'` (or the SDK's equivalent
   preempt hint), **not** via `Query.interrupt()` followed by a new
   send — that path produces explicit Turn boundaries.
+- **Slash commands are never injected as steering.** `sendSteeringMessage` hands them back, because the SDK handles many of them itself and would leave the aborted turn unfinished.
 - **`queuedMessages` is always empty at the agent boundary.** Any
   agent treating non-empty `queuedMessages` is implementing
   behavior the host explicitly excludes from this surface; the

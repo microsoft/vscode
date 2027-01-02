@@ -27,6 +27,7 @@ import { IAgentSdkDownloader } from '../agentSdkDownloader.js';
 import { AgentSdkSetupChannel } from '../agentSdkSetupChannel.js';
 import { decodeProviderData, encodeProviderData, type IPersistedChat } from '../agentChatBackings.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, createSchema, platformRootSchema, platformSessionSchema, schemaProperty } from '../../common/agentHostSchema.js';
+import { parseLeadingSlashCommand } from '../../common/agentHostSlashCommand.js';
 import { ClaudePermissionMode, ClaudeSessionConfigKey, narrowClaudePermissionMode } from '../../common/claudeSessionConfigKeys.js';
 import { createClaudeThinkingLevelSchema, isClaudeEffortLevel } from '../../common/claudeModelConfig.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
@@ -2422,7 +2423,20 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	}
 
 	sendSteeringMessage(chat: URI, message: PendingMessage): boolean {
+		// Steering aborts the running turn and counts on the model to pick it up again. The SDK handles
+		// commands such as `/usage` or `/compact` itself, so that turn would never finish. Hand slash
+		// commands back instead: the host runs them as the next turn. CONTEXT.md M10 covers why this
+		// applies to every slash command.
+		if (parseLeadingSlashCommand(message.message.text)) {
+			return false;
+		}
 		return this.setPendingMessages(chat, message, []);
+	}
+
+	withdrawSteeringMessage(_chat: URI, _messageId: string): void {
+		// Nothing to take back: the SDK consumes injected steering right away, so steering that a
+		// client can still remove was handed back above and never left the host. The hook has to
+		// exist, because without it the host rejects removing steering while a turn is active.
 	}
 
 	setPendingMessages(chat: URI, steeringMessage: PendingMessage | undefined, _queuedMessages: readonly PendingMessage[]): boolean {

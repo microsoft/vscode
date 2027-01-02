@@ -9537,6 +9537,45 @@ suite('ClaudeAgent (Phase 9 — runtime mutation surface)', () => {
 		await longSend;
 	});
 
+	test('steering hands slash commands back to the host and injects everything else', async () => {
+		const { ctx, sessionUri, query, advance } = await materialize();
+		const sid = AgentSession.id(sessionUri);
+		const chat = defaultChatUri(sessionUri);
+
+		const longSend = ctx.agent.chats.sendMessage(chat, 'long task', undefined, undefined, 'turn-2', undefined, undefined, chatContext(chat));
+		await tick();
+
+		// `false` has to be synchronous: the host then keeps the message pending and runs it as the next turn.
+		const accepted = ['/usage', '/compact focus on the tests', '/my-command', 'switch topic', '/Users/me/notes.txt is outdated'].map(text => ({
+			text,
+			accepted: ctx.agent.sendSteeringMessage(chat, { id: `pending-${text}`, message: { text, origin: { kind: MessageKind.User } } }),
+		}));
+		await tick();
+		await tick();
+
+		const injected = query.drainedPrompts.filter(p => p.priority === 'now').map(p => p.message.content);
+		assert.deepStrictEqual({ accepted, injected, withdrawHook: typeof ctx.agent.withdrawSteeringMessage }, {
+			accepted: [
+				{ text: '/usage', accepted: false },
+				{ text: '/compact focus on the tests', accepted: false },
+				{ text: '/my-command', accepted: false },
+				{ text: 'switch topic', accepted: true },
+				{ text: '/Users/me/notes.txt is outdated', accepted: true },
+			],
+			injected: [
+				[{ type: 'text', text: 'switch topic' }],
+				[{ type: 'text', text: '/Users/me/notes.txt is outdated' }],
+			],
+			// Without this hook the host rejects removing a waiting command while the turn is active.
+			withdrawHook: 'function',
+		});
+
+		// Cleanup: one more result per injected message so the long send completes.
+		ctx.sdk.nextQueryMessages.push(...injected.map(() => makeResultSuccess(sid)));
+		advance.complete();
+		await longSend;
+	});
+
 	test('setPendingMessages with empty steering and non-empty queued is a no-op', async () => {
 		const { ctx, sessionUri, query, advance } = await materialize();
 		const before = query.drainedPrompts.length;
