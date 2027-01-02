@@ -9,7 +9,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { LogOutputChannel, window } from 'vscode';
+import { CancellationError, CancellationTokenSource, LogOutputChannel, window } from 'vscode';
 import { getGitErrorHint, isGitHubFileSizeLimitError } from '../notification';
 import { fromNow, isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
 
@@ -110,6 +110,29 @@ suite('git', () => {
 			// The input exceeds the pipe buffer, so the write fails with EPIPE once git exits.
 			const result = await git.exec2(['--version'], { input: 'x'.repeat(8 * 1024 * 1024) });
 			assert.match(result.stdout, /^git version /);
+		});
+
+		test('does not kill a process that failed to spawn', async () => {
+			const missingDirectory = path.join(os.tmpdir(), `vscode-git-missing-${Date.now()}`);
+			const tokenSource = new CancellationTokenSource();
+			const actual = { pid: -1 as number | undefined, killed: false };
+
+			try {
+				const result = git.exec(missingDirectory, ['status'], {
+					cancellationToken: tokenSource.token,
+					onSpawn: child => {
+						actual.pid = child.pid;
+						child.kill = () => actual.killed = true;
+						child.on('error', () => { }); // the spawn error is emitted after the cancellation
+					}
+				});
+				tokenSource.cancel();
+
+				await assert.rejects(result, CancellationError);
+				assert.deepStrictEqual(actual, { pid: undefined, killed: false });
+			} finally {
+				tokenSource.dispose();
+			}
 		});
 
 		test('clones a local path with spaces and preserves a literal %20 in the folder name', async () => {
