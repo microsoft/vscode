@@ -430,6 +430,8 @@ suite('ChatListRenderer', () => {
 				assert.deepStrictEqual({
 					regularToolCollapses: shouldCollapseCompletedResponsePart(tool),
 					mcpAppCollapses: shouldCollapseCompletedResponsePart(mcpAppTool),
+					textCollapses: shouldCollapseCompletedResponsePart(finalResponse),
+					presentationCollapses: shouldCollapseCompletedResponsePart({ kind: 'markdownContent', content: new MarkdownString('\n\n````vscode-presentation\n{}\n````\n\n') }),
 					withoutMcpApp: getCompletedResponseCollapseEndIndex([tool, tool, finalResponse], 2),
 					mcpAppAfterOneStep: getCompletedResponseCollapseEndIndex([tool, mcpAppTool, tool, finalResponse], 3),
 					mcpAppFirst: getCompletedResponseCollapseEndIndex([mcpAppTool, tool, finalResponse], 2),
@@ -437,6 +439,8 @@ suite('ChatListRenderer', () => {
 				}, {
 					regularToolCollapses: true,
 					mcpAppCollapses: false,
+					textCollapses: true,
+					presentationCollapses: false,
 					withoutMcpApp: 2,
 					mcpAppAfterOneStep: 1,
 					mcpAppFirst: 0,

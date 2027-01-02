@@ -33,8 +33,8 @@ suite('Work presentation parser', () => {
 				solution: 'Render titles only when they change.',
 				changes: [],
 				media: [
-					{ type: 'video', label: undefined, caption: undefined, path: '/tmp/before.mp4', source: undefined, role: 'before' },
-					{ type: 'mermaid', label: undefined, caption: undefined, path: undefined, source: 'graph TD; A-->B', role: undefined },
+					{ type: 'video', label: undefined, caption: undefined, path: '/tmp/before.mp4', source: undefined, role: 'before', checks: undefined },
+					{ type: 'mermaid', label: undefined, caption: undefined, path: undefined, source: 'graph TD; A-->B', role: undefined, checks: undefined },
 				],
 				metrics: [],
 				variants: [],

@@ -35,6 +35,7 @@ import { OpenBrowserToolNonAgentic, OpenBrowserToolNonAgenticData } from './open
 import { ReadBrowserTool, ReadBrowserToolData } from './readBrowserTool.js';
 import { RunPlaywrightCodeTool, RunPlaywrightCodeToolData } from './runPlaywrightCodeTool.js';
 import { ScreenshotBrowserTool, ScreenshotBrowserToolData } from './screenshotBrowserTool.js';
+import { TestAppTool, TestAppToolData } from './testAppTool.js';
 import { TypeBrowserTool, TypeBrowserToolData } from './typeBrowserTool.js';
 
 
@@ -136,6 +137,7 @@ export class BrowserChatAgentToolsContribution extends Disposable implements IWo
 		this._registerTool(TypeBrowserToolData, service => service.createInstance(TypeBrowserTool));
 		this._registerTool(RunPlaywrightCodeToolData, service => service.createInstance(RunPlaywrightCodeTool));
 		this._registerTool(HandleDialogBrowserToolData, service => service.createInstance(HandleDialogBrowserTool));
+		this._registerTool(TestAppToolData, service => service.createInstance(TestAppTool));
 
 		// Note: this is not currently exposed directly to models. It is mostly exposed so extensions can use it to provide model context via the API.
 		this._registerTool(ListBrowserPagesToolData, service => service.createInstance(ListBrowserPagesTool));

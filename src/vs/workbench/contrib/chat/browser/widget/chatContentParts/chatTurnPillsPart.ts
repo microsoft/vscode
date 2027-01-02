@@ -5,6 +5,7 @@
 
 import * as dom from '../../../../../../base/browser/dom.js';
 import { $ } from '../../../../../../base/browser/dom.js';
+import { Button } from '../../../../../../base/browser/ui/button/button.js';
 import { HoverStyle } from '../../../../../../base/browser/ui/hover/hover.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { combinedDisposable, Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
@@ -13,9 +14,11 @@ import { isEqual } from '../../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { localize, localize2 } from '../../../../../../nls.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
+import { defaultButtonStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
 import { IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
 import { IChatRendererContent, IChatTurnPillsPart } from '../../../common/model/chatViewModel.js';
-import { ChatTreeItem } from '../../chat.js';
+import { ILanguageModelToolsService } from '../../../common/tools/languageModelToolsService.js';
+import { ChatTreeItem, IChatWidgetService } from '../../chat.js';
 import { AUTHORITATIVE_EMPTY_CHAT_RESPONSE_FILE_CHANGES, IChatResponseFileChangesService } from '../../chatResponseFileChangesService.js';
 import { EMPTY_DIFF_STATS, IDiffStats } from '../chatTurnPills.js';
 import { ChangesSummaryFileListPool } from './chatChangesSummaryPart.js';
@@ -49,6 +52,8 @@ export class ChatTurnPillsContentPart extends Disposable implements IChatContent
 		disclosureState: IChatTurnPillsDisclosureState,
 		@IChatResponseFileChangesService private readonly _chatResponseFileChangesService: IChatResponseFileChangesService,
 		@IHoverService private readonly _hoverService: IHoverService,
+		@IChatWidgetService chatWidgetService: IChatWidgetService,
+		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
 	) {
 		super();
 
@@ -95,6 +100,13 @@ export class ChatTurnPillsContentPart extends Disposable implements IChatContent
 
 		this._register(this._renderChangesHeader(header, stats));
 		this._register(this._renderChevron(header, details));
+		const testAppContainer = header.appendChild($('span'));
+		const testApp = this._register(new Button(testAppContainer, { ...defaultButtonStyles, small: true, supportIcons: true }));
+		testApp.label = `$(${Codicon.play.id}) ${localize('chat.turnChanges.testApp', "Test App")}`;
+		this._register(testApp.onDidClick(event => {
+			dom.EventHelper.stop(event, true);
+			chatWidgetService.getWidgetBySessionResource(_content.sessionResource)?.acceptInput('/test-app', { preserveInput: true });
+		}));
 		this._register(dom.addDisposableListener(header, 'click', () => {
 			this.domNode.dispatchEvent(new CustomEvent(ChatCollapsibleContentPart.userToggleEvent, { bubbles: true }));
 		}));
@@ -102,6 +114,11 @@ export class ChatTurnPillsContentPart extends Disposable implements IChatContent
 
 		this._register(autorun(reader => {
 			this.domNode.hidden = !showChanges.read(reader);
+			// Only the result of a test has checks
+			const canTest = _content.isLastTurn && !_context.content.some(part => part.kind === 'markdownContent' && part.content.value.includes('"checks":'))
+				&& toolsService.observeTools(undefined).read(reader).some(({ id }) => id === 'test_app')
+				&& this._diffs.read(reader).some(({ modifiedURI }) => /(?<!\.(test|spec|stories))\.(html?|css|less|s[ac]ss|[cm]?[jt]sx?|vue|svelte|astro)$/i.test(modifiedURI.path));
+			dom.setVisibility(!!canTest, testAppContainer);
 		}));
 	}
 

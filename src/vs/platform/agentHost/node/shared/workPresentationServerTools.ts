@@ -57,8 +57,8 @@ export function createWorkPresentationServerToolGroup(accessor?: IWorkPresentati
 				throw new Error(`${toolName} is unavailable in this host.`);
 			}
 			const { presentation, error } = parseWorkPresentation(JSON.stringify(rawArgs ?? {}));
-			if (!presentation) {
-				throw new Error(`Invalid ${toolName} input: ${error}`);
+			if (!presentation || getAllWorkPresentationMedia(presentation).some(media => media.checks)) {
+				throw new Error(`Invalid ${toolName} input: ${error ?? 'only an app test reports checks.'}`);
 			}
 			const files = getAllWorkPresentationMedia(presentation).flatMap(media => media.path ? [{ type: media.type, path: media.path }] : []);
 			const notLocal = files.filter(file => !isLocalMediaPath(file.path)).map(file => file.path);

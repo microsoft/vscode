@@ -7,7 +7,7 @@ import assert from 'assert';
 import * as dom from '../../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { Event } from '../../../../../../../base/common/event.js';
-import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
@@ -29,6 +29,25 @@ import { IChatModel, IChatRequestModel } from '../../../../common/model/chatMode
 import { IChatResponseViewModel } from '../../../../common/model/chatViewModel.js';
 import { WorkPresentationAnnotator } from '../../../../browser/widget/chatContentParts/workPresentation/chatWorkPresentationAnnotator.js';
 import { chatWorkPresentationRenderer, getWorkPresentationDecision } from '../../../../browser/widget/chatContentParts/workPresentation/chatWorkPresentationPart.js';
+
+function createElement(store: Pick<DisposableStore, 'add'>, source: string, requests: IChatRequestModel[], sent: (string | undefined)[]): HTMLElement {
+	const instantiationService = store.add(new TestInstantiationService());
+	instantiationService.stub(IChatService, { getSession: () => upcastPartial<IChatModel>({ getRequests: () => requests, onDidChange: Event.None }) });
+	instantiationService.stub(IChatWidgetService, { getWidgetBySessionResource: () => upcastPartial<IChatWidget>({ acceptInput: async query => { sent.push(query); return undefined; } }) });
+	instantiationService.stub(IChatOutputPartStateCache, { get: () => undefined, set: () => { } });
+	instantiationService.stub(IContextMenuService, {});
+	instantiationService.stub(IOpenerService, {});
+	instantiationService.stub(ILayoutService, {});
+	instantiationService.stub(IHoverService, NullHoverService);
+	instantiationService.stub(IFileService, { readFile: () => new Promise<never>(() => { }) });
+	return store.add(chatWorkPresentationRenderer.createPart(
+		instantiationService,
+		{ codeBlockIndex: 0, element: upcastPartial<IChatResponseViewModel>({ id: 'response', requestId: 'presented', setVote: () => { } }), text: source, languageId: WORK_PRESENTATION_LANGUAGE_ID, chatSessionResource: URI.parse('test-session:/1') },
+		upcastPartial<IChatContentPartRenderContext>({ currentWidth: observableValue('currentWidth', 400) }),
+		upcastPartial<EditorPool>({}),
+		() => { },
+	)).element;
+}
 
 suite('Work presentation renderer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -73,29 +92,13 @@ suite('Work presentation renderer', () => {
 		const request = (id: string, text: string) => upcastPartial<IChatRequestModel>({ id, message: { text, parts: [] } });
 		const requests = [request('presented', 'Fix it'), request('next', 'Create a pull request in vscode-docs.')];
 		const sent: (string | undefined)[] = [];
-		const instantiationService = store.add(new TestInstantiationService());
-		instantiationService.stub(IChatService, { getSession: () => upcastPartial<IChatModel>({ getRequests: () => requests, onDidChange: Event.None }) });
-		instantiationService.stub(IChatWidgetService, { getWidgetBySessionResource: () => upcastPartial<IChatWidget>({ acceptInput: async query => { sent.push(query); return undefined; } }) });
-		instantiationService.stub(IChatOutputPartStateCache, { get: () => undefined, set: () => { } });
-		instantiationService.stub(IContextMenuService, {});
-		instantiationService.stub(IOpenerService, {});
-		instantiationService.stub(ILayoutService, {});
-		instantiationService.stub(IHoverService, NullHoverService);
-		instantiationService.stub(IFileService, {});
-		const element = upcastPartial<IChatResponseViewModel>({ id: 'response', requestId: 'presented', setVote: () => { } });
-		const part = store.add(chatWorkPresentationRenderer.createPart(
-			instantiationService,
-			{ codeBlockIndex: 0, element, text: source, languageId: WORK_PRESENTATION_LANGUAGE_ID, chatSessionResource: URI.parse('test-session:/1') },
-			upcastPartial<IChatContentPartRenderContext>({ currentWidth: observableValue('currentWidth', 400) }),
-			upcastPartial<EditorPool>({}),
-			() => { },
-		));
+		const element = createElement(store, source, requests, sent);
 
-		const buttons = [...part.element.querySelectorAll<HTMLElement>('.chat-wp-actions .monaco-button')];
+		const buttons = [...element.querySelectorAll<HTMLElement>('.chat-wp-actions .monaco-button')];
 		buttons.at(0)?.click();
 		assert.deepStrictEqual({
 			buttons: buttons.map(button => ({ label: button.textContent, enabled: !button.classList.contains('disabled'), checkMark: !!button.querySelector('.codicon-check'), description: button.getAttribute('aria-description') })),
-			decision: part.element.querySelector('.chat-wp-decision')?.textContent,
+			decision: element.querySelector('.chat-wp-decision')?.textContent,
 			sent,
 		}, {
 			buttons: [
@@ -105,6 +108,68 @@ suite('Work presentation renderer', () => {
 			decision: 'You chose "Create PR"',
 			sent: ['Create a pull request in vscode.'],
 		});
+	});
+});
+
+suite('App test result', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const source = JSON.stringify({
+		title: 'Promo codes',
+		solution: '1 of 2 checks failed',
+		media: [{
+			type: 'video', path: 'file:///test.mp4', checks: [
+				{ title: 'Valid code', passed: true, start: 0, end: 2, expected: '€43.20', found: '€43.20' },
+				{ title: 'Expired code', passed: false, start: 2, end: 5, expected: 'This code has expired', found: 'Not on the page' },
+			]
+		}],
+		actions: [{ label: 'Fix and Retest', prompt: 'Fix it.' }],
+	});
+
+	test('shows the checks as bars and rows, which move the recording', () => {
+		const element = createElement(store, source, [], []);
+		const video = element.querySelector('video')!;
+		const slider = element.querySelector('input')!;
+		const rows = [...element.querySelectorAll<HTMLElement>('.chat-wp-check')];
+		const state = () => ({ time: video.currentTime, position: slider.ariaValueText, current: rows.findIndex(row => row.ariaCurrent === 'true') });
+		const drag = (time: number, seeking: boolean) => {
+			Object.defineProperty(video, 'seeking', { value: seeking, configurable: true });
+			slider.valueAsNumber = time;
+			slider.dispatchEvent(new CustomEvent('input'));
+			return state();
+		};
+		const opened = state();
+		const dragged = [drag(1, false), drag(2.5, true), drag(3.5, true)];
+		Object.defineProperty(video, 'seeking', { value: false });
+		video.dispatchEvent(new CustomEvent('seeked'));
+		assert.deepStrictEqual({
+			opened,
+			dragged,
+			moved: state(),
+			played: rows.map(row => { row.click(); return video.currentTime; }),
+			bars: [...element.querySelectorAll<HTMLElement>('.chat-wp-timeline-progress')].map(({ style }) => [style.left, style.right, style.background]),
+			verdict: element.querySelector('.chat-wp-decision')?.textContent,
+			rows: rows.map(row => `${row.querySelector('.codicon')?.ariaLabel}: ${row.textContent}`),
+			actions: [...element.querySelectorAll('.chat-wp-actions .monaco-button')].map(button => button.textContent),
+		}, {
+			opened: { time: 0, position: '0:00 / 0:05', current: 0 },
+			// The controls follow at once, the recording when it is done with the last jump.
+			dragged: [{ time: 1, position: '0:01 / 0:05', current: 0 }, { time: 1, position: '0:02 / 0:05', current: 1 }, { time: 1, position: '0:03 / 0:05', current: 1 }],
+			moved: { time: 3.5, position: '0:03 / 0:05', current: 1 },
+			played: [0, 2],
+			bars: [['0%', 'calc(60% + 3px)', 'var(--vscode-charts-green)'], ['40%', 'calc(0% + 3px)', 'var(--vscode-charts-red)']],
+			verdict: '1 of 2 checks failedPromo codes',
+			rows: ['Passed: Valid code€43.20', 'Failed: Expired codeExpectedThis code has expiredFoundNot on the page'],
+			actions: ['Fix and Retest'],
+		});
+	});
+
+	test('describes the checks', () => {
+		assert.deepStrictEqual(chatWorkPresentationRenderer.describe(source)?.split('\n').slice(4, 7), [
+			'Checks:',
+			'- Passed: Valid code, €43.20',
+			'- Failed: Expired code, expected This code has expired, found Not on the page',
+		]);
 	});
 });
 

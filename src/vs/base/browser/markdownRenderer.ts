@@ -348,9 +348,9 @@ export function renderMarkdown(markdown: IMarkdownString, options: MarkdownRende
 
 	}
 
-	// Remove/disable inputs
+	// Remove/disable inputs, except those of rendered code blocks
 	// eslint-disable-next-line eslint-js/no-restricted-syntax
-	for (const input of [...outElement.getElementsByTagName('input')]) {
+	for (const input of [...outElement.getElementsByTagName('input')].filter(input => !syncCodeBlocks.some(([, element]) => element.contains(input)))) {
 		if (input.attributes.getNamedItem('type')?.value === 'checkbox') {
 			input.setAttribute('disabled', '');
 		} else {

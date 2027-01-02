@@ -5,6 +5,7 @@
 
 import { extname } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
+import { vArray, vBoolean, vNumber, vObj, vString, type ValidatorType } from '../../../base/common/validation.js';
 import type { ToolDefinition } from './state/sessionState.js';
 
 /**
@@ -41,6 +42,10 @@ export type WorkPresentationMediaType = 'image' | 'video' | 'mermaid' | 'html';
 export type WorkPresentationMediaRole = 'before' | 'after';
 export type WorkPresentationTone = 'positive' | 'negative' | 'neutral';
 
+/** The checks of an app test, which its recording shows one after the other, each from second `start` to `end`. */
+const checksValidator = vArray(vObj({ title: vString(), passed: vBoolean(), start: vNumber(), end: vNumber(), expected: vString(), found: vString() }));
+export type IWorkPresentationCheck = ValidatorType<typeof checksValidator>[number];
+
 export interface IWorkPresentationMedia {
 	readonly type: WorkPresentationMediaType;
 	/** A few words naming the visual. Renderers derive one from the role or type when it is omitted. */
@@ -54,6 +59,7 @@ export interface IWorkPresentationMedia {
 	/** Mermaid source, or HTML for an `html` item without a path. */
 	readonly source?: string;
 	readonly role?: WorkPresentationMediaRole;
+	readonly checks?: readonly IWorkPresentationCheck[];
 }
 
 export interface IWorkPresentationAction {
@@ -247,6 +253,7 @@ function parseMedia(value: unknown, field: string): IWorkPresentationMedia {
 		path,
 		source,
 		role,
+		checks: checksValidator.validate(item.checks).content,
 	};
 }
 

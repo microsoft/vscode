@@ -38,6 +38,7 @@ import { AgentHostElementAttachmentDisplayKind, getElementAttachmentCorrelationI
 import { AgentHostAutoReplyAnswer } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { isPresentWorkTool, SessionServerToolName } from '../../../../../../platform/agentHost/common/serverToolNames.js';
 import { mapWorkPresentationMediaPaths, toWorkPresentationMarkdown } from '../../../../../../platform/agentHost/common/workPresentation.js';
+import { BrowserChatToolReferenceName } from '../../../../../../platform/browserView/common/browserChatToolReferenceNames.js';
 import { getAgentFeedbackAttachmentMetadata, isAgentFeedbackAnnotationsAttachment, isAgentFeedbackAttachment } from '../../../../../../platform/agentHost/common/meta/agentFeedbackAttachments.js';
 import { getBrowserViewAttachmentMetadata, isBrowserViewAttachment } from '../../../../../../platform/agentHost/common/meta/browserViewAttachments.js';
 import {
@@ -195,6 +196,10 @@ export function toolCallToResponseMarkdown(toolCall: ToolCallState, subAgentInvo
  * not render presentations show the block as JSON.
  */
 function workPresentationToResponseMarkdown(toolCall: ToolCallState, resourceUris: IAgentHostResourceUriMapper): string | undefined {
+	if (toolCall.toolName === BrowserChatToolReferenceName.TestApp && toolCall.status === ToolCallStatus.Completed && toolCall.success) {
+		// The result is the presentation, and its recording is a file of this window already.
+		return `\n\n${toWorkPresentationMarkdown(getToolOutputText(toolCall) ?? '')}\n\n`;
+	}
 	if (toolCall.status !== ToolCallStatus.Completed || !toolCall.success || !isPresentWorkTool(toolCall.toolName)) {
 		return undefined;
 	}

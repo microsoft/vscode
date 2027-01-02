@@ -119,6 +119,9 @@ function describeWorkPresentation(presentation: IWorkPresentation): string {
 		: localize('chat.workPresentation.describe.change', "Change: {0}", presentation.solution));
 	list(localize('chat.workPresentation.describe.changes', "What changed:"), presentation.changes);
 	list(localize('chat.workPresentation.describe.visuals', "Visuals:"), presentation.media.map(describeMedia));
+	list(localize('chat.workPresentation.describe.checks', "Checks:"), presentation.media.flatMap(media => media.checks ?? []).map(({ title, passed, expected, found }) => passed
+		? localize('chat.workPresentation.describe.passed', "Passed: {0}, {1}", title, expected)
+		: localize('chat.workPresentation.describe.failed', "Failed: {0}, expected {1}, found {2}", title, expected, found)));
 	list(localize('chat.workPresentation.describe.metrics', "Metrics:"), presentation.metrics.map(metric => {
 		const value = metric.before
 			? localize('chat.workPresentation.describe.metricChange', "{0}: {1} to {2}", metric.label, metric.before, metric.after)
@@ -306,6 +309,9 @@ export class ChatWorkPresentationPart extends Disposable implements IChatWorkPre
 	//#region Rendering
 
 	private renderPresentation(presentation: IWorkPresentation, store: DisposableStore): void {
+		if (presentation.media[0]?.checks?.length) {
+			return this.renderTest(presentation, presentation.media[0], store);
+		}
 		const layout = chooseLayout(presentation);
 		const root = dom.append(this.visualContainer, dom.$(`.chat-wp.layout-${layout}`));
 		this.renderHeader(root, presentation, store);
@@ -739,6 +745,64 @@ export class ChatWorkPresentationPart extends Disposable implements IChatWorkPre
 	//#endregion
 
 	//#region Layouts
+
+	/** Test: the recording, with a bar for each check under its slider, next to the verdict and the checks. */
+	private renderTest(presentation: IWorkPresentation, { checks = [], ...media }: IWorkPresentationMedia, store: DisposableStore): void {
+		const duration = checks[checks.length - 1].end;
+		const video = dom.$<HTMLVideoElement>('video', { onclick: () => toggle.click(), onpause: () => update(), onseeked: () => seek(next) });
+		let next: number | undefined;
+		// One jump at a time, as a new one keeps the one before it from showing its picture.
+		const seek = (time?: number) => {
+			next = video.seeking ? time : undefined;
+			if (time !== undefined && !video.seeking) {
+				video.currentTime = time;
+			}
+			update();
+		};
+		const play = () => video.play().catch(() => { /* not loaded yet */ });
+		const toggle = dom.$('button', { onclick: () => video.paused ? play() : video.pause() });
+		const slider = dom.$<HTMLInputElement>('input', { type: 'range', max: duration, step: 'any', 'aria-label': presentation.title });
+		slider.oninput = () => seek(slider.valueAsNumber);
+		const position = dom.$('.chat-wp-media-caption');
+		const bars = checks.map(({ passed, start, end }) => dom.$('.chat-wp-timeline-progress', {
+			style: `left: ${start / duration * 100}%; right: calc(${100 - end / duration * 100}% + 3px); background: var(--vscode-charts-${passed ? 'green' : 'red'})`
+		}));
+		const recording = dom.$('.chat-wp-media', undefined, video,
+			dom.$('.chat-wp-timeline', undefined, toggle, dom.$('.chat-wp-timeline-track', undefined, ...bars, slider), position));
+		this.loader.loadObjectUrl(media).then(url => video.src = url, error => recording.replaceChildren(dom.$('.chat-wp-media-error', undefined, error.message)));
+
+		const result = (passed: boolean) => dom.$(`${ThemeIcon.asCSSSelector(passed ? Codicon.pass : Codicon.error)}.chat-wp-tone.${passed ? 'positive' : 'negative'}`,
+			{ role: 'img', 'aria-label': passed ? localize('chat.workPresentation.passed', "Passed") : localize('chat.workPresentation.failed', "Failed") });
+		const caption = (text: string, tone = '') => dom.$(`span.chat-wp-media-caption${tone}`, undefined, text);
+		const verdict = dom.$('.chat-wp-decision', undefined, dom.$('.chat-wp-title', undefined, result(checks.every(check => check.passed))),
+			dom.$('div', undefined, dom.$('.chat-wp-title', { role: 'heading', 'aria-level': '3' }, presentation.solution), caption(presentation.title)));
+		const rows = checks.map(({ title, passed, start, expected, found }) => {
+			const values = passed ? caption(expected) : dom.$('.chat-wp-summary', undefined,
+				caption(localize('chat.workPresentation.expected', "Expected")), caption(expected),
+				caption(localize('chat.workPresentation.found', "Found")), caption(found, '.chat-wp-tone.negative'));
+			return dom.$('button.chat-wp-tab.chat-wp-summary.chat-wp-check', { onclick: () => { seek(start); play(); } }, result(passed),
+				dom.$(passed ? '.chat-wp-header' : 'div', undefined, dom.$('span', undefined, title), values));
+		});
+		const actions = dom.$('.chat-wp-actions');
+		presentation.actions.forEach((action, index) => this.renderActionButton(actions, action, index, true, store));
+		dom.append(this.visualContainer, dom.$('.chat-wp.layout-test', undefined, recording, dom.$('.chat-wp-variant-panel', undefined,
+			verdict, dom.$('.chat-wp-disclosures', undefined, ...rows), dom.$('.chat-wp-variant-actions', undefined, actions))));
+
+		let frame = 0;
+		const update = () => {
+			// The recording goes on for a moment after the last check.
+			const time = Math.min(next ?? video.currentTime, duration);
+			slider.valueAsNumber = time;
+			slider.style.background = `linear-gradient(to right, transparent ${time / duration * 100}%, color-mix(in srgb, var(--vscode-editorWidget-background) 55%, transparent) 0)`;
+			position.textContent = slider.ariaValueText = `${formatWorkPresentationTime(time)} / ${formatWorkPresentationTime(duration)}`;
+			toggle.ariaLabel = video.paused ? localize('chat.workPresentation.play', "Play") : localize('chat.workPresentation.pause', "Pause");
+			toggle.className = `chat-wp-icon-button ${ThemeIcon.asClassName(video.paused ? Codicon.play : Codicon.debugPause)}`;
+			rows.forEach((row, index) => row.ariaCurrent = String(checks[index].start <= time && time < checks[index].end));
+			video.cancelVideoFrameCallback(frame);
+			frame = video.requestVideoFrameCallback(update);
+		};
+		update();
+	}
 
 	/** Card: leads with the visuals, one at a time, and keeps the details collapsed. */
 	private renderCard(root: HTMLElement, presentation: IWorkPresentation, store: DisposableStore): void {

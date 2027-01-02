@@ -4,25 +4,36 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { MarkdownString } from '../../../../../../../base/common/htmlContent.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
-import { observableValue } from '../../../../../../../base/common/observable.js';
+import { constObservable, observableValue } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IModelService } from '../../../../../../../editor/common/services/model.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
+import { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { AUTHORITATIVE_EMPTY_CHAT_RESPONSE_FILE_CHANGES, IChatResponseFileChangesService } from '../../../../browser/chatResponseFileChangesService.js';
 import { ChangesSummaryFileListPool } from '../../../../browser/widget/chatContentParts/chatChangesSummaryPart.js';
 import { ChatCollapsibleContentPart } from '../../../../browser/widget/chatContentParts/chatCollapsibleContentPart.js';
 import { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
 import { ChatTurnPillsContentPart, IChatTurnPillsDisclosureState } from '../../../../browser/widget/chatContentParts/chatTurnPillsPart.js';
 import { emptySessionEntryDiff, IEditSessionEntryDiff } from '../../../../common/editing/chatEditingService.js';
-import { IChatTurnPillsPart } from '../../../../common/model/chatViewModel.js';
+import { IChatRendererContent, IChatTurnPillsPart } from '../../../../common/model/chatViewModel.js';
+import { ILanguageModelToolsService, IToolData } from '../../../../common/tools/languageModelToolsService.js';
 
 suite('ChatTurnPillsContentPart', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const context = upcastPartial<IChatContentPartRenderContext>({ content: [] });
+
+	function createServices(...tools: string[]) {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(ILanguageModelToolsService, { observeTools: () => constObservable(tools.map(id => upcastPartial<IToolData>({ id }))) });
+		return instantiationService;
+	}
 
 	test('keeps transient empty changes and clears authoritative empty changes', () => {
-		const instantiationService = workbenchInstantiationService(undefined, store);
+		const instantiationService = createServices();
 		const diffs = observableValue<readonly IEditSessionEntryDiff[]>('turnChanges', []);
 		instantiationService.stub(IChatResponseFileChangesService, {
 			_serviceBrand: undefined,
@@ -42,7 +53,7 @@ suite('ChatTurnPillsContentPart', () => {
 		const part = store.add(instantiationService.createInstance(
 			ChatTurnPillsContentPart,
 			content,
-			{} as IChatContentPartRenderContext,
+			context,
 			store.add(instantiationService.createInstance(ChangesSummaryFileListPool, undefined)),
 			{ open: false },
 		));
@@ -75,8 +86,37 @@ suite('ChatTurnPillsContentPart', () => {
 		]);
 	});
 
+	test('offers to test the app after changes to a web app, where the tool is available', () => {
+		const press = (file: string, tool = 'test_app', content: IChatRendererContent[] = []) => {
+			const sent: unknown[] = [];
+			const instantiationService = createServices(tool);
+			instantiationService.stub(IChatResponseFileChangesService, {
+				getChangesForRequest: () => constObservable([{ ...emptySessionEntryDiff(URI.file(file), URI.file(file)), added: 1 }]),
+				getChangeStatsForRequest: () => undefined,
+			});
+			instantiationService.stub(IChatWidgetService, { getWidgetBySessionResource: () => upcastPartial<IChatWidget>({ acceptInput: async (...args) => { sent.push(args); return undefined; } }) });
+			const part = store.add(instantiationService.createInstance(
+				ChatTurnPillsContentPart,
+				{ kind: 'turnPills', requestId: 'request', sessionResource: URI.parse('vscode-chat-session://agent-host/session'), isLastTurn: true },
+				upcastPartial<IChatContentPartRenderContext>({ content }),
+				store.add(instantiationService.createInstance(ChangesSummaryFileListPool, undefined)),
+				{ open: false },
+			));
+			const button = part.domNode.querySelector<HTMLElement>('.monaco-button')!;
+			button.click();
+			return button.parentElement!.style.display === 'none' ? 'hidden' : sent;
+		};
+		assert.deepStrictEqual({
+			web: press('/src/Cart.jsx'),
+			unitTest: press('/src/Cart.test.jsx'),
+			notWeb: press('/README.md'),
+			noTool: press('/src/Cart.jsx', 'other'),
+			tested: press('/src/Cart.jsx', 'test_app', [{ kind: 'markdownContent', content: new MarkdownString('```vscode-presentation\n{ "media": [{ "checks": [] }] }\n```') }]),
+		}, { web: [['/test-app', { preserveInput: true }]], unitTest: 'hidden', notWeb: 'hidden', noTool: 'hidden', tested: 'hidden' });
+	});
+
 	test('renders only authoritative changed-file and line counts', () => {
-		const instantiationService = workbenchInstantiationService(undefined, store);
+		const instantiationService = createServices();
 		const stats = observableValue('turnChangeStats', { files: 2, insertions: 8, deletions: 3 });
 		instantiationService.stub(IChatResponseFileChangesService, {
 			_serviceBrand: undefined,
@@ -99,7 +139,7 @@ suite('ChatTurnPillsContentPart', () => {
 				sessionResource: URI.parse('vscode-chat-session://agent-host/session'),
 				isLastTurn: true,
 			},
-			{} as IChatContentPartRenderContext,
+			context,
 			store.add(instantiationService.createInstance(ChangesSummaryFileListPool, undefined)),
 			{ open: false },
 		));
@@ -139,7 +179,7 @@ suite('ChatTurnPillsContentPart', () => {
 	});
 
 	test('expands the changed files list from the header without opening the changes', () => {
-		const instantiationService = workbenchInstantiationService(undefined, store);
+		const instantiationService = createServices();
 		let openChangesCount = 0;
 		instantiationService.stub(IChatResponseFileChangesService, {
 			_serviceBrand: undefined,
@@ -161,7 +201,7 @@ suite('ChatTurnPillsContentPart', () => {
 				sessionResource: URI.parse('vscode-chat-session://agent-host/session'),
 				isLastTurn: true,
 			},
-			{} as IChatContentPartRenderContext,
+			context,
 			store.add(instantiationService.createInstance(ChangesSummaryFileListPool, undefined)),
 			{ open: false },
 		));
@@ -204,7 +244,7 @@ suite('ChatTurnPillsContentPart', () => {
 	});
 
 	function setUpTurnChanges() {
-		const instantiationService = workbenchInstantiationService(undefined, store);
+		const instantiationService = createServices();
 		instantiationService.stub(IChatResponseFileChangesService, {
 			_serviceBrand: undefined,
 			registerProvider: () => Disposable.None,
@@ -247,7 +287,7 @@ suite('ChatTurnPillsContentPart', () => {
 				sessionResource: URI.parse('vscode-chat-session://agent-host/session'),
 				isLastTurn,
 			},
-			{} as IChatContentPartRenderContext,
+			context,
 			listPool,
 			disclosureState,
 		);

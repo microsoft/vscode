@@ -9,6 +9,7 @@ import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IPlaywrightService } from '../../../../../../platform/browserView/common/playwrightService.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { AgentNetworkFilterService } from '../../../../../../platform/networkFilter/common/networkFilterService.js';
 import { AgentNetworkDomainSettingId } from '../../../../../../platform/networkFilter/common/settings.js';
@@ -55,6 +56,7 @@ suite('OpenBrowserTool', () => {
 			configService,
 			upcastPartial<ILogService>({}),
 			upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false }),
+			upcastPartial<IFileService>({}),
 		);
 
 		const urls = [
@@ -112,6 +114,7 @@ suite('OpenBrowserTool', () => {
 			new TestConfigurationService(),
 			upcastPartial<ILogService>({}),
 			upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }),
+			upcastPartial<IFileService>({}),
 		);
 
 		await tool.invoke(
@@ -199,6 +202,7 @@ suite('OpenBrowserTool', () => {
 			new TestConfigurationService(),
 			upcastPartial<ILogService>({}),
 			upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }),
+			upcastPartial<IFileService>({}),
 		);
 
 		await tool.invoke(
@@ -243,6 +247,7 @@ suite('OpenBrowserTool', () => {
 			configService,
 			upcastPartial<ILogService>({}),
 			upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }),
+			upcastPartial<IFileService>({}),
 		);
 		const parameters = { url: 'http://localhost:3000/private', forceNew: true };
 
@@ -304,6 +309,7 @@ suite('OpenBrowserTool', () => {
 			configService,
 			upcastPartial<ILogService>({}),
 			upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }),
+			upcastPartial<IFileService>({}),
 		);
 		const blockedUrls = [
 			'http://localhost:3000/',
@@ -363,6 +369,7 @@ suite('OpenBrowserTool', () => {
 			new TestConfigurationService(),
 			upcastPartial<ILogService>({}),
 			upcastPartial<IWorkbenchEnvironmentService>({}),
+			upcastPartial<IFileService>({}),
 		);
 
 		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers
@@ -397,6 +404,7 @@ suite('OpenBrowserTool', () => {
 				new TestConfigurationService(),
 				upcastPartial<ILogService>({}),
 				upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }),
+				upcastPartial<IFileService>({}),
 			);
 
 			const result = await tool.invoke(
@@ -450,6 +458,7 @@ suite('OpenBrowserTool', () => {
 			new TestConfigurationService(),
 			upcastPartial<ILogService>({}),
 			upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }),
+			upcastPartial<IFileService>({}),
 		);
 
 		await tool.invoke(
@@ -492,6 +501,7 @@ suite('OpenBrowserTool', () => {
 			new TestConfigurationService(),
 			upcastPartial<ILogService>({}),
 			upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }),
+			upcastPartial<IFileService>({}),
 		);
 		const parameters = { url: 'https://example.com/private' };
 
