@@ -12,10 +12,14 @@ import { URI } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { LogLevel, NullLogService } from '../../../../platform/log/common/log.js';
 import { MainThreadMcpShape } from '../../common/extHost.protocol.js';
-import { createAuthMetadata, CommonRequestInit, CommonResponse, IAuthMetadata, McpHTTPHandle } from '../../common/extHostMcp.js';
+import { createAuthMetadata, CommonRequestInit, CommonResponse, ExtHostMcpService, IAuthMetadata, McpHTTPHandle } from '../../common/extHostMcp.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { McpConnectionState, McpServerTransportHTTP, McpServerTransportType } from '../../../contrib/mcp/common/mcpTypes.js';
 import { MCP } from '../../../contrib/mcp/common/modelContextProtocol.js';
+import { IExtHostInitDataService } from '../../common/extHostInitDataService.js';
+import { IExtHostVariableResolverProvider } from '../../common/extHostVariableResolverService.js';
+import { IExtHostWorkspace } from '../../common/extHostWorkspace.js';
+import { SingleProxyRPCProtocol } from './testRPCProtocol.js';
 
 // Test constants to avoid magic strings
 const TEST_MCP_URL = 'https://example.com/mcp';
@@ -1263,4 +1267,74 @@ suite('ExtHostMcp', () => {
 			assert.strictEqual(typeof result, 'boolean');
 		});
 	});
+});
+
+suite('ExtHostMcpService', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('releases HTTP servers that have failed or were stopped', async () => {
+		const states: [number, McpConnectionState.Kind][] = [];
+		const failed = new DeferredPromise<void>();
+		const service = store.add(new ExtHostMcpService(
+			SingleProxyRPCProtocol(new class extends mock<MainThreadMcpShape>() {
+				override $onDidChangeState(id: number, { state }: McpConnectionState) {
+					states.push([id, state]);
+					if (state === McpConnectionState.Kind.Error) {
+						failed.complete();
+					}
+				}
+				override async $checkMcpServerAllowed() { return 'denied'; }
+			}),
+			new NullLogService(),
+			new class extends mock<IExtHostInitDataService>() { },
+			new class extends mock<IExtHostWorkspace>() { },
+			new class extends mock<IExtHostVariableResolverProvider>() { },
+		));
+
+		for (const id of [1, 2]) {
+			service.$startMcp(id, { launch: { type: McpServerTransportType.HTTP, uri: URI.parse(TEST_MCP_URL), headers: [] } });
+		}
+		service.$sendMessage(1, 'test-message');
+		await failed.p;
+		// a released server does not report that it was stopped
+		service.$stopMcp(1);
+		service.$stopMcp(2);
+		service.$stopMcp(2);
+
+		assert.deepStrictEqual(states, [
+			[1, McpConnectionState.Kind.Running],
+			[2, McpConnectionState.Kind.Running],
+			[1, McpConnectionState.Kind.Error],
+			[2, McpConnectionState.Kind.Stopped],
+		]);
+	});
+
+	for (const { name, responses } of [
+		{ name: 'an HTTP status', responses: [500] },
+		{ name: 'a legacy SSE status', responses: [404, 500] },
+	]) {
+		test(`reports the end of a connection that failed with ${name}`, async () => {
+			const statuses = [...responses];
+			const handle = store.add(new class extends McpHTTPHandle {
+				protected override async _fetchInternal(): Promise<CommonResponse> {
+					return createMockResponse({ status: statuses.shift() });
+				}
+			}(1, { type: McpServerTransportType.HTTP, uri: URI.parse(TEST_MCP_URL), headers: [] }, new class extends mock<MainThreadMcpShape>() {
+				override $onDidChangeState() { }
+				override $onDidPublishLog() { }
+				override async $checkMcpServerAllowed() { return undefined; }
+			}, new NullLogService()));
+			let ended = 0;
+			const didEnd = new DeferredPromise<void>();
+			store.add(handle.onDidEnd(() => {
+				ended++;
+				didEnd.complete();
+			}));
+
+			await handle.send('test-message');
+			await didEnd.p;
+
+			assert.deepStrictEqual({ ended, statuses }, { ended: 1, statuses: [] });
+		});
+	}
 });

@@ -68,7 +68,7 @@ const serverDataValidation = vObj({
 export class ExtHostMcpService extends Disposable implements IExtHostMpcService {
 	protected _proxy: MainThreadMcpShape;
 	private readonly _initialProviderPromises = new Set<Promise<void>>();
-	protected readonly _sseEventSources = this._register(new DisposableMap<number, McpHTTPHandle>());
+	private readonly _sseEventSources = this._register(new DisposableMap<number, IDisposable & { readonly handle: McpHTTPHandle }>());
 	private readonly _unresolvedMcpServers = new Map</* collectionId */ string, {
 		provider: vscode.McpServerDefinitionProvider;
 		servers: vscode.McpServerDefinition[];
@@ -107,11 +107,19 @@ export class ExtHostMcpService extends Disposable implements IExtHostMpcService 
 
 	protected _startMcp(id: number, launch: McpServerLaunch, _defaultCwd?: URI, errorOnUserInteraction?: boolean): void {
 		if (launch.type === McpServerTransportType.HTTP) {
-			this._sseEventSources.set(id, new McpHTTPHandle(id, launch, this._proxy, this._logService, errorOnUserInteraction));
+			this._addHttpHandle(id, new McpHTTPHandle(id, launch, this._proxy, this._logService, errorOnUserInteraction));
 			return;
 		}
 
 		throw new Error('not implemented');
+	}
+
+	/** Keeps the handle until its connection has ended. */
+	protected _addHttpHandle(id: number, handle: McpHTTPHandle): void {
+		const store = new DisposableStore();
+		store.add(handle);
+		store.add(handle.onDidEnd(() => this._sseEventSources.deleteAndDispose(id)));
+		this._sseEventSources.set(id, { handle, dispose: () => store.dispose() });
 	}
 
 	async $substituteVariables<T>(_workspaceFolder: UriComponents | undefined, value: T): Promise<T> {
@@ -138,17 +146,11 @@ export class ExtHostMcpService extends Disposable implements IExtHostMpcService 
 	}
 
 	$stopMcp(id: number): void {
-		this._sseEventSources.get(id)
-			?.close()
-			.then(() => this._didClose(id));
-	}
-
-	private _didClose(id: number) {
-		this._sseEventSources.deleteAndDispose(id);
+		this._sseEventSources.get(id)?.handle.close();
 	}
 
 	$sendMessage(id: number, message: string): void {
-		this._sseEventSources.get(id)?.send(message);
+		this._sseEventSources.get(id)?.handle.send(message);
 	}
 
 	async $waitForInitialCollectionProviders(): Promise<void> {
@@ -334,6 +336,10 @@ export class McpHTTPHandle extends Disposable {
 	private _authMetadata?: AuthMetadata;
 	private _didSendClose = false;
 
+	private readonly _onDidEnd = this._register(new Emitter<void>());
+	/** Fires when the connection is stopped or has failed. The handle is not used afterwards. */
+	readonly onDidEnd: Event<void> = this._onDidEnd.event;
+
 	constructor(
 		private readonly _id: number,
 		private readonly _launch: McpServerTransportHTTP,
@@ -347,7 +353,7 @@ export class McpHTTPHandle extends Disposable {
 			this._abortCtrl.abort();
 			this._cts.dispose(true);
 		}));
-		this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Running });
+		this._setState({ state: McpConnectionState.Kind.Running });
 	}
 
 	async send(message: string) {
@@ -362,13 +368,21 @@ export class McpHTTPHandle extends Disposable {
 		}
 	}
 
+	private _setState(state: McpConnectionState): void {
+		this._proxy.$onDidChangeState(this._id, state);
+		if (!McpConnectionState.isRunning(state)) {
+			this._onDidEnd.fire();
+		}
+	}
+
 	private _handleSendError(err: unknown): void {
 		if (this._store.isDisposed) {
 			return;
 		}
 		const message = `Error sending message to ${this._launch.uri}: ${stringifyError(err)}`;
+		// report first, the event does not fire after disposal
+		this._setState({ state: McpConnectionState.Kind.Error, message });
 		this.dispose();
-		this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message });
 	}
 
 	async close() {
@@ -381,7 +395,7 @@ export class McpHTTPHandle extends Disposable {
 			}
 		}
 
-		this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Stopped });
+		this._setState({ state: McpConnectionState.Kind.Stopped });
 	}
 
 	private async _closeSession(sessionId: string) {
@@ -473,7 +487,7 @@ export class McpHTTPHandle extends Disposable {
 			// https://github.com/modelcontextprotocol/typescript-sdk/issues/389
 			const retryWithSessionId = this._mode.value === HttpMode.Http && !!this._mode.sessionId && (res.status === 400 || res.status === 404);
 
-			this._proxy.$onDidChangeState(this._id, {
+			this._setState({
 				state: McpConnectionState.Kind.Error,
 				message: `${res.status} status sending message to ${this._launch.uri}: ${await this._getErrText(res)}` + (retryWithSessionId ? `; will retry with new session ID` : ''),
 				shouldRetry: retryWithSessionId,
@@ -640,11 +654,11 @@ export class McpHTTPHandle extends Disposable {
 				transportHeaders,
 			);
 			if (res.status >= 300) {
-				this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message: `${res.status} status connecting to ${this._launch.uri} as SSE: ${await this._getErrText(res)}` });
+				this._setState({ state: McpConnectionState.Kind.Error, message: `${res.status} status connecting to ${this._launch.uri} as SSE: ${await this._getErrText(res)}` });
 				return;
 			}
 		} catch (e) {
-			this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message: `Error connecting to ${this._launch.uri} as SSE: ${e}` });
+			this._setState({ state: McpConnectionState.Kind.Error, message: `Error connecting to ${this._launch.uri} as SSE: ${e}` });
 			return;
 		}
 
@@ -664,7 +678,7 @@ export class McpHTTPHandle extends Disposable {
 
 		this._register(toDisposable(() => postEndpoint.cancel()));
 		this._doSSE(parser, res).catch(err => {
-			this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message: `Error reading SSE stream: ${stringifyError(err)}` });
+			this._setState({ state: McpConnectionState.Kind.Error, message: `Error reading SSE stream: ${stringifyError(err)}` });
 		});
 
 		return postEndpoint.p;
@@ -742,7 +756,7 @@ export class McpHTTPHandle extends Disposable {
 				}
 			} catch (e) {
 				if (UserInteractionRequiredError.is(e)) {
-					this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Stopped, reason: 'needs-user-interaction' });
+					this._setState({ state: McpConnectionState.Kind.Stopped, reason: 'needs-user-interaction' });
 					throw new CancellationError();
 				}
 				this._log(LogLevel.Warning, `Error getting token from server metadata: ${String(e)}`);
@@ -767,7 +781,7 @@ export class McpHTTPHandle extends Disposable {
 				}
 			} catch (e) {
 				if (UserInteractionRequiredError.is(e)) {
-					this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Stopped, reason: 'needs-user-interaction' });
+					this._setState({ state: McpConnectionState.Kind.Stopped, reason: 'needs-user-interaction' });
 					throw new CancellationError();
 				}
 				this._log(LogLevel.Warning, `Error getting token from provided authentication config: ${String(e)}`);
@@ -874,8 +888,9 @@ export class McpHTTPHandle extends Disposable {
 			if (!options.isAuthMetadata) {
 				const denied = await raceCancellationError(this._proxy.$checkMcpServerAllowed(this._id, currentUrl), this._cts.token);
 				if (denied !== undefined) {
+					// report first, the event does not fire after disposal
+					this._setState({ state: McpConnectionState.Kind.Error, message: denied });
 					this.dispose();
-					this._proxy.$onDidChangeState(this._id, { state: McpConnectionState.Kind.Error, message: denied });
 					throw new Error(denied);
 				}
 			}

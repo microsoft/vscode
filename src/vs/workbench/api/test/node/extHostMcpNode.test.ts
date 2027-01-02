@@ -4,8 +4,18 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../base/common/async.js';
+import { URI } from '../../../../base/common/uri.js';
+import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { escapeCmdArg } from '../../node/extHostMcpNode.js';
+import { NullLogService } from '../../../../platform/log/common/log.js';
+import { McpConnectionState, McpServerTransportType } from '../../../contrib/mcp/common/mcpTypes.js';
+import { MainThreadMcpShape } from '../../common/extHost.protocol.js';
+import { IExtHostInitDataService } from '../../common/extHostInitDataService.js';
+import { IExtHostVariableResolverProvider } from '../../common/extHostVariableResolverService.js';
+import { IExtHostWorkspace } from '../../common/extHostWorkspace.js';
+import { escapeCmdArg, NodeExtHostMpcService } from '../../node/extHostMcpNode.js';
+import { SingleProxyRPCProtocol } from '../common/testRPCProtocol.js';
 
 suite('extHostMcpNode - escapeCmdArg', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -70,5 +80,38 @@ suite('extHostMcpNode - escapeCmdArg', () => {
 			const quoteCount = (out.match(/"/g) || []).length;
 			assert.strictEqual(quoteCount % 2, 0, `quote count must be even for ${JSON.stringify(input)} -> ${out}`);
 		}
+	});
+});
+
+suite('NodeExtHostMpcService', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('releases an HTTP server that has failed', async () => {
+		const states: McpConnectionState.Kind[] = [];
+		const failed = new DeferredPromise<void>();
+		const service = store.add(new NodeExtHostMpcService(
+			SingleProxyRPCProtocol(new class extends mock<MainThreadMcpShape>() {
+				override $onDidChangeState(_id: number, { state }: McpConnectionState) {
+					states.push(state);
+					if (state === McpConnectionState.Kind.Error) {
+						failed.complete();
+					}
+				}
+				// fails like a server that is not reachable
+				override async $checkMcpServerAllowed(): Promise<undefined> { throw new Error('failed'); }
+			}),
+			new NullLogService(),
+			new class extends mock<IExtHostInitDataService>() { },
+			new class extends mock<IExtHostWorkspace>() { },
+			new class extends mock<IExtHostVariableResolverProvider>() { },
+		));
+
+		service.$startMcp(1, { launch: { type: McpServerTransportType.HTTP, uri: URI.parse('https://example.com/mcp'), headers: [] } });
+		service.$sendMessage(1, 'test-message');
+		await failed.p;
+		// a released server does not report that it was stopped
+		service.$stopMcp(1);
+
+		assert.deepStrictEqual(states, [McpConnectionState.Kind.Running, McpConnectionState.Kind.Error]);
 	});
 });
