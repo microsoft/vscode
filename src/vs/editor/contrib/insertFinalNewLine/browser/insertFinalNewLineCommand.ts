@@ -39,8 +39,13 @@ export class InsertFinalNewLineCommand implements ICommand {
  */
 export function insertFinalNewLine(model: ITextModel): ISingleEditOperation | undefined {
 	const lineCount = model.getLineCount();
+	const lastLineMaxColumn = model.getLineMaxColumn(lineCount);
+	if (lastLineMaxColumn === 1) {
+		// the model is empty or already ends with a new line
+		return undefined;
+	}
 	return EditOperation.insert(
-		new Position(lineCount, model.getLineMaxColumn(lineCount)),
+		new Position(lineCount, lastLineMaxColumn),
 		model.getEOL()
 	);
 }
