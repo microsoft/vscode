@@ -65,21 +65,25 @@ export async function getDocumentSemanticTokens(registry: LanguageFeatureRegistr
 
 	// Try to return the first result with actual tokens or
 	// the first result which threw an error (!!)
+	const selected = results.find(result => result.error || result.tokens);
+
+	// Only the selected result is returned, so the tokens of the other providers must be released here
 	for (const result of results) {
-		if (result.error) {
-			throw result.error;
+		if (result.tokens && result !== selected) {
+			try {
+				result.provider.releaseDocumentSemanticTokens(result.tokens.resultId);
+			} catch (err) {
+				onUnexpectedExternalError(err);
+			}
 		}
-		if (result.tokens) {
-			return result;
-		}
+	}
+
+	if (selected?.error) {
+		throw selected.error;
 	}
 
 	// Return the first result, even if it doesn't have tokens
-	if (results.length > 0) {
-		return results[0];
-	}
-
-	return null;
+	return selected ?? results.at(0) ?? null;
 }
 
 function _getDocumentSemanticTokensProviderHighestGroup(registry: LanguageFeatureRegistry<DocumentSemanticTokensProvider>, model: ITextModel): DocumentSemanticTokensProvider[] | null {
