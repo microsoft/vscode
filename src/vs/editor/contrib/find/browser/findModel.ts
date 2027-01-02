@@ -496,7 +496,9 @@ export class FindModelBoundToEditorModel {
 				this._executeEditorCommand('replace', command);
 
 				this._decorations.setStartPosition(new Position(selection.startLineNumber, selection.startColumn + replaceString.length));
-				this.research(true);
+				this.research(false);
+				// Explicit replacements advance independently of cursorMoveOnType.
+				this._moveToNextMatch(this._decorations.getStartPosition());
 			} else {
 				this._decorations.setStartPosition(this._editor.getPosition());
 				this._setCurrentFindMatch(nextMatch.range);
