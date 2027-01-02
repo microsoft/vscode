@@ -8,6 +8,7 @@ import { CoreNavigationCommands, NavigationCommandRevealType } from '../coreComm
 import { IEditorMouseEvent, IPartialEditorMouseEvent } from '../editorBrowser.js';
 import { ViewUserInputEvents } from './viewUserInputEvents.js';
 import { Position } from '../../common/core/position.js';
+import { Range } from '../../common/core/range.js';
 import { Selection } from '../../common/core/selection.js';
 import { IEditorConfiguration } from '../../common/config/editorConfiguration.js';
 import { IViewModel } from '../../common/viewModel.js';
@@ -20,6 +21,7 @@ import { containsRTL } from '../../../base/common/strings.js';
 
 export interface IMouseDispatchData {
 	position: Position;
+	mouseTargetRange?: Range;
 	/**
 	 * Desired mouse column (e.g. when position.column gets clamped to text length -- clicking after text on a line).
 	 */
@@ -273,7 +275,7 @@ export class ViewController {
 						if (selection) {
 							this._select(selection);
 						} else {
-							this._wordSelect(data.position, data.revealType);
+							this._wordSelect(data.position, data.revealType, data.mouseTargetRange);
 						}
 					}
 				}
@@ -353,8 +355,12 @@ export class ViewController {
 		CoreNavigationCommands.LastCursorMoveToSelect.runCoreEditorCommand(this.viewModel, this._usualArgs(viewPosition, revealType));
 	}
 
-	private _wordSelect(viewPosition: Position, revealType: NavigationCommandRevealType): void {
-		CoreNavigationCommands.WordSelect.runCoreEditorCommand(this.viewModel, this._usualArgs(viewPosition, revealType));
+	private _wordSelect(viewPosition: Position, revealType: NavigationCommandRevealType, mouseTargetRange?: Range): void {
+		const target = mouseTargetRange && this.viewModel.coordinatesConverter.convertViewRangeToModelRange(mouseTargetRange);
+		CoreNavigationCommands.WordSelect.runCoreEditorCommand(this.viewModel, {
+			...this._usualArgs(viewPosition, revealType),
+			mouseTargetColumn: target?.isSingleLine() && target.endColumn === target.startColumn + 1 ? target.startColumn : undefined
+		});
 	}
 
 	private _wordSelectDrag(viewPosition: Position, revealType: NavigationCommandRevealType): void {

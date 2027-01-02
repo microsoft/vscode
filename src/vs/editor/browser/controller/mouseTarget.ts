@@ -22,6 +22,7 @@ import { PositionAffinity, TextDirection } from '../../common/model.js';
 import { InjectedText } from '../../common/modelLineProjectionData.js';
 import { Mutable } from '../../../base/common/types.js';
 import { Lazy } from '../../../base/common/lazy.js';
+import { containsRTL } from '../../../base/common/strings.js';
 
 const enum HitTestResultType {
 	Unknown,
@@ -868,11 +869,46 @@ export class MouseTargetFactory {
 		return null;
 	}
 
+	public getDoubleClickRange(target: IMouseTarget, relativePos: CoordinatesRelativeToEditor): EditorRange | undefined {
+		if (target.type !== MouseTargetType.CONTENT_TEXT || target.detail.mightBeForeignElement) {
+			return undefined;
+		}
+		if (!target.range.isEmpty()) {
+			return target.range;
+		}
+
+		// The caret painted by the first click can obscure the character on the second.
+		const { lineNumber, column } = target.position;
+		const viewModel = this._context.viewModel;
+		if (this._viewHelper.viewLineHitTestProvider || viewModel.getTextDirection(lineNumber) === TextDirection.RTL
+			|| (viewModel.model.mightContainRTL() && containsRTL(viewModel.getLineContent(lineNumber)))) {
+			return undefined;
+		}
+		const caret = this._viewHelper.visibleRangeForPosition(lineNumber, column);
+		if (!caret || caret.outsideRenderedLine) {
+			return undefined;
+		}
+		const x = this._getMouseContentHorizontalOffset(relativePos);
+		const otherColumn = x < caret.left ? column - 1 : column + 1;
+		if (otherColumn < viewModel.getLineMinColumn(lineNumber) || otherColumn > viewModel.getLineMaxColumn(lineNumber)) {
+			return undefined;
+		}
+		const edge = this._viewHelper.visibleRangeForPosition(lineNumber, otherColumn);
+		if (!edge || edge.outsideRenderedLine || (otherColumn < column ? x < edge.left : x >= edge.left)) {
+			return undefined;
+		}
+		const range = new EditorRange(lineNumber, column, lineNumber, otherColumn);
+		return viewModel.getInjectedTextAt(range.getStartPosition()) || viewModel.getInjectedTextAt(range.getEndPosition()) ? undefined : range;
+	}
+
+	private _getMouseContentHorizontalOffset(relativePos: CoordinatesRelativeToEditor): number {
+		const layoutInfo = this._context.configuration.options.get(EditorOption.layoutInfo);
+		return this._context.viewLayout.getCurrentScrollLeft() + relativePos.x - layoutInfo.contentLeft;
+	}
+
 	public getMouseColumn(relativePos: CoordinatesRelativeToEditor): number {
 		const options = this._context.configuration.options;
-		const layoutInfo = options.get(EditorOption.layoutInfo);
-		const mouseContentHorizontalOffset = this._context.viewLayout.getCurrentScrollLeft() + relativePos.x - layoutInfo.contentLeft;
-		return MouseTargetFactory._getMouseColumn(mouseContentHorizontalOffset, options.get(EditorOption.fontInfo).typicalHalfwidthCharacterWidth);
+		return MouseTargetFactory._getMouseColumn(this._getMouseContentHorizontalOffset(relativePos), options.get(EditorOption.fontInfo).typicalHalfwidthCharacterWidth);
 	}
 
 	public static _getMouseColumn(mouseContentHorizontalOffset: number, typicalHalfwidthCharacterWidth: number): number {

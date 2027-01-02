@@ -4,12 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { TestColorTheme } from '../../../../platform/theme/test/common/testThemeService.js';
 import { IPointerHandlerHelper } from '../../../browser/controller/mouseHandler.js';
-import { MouseTargetFactory, PointerHandlerLastRenderData } from '../../../browser/controller/mouseTarget.js';
+import { MouseTarget, MouseTargetFactory, PointerHandlerLastRenderData } from '../../../browser/controller/mouseTarget.js';
 import { MouseTargetType } from '../../../browser/editorBrowser.js';
 import { CoordinatesRelativeToEditor, EditorPagePosition, PageCoordinates } from '../../../browser/editorDom.js';
+import { HorizontalPosition } from '../../../browser/view/renderingContext.js';
 import { PartFingerprint, PartFingerprints } from '../../../browser/view/viewPart.js';
 import { EditorOption } from '../../../common/config/editorOptions.js';
 import { Position } from '../../../common/core/position.js';
@@ -20,6 +22,25 @@ import { testViewModel } from '../viewModel/testViewModel.js';
 suite('MouseTargetFactory', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a double click over the caret can hit either adjacent character (#299465)', () => {
+		testViewModel([`foo 'bar' baz`], {}, (viewModel, _model, configuration) => {
+			const helper = upcastPartial<IPointerHandlerHelper>({
+				visibleRangeForPosition: (_line, column) => new HorizontalPosition(false, (column - 1) * 8),
+			});
+			const factory = new MouseTargetFactory(new ViewContext(configuration, new TestColorTheme(), viewModel), helper);
+			const { contentLeft } = configuration.options.get(EditorOption.layoutInfo);
+			const hit = (column: number, offset: number) => {
+				const target = MouseTarget.createContentText(null, column, new Position(1, column), null, { mightBeForeignElement: false, injectedText: null });
+				return factory.getDoubleClickRange(target, new CoordinatesRelativeToEditor(contentLeft + offset, 5));
+			};
+
+			// The closing quote spans pixels [64, 72). Check both boundaries and their neighbors.
+			assert.deepStrictEqual([hit(9, 63), hit(9, 64), hit(10, 71), hit(10, 72), hit(9, 72), hit(10, 63)], [
+				new Range(1, 8, 1, 9), new Range(1, 9, 1, 10), new Range(1, 9, 1, 10), new Range(1, 10, 1, 11), undefined, undefined,
+			]);
+		});
+	});
 
 	test('a renderer hit test on injected text reports it, like the DOM hit test', () => {
 		testViewModel(['let y = 1;'], {}, (viewModel, model, configuration) => {
