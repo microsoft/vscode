@@ -3399,32 +3399,32 @@ export class Repository {
 			return this.getHEAD();
 		}
 
-		const args = ['for-each-ref'];
+		const formatArgs = ['for-each-ref'];
 
 		let supportsAheadBehind = true;
 		if (this._git.compareGitVersionTo('1.9.0') === -1) {
-			args.push('--format=%(refname)%00%(upstream:short)%00%(objectname)');
+			formatArgs.push('--format=%(refname)%00%(upstream:short)%00%(objectname)');
 			supportsAheadBehind = false;
 		} else if (this._git.compareGitVersionTo('2.16.0') === -1) {
-			args.push('--format=%(refname)%00%(upstream:short)%00%(objectname)%00%(upstream:track)');
+			formatArgs.push('--format=%(refname)%00%(upstream:short)%00%(objectname)%00%(upstream:track)');
 		} else {
-			args.push('--format=%(refname)%00%(upstream:short)%00%(objectname)%00%(upstream:track)%00%(upstream:remotename)%00%(upstream:remoteref)');
+			formatArgs.push('--format=%(refname)%00%(upstream:short)%00%(objectname)%00%(upstream:track)%00%(upstream:remotename)%00%(upstream:remoteref)');
 		}
 
-		// On Windows and macOS ref names are case insensitive so we add --ignore-case
-		// to handle the scenario where the user switched to a branch with incorrect
-		// casing
-		if (this.git.compareGitVersionTo('2.12') !== -1 && (isWindows || isMacintosh)) {
-			args.push('--ignore-case');
-		}
+		const patterns = /^refs\/(heads|remotes)\//i.test(name)
+			? [name]
+			: [`refs/heads/${name}`, `refs/remotes/${name}`];
 
-		if (/^refs\/(heads|remotes)\//i.test(name)) {
-			args.push(name);
-		} else {
-			args.push(`refs/heads/${name}`, `refs/remotes/${name}`);
-		}
+		const supportsIgnoreCase = this.git.compareGitVersionTo('2.12') !== -1 && (isWindows || isMacintosh);
+		const query = (ignoreCase: boolean) => this.exec([...formatArgs, ...(ignoreCase ? ['--ignore-case'] : []), ...patterns]);
 
-		const result = await this.exec(args);
+		// On Windows and macOS ref names are case insensitive, so retry with --ignore-case
+		// to handle the scenario where the user switched to a branch with incorrect casing.
+		// Trying the exact ref first avoids scanning all refs in the common case.
+		let result = await query(false);
+		if (supportsIgnoreCase && result.stdout.trim() === '') {
+			result = await query(true);
+		}
 		const branches: Branch[] = result.stdout.trim().split('\n').map<Branch | undefined>(line => {
 			let [branchName, upstream, ref, status, remoteName, upstreamRef] = line.trim().split('\0');
 
