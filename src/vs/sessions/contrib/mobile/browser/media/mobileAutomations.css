@@ -51,6 +51,7 @@
 
 .mobile-automations-heading > .monaco-button,
 .mobile-automations-notice > .monaco-button,
+.mobile-automations > .mobile-automations-back,
 .mobile-automations > .mobile-automations-create,
 .automation-phone-form-header > .monaco-button {
 	display: inline-flex;
