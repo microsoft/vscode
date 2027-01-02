@@ -63,6 +63,7 @@ export const DEFAULT_EDITOR_PART_OPTIONS: IEditorPartOptions = {
 	allowDropIntoGroup: true,
 	dragToOpenWindow: true,
 	centeredLayoutFixedWidth: false,
+	centeredLayoutMarginMinimum: 60,
 	doubleClickTabToToggleEditorGroupSizes: 'expand',
 	autoExpandMinimizedGroups: true,
 	editorActionsLocation: 'default',
@@ -158,6 +159,7 @@ function validateEditorPartOptions(options: IEditorPartOptions): IEditorPartOpti
 
 		'tabSizingFixedMinWidth': new NumberVerifier(DEFAULT_EDITOR_PART_OPTIONS.tabSizingFixedMinWidth),
 		'tabSizingFixedMaxWidth': new NumberVerifier(DEFAULT_EDITOR_PART_OPTIONS.tabSizingFixedMaxWidth),
+		'centeredLayoutMarginMinimum': new NumberVerifier(DEFAULT_EDITOR_PART_OPTIONS.centeredLayoutMarginMinimum),
 
 		'showTabs': new EnumVerifier(DEFAULT_EDITOR_PART_OPTIONS.showTabs, ['multiple', 'single', 'none']),
 		'tabActionLocation': new EnumVerifier(DEFAULT_EDITOR_PART_OPTIONS.tabActionLocation, ['left', 'right']),

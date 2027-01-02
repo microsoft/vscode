@@ -27,8 +27,9 @@ const defaultState: CenteredViewState = {
 };
 
 const distributeSizing: DistributeSizing = { type: 'distribute' };
+const DEFAULT_MARGIN_MINIMUM_WIDTH = 60;
 
-function createEmptyView(background: Color | undefined): ISplitViewView<{ top: number; left: number }> {
+function createEmptyView(background: Color | undefined, getMinimumSize: () => number): ISplitViewView<{ top: number; left: number }> {
 	const element = $('.centered-layout-margin');
 	element.style.height = '100%';
 	if (background) {
@@ -38,7 +39,7 @@ function createEmptyView(background: Color | undefined): ISplitViewView<{ top: n
 	return {
 		element,
 		layout: () => undefined,
-		minimumSize: 60,
+		get minimumSize() { return getMinimumSize(); },
 		maximumSize: Number.POSITIVE_INFINITY,
 		onDidChange: Event.None
 	};
@@ -66,19 +67,23 @@ export class CenteredViewLayout implements IDisposable {
 	private didLayout = false;
 	private emptyViews: ISplitViewView<{ top: number; left: number }>[] | undefined;
 	private readonly splitViewDisposables = new DisposableStore();
+	private centeredLayoutMarginMinimumWidth: number;
 
 	constructor(
 		private container: HTMLElement,
 		private view: IView,
 		public state: CenteredViewState = { ...defaultState },
-		private centeredLayoutFixedWidth: boolean = false
+		private centeredLayoutFixedWidth: boolean = false,
+		centeredLayoutMarginMinimumWidth: number = DEFAULT_MARGIN_MINIMUM_WIDTH
 	) {
+		this.centeredLayoutMarginMinimumWidth = Math.max(0, centeredLayoutMarginMinimumWidth);
 		this.container.appendChild(this.view.element);
 		// Make sure to hide the split view overflow like sashes #52892
 		this.container.style.overflow = 'hidden';
 	}
 
-	get minimumWidth(): number { return this.splitView ? this.splitView.minimumSize : this.view.minimumWidth; }
+	// The parent grid can shrink both margins to zero before reaching the editor's minimum width.
+	get minimumWidth(): number { return this.view.minimumWidth; }
 	get maximumWidth(): number { return this.splitView ? this.splitView.maximumSize : this.view.maximumWidth; }
 	get minimumHeight(): number { return this.view.minimumHeight; }
 	get maximumHeight(): number { return this.view.maximumHeight; }
@@ -139,6 +144,18 @@ export class CenteredViewLayout implements IDisposable {
 		}
 	}
 
+	setMarginMinimumWidth(minimumWidth: number): void {
+		const newMarginMinimumWidth = Math.max(0, minimumWidth);
+		if (this.centeredLayoutMarginMinimumWidth === newMarginMinimumWidth) {
+			return;
+		}
+
+		this.centeredLayoutMarginMinimumWidth = newMarginMinimumWidth;
+		if (this.splitView) {
+			this.resizeSplitViews();
+		}
+	}
+
 	private updateState() {
 		if (!!this.splitView) {
 			this.state.targetWidth = this.splitView.getViewSize(1);
@@ -187,7 +204,12 @@ export class CenteredViewLayout implements IDisposable {
 
 			this.splitView.layout(this.lastLayoutPosition.width, this.lastLayoutPosition);
 			const backgroundColor = this.style ? this.style.background : undefined;
-			this.emptyViews = [createEmptyView(backgroundColor), createEmptyView(backgroundColor)];
+			const getMarginMinimumWidth = () => {
+				// Reserve the editor's minimum width before splitting the remaining space between the margins.
+				const available = Math.max(0, this.lastLayoutPosition.width - this.view.minimumWidth);
+				return Math.min(this.centeredLayoutMarginMinimumWidth, Math.floor(available / 2));
+			};
+			this.emptyViews = [createEmptyView(backgroundColor, getMarginMinimumWidth), createEmptyView(backgroundColor, getMarginMinimumWidth)];
 
 			this.splitView.addView(this.emptyViews[0], distributeSizing, 0);
 			this.splitView.addView(toSplitViewView(this.view, () => this.lastLayoutPosition.height), distributeSizing, 1);
