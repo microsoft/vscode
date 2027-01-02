@@ -3002,6 +3002,26 @@ export class CommandCenter {
 				throw err;
 			}
 
+			const config = workspace.getConfiguration('git', Uri.file(repository.root));
+			if (config.get<boolean>('autoStash') === true) {
+				await repository.createStash(undefined, true);
+
+				try {
+					await checkout();
+				} catch (err) {
+					// Checkout failed, restore the changes from the stash
+					try {
+						await repository.popStash(undefined, { reinstateStagedChanges: true });
+					} catch {
+						// Keep the stash when restoring the changes fails
+					}
+					throw err;
+				}
+
+				await repository.popStash(undefined, { reinstateStagedChanges: true });
+				return true;
+			}
+
 			const stash = l10n.t('Stash & Checkout');
 			const migrate = l10n.t('Migrate Changes');
 			const force = l10n.t('Force Checkout');
