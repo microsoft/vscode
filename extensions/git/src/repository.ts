@@ -395,12 +395,13 @@ class FileEventLogger {
 	}
 }
 
-class DotGitWatcher implements IFileWatcher {
+export class DotGitWatcher implements IFileWatcher {
 
 	readonly event: Event<Uri>;
 
 	private emitter = new EventEmitter<Uri>();
 	private transientDisposables: IDisposable[] = [];
+	private upstreamPath: string | undefined;
 	private disposables: IDisposable[] = [];
 
 	constructor(
@@ -427,16 +428,22 @@ class DotGitWatcher implements IFileWatcher {
 	}
 
 	private updateTransientWatchers() {
-		this.transientDisposables = dispose(this.transientDisposables);
+		const upstream = this.repository.HEAD?.upstream;
+		const upstreamPath = upstream
+			? path.join(this.repository.dotGit.commonPath ?? this.repository.dotGit.path, 'refs', 'remotes', upstream.remote, upstream.name)
+			: undefined;
 
-		if (!this.repository.HEAD || !this.repository.HEAD.upstream) {
+		// This runs after each `git status`, so keep the watcher unless the upstream changed
+		if (this.upstreamPath === upstreamPath) {
 			return;
 		}
 
 		this.transientDisposables = dispose(this.transientDisposables);
+		this.upstreamPath = upstreamPath;
 
-		const { name, remote } = this.repository.HEAD.upstream;
-		const upstreamPath = path.join(this.repository.dotGit.commonPath ?? this.repository.dotGit.path, 'refs', 'remotes', remote, name);
+		if (!upstreamPath) {
+			return;
+		}
 
 		try {
 			const upstreamWatcher = watch(upstreamPath);
@@ -444,6 +451,7 @@ class DotGitWatcher implements IFileWatcher {
 			upstreamWatcher.event(this.emitter.fire, this.emitter, this.transientDisposables);
 		} catch (err) {
 			this.logger.warn(`[DotGitWatcher][updateTransientWatchers] Failed to watch ref '${upstreamPath}', is most likely packed.`);
+			this.upstreamPath = undefined; // try again after the next `git status`
 		}
 	}
 
