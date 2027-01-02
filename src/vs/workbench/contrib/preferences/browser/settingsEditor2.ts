@@ -798,13 +798,8 @@ export class SettingsEditor2 extends EditorPane {
 	}
 
 	clearSearchFilters(): void {
-		const query = this.searchWidget.getValue();
-
-		const splitQuery = query.split(' ').filter(word => {
-			return word.length && !SettingsEditor2.SUGGESTIONS.some(suggestion => word.startsWith(suggestion));
-		});
-
-		this.searchWidget.setValue(splitQuery.join(' '));
+		const { query } = parseQuery(this.searchWidget.getValue());
+		this.searchWidget.setValue(query.replace(/ +/g, ' '));
 	}
 
 	/**
@@ -1973,6 +1968,7 @@ export class SettingsEditor2 extends EditorPane {
 		this.viewState.tagFilters = new Set<string>();
 		this.viewState.extensionFilters = new Set<string>();
 		this.viewState.featureFilters = new Set<string>();
+		this.viewState.excludedFeatureFilters = new Set<string>();
 		this.viewState.idFilters = new Set<string>();
 		this.viewState.languageFilter = undefined;
 		if (query) {
@@ -1981,6 +1977,7 @@ export class SettingsEditor2 extends EditorPane {
 			parsedQuery.tags.forEach(tag => this.viewState.tagFilters!.add(tag));
 			parsedQuery.extensionFilters.forEach(extensionId => this.viewState.extensionFilters!.add(extensionId));
 			parsedQuery.featureFilters.forEach(feature => this.viewState.featureFilters!.add(feature));
+			parsedQuery.excludedFeatureFilters?.forEach(feature => this.viewState.excludedFeatureFilters!.add(feature));
 			parsedQuery.idFilters.forEach(id => this.viewState.idFilters!.add(id));
 			this.viewState.languageFilter = parsedQuery.languageFilter;
 		}
@@ -1996,7 +1993,7 @@ export class SettingsEditor2 extends EditorPane {
 			await this.triggerFilterPreferences(query, expandResults, progressRunner);
 			this.toggleTocBySearchBehaviorType();
 		} else {
-			if (this.viewState.tagFilters.size || this.viewState.extensionFilters.size || this.viewState.featureFilters.size || this.viewState.idFilters.size || this.viewState.languageFilter) {
+			if (this.viewState.tagFilters.size || this.viewState.extensionFilters.size || this.viewState.featureFilters.size || this.viewState.excludedFeatureFilters.size || this.viewState.idFilters.size || this.viewState.languageFilter) {
 				this.searchResultModel = this.createFilterModel();
 			} else {
 				this.searchResultModel = null;

@@ -886,7 +886,7 @@ suite('SettingsTree sandbox network search ordering', () => {
 suite('SettingsTree search results', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createModel() {
+	function createModel(featureFilters?: Set<string>, excludedFeatureFilters?: Set<string>) {
 		const configuration = new class extends TestConfigurationService {
 			isSettingAppliedForAllProfiles(): boolean { return false; }
 		}();
@@ -901,7 +901,7 @@ suite('SettingsTree search results', () => {
 		instantiationService.stub(IManagedSettingsService, new NullManagedSettingsService());
 		instantiationService.stub(IManagedSettingsPresentationService, store.add(instantiationService.createInstance(ManagedSettingsPresentationService)));
 		return store.add(instantiationService.createInstance(SearchResultModel,
-			{ settingsTarget: ConfigurationTarget.USER_LOCAL, query: 'test' }, null, true));
+			{ settingsTarget: ConfigurationTarget.USER_LOCAL, query: 'test', featureFilters, excludedFeatureFilters }, null, true));
 	}
 
 	function createMatch(key: string) {
@@ -915,6 +915,47 @@ suite('SettingsTree search results', () => {
 			matches: [], matchType: SettingMatchType.RemoteMatch, keyMatchScore: 0, score: 0,
 		};
 	}
+
+	test('parses negated features without changing the text search', () => {
+		const parsed = parseQuery('font -@feature:"chat, terminal" -@feature:scm');
+		assert.strictEqual(parsed.query, 'font');
+		assert.deepStrictEqual(parsed.featureFilters, []);
+		assert.deepStrictEqual(parsed.excludedFeatureFilters, ['chat', 'terminal', 'scm']);
+	});
+
+	test('keeps exclusions separate after empty filters', () => {
+		for (const filter of ['@feature:', '@ext:']) {
+			const parsed = parseQuery(`font ${filter} -@feature:chat`);
+			assert.strictEqual(parsed.query, 'font');
+			assert.deepStrictEqual(parsed.featureFilters, []);
+			assert.deepStrictEqual(parsed.extensionFilters, []);
+			assert.deepStrictEqual(parsed.excludedFeatureFilters, ['chat']);
+		}
+	});
+
+	test('removes complete feature clauses from the search text', () => {
+		assert.strictEqual(parseQuery('@modified @feature:chat -@feature:chat').query, '');
+		assert.strictEqual(parseQuery('font @feature:chat -@feature:"chat, terminal"').query, 'font');
+	});
+
+	test('feature exclusions take precedence and allow unrelated settings', () => {
+		function results(query: string) {
+			const parsed = parseQuery(query);
+			const model = createModel(new Set(parsed.featureFilters), new Set(parsed.excludedFeatureFilters));
+			model.setResult(SearchResultIdx.Local, {
+				filterMatches: ['chat.editor.fontSize', 'terminal.integrated.fontSize', 'editor.fontSize'].map(createMatch),
+				exactMatch: false,
+			});
+			model.updateChildren();
+			return model.root.children.map(child => child instanceof SettingsTreeSettingElement ? child.setting.key : child.id).sort();
+		}
+
+		assert.deepStrictEqual(results('@feature:chat,-chat'), ['chat.editor.fontSize']);
+		assert.deepStrictEqual(results('@feature:chat -@feature:chat'), []);
+		assert.deepStrictEqual(results('-@feature:chat'), ['editor.fontSize', 'terminal.integrated.fontSize']);
+		assert.deepStrictEqual(results('@feature:chat,terminal -@feature:chat'), ['terminal.integrated.fontSize']);
+		assert.deepStrictEqual(results('-@feature:terminal,chat'), ['editor.fontSize']);
+	});
 
 	test('refreshes after local results are cleared', () => {
 		const model = createModel();
