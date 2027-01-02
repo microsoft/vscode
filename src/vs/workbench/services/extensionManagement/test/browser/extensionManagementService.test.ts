@@ -7,14 +7,17 @@ import assert from 'assert';
 import { Event } from '../../../../../base/common/event.js';
 import { createCommandUri, IMarkdownString } from '../../../../../base/common/htmlContent.js';
 import { markdownEscapeEscapedIcons } from '../../../../../base/common/iconLabels.js';
+import { timeout } from '../../../../../base/common/async.js';
 import { marked, type Token } from '../../../../../base/common/marked/marked.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService, IPrompt } from '../../../../../platform/dialogs/common/dialogs.js';
 import { AllowedExtensionsService } from '../../../../../platform/extensionManagement/common/allowedExtensionsService.js';
-import { IAllowedExtensionsService, IExtensionGalleryService, IGalleryExtension } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
+import { IAllowedExtensionsService, IExtensionGalleryService, IGalleryExtension, ILocalExtension, UninstallExtensionInfo } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
 import { IExtensionManifest } from '../../../../../platform/extensions/common/extensions.js';
+import { IExtensionManifestPropertiesService } from '../../../extensions/common/extensionManifestPropertiesService.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -176,5 +179,99 @@ suite('ExtensionManagementService - publisher trust dialog', () => {
 			isTrusted: { enabledCommands: ['extension.open'] },
 			commandLinks: [createCommandUri('extension.open', 'pub.ext', 'extensionPack').toString()],
 		});
+	});
+});
+
+suite('ExtensionManagementService - uninstall across servers', () => {
+
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function aLocalExtension(name: string, extensionDependencies?: string[]): ILocalExtension {
+		return {
+			identifier: { id: `pub.${name}` },
+			location: URI.file(`/extensions/pub.${name}`),
+			manifest: { name, publisher: 'pub', version: '1.0.0', engines: { vscode: '*' }, extensionDependencies }
+		} as ILocalExtension;
+	}
+
+	function aServer(id: string, installed: ILocalExtension[], uninstallError?: Error): IExtensionManagementServer {
+		return {
+			id,
+			label: id,
+			extensionManagementService: <IProfileAwareExtensionManagementService>{
+				onInstallExtension: Event.None,
+				onDidInstallExtensions: Event.None,
+				onUninstallExtension: Event.None,
+				onDidUninstallExtension: Event.None,
+				onDidChangeProfile: Event.None,
+				onDidUpdateExtensionMetadata: Event.None,
+				onProfileAwareDidInstallExtensions: Event.None,
+				onProfileAwareDidUninstallExtension: Event.None,
+				onProfileAwareDidUpdateExtensionMetadata: Event.None,
+				getInstalled: async () => [...installed],
+				uninstallExtensions: async (extensions: UninstallExtensionInfo[]) => {
+					await timeout(0);
+					if (uninstallError) {
+						throw uninstallError;
+					}
+					for (const { extension } of extensions) {
+						installed.splice(installed.indexOf(extension), 1);
+					}
+				}
+			},
+		};
+	}
+
+	function createTestObject(localServer: IExtensionManagementServer, remoteServer: IExtensionManagementServer): ExtensionManagementService {
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IProductService, TestProductService);
+		instantiationService.stub(IFileService, disposables.add(new FileService(new NullLogService())));
+		instantiationService.stub(IExtensionManagementServerService, <Partial<IExtensionManagementServerService>>{
+			localExtensionManagementServer: localServer,
+			remoteExtensionManagementServer: remoteServer,
+			webExtensionManagementServer: null,
+			getExtensionManagementServer: (extension: ILocalExtension) => extension.location.path.endsWith('.dependency') ? localServer : remoteServer
+		});
+		instantiationService.stub(IExtensionManifestPropertiesService, <Partial<IExtensionManifestPropertiesService>>{ prefersExecuteOnUI: () => false });
+		return disposables.add(instantiationService.createInstance(ExtensionManagementService));
+	}
+
+	test('uninstalls a local extension together with its remote dependent', async () => {
+		const dependency = aLocalExtension('dependency');
+		const dependent = aLocalExtension('dependent', ['pub.dependency']);
+		const local = [dependency];
+		const remote = [dependent];
+		const testObject = createTestObject(aServer('local', local), aServer('remote', remote));
+
+		await testObject.uninstallExtensions([{ extension: dependency }, { extension: dependent }]);
+
+		assert.deepStrictEqual({ local, remote }, { local: [], remote: [] });
+	});
+
+	test('keeps a local extension when uninstalling its remote dependent fails', async () => {
+		const dependency = aLocalExtension('dependency');
+		const dependent = aLocalExtension('dependent', ['pub.dependency']);
+		const local = [dependency];
+		const remote = [dependent];
+		const testObject = createTestObject(aServer('local', local), aServer('remote', remote, new Error('remote failure')));
+
+		await assert.rejects(
+			testObject.uninstallExtensions([{ extension: dependency }, { extension: dependent }]),
+			/Cannot uninstall extension 'dependency'[\s\S]*remote failure/);
+
+		assert.deepStrictEqual({ local, remote }, { local: [dependency], remote: [dependent] });
+	});
+
+	test('keeps a local extension when a remote dependent is not part of the request', async () => {
+		const dependency = aLocalExtension('dependency');
+		const dependent = aLocalExtension('dependent', ['pub.dependency']);
+		const local = [dependency];
+		const remote = [dependent];
+		const testObject = createTestObject(aServer('local', local), aServer('remote', remote));
+
+		await assert.rejects(testObject.uninstallExtensions([{ extension: dependency }]), /Cannot uninstall extension 'dependency'/);
+
+		assert.deepStrictEqual({ local, remote }, { local: [dependency], remote: [dependent] });
 	});
 });
