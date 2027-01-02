@@ -874,6 +874,8 @@ function handleRequest(req: import('http').IncomingMessage, res: import('http').
 	}
 
 	// -- Catch-all GET → empty success --------------------------------
+	// Captured so tests can assert that a request of their own, such as a sandboxed command's, reached the server.
+	serverEvents.emit('capturedRequest', { path, method: req.method ?? 'GET', body: '' });
 	json(200, {});
 }
 
@@ -933,6 +935,14 @@ function resolveCurrentTurn(turns: ScenarioTurn[], messages: any[]): { turn: Mod
 	const modelTurns = turns.filter(t => t.kind !== 'user') as ModelScenarioTurn[];
 	const idx = Math.min(completedModelTurns, modelTurns.length - 1);
 	return { turn: modelTurns[idx], turnIndex: idx };
+}
+
+/** The last message, ignoring the reminder of deferred tools that the Copilot runtime appends to a turn. */
+function findLastMessage(messages: any[]): any {
+	return messages.findLast(message => {
+		const content = typeof message.content === 'string' ? message.content : message.content?.map?.((part: any) => part.text ?? '').join('');
+		return message.role !== 'user' || !content?.startsWith('<system_reminder>');
+	});
 }
 
 function findLastToolResult(items: any[]): any {
@@ -1037,7 +1047,7 @@ async function handleChatCompletions(body: string, res: import('http').ServerRes
 		}
 
 		if (turn.kind === 'echo-last-message') {
-			const lastMsg = messages[messages.length - 1];
+			const lastMsg = findLastMessage(messages);
 			const payload = '```json\n' + JSON.stringify(lastMsg ?? null, null, 2) + '\n```';
 			await streamContent(res, [{ content: payload, delayMs: 0 }], isScenarioRequest);
 			return;
@@ -1189,7 +1199,7 @@ async function handleResponsesApi(body: string, res: import('http').ServerRespon
 		}
 
 		if (turn.kind === 'echo-last-message') {
-			const lastItem = input[input.length - 1];
+			const lastItem = findLastMessage(input);
 			const payload = '```json\n' + JSON.stringify(lastItem ?? null, null, 2) + '\n```';
 			await streamResponsesContent(res, [{ content: payload, delayMs: 0 }], isScenarioRequest);
 			return;
@@ -1256,7 +1266,7 @@ async function sendResponsesNonStreaming(
 		} else {
 			let text: string;
 			if (turn.kind === 'echo-last-message') {
-				const lastItem = input[input.length - 1];
+				const lastItem = findLastMessage(input);
 				text = '```json\n' + JSON.stringify(lastItem ?? null, null, 2) + '\n```';
 			} else if (turn.kind === 'echo-last-tool-result') {
 				text = '```json\n' + JSON.stringify(findLastToolResult(input) ?? null, null, 2) + '\n```';
@@ -1787,7 +1797,7 @@ async function handleMessagesApi(body: string, res: import('http').ServerRespons
 		}
 
 		if (turn.kind === 'echo-last-message') {
-			const lastMsg = messages[messages.length - 1];
+			const lastMsg = findLastMessage(messages);
 			const payload = '```json\n' + JSON.stringify(lastMsg ?? null, null, 2) + '\n```';
 			await streamAnthropicContent(res, [{ content: payload, delayMs: 0 }], isScenarioRequest);
 			return;
@@ -1974,6 +1984,8 @@ interface MockLlmServerHandle {
 	port: number;
 	url: string;
 	close(): Promise<void>;
+	/** Close every open connection, so that clients have to connect again, through their proxy if they use one. */
+	closeConnections(): void;
 	/** Return total request count. */
 	requestCount(): number;
 	/** Wait until at least `n` requests have been received. */
@@ -1988,6 +2000,8 @@ interface MockLlmServerHandle {
 	 * `body` is the JSON-parsed request payload (or the raw string when parsing
 	 * fails). Used by tests to assert what the client forwarded to the server
 	 * (e.g. `reasoning.effort` or the context-management `compact_threshold`).
+	 * Requests to paths the server does not serve are included with an empty
+	 * `body`, so tests can assert that a request of their own reached it.
 	 *
 	 * Returns an empty array unless the server was started with
 	 * {@link StartServerOptions.captureRequests} set — request capture is off by
@@ -2026,6 +2040,12 @@ interface StartServerOptions {
 	 * call `getRequests()` enable it.
 	 */
 	captureRequests?: boolean;
+	/**
+	 * Serves additional endpoints before the built-in handlers, e.g. a test-owned
+	 * catalog the runtime fetches from the same API origin. Return `true` when the
+	 * request was handled.
+	 */
+	routes?: (req: import('http').IncomingMessage, res: import('http').ServerResponse, path: string) => boolean;
 }
 
 /**
@@ -2075,6 +2095,9 @@ function _startServer(port = 0, options?: StartServerOptions): Promise<MockLlmSe
 			}
 			reqCount++;
 			requestWaiters = requestWaiters.filter(fn => !fn());
+			if (options?.routes?.(req, res, new URL(req.url || '/', 'http://localhost').pathname)) {
+				return;
+			}
 			handleRequest(req, res, options?.tls ? 'https' : 'http');
 		};
 		const server = options?.tls ? https.createServer(options.tls, listener) : http.createServer(listener);
@@ -2096,6 +2119,7 @@ function _startServer(port = 0, options?: StartServerOptions): Promise<MockLlmSe
 					}
 					server.close(err => err ? reject(err) : resolve(undefined));
 				}),
+				closeConnections: () => server.closeAllConnections(),
 				requestCount: () => reqCount,
 				waitForRequests: (n: number, timeoutMs: number) => new Promise<void>((resolve, reject) => {
 					if (reqCount >= n) { resolve(); return; }

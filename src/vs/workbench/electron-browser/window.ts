@@ -776,15 +776,16 @@ export class NativeWindow extends BaseWindow {
 			}
 		}
 
-		// macOS 11 warning
+		// macOS 13 and 14 warning
 		if (isMacintosh) {
 			const majorVersion = this.nativeEnvironmentService.os.release.split('.')[0];
 			const eolReleases = new Map<string, string>([
-				['20', 'macOS Big Sur'],
+				['22', 'macOS Ventura'],
+				['23', 'macOS Sonoma'],
 			]);
 
 			if (eolReleases.has(majorVersion)) {
-				const message = localize('macoseolmessage', "{0} on {1} will soon stop receiving updates. Consider upgrading your macOS version.", this.productService.nameLong, eolReleases.get(majorVersion));
+				const message = localize('macoseolmessage', "{0} on {1} no longer receives updates. Consider upgrading your macOS version.", this.productService.nameLong, eolReleases.get(majorVersion));
 
 				this.notificationService.prompt(
 					Severity.Warning,
@@ -794,7 +795,7 @@ export class NativeWindow extends BaseWindow {
 						run: () => this.openerService.open(URI.parse('https://aka.ms/vscode-faq-old-macOS'))
 					}],
 					{
-						neverShowAgain: { id: 'macoseol', isSecondary: true, scope: NeverShowAgainScope.APPLICATION },
+						neverShowAgain: { id: `macoseol.${majorVersion}`, isSecondary: true, scope: NeverShowAgainScope.APPLICATION },
 						priority: NotificationPriority.URGENT,
 						sticky: true
 					}
@@ -1043,7 +1044,7 @@ export class NativeWindow extends BaseWindow {
 		}
 
 		if (foldersToRemove.length) {
-			await this.workspaceEditingService.removeFolders(foldersToRemove);
+			await this.workspaceEditingService.removeFolders(foldersToRemove, { force: true });
 		}
 	}
 

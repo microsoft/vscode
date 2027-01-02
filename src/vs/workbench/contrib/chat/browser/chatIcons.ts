@@ -5,31 +5,15 @@
 
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { getIconRegistry } from '../../../../platform/theme/common/iconRegistry.js';
+import { getCompactCodicon } from '../../../../platform/theme/common/iconRegistry.js';
 import { chatWorkingProgressInsidersIconForeground, chatWorkingProgressStableIconForeground } from '../common/widget/chatColors.js';
+
+export { getCompactCodicon };
 
 export function getChatWorkingProgressIcon(quality: string | undefined): ThemeIcon {
 	return {
 		id: Codicon.vscode.id,
 		color: { id: quality === 'insider' ? chatWorkingProgressInsidersIconForeground : chatWorkingProgressStableIconForeground },
-	};
-}
-
-/**
- * Returns the compact variant of a codicon when one is registered.
- */
-export function getCompactCodicon(icon: ThemeIcon): ThemeIcon {
-	const modifier = ThemeIcon.getModifier(icon);
-	const id = modifier ? icon.id.slice(0, -(modifier.length + 1)) : icon.id;
-	const compactId = `${id}-compact`;
-
-	if (!getIconRegistry().getIcon(compactId)) {
-		return icon;
-	}
-
-	return {
-		id: modifier ? `${compactId}~${modifier}` : compactId,
-		color: icon.color,
 	};
 }
 

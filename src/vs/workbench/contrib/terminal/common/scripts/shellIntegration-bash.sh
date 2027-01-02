@@ -264,7 +264,7 @@ __vsc_update_cwd() {
 	else
 		__vsc_cwd="$PWD"
 	fi
-	builtin printf '\e]633;P;Cwd=%s\a' "$(__vsc_escape_value "$__vsc_cwd")"
+	builtin printf '\e]633;P;Cwd=%s;%s\a' "$(__vsc_escape_value "$__vsc_cwd")" "$__vsc_nonce"
 }
 
 __updateEnvCacheAA() {
@@ -474,6 +474,12 @@ __vsc_prompt_cmd_original() {
 	for cmd in "${__vsc_original_prompt_command[@]}"; do
 		eval "${cmd:-}"
 	done
+	# Kali's prompt replaces itself with echo on the first run. Only wrap the
+	# replacement if none of the PROMPT_COMMAND entries already call our hook.
+	if [[ "${PROMPT_COMMAND[*]:-}" != *__vsc_prompt_cmd_original* ]]; then
+		__vsc_original_prompt_command="${PROMPT_COMMAND:-}"
+		PROMPT_COMMAND=__vsc_prompt_cmd_original
+	fi
 	__vsc_precmd
 }
 

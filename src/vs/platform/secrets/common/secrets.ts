@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { SequencerByKey } from '../../../base/common/async.js';
-import { IEncryptionService } from '../../encryption/common/encryptionService.js';
+import { IEncryptionService, KEYRING_DECRYPTION_ERROR } from '../../encryption/common/encryptionService.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IStorageService, IStorageValueChangeEvent, InMemoryStorageService, StorageScope, StorageTarget } from '../../storage/common/storage.js';
 import { Emitter, Event } from '../../../base/common/event.js';
@@ -62,7 +62,7 @@ export async function readEncryptedSecret(
 export async function writeEncryptedSecret(
 	key: string,
 	value: string,
-	storageSet: (fullKey: string, encrypted: string) => void,
+	storageSet: (fullKey: string, encrypted: string) => void | Promise<void>,
 	encrypt: (value: string) => Promise<string>,
 	logService?: ILogService,
 ): Promise<void> {
@@ -70,7 +70,7 @@ export async function writeEncryptedSecret(
 	const encrypted = await encrypt(value);
 	const fullKey = secretStorageKey(key);
 	logService?.trace('[secrets] storing encrypted secret for key:', fullKey);
-	storageSet(fullKey, encrypted);
+	await storageSet(fullKey, encrypted);
 	logService?.trace('[secrets] stored encrypted secret for key:', fullKey);
 }
 
@@ -150,10 +150,20 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 				);
 			} catch (e) {
 				this._logService.error(e);
+				if (e instanceof Error && e.name === KEYRING_DECRYPTION_ERROR) {
+					// The keyring may be locked. Keep the encrypted value for a later read.
+					return undefined;
+				}
+
 				const fullKey = secretStorageKey(key);
 				this._logService.trace('[secrets] deleting invalid secret for key:', fullKey);
-				this.removeValueFromStorage(key, fullKey, storageService);
-				this._logService.trace('[secrets] deleted invalid secret for key:', fullKey);
+				try {
+					await this.removeValueFromStorage(key, fullKey, storageService);
+					this._logService.trace('[secrets] deleted invalid secret for key:', fullKey);
+				} catch (removeError) {
+					// The secret cannot be read in both cases, so this read does not fail
+					this._logService.error(removeError);
+				}
 				return undefined;
 			}
 		});
@@ -185,7 +195,7 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 
 			const fullKey = secretStorageKey(key);
 			this._logService.trace('[secrets] deleting secret for key:', fullKey);
-			this.removeValueFromStorage(key, fullKey, storageService);
+			await this.removeValueFromStorage(key, fullKey, storageService);
 			this._logService.trace('[secrets] deleted secret for key:', fullKey);
 		});
 	}
@@ -200,6 +210,10 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 		});
 	}
 
+	private getStorageScope(key: string): StorageScope {
+		return this.useSharedStorage(key) ? StorageScope.APPLICATION_SHARED : StorageScope.APPLICATION;
+	}
+
 	private getValueFromStorage(key: string, fullKey: string, storageService: IStorageService): string | undefined {
 		if (this.useSharedStorage(key)) {
 			this._logService.trace(`[SecretStorageService] Fetching value for cross-app shared secret: ${fullKey}`);
@@ -208,18 +222,19 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 		return storageService.get(fullKey, StorageScope.APPLICATION);
 	}
 
-	private removeValueFromStorage(key: string, fullKey: string, storageService: IStorageService): void {
-		const scope = this.useSharedStorage(key) ? StorageScope.APPLICATION_SHARED : StorageScope.APPLICATION;
-		storageService.remove(fullKey, scope);
+	// Secrets use `storeImmediately` so that other windows can read a new secret
+	// without delay. For example, an extension in another window may read the
+	// secret right after an extension in this window releases an extension lock.
+
+	private removeValueFromStorage(key: string, fullKey: string, storageService: IStorageService): Promise<void> {
+		return storageService.storeImmediately(fullKey, undefined, this.getStorageScope(key), StorageTarget.MACHINE);
 	}
 
-	private setValueInStorage(key: string, fullKey: string, value: string, storageService: IStorageService): void {
+	private setValueInStorage(key: string, fullKey: string, value: string, storageService: IStorageService): Promise<void> {
 		if (this.useSharedStorage(key)) {
 			this._logService.trace(`[SecretStorageService] Setting value for cross-app shared secret: ${fullKey}`);
-			storageService.store(fullKey, value, StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE);
-			return;
 		}
-		storageService.store(fullKey, value, StorageScope.APPLICATION, StorageTarget.MACHINE);
+		return storageService.storeImmediately(fullKey, value, this.getStorageScope(key), StorageTarget.MACHINE);
 	}
 
 	private async initialize(): Promise<IStorageService> {

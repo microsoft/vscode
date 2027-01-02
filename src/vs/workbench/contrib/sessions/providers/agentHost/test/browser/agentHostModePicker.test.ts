@@ -255,9 +255,9 @@ suite('AgentHostModePicker', () => {
 		const container = read();
 		devContainer.set(false, undefined);
 		assert.deepStrictEqual({ source, container, restored: read(), selection: config.values[SessionConfigKey.SandboxEnabled], writes }, {
-			source: { checked: true, icon: true, ariaLabel: 'Pick Permissions, Manual permissions, terminal sandboxed' },
-			container: { checked: true, icon: true, ariaLabel: 'Pick Permissions, Manual permissions, terminal sandboxed' },
-			restored: { checked: true, icon: true, ariaLabel: 'Pick Permissions, Manual permissions, terminal sandboxed' },
+			source: { checked: true, icon: true, ariaLabel: 'Pick Permissions, Manual permissions, sandboxed' },
+			container: { checked: true, icon: true, ariaLabel: 'Pick Permissions, Manual permissions, sandboxed' },
+			restored: { checked: true, icon: true, ariaLabel: 'Pick Permissions, Manual permissions, sandboxed' },
 			selection: undefined,
 			writes: [],
 		});
@@ -387,7 +387,7 @@ suite('AgentHostModePicker', () => {
 			permissions: 'Manual permissions',
 			icons: 1,
 			separatePermissionsVisible: false,
-			rows: ['Agent mode', 'Interactive', 'Plan', 'Autopilot', ActionListItemKind.Separator, 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', ActionListItemKind.Separator, 'Sandboxing for terminal', ActionListItemKind.Separator, 'Learn more about permissions'],
+			rows: ['Agent mode', 'Interactive', 'Plan', 'Autopilot', ActionListItemKind.Separator, 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', ActionListItemKind.Separator, 'Sandbox', ActionListItemKind.Separator, 'Learn more about permissions'],
 			permissionLevels: ['Manual permissions', 'Assisted permissions', 'Allow all'],
 			aria: 'Pick Mode and Permissions, Interactive, Manual permissions',
 		});
@@ -814,7 +814,7 @@ suite('AgentHostModePicker', () => {
 			icons: 2,
 			shields: 1,
 			shieldClass: 'codicon codicon-shield-compact agent-host-mode-sandbox-icon',
-			aria: 'Pick Mode and Permissions, Interactive, Manual permissions, terminal sandboxed',
+			aria: 'Pick Mode and Permissions, Interactive, Manual permissions, sandboxed',
 			disabled: 'true',
 			menuOpen: false,
 		});

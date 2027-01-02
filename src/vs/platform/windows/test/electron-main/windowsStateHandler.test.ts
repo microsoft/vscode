@@ -5,14 +5,24 @@
 
 import assert from 'assert';
 import { tmpdir } from 'os';
+import { EventEmitter } from 'events';
 import { join } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
+import { Event } from '../../../../base/common/event.js';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
+import { NullLogService } from '../../../log/common/log.js';
+import { IStateService } from '../../../state/node/state.js';
+import { TestLifecycleMainService } from '../../../test/electron-main/workbenchTestServices.js';
 import { IWindowState as IWindowUIState, WindowMode } from '../../../window/electron-main/window.js';
-import { getWindowsStateStoreData, IWindowsState, IWindowState, restoreWindowsState } from '../../electron-main/windowsStateHandler.js';
+import { IWindowsMainService } from '../../electron-main/windows.js';
+import { getWindowsStateStoreData, IWindowsState, IWindowState, restoreWindowsState, WindowsStateHandler } from '../../electron-main/windowsStateHandler.js';
 import { IWorkspaceIdentifier } from '../../../workspace/common/workspace.js';
 
 suite('Windows State Storing', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function getUIState(): IWindowUIState {
 		return {
@@ -99,6 +109,11 @@ suite('Windows State Storing', () => {
 		};
 		assertRestoring(windowState, 'folder');
 
+		// A folder location carried by state of an older version is ignored
+		const stored = getWindowsStateStoreData({ openedWindows: [{ backupPath: testBackupPath2, uiState: getUIState(), folderUri: testFolderURI }] });
+		const restored = restoreWindowsState({ ...stored, openedWindows: stored.openedWindows.map(window => ({ ...window, folderLocation: { uri: 'file:///alt', label: 'Alt', providerId: 'p' } })) });
+		assert.deepStrictEqual(Object.keys(restored.openedWindows[0]).includes('folderLocation'), false);
+
 		windowState = {
 			openedWindows: [{ backupPath: testBackupPath1, uiState: getUIState(), folderUri: testFolderURI }, { backupPath: testBackupPath1, uiState: getUIState(), folderUri: testRemoteFolderURI, remoteAuthority: 'bar' }]
 		};
@@ -108,6 +123,14 @@ suite('Windows State Storing', () => {
 			openedWindows: [{ backupPath: testBackupPath1, uiState: { ...getUIState(), minimized: true }, folderUri: testFolderURI }]
 		};
 		assertRestoring(windowState, 'minimized window');
+
+		windowState = {
+			openedWindows: [
+				{ backupPath: testBackupPath1, uiState: { ...getUIState(), alwaysOnTop: true }, folderUri: testFolderURI },
+				{ backupPath: testBackupPath2, uiState: { ...getUIState(), alwaysOnTop: false }, folderUri: testRemoteFolderURI, remoteAuthority: 'bar' }
+			]
+		};
+		assertRestoring(windowState, 'independent always-on-top states');
 
 		windowState = {
 			lastActiveWindow: { backupPath: testBackupPath2, uiState: getUIState(), folderUri: testFolderURI },
@@ -120,6 +143,17 @@ suite('Windows State Storing', () => {
 			openedWindows: []
 		};
 		assertRestoring(windowState, 'lastPluginDevelopmentHostWindow');
+	});
+
+	test('removes the app blur listener when disposed', () => {
+		const app = new EventEmitter();
+		const handler = store.add(new WindowsStateHandler(
+			upcastPartial<IWindowsMainService>({ onDidChangeWindowsCount: Event.None, onDidDestroyWindow: Event.None }),
+			upcastPartial<IStateService>({ getItem: () => undefined }), new TestLifecycleMainService(), new NullLogService(), new TestConfigurationService(), app,
+		));
+		const before = app.listenerCount('browser-window-blur');
+		handler.dispose();
+		assert.deepStrictEqual({ before, after: app.listenerCount('browser-window-blur') }, { before: 1, after: 0 });
 	});
 
 	test('open 1_32', () => {
@@ -204,6 +238,4 @@ suite('Windows State Storing', () => {
 		};
 		assertEqualWindowsState(expected, windowsState, 'v1_32_empty_window');
 	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
 });

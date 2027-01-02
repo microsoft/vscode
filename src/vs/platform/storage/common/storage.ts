@@ -181,9 +181,7 @@ export interface IStorageService {
 	 * Returns all the keys used in the storage for the provided `scope`
 	 * and `target`.
 	 *
-	 * Note: this will NOT return all keys stored in the storage layer.
-	 * Some keys may not have an associated `StorageTarget` and thus
-	 * will be excluded from the results.
+	 * Omitting `target` includes keys without target metadata.
 	 *
 	 * @param scope allows to define the scope for the keys
 	 * to either the current workspace only, all workspaces or all profiles.
@@ -191,7 +189,7 @@ export interface IStorageService {
 	 * @param target allows to define the target for the keys
 	 * to either the current machine or user.
 	 */
-	keys(scope: StorageScope, target: StorageTarget): string[];
+	keys(scope: StorageScope, target?: StorageTarget): string[];
 
 	/**
 	 * Log the contents of the storage to the console.
@@ -229,6 +227,35 @@ export interface IStorageService {
 	 * to the underlying storage have been flushed.
 	 */
 	flush(reason?: WillSaveStateReason): Promise<void>;
+
+	/**
+	 * Works like `store`, with two differences:
+	 * - The value is written to the underlying storage immediately, and
+	 *   not after a delay.
+	 * - Other windows that share the storage are notified immediately,
+	 *   and not after a delay.
+	 *
+	 * Other values that were stored in the same scope, and that are not
+	 * written yet, are written at the same time.
+	 *
+	 * "Written" means that the underlying storage has the value. It does
+	 * not mean that the value is on disk. As for `store`, that can happen
+	 * later, and an error at that point is not reported here.
+	 *
+	 * Use this only when other windows need the value immediately. Each
+	 * call causes a separate write and a separate change event in every
+	 * window, so do not use it for values that change often.
+	 *
+	 * @returns a `Promise` that resolves when the value is written. The
+	 * other windows receive the change event shortly after. The promise
+	 * rejects in these cases:
+	 * - The underlying storage could not write the value. This window
+	 *   then keeps the value, but the value is not written later. The
+	 *   same applies to the other values that were written with it.
+	 * - The window is shutting down, or it has no storage for the scope.
+	 *   The value is then not stored.
+	 */
+	storeImmediately(key: string, value: StorageValue, scope: StorageScope, target: StorageTarget): Promise<void>;
 }
 
 export const enum StorageScope {
@@ -535,7 +562,10 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 		}
 	}
 
-	keys(scope: StorageScope, target: StorageTarget): string[] {
+	keys(scope: StorageScope, target?: StorageTarget): string[] {
+		if (target === undefined) {
+			return [...(this.getStorage(scope)?.items.keys() ?? [])];
+		}
 		const keys: string[] = [];
 
 		const keyTargets = this.getKeyTargets(scope);
@@ -661,6 +691,17 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 				]);
 				break;
 		}
+	}
+
+	async storeImmediately(key: string, value: StorageValue, scope: StorageScope, target: StorageTarget): Promise<void> {
+		const storage = this.getStorage(scope);
+		if (!storage) {
+			throw new Error(`Cannot store '${key}' because there is no storage for its scope`);
+		}
+
+		this.store(key, value, scope, target);
+
+		return storage.flushImmediately();
 	}
 
 	async log(): Promise<void> {

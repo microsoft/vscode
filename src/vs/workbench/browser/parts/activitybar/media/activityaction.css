@@ -207,9 +207,12 @@
 	border-radius: 6px;
 }
 
-.monaco-workbench .activitybar > .content :not(.monaco-menu) > .monaco-action-bar .action-item:active .profile-text-overlay,
-.monaco-workbench .activitybar > .content :not(.monaco-menu) > .monaco-action-bar .action-item:focus .profile-text-overlay,
-.monaco-workbench .activitybar > .content :not(.monaco-menu) > .monaco-action-bar .action-item:hover .profile-text-overlay {
+.monaco-workbench:is(.hc-black, .hc-light) .activitybar > .content :not(.monaco-menu) > .monaco-action-bar .profile-badge .profile-text-overlay {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder);
+	outline-offset: -2px;
+}
+
+.monaco-workbench:where(:not(.hc-black, .hc-light)) .activitybar > .content :not(.monaco-menu) > .monaco-action-bar .action-item:is(:active, :focus, :hover) .profile-text-overlay {
 	color: var(--vscode-activityBar-foreground);
 }
 

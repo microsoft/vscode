@@ -24,6 +24,12 @@ await editorService.openEditor(input, { pinned: true }, MODAL_GROUP);
 
 Clicking an image attachment pill in chat (when `chat.imageCarousel.enabled` is true) executes the `workbench.action.chat.openImageInCarousel` command, which collects request attachment images together with response-derived images for the current chat session and opens them in the carousel. MIME types are resolved via `getMediaMime()` from `src/vs/base/common/mime.ts`.
 
+### On phones
+
+The phone bundle (`src/vs/sessions/agents.web.mobile.main.ts`) does not load this editor. It registers its own handler for the same command, a full-screen swipe viewer in `src/vs/sessions/contrib/mobile/browser/mobileImageViewer.ts`. The command ID and argument parsing live in `browser/imageCarouselCommand.ts`, and the settings live in `common/imageCarouselConfiguration.ts`, so both handlers share them. Keep the command's arguments in that shared module when changing them.
+
+The viewer participates in mobile Back navigation. Tab and Shift+Tab stay in the viewer, including the current video's controls and captions that need scrolling. Arrow keys page immediately in reading order; focused videos keep their native seek keys. Closing the viewer returns focus to the opener, even if another image collection replaced the first one.
+
 ## Key design decisions
 
 ### Editor & lifecycle
@@ -33,6 +39,7 @@ Clicking an image attachment pill in chat (when `chat.imageCarousel.enabled` is 
 - **Collection ID = chat session identity**: `sessionResource + '_carousel'` for stable dedup via `EditorInput.matches()`.
 - **Preview-gated**: `chat.imageCarousel.enabled` (default `false`, tagged `preview`). When off, clicks fall through to `openResource()`.
 - **Exact image matching**: Finds the clicked image within the constructed collection by URI first, then falls back to byte equality when needed.
+- **Markup close confirmation**: While the editor shows the markup of an image (`ICarouselImage.markUp`) that has changes, closing it first cancels the markup, which asks the user to confirm discarding them. The editor provides this to the input's `closeHandler` through `ImageCarouselEditorInput.markUpCloseHandler`.
 
 ### DOM & rendering
 

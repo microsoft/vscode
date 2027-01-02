@@ -4,9 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { getWindow } from '../../../../browser/dom.js';
 import { Orientation, Sash, SashState } from '../../../../browser/ui/sash/sash.js';
 import { IView, LayoutPriority, Sizing, SplitView } from '../../../../browser/ui/splitview/splitview.js';
+import { Color } from '../../../../common/color.js';
 import { Emitter } from '../../../../common/event.js';
+import { toDisposable } from '../../../../common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
 class TestView implements IView<number> {
@@ -143,6 +146,39 @@ suite('Splitview', () => {
 		sashQuery = container.querySelectorAll('.monaco-split-view2 > .sash-container > .monaco-sash');
 		assert.strictEqual(sashQuery.length, 0, 'split view should have no sashes');
 	});
+
+	for (const orientation of [Orientation.HORIZONTAL, Orientation.VERTICAL]) {
+		test(`separators only appear between visible views (${orientation === Orientation.HORIZONTAL ? 'horizontal' : 'vertical'})`, () => {
+			document.body.appendChild(container);
+			store.add(toDisposable(() => container.remove()));
+			const splitview = store.add(new SplitView(container, { orientation, styles: { separatorBorder: Color.red } }));
+			splitview.layout(200);
+			for (let i = 0; i < 3; i++) {
+				splitview.addView(store.add(new TestView(20, Number.POSITIVE_INFINITY)), 60);
+			}
+
+			const readSeparators = () => Array.from(container.querySelectorAll('.split-view-view'), view => {
+				const style = getWindow(container).getComputedStyle(view, '::before');
+				return style.content === 'none' ? null : orientation === Orientation.HORIZONTAL ? style.width : style.height;
+			});
+			const initial = readSeparators();
+			splitview.setViewVisible(0, false);
+			const firstHidden = readSeparators();
+			splitview.setViewVisible(1, false);
+			const lastMaximized = readSeparators();
+			splitview.setViewVisible(0, true);
+			const middleHidden = readSeparators();
+			splitview.setViewVisible(1, true);
+
+			assert.deepStrictEqual({ initial, firstHidden, lastMaximized, middleHidden, restored: readSeparators() }, {
+				initial: [null, '1px', '1px'],
+				firstHidden: [null, null, '1px'],
+				lastMaximized: [null, null, null],
+				middleHidden: [null, null, '1px'],
+				restored: [null, '1px', '1px']
+			});
+		});
+	}
 
 	test('calls view methods on addView and removeView', () => {
 		const view = store.add(new TestView(20, 20));
@@ -350,6 +386,62 @@ suite('Splitview', () => {
 
 		splitview.removeView(1, Sizing.Distribute);
 		assert.deepStrictEqual([view1.size, view3.size], [100, 100]);
+	});
+
+	test('automatic distribution shares a wide minimum across the other views regardless of position (#186611)', () => {
+		const layouts = [0, 1, 2].map(wideIndex => {
+			const splitview = store.add(new SplitView(container, { orientation: Orientation.HORIZONTAL }));
+			const wide = store.add(new PathIndependentTestView(500, Number.POSITIVE_INFINITY));
+			const first = store.add(new PathIndependentTestView(220, Number.POSITIVE_INFINITY));
+			const second = store.add(new PathIndependentTestView(220, Number.POSITIVE_INFINITY));
+			splitview.layout(1151);
+			splitview.addView(first, 1151);
+			splitview.addView(wide, Sizing.Distribute, wideIndex === 0 ? 0 : 1);
+			splitview.addView(second, Sizing.Auto(wideIndex === 0 ? 1 : 0), wideIndex === 2 ? 1 : 2);
+
+			return [wide.size, first.size, second.size, splitview.contentSize];
+		});
+
+		assert.deepStrictEqual(layouts, [[500, 325, 326, 1151], [500, 325, 326, 1151], [500, 325, 326, 1151]]);
+	});
+
+	test('distribution recomputes the share when another minimum binds and a cap stops binding', () => {
+		const splitview = store.add(new SplitView(container));
+		splitview.layout(1300);
+		const views = [[500, Infinity], [310, Infinity], [100, 280], [100, Infinity]].map(([min, max]) => store.add(new TestView(min, max)));
+		for (const view of views) {
+			splitview.addView(view, Sizing.Distribute);
+		}
+
+		assert.deepStrictEqual(views.map(view => view.size), [500, 310, 245, 245]);
+	});
+
+	test('distribution shares space left by a capped view within one pixel even at fractional sizes', () => {
+		const splitview = store.add(new SplitView(container));
+		splitview.layout(1001.5);
+		const views = [Infinity, 200, Infinity].map(max => store.add(new TestView(100, max)));
+		for (const view of views) {
+			splitview.addView(view, Sizing.Distribute);
+		}
+
+		assert.deepStrictEqual(views.map(view => view.size), [400.5, 200, 401]);
+	});
+
+	test('distribution exhausts higher priority before sharing a deficit among peers', () => {
+		const splitview = store.add(new SplitView(container));
+		splitview.layout(1500);
+		const views = [
+			store.add(new TestView(500, Infinity)),
+			store.add(new TestView(250, Infinity, LayoutPriority.High)),
+			store.add(new TestView(100, Infinity)),
+			store.add(new TestView(100, Infinity)),
+			store.add(new TestView(100, Infinity, LayoutPriority.Low)),
+		];
+		for (const view of views) {
+			splitview.addView(view, Sizing.Distribute);
+		}
+
+		assert.deepStrictEqual(views.map(view => view.size), [500, 250, 225, 225, 300]);
 	});
 
 	for (const orientation of [Orientation.HORIZONTAL, Orientation.VERTICAL]) {
@@ -587,8 +679,80 @@ suite('Splitview', () => {
 		splitview.layout(60);
 		assert.deepStrictEqual([view1.size, view2.size, view3.size], [20, 20, 20]);
 
+		// The low priority view gets back the size the layout squeezed it from
 		splitview.layout(200);
-		assert.deepStrictEqual([view1.size, view2.size, view3.size], [20, 160, 20]);
+		assert.deepStrictEqual([view1.size, view2.size, view3.size], [20, 114, 66]);
+	});
+
+	test('low priority view gets back its size when a squeezing layout is undone (#224933)', () => {
+		const sideBar = store.add(new TestView(170, Number.POSITIVE_INFINITY, LayoutPriority.Low));
+		const editor = store.add(new TestView(220, Number.POSITIVE_INFINITY, LayoutPriority.High));
+		const splitview = store.add(new SplitView(container, { proportionalLayout: false }));
+		splitview.layout(1100);
+
+		splitview.addView(sideBar, 400);
+		splitview.addView(editor, 700);
+
+		const sizes = () => [sideBar.size, editor.size];
+		const layouts: { [size: number]: number[] } = {};
+		for (const size of [800, 520, 300, 700, 1100]) {
+			splitview.layout(size);
+			layouts[size] = sizes();
+		}
+
+		// A size set while squeezed is the new size to keep, even when it is the size the view was squeezed to
+		const changeWhileSqueezed = (change: () => void) => {
+			splitview.resizeView(0, 400);
+			splitview.layout(520);
+			change();
+			splitview.layout(1100);
+			return sizes();
+		};
+		const changedWhileSqueezed = {
+			resized: changeWhileSqueezed(() => splitview.resizeView(0, 280)),
+			resizedBack: changeWhileSqueezed(() => {
+				splitview.resizeView(0, 280);
+				splitview.resizeView(0, 300);
+			}),
+			hiddenAndShown: changeWhileSqueezed(() => {
+				splitview.setViewVisible(0, false);
+				splitview.setViewVisible(0, true);
+			})
+		};
+
+		assert.deepStrictEqual({ layouts, changedWhileSqueezed }, {
+			layouts: { 800: [400, 400], 520: [300, 220], 300: [170, 220], 700: [400, 300], 1100: [400, 700] },
+			changedWhileSqueezed: { resized: [280, 820], resizedBack: [300, 800], hiddenAndShown: [300, 800] }
+		});
+	});
+
+	test('several squeezed low priority views get back their sizes in the reverse order of squeezing them (#224933)', () => {
+		const sideBar = store.add(new TestView(100, Number.POSITIVE_INFINITY, LayoutPriority.Low));
+		const editor = store.add(new TestView(200, Number.POSITIVE_INFINITY, LayoutPriority.High));
+		const auxiliaryBar = store.add(new TestView(100, Number.POSITIVE_INFINITY, LayoutPriority.Low));
+		const splitview = store.add(new SplitView(container, { proportionalLayout: false }));
+		splitview.layout(1000);
+
+		splitview.addView(sideBar, 300);
+		splitview.addView(editor, 400);
+		splitview.addView(auxiliaryBar, 300);
+
+		// `addView` distributes in index order, so set the starting sizes
+		splitview.resizeView(0, 300);
+		splitview.resizeView(2, 300);
+
+		const sizes = () => [sideBar.size, editor.size, auxiliaryBar.size];
+		const initial = sizes();
+		const layouts: { [size: number]: number[] } = {};
+		for (const size of [500, 600, 800, 1000]) {
+			splitview.layout(size);
+			layouts[size] = sizes();
+		}
+
+		assert.deepStrictEqual({ initial, layouts }, {
+			initial: [300, 400, 300],
+			layouts: { 500: [100, 200, 200], 600: [100, 200, 300], 800: [300, 200, 300], 1000: [300, 400, 300] }
+		});
 	});
 
 	test('view changing its size constraints while a sibling is toggled does not squeeze that sibling (#334167)', () => {
@@ -615,6 +779,57 @@ suite('Splitview', () => {
 
 		splitview.setViewVisible(1, true);
 		assert.deepStrictEqual([editor.size, sideBar.size, activityBar.size], [120, 70, 10]);
+	});
+
+	test('removing views during a sash drag re-enables pointer events on the remaining views (#231311)', () => {
+		const view1 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const view2 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const view3 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const splitview = store.add(new SplitView(container, { orientation: Orientation.HORIZONTAL }));
+		splitview.layout(300);
+
+		splitview.addView(view1, Sizing.Distribute);
+		splitview.addView(view2, Sizing.Distribute);
+		splitview.addView(view3, Sizing.Distribute);
+
+		const targetWindow = getWindow(container);
+		const pointerEvents = () => [...container.querySelectorAll<HTMLElement>('.split-view-view')].map(e => e.style.pointerEvents);
+
+		// Drag the first sash, then remove the last view, whose sash is not the dragged one
+		container.querySelector('.monaco-sash')!.dispatchEvent(new MouseEvent('mousedown', { clientX: 100, bubbles: true }));
+		assert.deepStrictEqual(pointerEvents(), ['none', 'none', 'none']);
+		splitview.removeView(2);
+		targetWindow.dispatchEvent(new MouseEvent('mousemove', { clientX: 110 }));
+		targetWindow.dispatchEvent(new MouseEvent('mouseup', { clientX: 110 }));
+
+		// Drag the remaining sash, then remove the view it belongs to
+		container.querySelector('.monaco-sash')!.dispatchEvent(new MouseEvent('mousedown', { clientX: 150, bubbles: true }));
+		splitview.removeView(1);
+		targetWindow.dispatchEvent(new MouseEvent('mouseup', { clientX: 160 }));
+
+		assert.deepStrictEqual({ pointerEvents: pointerEvents(), size: view1.size }, { pointerEvents: [''], size: 300 });
+	});
+
+	test('adding a view during a sash drag ends the drag (#231311)', () => {
+		const view1 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const view2 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const view3 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const splitview = store.add(new SplitView(container, { orientation: Orientation.HORIZONTAL }));
+		splitview.layout(300);
+
+		splitview.addView(view1, Sizing.Distribute);
+		splitview.addView(view2, Sizing.Distribute);
+
+		const targetWindow = getWindow(container);
+		container.querySelector('.monaco-sash')!.dispatchEvent(new MouseEvent('mousedown', { clientX: 150, bubbles: true }));
+		splitview.addView(view3, 100, 0);
+		targetWindow.dispatchEvent(new MouseEvent('mousemove', { clientX: 200 }));
+		targetWindow.dispatchEvent(new MouseEvent('mouseup', { clientX: 200 }));
+
+		assert.deepStrictEqual({
+			pointerEvents: [...container.querySelectorAll<HTMLElement>('.split-view-view')].map(e => e.style.pointerEvents),
+			sizes: [view3.size, view1.size, view2.size]
+		}, { pointerEvents: ['', '', ''], sizes: [100, 150, 50] });
 	});
 
 	test('context propagates to views', () => {

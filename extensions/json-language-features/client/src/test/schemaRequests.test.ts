@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { suite, suiteSetup, test } from 'mocha';
+import { before, suite, test } from 'node:test';
 import { createMatcher, createSchemaClient, RequestOptions } from './schemaRequestTestUtils';
 
 const disguisedHost = 'https://attacker.example%5Cfake.trusted.example/schema.json';
@@ -12,7 +12,7 @@ const encodedSeparators = ['%252F', '%252f'];
 
 suite('JSON schema URL matching', () => {
 	let matches: Awaited<ReturnType<typeof createMatcher>>;
-	suiteSetup(async () => { matches = await createMatcher(); });
+	before(async () => { matches = await createMatcher(); });
 
 	test('regression: a decoded backslash cannot grant a scoped wildcard domain allowance', () => {
 		assert.strictEqual(matches(disguisedHost, { 'https://*.trusted.example': true }), false);
@@ -224,10 +224,10 @@ for (const transport of ['browser', 'node'] as const) {
 suite('JSON schema cache invalidation', () => {
 	test('regression: cache clearing invalidates every original schema ID sharing a canonical URL', async () => {
 		let version = 1;
-		const canonical = 'https://json.schemastore.org/package.json';
-		const aliases = ['https://json.schemastore.org:443/package.json', 'https://json.schemastore.org/folder/../package.json'];
+		const canonical = 'https://www.schemastore.org/package.json';
+		const aliases = ['https://www.schemastore.org:443/package.json', 'https://www.schemastore.org/folder/../package.json'];
 		const client = await createSchemaClient('node', {
-			trustedDomains: { 'https://json.schemastore.org': true },
+			trustedDomains: { 'https://www.schemastore.org': true },
 			cache: true,
 			schemaResponse: () => ({ content: JSON.stringify({ title: `schema-${version}` }), etag: `etag-${version}` })
 		});
@@ -258,10 +258,10 @@ suite('JSON schema cache invalidation', () => {
 
 	test('regression: cache clearing discards aliases for responses without ETags', async () => {
 		let cacheResponses = false;
-		const canonical = 'https://json.schemastore.org/package.json';
-		const aliases = ['https://json.schemastore.org:443/package.json', 'https://json.schemastore.org/folder/../package.json'];
+		const canonical = 'https://www.schemastore.org/package.json';
+		const aliases = ['https://www.schemastore.org:443/package.json', 'https://www.schemastore.org/folder/../package.json'];
 		const client = await createSchemaClient('node', {
-			trustedDomains: { 'https://json.schemastore.org': true },
+			trustedDomains: { 'https://www.schemastore.org': true },
 			cache: true,
 			schemaResponse: () => ({ content: '{"type":"object"}', etag: cacheResponses ? 'cached-etag' : undefined })
 		});
@@ -288,10 +288,10 @@ suite('JSON schema cache invalidation', () => {
 
 	test('controls: cache clearing preserves aliases refreshed while the cache is being cleared', async () => {
 		let cacheResponses = false;
-		const canonical = 'https://json.schemastore.org/package.json';
-		const alias = 'https://json.schemastore.org:443/package.json';
+		const canonical = 'https://www.schemastore.org/package.json';
+		const alias = 'https://www.schemastore.org:443/package.json';
 		const client = await createSchemaClient('node', {
-			trustedDomains: { 'https://json.schemastore.org': true },
+			trustedDomains: { 'https://www.schemastore.org': true },
 			cache: true,
 			schemaResponse: () => ({ content: '{"type":"object"}', etag: cacheResponses ? 'cached-etag' : undefined }),
 			onCacheUpdate: async () => {
@@ -319,9 +319,9 @@ suite('JSON schema cache invalidation', () => {
 	});
 
 	test('controls: clearing a canonical cache entry preserves its schema ID', async () => {
-		const canonical = 'https://json.schemastore.org/package.json';
+		const canonical = 'https://www.schemastore.org/package.json';
 		const client = await createSchemaClient('node', {
-			trustedDomains: { 'https://json.schemastore.org': true },
+			trustedDomains: { 'https://www.schemastore.org': true },
 			cache: true,
 			schemaResponse: () => ({ content: '{"type":"object"}', etag: 'canonical-etag' })
 		});

@@ -5,7 +5,8 @@
 		"outDir": "./out",
 		"esModuleInterop": true,
 		"types": [
-			"node"
+			"node",
+			"mocha"
 		]
 	},
 	"include": [

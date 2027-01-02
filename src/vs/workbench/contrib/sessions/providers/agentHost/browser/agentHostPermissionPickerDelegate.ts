@@ -214,7 +214,7 @@ export class AgentHostPermissionPickerDelegate extends Disposable implements IPe
 		return createAgentHostSandboxToggle(() => this._sandboxState.get(), enabled => this.setSandboxEnabled(enabled));
 	}
 
-	setSandboxEnabled(enabled: boolean): void {
+	setSandboxEnabled(enabled: boolean): Promise<void> {
 		const session = this._session.get();
 		const chat = this._chat.get();
 		const provider = session && this._getProvider(session.providerId, session.sessionId);
@@ -226,7 +226,7 @@ export class AgentHostPermissionPickerDelegate extends Disposable implements IPe
 		}
 		const operation = provider.setSessionConfigValue(session.sessionId, chat.resource, SessionConfigKey.SandboxEnabled, enabled ? 'on' : 'off');
 		provider.trackSessionConfigOperation?.(session.sessionId, operation);
-		void operation.catch(onUnexpectedError);
+		return operation.catch(onUnexpectedError);
 	}
 
 	async setPermissionLevel(level: ChatPermissionLevel): Promise<void> {
@@ -277,7 +277,7 @@ export class AgentHostPermissionPickerDelegate extends Disposable implements IPe
 			case ChatPermissionLevel.AutoApprove:
 				return localize('agentHostPermissionPicker.autoApproveHover', "Copilot runs all tools without asking for approval.");
 			case ChatPermissionLevel.Assisted:
-				return localize('agentHostPermissionPicker.assistedHover', "An LLM judge evaluates each tool call. Tools it doesn't approve require your approval.");
+				return localize('agentHostPermissionPicker.assistedHover', "An LLM judge evaluates each tool call. If it doesn't approve the call, you decide whether to run it.");
 			case ChatPermissionLevel.Autopilot:
 				return localize('agentHostPermissionPicker.autopilotApprovalsHover', "Copilot runs tools without asking for approval and continues until the task is done.");
 		}

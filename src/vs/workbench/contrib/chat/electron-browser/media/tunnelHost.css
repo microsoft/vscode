@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 .monaco-action-bar .tunnel-host-toggle {
+	position: relative;
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -36,6 +37,31 @@
 
 .tunnel-host-toggle.connecting .tunnel-host-icon .codicon {
 	animation: tunnel-host-pulse 1.5s ease-in-out infinite;
+}
+
+/* The number of connected devices, over the lower right of the icon. */
+.tunnel-host-toggle .tunnel-host-badge {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	box-sizing: border-box;
+	min-width: 13px;
+	height: 13px;
+	padding: 0 var(--vscode-spacing-size20);
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--vscode-cornerRadius-circle);
+	background-color: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+	font-size: var(--vscode-fontSize-label3);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	font-variant-numeric: tabular-nums;
+	line-height: 11px;
+	text-align: center;
+	pointer-events: none;
+}
+
+.tunnel-host-toggle .tunnel-host-badge.hidden {
+	display: none;
 }
 
 .remote-connections-picker .action-list-footer {

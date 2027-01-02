@@ -9,6 +9,7 @@ import { RunOnceScheduler } from '../../../../../../../base/common/async.js';
 import { IMarkdownString, MarkdownString } from '../../../../../../../base/common/htmlContent.js';
 import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { count } from '../../../../../../../base/common/strings.js';
+import { equals } from '../../../../../../../base/common/objects.js';
 import { isEmptyObject } from '../../../../../../../base/common/types.js';
 import { generateUuid } from '../../../../../../../base/common/uuid.js';
 import { ElementSizeObserver } from '../../../../../../../editor/browser/config/elementSizeObserver.js';
@@ -105,6 +106,7 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 				toolId: this.toolInvocation.toolId,
 				source: this.toolInvocation.source,
 				parameters: state.parameters,
+				externalReadTarget: state.confirmationMessages?.externalReadTarget,
 				chatSessionResource: this.context.element.sessionResource,
 				combination,
 			});
@@ -162,7 +164,8 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 			? toolInvocation.toolSpecificData : undefined;
 
 		if (typeof message === 'string' && !disclaimer && !inputData) {
-			return dom.$('.message-wrapper', undefined, message);
+			// A paragraph, so that literal text is spaced like a Markdown message.
+			return dom.$('.message-wrapper', undefined, dom.$('p', undefined, message));
 		} else {
 			const codeBlockRenderOptions: ICodeBlockRenderOptions = {
 				hideToolbar: true,
@@ -272,7 +275,12 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 				if (isEditable) {
 					this._register(model.onDidChangeContent(e => {
 						try {
-							inputData.rawInput = JSON.parse(model.getValue());
+							const rawInput = JSON.parse(model.getValue());
+							// Showing more of the input only formats it anew
+							if (!equals(rawInput, inputData.rawInput)) {
+								inputData.userEdited = true;
+							}
+							inputData.rawInput = rawInput;
 						} catch {
 							// ignore
 						}

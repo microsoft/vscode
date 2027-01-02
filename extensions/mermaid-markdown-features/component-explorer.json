@@ -1,0 +1,13 @@
+{
+	"$schema": "../../node_modules/@vscode/component-explorer-cli/dist/component-explorer-config.schema.json",
+	"screenshotDir": ".screenshots",
+	"sessions": [
+		{
+			"name": "current"
+		}
+	],
+	"redirection": {
+		"port": 5341
+	},
+	"viteConfig": "vite.fixture.config.ts"
+}

@@ -20,6 +20,7 @@ import { CustomizationEnablementKind } from '../../common/state/protocol/channel
 import type { AutomationEntry } from '../../common/state/protocol/channels-automation/state.js';
 import { AgentHostAutomationCustomizations } from '../../node/agentHostAutomationCustomizations.js';
 import { AUTOMATION_ACTIVE_CLIENT_ID, toAgentHostFileUri } from '../../common/agentPluginManager.js';
+import { SYNCED_CUSTOMIZATION_EXECUTABLES, SYNCED_CUSTOMIZATION_SCHEME } from '../../common/agentHostCustomizationUri.js';
 
 suite('AgentHostAutomationCustomizations', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -129,6 +130,13 @@ suite('AgentHostAutomationCustomizations', () => {
 			uri: destination.toString(),
 			children: [URI.joinPath(destination, 'agents/reviewer.md').toString()],
 		});
+	});
+
+	test('rejects invalid executable metadata while capturing a synced bundle', async () => {
+		const syncedRef = { ...ref, uri: URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: '/bundle' }).toString() };
+		const source = toAgentClientUri(URI.parse(syncedRef.uri), 'author');
+		await fileService.writeFile(URI.joinPath(source, SYNCED_CUSTOMIZATION_EXECUTABLES), VSBuffer.fromString(JSON.stringify(['skills/../outside'])));
+		await assert.rejects(customizations.capture('author', [syncedRef], undefined), /Invalid synced customization executable paths/);
 	});
 
 	test('still copies file plugins for remote clients', async () => {

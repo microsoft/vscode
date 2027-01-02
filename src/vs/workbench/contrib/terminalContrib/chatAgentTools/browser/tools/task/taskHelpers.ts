@@ -10,6 +10,12 @@ import { ITaskSummary } from '../../../../../tasks/common/taskService.js';
 import { localize } from '../../../../../../../nls.js';
 import { OutputMonitorState } from '../monitoring/types.js';
 import { MarkdownString } from '../../../../../../../base/common/htmlContent.js';
+import { IToolResult } from '../../../../../chat/common/tools/languageModelToolsService.js';
+
+export function taskInvocationUnavailable(): IToolResult {
+	const message = localize('copilotChat.taskInvocationUnavailable', "This task tool requires a live chat request.");
+	return { content: [{ kind: 'text', value: message }], toolResultMessage: message, toolResultError: message };
+}
 
 export function toolResultDetailsFromResponse(terminalResults: { output: string; resources?: ILinkLocation[] }[]): (URI | Location)[] {
 	return Array.from(new Map(

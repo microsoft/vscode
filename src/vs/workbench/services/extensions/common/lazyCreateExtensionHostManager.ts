@@ -101,6 +101,10 @@ export class LazyCreateExtensionHostManager extends Disposable implements IExten
 		}
 	}
 
+	public async drainExtensionLocks(): Promise<void> {
+		await this._actual?.drainExtensionLocks();
+	}
+
 	public async disconnect(): Promise<void> {
 		await this._actual?.disconnect();
 	}

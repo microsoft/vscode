@@ -10,17 +10,15 @@ import { type IAgentHostChatContribution, type IAgentHostChatContributionContext
 import { IAgentHostSessionStateStore } from '../../../common/agentHostSessionStateStore.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
 import { isAhpChatChannel } from '../../../common/state/sessionState.js';
+import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostStateManager.js';
 
 /**
  * Owns chat draft persistence in both directions. Restore runs eagerly at
  * catalog-registration time, before turns load, so it belongs on
  * {@link onHydrateChat} rather than {@link onHydrateTurns}.
  *
- * Persisting through `onDidApplyClientAction` covers client dispatch only, which is narrower than the
- * `onDidEmitEnvelope` observer this replaced. That is deliberate: `ChatDraftChangedAction`
- * is a `ClientChatAction` that nothing in production server-dispatches, and `onDidApplyClientAction` runs
- * after the reject-and-return guards in `_dispatchActionNow`, so a rejected draft is no
- * longer written.
+ * The client-action hook runs only after a draft has been accepted. Code that
+ * changes a draft on the host persists it as part of the owning request.
  */
 export class ChatDraftContribution extends Disposable implements IAgentHostChatContribution {
 
@@ -31,12 +29,15 @@ export class ChatDraftContribution extends Disposable implements IAgentHostChatC
 		protected readonly _context: IAgentHostChatContributionContext,
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostSessionStateStore private readonly _sessionStateStore: IAgentHostSessionStateStore,
+		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 	) {
 		super();
 	}
 
 	onDidApplyClientAction(observed: IAppliedClientAction): void {
-		if (observed.action.type !== ActionType.ChatDraftChanged || !isAhpChatChannel(observed.channel)) {
+		if (observed.action.type !== ActionType.ChatDraftChanged || !isAhpChatChannel(observed.channel)
+			// A session before its first message has no database and is never restored, so its draft stays in memory.
+			|| this._stateManager.isIdleProvisionalSession(observed.session)) {
 			return;
 		}
 

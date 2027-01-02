@@ -31,7 +31,8 @@ import { ISessionTypePickerDelegate } from '../../chat.js';
 import { IChatHarnessSwitchFeedbackSurveyService } from '../../feedbackSurvey/chatHarnessSwitchFeedbackSurveyService.js';
 import { IChatInputPickerOptions } from './chatInputPickerActionItem.js';
 import { ISessionTypeItem, SessionTypePickerActionItem } from './sessionTargetPickerActionItem.js';
-import { IGitService } from '../../../../git/common/gitService.js';
+import { ISCMService } from '../../../../scm/common/scm.js';
+import { ILocalChatAvailabilityService } from '../../../common/localChatAvailability.js';
 
 /**
  * Action view item for delegating to a remote session (Background or Cloud).
@@ -60,10 +61,11 @@ export class DelegationSessionPickerActionItem extends SessionTypePickerActionIt
 		@IAgentHostEnablementService agentHostEnablementService: IAgentHostEnablementService,
 		@IAgentSdkSetupService agentSdkSetupService: IAgentSdkSetupService,
 		@IChatHarnessSwitchFeedbackSurveyService harnessSwitchFeedbackSurveyService: IChatHarnessSwitchFeedbackSurveyService,
-		@IGitService private readonly gitService: IGitService,
+		@ISCMService private readonly scmService: ISCMService,
 		@IManagedSettingsService managedSettingsService: IManagedSettingsService,
+		@ILocalChatAvailabilityService localChatAvailabilityService: ILocalChatAvailabilityService,
 	) {
-		super(action, chatSessionPosition, delegate, pickerOptions, inputUri, actionWidgetService, keybindingService, contextKeyService, chatSessionsService, commandService, openerService, telemetryService, chatEntitlementService, languageModelsService, configurationService, storageService, workspaceContextService, agentHostEnablementService, agentSdkSetupService, harnessSwitchFeedbackSurveyService, managedSettingsService);
+		super(action, chatSessionPosition, delegate, pickerOptions, inputUri, actionWidgetService, keybindingService, contextKeyService, chatSessionsService, commandService, openerService, telemetryService, chatEntitlementService, languageModelsService, configurationService, storageService, workspaceContextService, agentHostEnablementService, agentSdkSetupService, harnessSwitchFeedbackSurveyService, managedSettingsService, localChatAvailabilityService);
 	}
 
 	protected override _run(sessionTypeItem: ISessionTypeItem): void {
@@ -122,7 +124,7 @@ export class DelegationSessionPickerActionItem extends SessionTypePickerActionIt
 		if (this.delegate.hasGitRepository) {
 			return this.delegate.hasGitRepository();
 		}
-		return !Iterable.isEmpty(this.gitService.repositories);
+		return !Iterable.isEmpty(this.scmService.repositories);
 	}
 
 	protected override _isVisible(type: AgentSessionTarget): boolean {

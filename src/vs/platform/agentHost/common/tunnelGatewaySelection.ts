@@ -77,6 +77,10 @@ export interface IGatewaySelectionRequest {
  * session, driven by the user's saved {@link IRemoteAgentHostLocationPreferenceService}
  * preference for the host rather than an endpoint picker:
  *
+ * - An editor-bound tunnel (the inventory names a delegated instance) always
+ *   selects that instance and is recorded as
+ *   {@link IRemoteAgentHostLocationPreferenceService.isEditorBound}; any
+ *   other inventory clears that record.
  * - A saved `'editor'` preference selects the live editor endpoint if one
  *   exists, or falls back to a dedicated endpoint (without changing the
  *   preference) if it doesn't — a stored editor preference is explicit
@@ -97,15 +101,15 @@ export async function resolveGatewaySelection(
 	request: IGatewaySelectionRequest,
 ): Promise<ITunnelGatewaySelection | undefined> {
 	const { hostKey, hostLabel, productName, inventory, userInitiated } = request;
-	const preference = locationPreferenceService.getPreference(hostKey);
 	// A dedicated host behind an editor-bound tunnel would be orphaned when
 	// that editor exits, so this tunnel may only use its delegated endpoint.
+	// Its preference has no effect, so it is neither read nor recorded, and
+	// the run behavior is not offered for it.
+	locationPreferenceService.setEditorBound(hostKey, !!inventory.delegatedInstanceId);
 	if (inventory.delegatedInstanceId) {
-		if (!preference && userInitiated) {
-			locationPreferenceService.setPreference(hostKey, 'editor');
-		}
 		return { instanceId: inventory.delegatedInstanceId };
 	}
+	const preference = locationPreferenceService.getPreference(hostKey);
 	const editor = selectEditorGatewayEndpoint(inventory);
 
 	if (preference === 'editor') {

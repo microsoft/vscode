@@ -24,9 +24,15 @@ export const testIds = [
 	'smoke-electron',
 	'smoke-agents-pac-proxy',
 	'smoke-agents-kerberos-pac-proxy',
+	'smoke-agents-basic-proxy',
 	'smoke-wsl-kerberos-proxy',
+	'smoke-wsl-basic-proxy',
+	'smoke-wsl-basic-pac-proxy',
 	'smoke-browser-chromium',
 	'smoke-remote',
+	'copilot-unit',
+	'copilot-simulation',
+	'copilot-prompt',
 	'copilot-extension',
 	'copilot-completions-core',
 	'copilot-sanity',
@@ -145,10 +151,10 @@ export async function testCheckpoint(
 		throw new Error('Expected an HTTPS Azure DevOps collection URL');
 	}
 	const project = encodeURIComponent(required(env, 'SYSTEM_TEAMPROJECTID'));
-	const token = required(env, 'SYSTEM_ACCESSTOKEN');
 
 	const passed = new Set<string>();
 	if (jobAttempt !== '1') {
+		const token = required(env, 'SYSTEM_ACCESSTOKEN');
 		const timelines = `${collection.href.replace(/\/$/, '')}/${project}/_apis/build/builds/${buildId}/timeline`;
 		const signal = AbortSignal.timeout(120_000);
 		const getTimeline = (url: string) => retry(async () => {

@@ -8,6 +8,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { OperatingSystem, OS } from '../../../../../base/common/platform.js';
+import { hasKey } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -24,6 +25,7 @@ import { IOpenerService, OpenOptions } from '../../../../../platform/opener/comm
 import { TriggerAction } from '../../../../../platform/quickinput/browser/pickerQuickAccess.js';
 import { IQuickInputService, IQuickPickSeparator, NO_KEY_MODS } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { IHistoryService } from '../../../../services/history/common/history.js';
 import { IOutlineService } from '../../../../services/outline/browser/outline.js';
 import { ISearchService } from '../../../../services/search/common/search.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
@@ -46,6 +48,7 @@ suite('AnythingQuickAccess - links', () => {
 	let sourceGroup: IEditorGroup;
 	let otherGroup: IEditorGroup;
 	let allowActiveGroupAccess: boolean;
+	let supportsSplitting: boolean;
 	let linkHandlers: ILinkHandler[];
 
 	class TestAnythingQuickAccessProvider extends AnythingQuickAccessProvider {
@@ -67,6 +70,7 @@ suite('AnythingQuickAccess - links', () => {
 		handled = true;
 		openError = undefined;
 		allowActiveGroupAccess = true;
+		supportsSplitting = true;
 		linkHandlers = [];
 		sourceGroup = new class extends mock<IEditorGroup>() { override readonly id = 1; };
 		otherGroup = new class extends mock<IEditorGroup>() { override readonly id = 2; };
@@ -76,6 +80,9 @@ suite('AnythingQuickAccess - links', () => {
 			get activeGroup() {
 				assert.ok(allowActiveGroupAccess, 'This picker must not access the active editor group');
 				return activeGroup;
+			},
+			get supportsSplitting() {
+				return supportsSplitting;
 			},
 			getGroup: id => id === sourceGroup.id ? sourceGroup : otherGroup,
 			activateGroup: group => {
@@ -244,6 +251,22 @@ suite('AnythingQuickAccess - links', () => {
 		assert.strictEqual(pick.buttons?.[0].tooltip, openToSideTooltip.replace('Side', 'Bottom'));
 	});
 
+	test('does not offer or open to the side when the editor part does not support splitting', async () => {
+		supportsSplitting = false;
+		const pick = await getLinkPick('https://example.com');
+		await pick.accept?.({ ...NO_KEY_MODS, alt: true }, { inBackground: false });
+		await pick.trigger?.(0, NO_KEY_MODS);
+		assert.deepStrictEqual({
+			buttons: pick.buttons,
+			activatedGroups,
+			openToSide: opened.map(entry => entry.options?.openToSide)
+		}, {
+			buttons: undefined,
+			activatedGroups: [],
+			openToSide: [false, false]
+		});
+	});
+
 	test('renders the link icon inline rather than applying icon font classes to the row', async () => {
 		const pick = await getLinkPick('https://example.com');
 		assert.deepStrictEqual({ label: pick.label, iconClasses: pick.iconClasses }, {
@@ -365,6 +388,17 @@ suite('AnythingQuickAccess - links', () => {
 		picker.quickNavigate = { keybindings: [] };
 		allowActiveGroupAccess = false;
 		store.add(provider.provide(picker, CancellationToken.None));
+	});
+
+	test('does not render icon syntax in the names of recently opened files', () => {
+		instantiationService.stub(IHistoryService, { getHistory: () => [{ resource: URI.file('/repo/$(document).js') }] });
+		const provider = store.add(instantiationService.createInstance(TestAnythingQuickAccessProvider));
+		const result = provider.getPicks('');
+		assert.ok(result && !Array.isArray(result) && hasKey(result, { picks: true }) && Array.isArray(result.picks));
+		assert.deepStrictEqual(result.picks.map(pick => pick.type === 'separator' ? pick.label : { label: pick.label, supportIcons: pick.supportIcons }), [
+			'recently opened',
+			{ label: '$(document).js', supportIcons: false },
+		]);
 	});
 
 	test('reports unhandled links', async () => {

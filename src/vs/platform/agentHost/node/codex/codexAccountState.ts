@@ -4,9 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { ICodexAccountRateLimitInfo } from '../../common/codexAccount.js';
-import type { GetAccountRateLimitsResponse } from './protocol/generated/v2/GetAccountRateLimitsResponse.js';
-import type { GetAccountResponse } from './protocol/generated/v2/GetAccountResponse.js';
-import type { RateLimitWindow } from './protocol/generated/v2/RateLimitWindow.js';
+import type { GetAccountRateLimitsResponse, GetAccountResponse, RateLimitWindow } from './protocol/generated/codexProtocol.js';
 
 export interface ICodexAccountState {
 	readonly usageSource: 'openai' | 'copilot';

@@ -9,11 +9,13 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import {
 	AGENT_HOST_ENDPOINT_REGISTRY_SCHEMA_VERSION,
 	IAgentHostEndpointMetadata,
+	classifyAgentHostEndpointOrigin,
 	dedupeAgentHostEndpointMetadata,
 	getAgentHostEndpointIdentityHashInput,
 	getAgentHostEndpointIdentityKey,
 	parseAgentHostEndpointMetadataEntry,
 	parseAgentHostEndpointRegistry,
+	selectAgentHostEndpoint,
 } from '../../common/agentHostEndpointRegistry.js';
 
 function createEntry(overrides: Partial<IAgentHostEndpointMetadata> = {}): IAgentHostEndpointMetadata {
@@ -31,6 +33,33 @@ function createEntry(overrides: Partial<IAgentHostEndpointMetadata> = {}): IAgen
 
 suite('Agent Host Endpoint Registry (schema v2)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const preference of ['editor', 'dedicated', undefined] as const) {
+		test(`selects the first matching endpoint in registry order for the ${preference ?? 'default'} location`, () => {
+			const entries = [
+				createEntry({ instanceId: 'editor-b' }),
+				createEntry({ instanceId: 'editor-a', quality: 'stable' }),
+				createEntry({ type: 'standalone', instanceId: 'standalone-b', quality: 'insider' }),
+				createEntry({ type: 'standalone', instanceId: 'standalone-a', quality: 'insider' }),
+				createEntry({ type: 'standalone', instanceId: 'incompatible', quality: 'stable' }),
+			];
+			assert.strictEqual(selectAgentHostEndpoint(entries, 'insider', preference)?.instanceId, preference === 'editor' ? 'editor-b' : 'standalone-b');
+		});
+	}
+
+	test('falls back from editor to compatible standalone and never defaults to an editor', () => {
+		const editor = createEntry();
+		const standalone = createEntry({ type: 'standalone', quality: 'insider' });
+		assert.deepStrictEqual([
+			selectAgentHostEndpoint([standalone], 'insider', 'editor'),
+			selectAgentHostEndpoint([standalone], 'stable', 'editor'),
+			selectAgentHostEndpoint([standalone], undefined, 'dedicated'),
+			selectAgentHostEndpoint([{ ...standalone, quality: undefined }], 'stable', undefined)?.type,
+			selectAgentHostEndpoint([editor], 'insider', undefined),
+			selectAgentHostEndpoint([editor], 'insider', 'dedicated'),
+			selectAgentHostEndpoint([], 'insider', 'editor'),
+		], [standalone, undefined, standalone, 'standalone', undefined, undefined, undefined]);
+	});
 
 	test('structurally validates every entry, discriminating the endpoint union', () => {
 		const valid = createEntry();
@@ -56,6 +85,15 @@ suite('Agent Host Endpoint Registry (schema v2)', () => {
 		);
 	});
 
+	test('keeps the automation-only marker only when it is true', () => {
+		const entry = createEntry({ type: 'standalone' });
+		const parsed = [true, false, 'yes'].map(automationOnly => parseAgentHostEndpointMetadataEntry({ ...entry, automationOnly }));
+		assert.deepStrictEqual(
+			parsed.map(result => result && Object.keys(result).includes('automationOnly') ? result.automationOnly : result && 'absent'),
+			[true, 'absent', undefined],
+		);
+	});
+
 	test('ignores unsupported schema versions without failing the whole array', () => {
 		const current = createEntry({ instanceId: 'current' });
 		const raw = [
@@ -75,6 +113,22 @@ suite('Agent Host Endpoint Registry (schema v2)', () => {
 	test('a non-array top-level value yields an empty registry', () => {
 		assert.deepStrictEqual(parseAgentHostEndpointRegistry({ not: 'an array' }), []);
 		assert.deepStrictEqual(parseAgentHostEndpointRegistry(null), []);
+	});
+
+	test('classifies whose PID namespace an entry belongs to', () => {
+		const origin = (machineNonce: string | undefined, localMachineNonce: string | undefined) =>
+			classifyAgentHostEndpointOrigin({ machineNonce }, localMachineNonce);
+		assert.deepStrictEqual([
+			origin(undefined, 'n1'),
+			origin('n1', undefined),
+			origin('n1', 'n1'),
+			origin('n1', 'n2'),
+		], ['local', 'local', 'local', 'foreign']);
+	});
+
+	test('round-trips machineNonce through the entry parser', () => {
+		const parsed = parseAgentHostEndpointMetadataEntry(createEntry({ machineNonce: 'nonce-1' }));
+		assert.strictEqual(parsed?.machineNonce, 'nonce-1');
 	});
 
 	test('dedupes by (type, pid, instanceId), the later entry winning', () => {

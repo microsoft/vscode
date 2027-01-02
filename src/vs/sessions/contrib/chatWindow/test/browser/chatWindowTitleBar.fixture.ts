@@ -65,6 +65,8 @@ import '../../../../../workbench/contrib/sessions/browser/parts/media/chatGroups
 import '../../../../../workbench/contrib/sessions/browser/parts/media/sessionView.css';
 import '../../../../../workbench/browser/parts/sessions/media/sessionsPart.css';
 import '../../browser/media/chatWindow.css';
+import { ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 
 /**
  * A chat window as it shows the Agents window's title bar across its top, in each layout mode and density: the real title
@@ -252,7 +254,12 @@ function renderChatWindow(context: ComponentFixtureContext, options: IFixtureOpt
 			reg.defineInstance(ISessionsService, new class extends mock<ISessionsService>() {
 				readonly gridShown: IObservable<readonly (ITestSessionWithChat | undefined)[]> = constObservable<readonly (ITestSessionWithChat | undefined)[]>([]);
 				override readonly slotPanes = testGridPanes(this.gridShown);
+				override readonly activePane = constObservable(undefined);
+				override getRecentlyOpenedSessions() {
+					return { recent: [], other: [] };
+				}
 			}());
+			reg.defineInstance(ISessionWorkspacesService, new TestSessionWorkspacesService([], false));
 			reg.defineInstance(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
 				override readonly onDidChangeSessions = Event.None;
 				override readonly onDidChangeSessionTypes = Event.None;

@@ -78,6 +78,7 @@ export const NLS_MATCHES_LOCATION = nls.localize('label.matchesLocation', "{0} o
 export const NLS_NO_RESULTS = nls.localize('label.noResults', "No results");
 
 const FIND_WIDGET_INITIAL_WIDTH = 419;
+const FIND_WIDGET_MARGIN_TOP = 4;
 const PART_WIDTH = 275;
 const FIND_INPUT_AREA_WIDTH = PART_WIDTH - 54;
 
@@ -96,7 +97,7 @@ export class FindWidgetViewZone implements IViewZone {
 	constructor(afterLineNumber: number) {
 		this.afterLineNumber = afterLineNumber;
 
-		this.heightInPx = FIND_INPUT_AREA_HEIGHT;
+		this.heightInPx = FIND_WIDGET_MARGIN_TOP + FIND_INPUT_AREA_HEIGHT;
 		this.suppressMouseDown = false;
 		this.domNode = document.createElement('div');
 		this.domNode.className = 'dock-find-viewzone';
@@ -646,6 +647,10 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 		}
 	}
 
+	private _getViewZoneHeight(): number {
+		return Math.max(0, FIND_WIDGET_MARGIN_TOP + this._getHeight() - this._codeEditor.getOption(EditorOption.padding).top);
+	}
+
 	private _layoutViewZone(targetScrollTop?: number) {
 		const addExtraSpaceOnTop = this._codeEditor.getOption(EditorOption.find).addExtraSpaceOnTop;
 
@@ -662,8 +667,13 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 			return;
 		}
 
+		const height = this._getViewZoneHeight();
+		if (height === 0) {
+			return;
+		}
+
 		this._codeEditor.changeViewZones((accessor) => {
-			viewZone.heightInPx = this._getHeight();
+			viewZone.heightInPx = height;
 			this._viewZoneId = accessor.addZone(viewZone);
 			// scroll top adjust to make sure the editor doesn't scroll when adding viewzone at the beginning.
 			this._codeEditor.setScrollTop(targetScrollTop || this._codeEditor.getScrollTop() + viewZone.heightInPx);
@@ -686,39 +696,21 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 		}
 
 		const viewZone = this._viewZone;
+		const previousHeight = this._viewZoneId === undefined ? 0 : viewZone.heightInPx;
+		const newHeight = this._getViewZoneHeight();
+		if (newHeight === previousHeight) {
+			return;
+		}
 
-		this._codeEditor.changeViewZones((accessor) => {
-			if (this._viewZoneId !== undefined) {
-				// the view zone already exists, we need to update the height
-				const newHeight = this._getHeight();
-				if (newHeight === viewZone.heightInPx) {
-					return;
-				}
-
-				const scrollAdjustment = newHeight - viewZone.heightInPx;
-				viewZone.heightInPx = newHeight;
-				accessor.layoutZone(this._viewZoneId);
-
-				if (adjustScroll) {
-					this._codeEditor.setScrollTop(this._codeEditor.getScrollTop() + scrollAdjustment);
-				}
-
-				return;
-			} else {
-				let scrollAdjustment = this._getHeight();
-
-				// if the editor has top padding, factor that into the zone height
-				scrollAdjustment -= this._codeEditor.getOption(EditorOption.padding).top;
-				if (scrollAdjustment <= 0) {
-					return;
-				}
-
-				viewZone.heightInPx = scrollAdjustment;
+		this._codeEditor.changeViewZones(accessor => {
+			viewZone.heightInPx = newHeight;
+			if (this._viewZoneId === undefined) {
 				this._viewZoneId = accessor.addZone(viewZone);
-
-				if (adjustScroll) {
-					this._codeEditor.setScrollTop(this._codeEditor.getScrollTop() + scrollAdjustment);
-				}
+			} else {
+				accessor.layoutZone(this._viewZoneId);
+			}
+			if (adjustScroll) {
+				this._codeEditor.setScrollTop(this._codeEditor.getScrollTop() + newHeight - previousHeight);
 			}
 		});
 	}
@@ -919,12 +911,12 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 		}
 
 		if (e.equals(KeyCode.UpArrow)) {
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			return stopPropagationForMultiLineUpwards(e, this._findInput.getValue(), this._findInput.domNode.querySelector('textarea'));
 		}
 
 		if (e.equals(KeyCode.DownArrow)) {
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			return stopPropagationForMultiLineDownwards(e, this._findInput.getValue(), this._findInput.domNode.querySelector('textarea'));
 		}
 	}
@@ -961,12 +953,12 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 		}
 
 		if (e.equals(KeyCode.UpArrow)) {
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			return stopPropagationForMultiLineUpwards(e, this._replaceInput.inputBox.value, this._replaceInput.inputBox.element.querySelector('textarea'));
 		}
 
 		if (e.equals(KeyCode.DownArrow)) {
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			return stopPropagationForMultiLineDownwards(e, this._replaceInput.inputBox.value, this._replaceInput.inputBox.element.querySelector('textarea'));
 		}
 	}
@@ -1256,6 +1248,7 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 		// Widget
 		this._domNode = document.createElement('div');
 		this._domNode.className = 'editor-widget find-widget';
+		this._domNode.style.marginTop = `${FIND_WIDGET_MARGIN_TOP}px`;
 		this._domNode.setAttribute('aria-hidden', 'true');
 		this._domNode.ariaLabel = NLS_FIND_DIALOG_LABEL;
 		this._domNode.role = 'dialog';

@@ -35,7 +35,7 @@ import { IConfigurationService } from '../../../platform/configuration/common/co
 import { Extensions } from '../../../workbench/browser/panecomposite.js';
 import { isPhoneLayout } from '../../../workbench/browser/parts/sessions/mobileLayout.js';
 import { mainWindow } from '../../../base/browser/window.js';
-import { getSessionsPartFrameInset } from '../../../workbench/browser/parts/sessions/agentsPartCard.js';
+import { getSessionsPartFrameInset, getSidePaneFrameInset } from '../../../workbench/browser/parts/sessions/agentsPartCard.js';
 import { EditorHeaderControl } from '../../../workbench/browser/parts/editor/editorHeaderControl.js';
 
 function getPanelTabBarHeight(showLabels: boolean, compact: boolean): number | undefined {
@@ -83,7 +83,6 @@ export class PanelPart extends AbstractPaneCompositePart {
 	static readonly activePanelSettingsKey = 'workbench.agentsession.panelpart.activepanelid';
 
 	/** Visual margin values for the card-like appearance */
-	static readonly MARGIN_TOP = AGENTS_FLOATING_PANEL_GAP;
 
 	constructor(
 		@INotificationService notificationService: INotificationService,
@@ -239,18 +238,22 @@ export class PanelPart extends AbstractPaneCompositePart {
 
 		// Layout content with reduced dimensions to account for visual margins and border.
 		const compact = this.layoutService.isModernUICompact();
+		const spacing = this.layoutService.getPanelSpacing();
 		const borderTotal = compact ? 0 : 2;
 		const sessionFrameInset = this.layoutService.isVisible(Parts.SESSIONS_PART)
-			? getSessionsPartFrameInset(this.layoutService.mainContainer)
+			? getSessionsPartFrameInset(this.layoutService.mainContainer, spacing)
 			: 0;
-		const marginTop = compact ? 0 : Math.max(0, PanelPart.MARGIN_TOP - sessionFrameInset);
+		const marginTop = compact ? 0 : Math.max(0, spacing - sessionFrameInset);
 		const marginLeft = !compact && !isPhoneLayout(this.layoutService) && !this.layoutService.isVisible(Parts.SIDEBAR_PART)
 			? AGENTS_FLOATING_PANEL_GAP
 			: 0;
 		const editorPaneVisible = this.layoutService.isVisible(Parts.EDITOR_PART, mainWindow) || this.layoutService.isVisible(Parts.AUXILIARYBAR_PART);
-		const marginRight = !compact && this.layoutService.getPanelAlignment() === 'center' && editorPaneVisible
-			? AGENTS_FLOATING_PANEL_GAP
-			: 0;
+		let marginRight = 0;
+		if (!compact && this.layoutService.getPanelAlignment() === 'center' && editorPaneVisible) {
+			marginRight = spacing;
+		} else if (this.layoutService.mainContainer.classList.contains('session-activity-bar-column-visible')) {
+			marginRight = editorPaneVisible ? getSidePaneFrameInset(this.layoutService.mainContainer, spacing) : sessionFrameInset;
+		}
 		super.layout(
 			width - marginLeft - marginRight - borderTotal,
 			height - marginTop - borderTotal,

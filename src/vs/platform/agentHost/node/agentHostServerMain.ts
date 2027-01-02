@@ -15,6 +15,7 @@ globalThis._VSCODE_FILE_ROOT = fileURLToPath(new URL('../../../..', import.meta.
 
 import * as fs from 'fs';
 import * as os from 'os';
+import { timingSafeTokenEqual } from '../../../base/node/crypto.js';
 import type { Event } from '../../../base/common/event.js';
 import { DisposableStore, MutableDisposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
@@ -30,8 +31,11 @@ import { OtlpEmitterLogger, OtlpLogEmitter } from '../common/otlp/otlpLogEmitter
 import product from '../../product/common/product.js';
 import { IProductService } from '../../product/common/productService.js';
 import { parseShutdownTimeoutArg, shutdownAgentHostBeforeDispose } from './agentHostShutdown.js';
+import { flushAgentHostTelemetry } from './agentHostTelemetryService.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { createAgentHostRuntime } from './agentHostBootstrap.js';
+import { AgentHostKeepAwake } from './agentHostKeepAwake.js';
+import { AgentHostPowerSaveBlocker } from './agentHostPowerSaveBlocker.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
 import { IAgentHostCompletions } from './agentHostCompletions.js';
 import { IAgentHostCustomizationEnablementService } from './agentHostCustomizationEnablementService.js';
@@ -48,6 +52,7 @@ import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { AgentHostCodexEnabledConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
 import { AgentModelRefreshScheduler, MODEL_REFRESH_INTERVAL_MS } from './agentModelRefreshScheduler.js';
 import { AgentHostClaudeAgentEnabledEnvVar, AgentHostClaudeSdkRootEnvVar, AgentHostCodexAgentCodexHomeEnvVar, AgentHostCodexAgentEnabledEnvVar, AgentHostCodexAgentSdkRootEnvVar, isAgentEnabled } from '../common/agentService.js';
+import { AgentHostRestartRequestedExitCode } from '../common/agentHostProcessExit.js';
 import { WebSocketProtocolServer } from './webSocketTransport.js';
 import { ProtocolServerHandler } from './protocolServerHandler.js';
 import { AgentHostClientFileSystemProvider } from '../common/agentHostClientFileSystemProvider.js';
@@ -56,6 +61,7 @@ import { resolveServerUrls } from './serverUrls.js';
 import ErrorTelemetry from '../../telemetry/node/errorTelemetry.js';
 import { AgentHostLaunchKind } from '../common/agentHostTelemetry.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
+import { localProcessPathStyle } from '../common/agentHostPathStyle.js';
 
 /** Log to stderr so messages appear in the terminal alongside the process. */
 function log(msg: string): void {
@@ -216,6 +222,7 @@ async function main(): Promise<void> {
 	});
 	disposables.add(runtime);
 	const { agentService, instantiationService } = runtime;
+	disposables.add(instantiationService.createInstance(AgentHostKeepAwake, allowOnBattery => new AgentHostPowerSaveBlocker(allowOnBattery, logService)));
 	const runtimeServices = instantiationService.invokeFunction(accessor => ({
 		configurationService: accessor.get(IAgentConfigurationService),
 		fileService: accessor.get(IFileService),
@@ -243,7 +250,7 @@ async function main(): Promise<void> {
 	let sdkDownloadProgress: Event<IAgentSdkDownloadProgress> | undefined;
 	if (!options.quiet) {
 		sdkDownloadProgress = runtime.sdkDownloadProgress;
-		providerService.registerProvider(instantiationService.createInstance(CopilotAgent));
+		providerService.registerProvider(instantiationService.createInstance(CopilotAgent, false));
 		log('CopilotAgent registered');
 		// Claude and Codex providers are gated on two things:
 		//  1. The user-facing enable toggle (`chat.agentHost.<x>Agent.enabled`,
@@ -321,7 +328,7 @@ async function main(): Promise<void> {
 		port: options.port,
 		host: options.host,
 		connectionTokenValidate: options.connectionToken
-			? token => token === options.connectionToken
+			? token => timingSafeTokenEqual(options.connectionToken!, token)
 			: undefined,
 	}, logService));
 
@@ -336,10 +343,12 @@ async function main(): Promise<void> {
 		wsServer,
 		{
 			hostLaunchKind: AgentHostLaunchKind.VSCodeCLI,
+			environment: { pathStyle: localProcessPathStyle },
 			defaultDirectory: URI.file(os.homedir()).toString(),
 			completionTriggerCharacters: completions.triggerCharacters,
 			terminalCommandPrefix: BANG_COMMAND_PREFIX,
 			otlpLogEmitter,
+			requestRestart: () => { void shutdown(AgentHostRestartRequestedExitCode); },
 		},
 		clientFileSystemProvider,
 	));
@@ -386,7 +395,7 @@ async function main(): Promise<void> {
 	process.on('SIGINT', () => { void shutdown(); });
 
 	let shuttingDown = false;
-	async function shutdown(): Promise<void> {
+	async function shutdown(exitCode = 0): Promise<void> {
 		if (shuttingDown) {
 			return;
 		}
@@ -398,16 +407,17 @@ async function main(): Promise<void> {
 		wsServer.dispose();
 		// Providers such as Claude finish writing their transcripts during
 		// shutdown, so drain them before waiting for persistence to go idle.
+		// Telemetry is flushed then too, so it includes what providers report while stopping.
 		await shutdownAgentHostBeforeDispose(
 			() => protocolHandler.whenIdle(),
 			() => agentService.shutdown(),
-			() => [sessionDataService.whenIdle(), customizationEnablementService.whenIdle()],
+			() => [sessionDataService.whenIdle(), customizationEnablementService.whenIdle(), flushAgentHostTelemetry(runtimeServices.telemetryService, logService)],
 			options.shutdownTimeoutMs,
 			logService,
 		);
 		disposables.dispose();
 		loggerService?.dispose();
-		process.exit(0);
+		process.exit(exitCode);
 	}
 }
 

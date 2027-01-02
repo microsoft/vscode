@@ -93,9 +93,28 @@ export interface ProcessItem {
 	pid: number;
 	ppid: number;
 	load: number;
+	/** Memory usage in bytes. */
 	mem: number;
 
 	children?: ProcessItem[];
+}
+
+/**
+ * Restores environment variables overwritten by the Snap desktop launcher.
+ */
+export function restoreSnapExportedVariables(env: IProcessEnvironment): void {
+	const suffix = '_VSCODE_SNAP_ORIG';
+	for (const key of Object.keys(env)) {
+		if (key.endsWith(suffix)) {
+			const originalKey = key.slice(0, -suffix.length);
+			if (env[key]) {
+				env[originalKey] = env[key];
+			} else {
+				delete env[originalKey];
+			}
+			delete env[key];
+		}
+	}
 }
 
 /**
@@ -114,7 +133,7 @@ export function sanitizeProcessEnvironment(env: IProcessEnvironment, ...preserve
 	];
 	const envKeys = Object.keys(env);
 	envKeys
-		.filter(key => !set[key])
+		.filter(key => !set[key] && !key.endsWith('_VSCODE_SNAP_ORIG'))
 		.forEach(envKey => {
 			for (let i = 0; i < keysToRemove.length; i++) {
 				if (envKey.search(keysToRemove[i]) !== -1) {
@@ -123,6 +142,8 @@ export function sanitizeProcessEnvironment(env: IProcessEnvironment, ...preserve
 				}
 			}
 		});
+
+	restoreSnapExportedVariables(env);
 }
 
 /**

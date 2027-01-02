@@ -42,10 +42,10 @@ export class ContextMenuHandler {
 		this.options = options;
 	}
 
-	showContextMenu(delegate: IContextMenuDelegate): void {
+	showContextMenu(delegate: IContextMenuDelegate): boolean {
 		const actions = delegate.getActions();
 		if (!actions.length) {
-			return; // Don't render an empty context menu
+			return false; // Don't render an empty context menu
 		}
 
 		this.focusToReturn = getActiveElement() as HTMLElement;
@@ -62,8 +62,9 @@ export class ContextMenuHandler {
 			layer: delegate.layer,
 			hostAsPopover: delegate.hostAsPopover,
 			render: (container, context) => {
+				const menuDisposables = new DisposableStore();
 				this.lastContainer = container;
-				// A popover-hosted context view handles outside clicks and focus restore itself
+				// A popover-hosted context view restores focus itself.
 				this.lastHostedAsPopover = !!context && isPopoverDOMPosition(context.domPosition);
 				const className = delegate.getMenuClassName ? delegate.getMenuClassName() : '';
 
@@ -72,7 +73,7 @@ export class ContextMenuHandler {
 				}
 
 				// Render invisible div to block mouse interaction in the rest of the UI
-				if (this.options.blockMouse && !this.lastHostedAsPopover) {
+				if (this.options.blockMouse && (!this.lastHostedAsPopover || delegate.hostAsPopover === 'allow-keybindings')) {
 					this.block = container.appendChild($('.context-view-block'));
 					this.block.style.position = 'fixed';
 					this.block.style.cursor = 'initial';
@@ -83,10 +84,42 @@ export class ContextMenuHandler {
 					this.block.style.zIndex = '-1';
 
 					this.blockDisposable?.dispose();
-					this.blockDisposable = addDisposableListener(this.block, EventType.MOUSE_DOWN, e => e.stopPropagation());
+					const block = this.block;
+					const blockDisposables = menuDisposables.add(new DisposableStore());
+					this.blockDisposable = blockDisposables;
+					blockDisposables.add(addDisposableListener(block, EventType.MOUSE_DOWN, e => {
+						e.stopPropagation();
+						if (this.lastHostedAsPopover) {
+							e.preventDefault();
+						}
+					}));
+					if (this.lastHostedAsPopover) {
+						const dismiss = (e: MouseEvent) => {
+							e.preventDefault();
+							e.stopPropagation();
+							this.contextViewService.hideContextView(true);
+						};
+						let contextMenuPressed = false;
+						blockDisposables.add(addDisposableListener(block, EventType.CONTEXT_MENU, e => {
+							// Some platforms fire contextmenu before the button is released.
+							if (e.buttons) {
+								e.preventDefault();
+								e.stopPropagation();
+								contextMenuPressed = true;
+							} else {
+								dismiss(e);
+							}
+						}));
+						blockDisposables.add(addDisposableListener(block, EventType.MOUSE_UP, e => {
+							e.stopPropagation();
+							if (contextMenuPressed && !e.buttons) {
+								dismiss(e);
+							}
+						}));
+						blockDisposables.add(addDisposableListener(block, EventType.CLICK, dismiss));
+						blockDisposables.add(addDisposableListener(block, EventType.AUXCLICK, dismiss));
+					}
 				}
-
-				const menuDisposables = new DisposableStore();
 
 				const actionRunner = delegate.actionRunner || menuDisposables.add(new ActionRunner());
 				actionRunner.onWillRun(evt => this.onActionRun(evt, !delegate.skipTelemetry), this, menuDisposables);
@@ -104,7 +137,12 @@ export class ContextMenuHandler {
 				menu.onDidCancel(() => this.contextViewService.hideContextView(true), null, menuDisposables);
 				menu.onDidBlur(() => this.contextViewService.hideContextView(true), null, menuDisposables);
 				const targetWindow = getWindow(container);
-				menuDisposables.add(addDisposableListener(targetWindow, EventType.BLUR, () => this.contextViewService.hideContextView(true)));
+				menuDisposables.add(addDisposableListener(targetWindow, EventType.BLUR, () => {
+					// Content such as a text field may keep the menu open while an operating system picker has focus
+					if (!menu?.retainOnWindowBlur()) {
+						this.contextViewService.hideContextView(true);
+					}
+				}));
 				menuDisposables.add(addDisposableListener(targetWindow, EventType.MOUSE_DOWN, (e: MouseEvent) => {
 					if (e.defaultPrevented) {
 						return;
@@ -162,6 +200,7 @@ export class ContextMenuHandler {
 				this.lastHostedAsPopover = false;
 			}
 		}, shadowRootElement, !!shadowRootElement, delegate.useWindowContainerForShadowRoot);
+		return true;
 	}
 
 	private onActionRun(e: IRunEvent, logTelemetry: boolean): void {

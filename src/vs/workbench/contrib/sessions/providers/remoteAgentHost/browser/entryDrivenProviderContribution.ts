@@ -16,8 +16,10 @@ import { watchForIncompatibleNotifications } from './remoteHostOptions.js';
 
 /** Options supplied by a remote-host kind when creating its sessions provider. */
 export interface IEntryDrivenProviderOptions {
+	readonly automationEnablementSetting?: IRemoteAgentHostSessionsProviderConfig['automationEnablementSetting'];
 	readonly sessionSchemeAlias?: IRemoteAgentHostSessionsProviderConfig['sessionSchemeAlias'];
 	readonly connectOnDemand?: () => Promise<void>;
+	readonly isUserDisconnected?: IRemoteAgentHostSessionsProviderConfig['isUserDisconnected'];
 	readonly disconnectOnDemand?: () => Promise<void>;
 	readonly removeOnDemand?: () => Promise<void>;
 	readonly canRemove?: boolean;
@@ -28,6 +30,8 @@ export interface IEntryDrivenProviderOptions {
 	readonly hostDescription?: IRemoteAgentHostSessionsProviderConfig['hostDescription'];
 	readonly localRegistration?: IRemoteAgentHostSessionsProviderConfig['localRegistration'];
 	readonly isVisibleInEnvironmentPicker?: IRemoteAgentHostSessionsProviderConfig['isVisibleInEnvironmentPicker'];
+	readonly successor?: IRemoteAgentHostSessionsProviderConfig['successor'];
+	readonly predecessor?: IRemoteAgentHostSessionsProviderConfig['predecessor'];
 	readonly pickerVisibilityKey?: string;
 	readonly removeLabel?: string;
 	readonly disconnectLabel?: string;
@@ -47,6 +51,8 @@ export abstract class EntryDrivenProviderContribution extends Disposable {
 
 	protected readonly _providerStores = this._register(new DisposableMap<string, DisposableStore>());
 	protected readonly _providerInstances = new Map<string, RemoteAgentHostSessionsProvider>();
+	/** The entry kind each provider was created for, since provider options derive from it. */
+	private readonly _providerEntryTypes = new Map<string, RemoteAgentHostEntryType>();
 	private readonly _wiredAddresses = new Set<string>();
 
 	constructor(
@@ -90,17 +96,23 @@ export abstract class EntryDrivenProviderContribution extends Disposable {
 		for (const [address] of this._providerStores) {
 			if (!desiredAddresses.has(address)) {
 				this._providerStores.deleteAndDispose(address);
+				this._providerEntryTypes.delete(address);
 			}
 		}
 
 		for (const entry of entries) {
 			const address = getEntryAddress(entry);
 			const existing = this._providerInstances.get(address);
-			if (existing && existing.defaultLabel !== (entry.name || address)) {
+			const existingType = this._providerEntryTypes.get(address);
+			if (existing && existingType !== undefined && existingType !== entry.connection.type) {
+				// Another kind now supplies this address, so the provider must not keep the previous kind's options.
+				this._providerStores.deleteAndDispose(address);
+			} else if (existing && existing.defaultLabel !== (entry.name || address)) {
 				this._updateProviderName(address, existing, entry.name);
 			}
 			if (!this._providerStores.has(address)) {
 				this._createProvider(address, entry.name, this._getProviderOptions(entry));
+				this._providerEntryTypes.set(address, entry.connection.type);
 			}
 		}
 	}
@@ -115,7 +127,9 @@ export abstract class EntryDrivenProviderContribution extends Disposable {
 			RemoteAgentHostSessionsProvider, {
 			address,
 			name,
+			automationEnablementSetting: options.automationEnablementSetting,
 			connectOnDemand: options.connectOnDemand,
+			isUserDisconnected: options.isUserDisconnected,
 			disconnectOnDemand: options.disconnectOnDemand,
 			removeOnDemand: options.removeOnDemand,
 			canRemove: options.canRemove,
@@ -126,6 +140,8 @@ export abstract class EntryDrivenProviderContribution extends Disposable {
 			hostDescription: options.hostDescription,
 			localRegistration: options.localRegistration,
 			isVisibleInEnvironmentPicker: options.isVisibleInEnvironmentPicker,
+			successor: options.successor,
+			predecessor: options.predecessor,
 			pickerVisibilityKey: options.pickerVisibilityKey,
 			removeLabel: options.removeLabel,
 			disconnectLabel: options.disconnectLabel,

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotClient, SessionEvent } from '@github/copilot-sdk';
+import type { CopilotClient, SessionEvent } from '@microsoft/copilot-sdk';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -14,9 +14,20 @@ import { ResponsePartKind, ToolCallStatus, ToolResultContentType, type ToolCallC
 import { parseSpilledShellCompletion } from './copilotNonPtyShellTerminals.js';
 import { isShellTool } from './copilotToolDisplay.js';
 
-/** Reads a complete backward-paged snapshot from either the live or persisted SDK event log. */
-export async function readCopilotSessionEvents(readPage: (cursor: string | undefined) => ReturnType<CopilotClient['rpc']['sessions']['readPersistedEvents']>, token: CancellationToken): Promise<SessionEvent[]> {
-	const pages: SessionEvent[][] = [];
+/**
+ * Persisted event types that history reconstruction never reads. Each page is filtered as it arrives so the
+ * reconstruction does not hold them all at once: hook and permission events repeat tool arguments and results,
+ * including binary data the runtime resolves inline, and can make up most of a long session's log.
+ */
+const unusedHistoryEventTypes: ReadonlySet<string> = new Set(['system.message', 'hook.start', 'hook.end', 'permission.requested', 'permission.completed']);
+
+type ReadSessionEventPage = (cursor: string | undefined) => ReturnType<CopilotClient['rpc']['sessions']['readPersistedEvents']>;
+
+/**
+ * Yields journal pages in request order, with only events that reconstruction uses.
+ * Observes cancellation at page boundaries without aborting an in-flight read.
+ */
+export async function* readCopilotSessionEventPages(readPage: ReadSessionEventPage, token: CancellationToken): AsyncIterable<SessionEvent[]> {
 	const seenCursors = new Set<string>();
 	let cursor: string | undefined;
 	while (true) {
@@ -33,7 +44,20 @@ export async function readCopilotSessionEvents(readPage: (cursor: string | undef
 		if (page.hasMore && (!page.cursor || seenCursors.has(page.cursor))) {
 			throw new Error(localize('copilot.invalidHistoryCursor', "The Copilot runtime returned an invalid history cursor. Reopen the session to try again."));
 		}
-		pages.push(page.events.filter(event => event.type !== 'system.message').map(event => {
+		yield page.events.filter(event => !unusedHistoryEventTypes.has(event.type));
+		if (!page.hasMore) {
+			return;
+		}
+		seenCursors.add(page.cursor);
+		cursor = page.cursor;
+	}
+}
+
+/** Reads a complete backward-paged snapshot from either the live or persisted SDK event log. */
+export async function readCopilotSessionEvents(readPage: ReadSessionEventPage, token: CancellationToken): Promise<SessionEvent[]> {
+	const pages: SessionEvent[][] = [];
+	for await (const events of readCopilotSessionEventPages(readPage, token)) {
+		pages.push(events.map(event => {
 			if (event.type !== 'assistant.message') {
 				return event;
 			}
@@ -43,11 +67,6 @@ export async function readCopilotSessionEvents(readPage: (cursor: string | undef
 			delete data.reasoningBlocks;
 			return { ...event, data };
 		}));
-		if (!page.hasMore) {
-			break;
-		}
-		seenCursors.add(page.cursor);
-		cursor = page.cursor;
 	}
 	return pages.reverse().flat();
 }

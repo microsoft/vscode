@@ -56,7 +56,7 @@ export interface IQuickItem {
 	 * directly.
 	 */
 	iconClass?: string;
-	/** Theme color applied to the quick item's icon. */
+	/** Theme color applied to the quick item's icon when the item is not focused. */
 	iconColor?: ThemeColor;
 	highlights?: IQuickItemHighlights;
 	buttons?: readonly IQuickInputButton[];
@@ -78,6 +78,11 @@ export interface IQuickPickItem extends IQuickItem {
 	 * The detail text of the quick pick item. Shown as the second line.
 	 */
 	detail?: string;
+	/**
+	 * Whether icon syntax such as `$(zap)` in the texts of the item renders as an icon. Defaults to true.
+	 * Set it to false when the texts are not under your control, such as file names.
+	 */
+	supportIcons?: boolean;
 	/**
 	 * The tooltip for the quick pick item.
 	 */
@@ -386,7 +391,8 @@ export interface IQuickInput extends IDisposable {
 	ignoreFocusOut: boolean;
 
 	/**
-	 * An optional anchor for the quick input.
+	 * An optional anchor for the quick input. Anchored placement is sized for pickers and input boxes:
+	 * show custom content beside a control in a context view rather than in an anchored quick widget.
 	 */
 	anchor?: unknown /* HTMLElement */ | { x: number; y: number };
 

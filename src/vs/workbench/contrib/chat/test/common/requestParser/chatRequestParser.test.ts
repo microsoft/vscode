@@ -6,7 +6,9 @@
 import { mockObject } from '../../../../../../base/test/common/mock.js';
 import { assertSnapshot } from '../../../../../../base/test/common/snapshot.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Event } from '../../../../../../base/common/event.js';
+import { OffsetRange } from '../../../../../../editor/common/core/ranges/offsetRange.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -18,7 +20,7 @@ import { IExtensionService, nullExtensionDescription } from '../../../../../serv
 import { TestExtensionService, TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
 import { ChatAgentService, IChatAgentCommand, IChatAgentData, IChatAgentService } from '../../../common/participants/chatAgents.js';
 import { ChatRequestParser } from '../../../common/requestParser/chatRequestParser.js';
-import { ChatRequestAgentSubcommandPart, ChatRequestDynamicVariablePart, ChatRequestSlashPromptPart, getPromptText, reviveParsedChatRequest } from '../../../common/requestParser/chatParserTypes.js';
+import { ChatRequestAgentSubcommandPart, ChatRequestDynamicVariablePart, ChatRequestSlashPromptPart, ChatRequestToolSetPart, getPromptText, reviveParsedChatRequest } from '../../../common/requestParser/chatParserTypes.js';
 import { updateRanges } from '../../../common/model/chatModel.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { IChatSlashCommandService } from '../../../common/participants/chatSlashCommands.js';
@@ -779,6 +781,29 @@ suite('ChatRequestParser', () => {
 			['dynamic', '#attachment:echo #selection'],
 			['text', ' now'],
 		]);
+	});
+
+	test('the tools of an inline tool set do not take its range', () => {
+		const toolSet = new ToolSet('read', 'read', Codicon.book, ToolDataSource.Internal, undefined, undefined, undefined, undefined, undefined, new class extends MockContextKeyService { override contextMatchesRules() { return true; } }());
+		testDisposables.add(toolSet.addTool({ id: 'copilot_getNotebookSummary', toolReferenceName: 'getNotebookSummary', canBeReferencedInPrompt: true, displayName: 'Get Notebook Summary', modelDescription: '', source: ToolDataSource.Internal }));
+		testDisposables.add(toolSet.addTool({ id: 'copilot_readFile', toolReferenceName: 'readFile', canBeReferencedInPrompt: true, displayName: 'Read File', modelDescription: '', source: ToolDataSource.Internal }));
+		variableService.setSelectedToolAndToolSets(testSessionUri, ToolAndToolSetEnablementMap.fromEntries([[toolSet, true]]));
+
+		parser = instantiationService.createInstance(ChatRequestParser);
+		const result = parser.parseChatRequest(testSessionUri, 'use #read for this');
+		const toolSetPart = result.parts[1] as ChatRequestToolSetPart;
+		assert.deepStrictEqual({
+			kind: toolSetPart.kind,
+			range: toolSetPart.range,
+			tools: toolSetPart.tools.map(tool => ({ id: tool.id, range: tool.range })),
+		}, {
+			kind: 'toolset',
+			range: new OffsetRange(4, 9),
+			tools: [
+				{ id: 'copilot_getNotebookSummary', range: undefined },
+				{ id: 'copilot_readFile', range: undefined },
+			],
+		});
 	});
 
 	test('the prompt reads a reference as its prompt text, which keeps ranges in the prompt', () => {

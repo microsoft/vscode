@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { EditorActivation } from '../../../../platform/editor/common/editor.js';
+import { EditorActivation, resolveModalEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { EditorInputWithOptions, isEditorInputWithOptions, IUntypedEditorInput, isEditorInput, EditorInputCapabilities } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
@@ -42,14 +42,28 @@ export function findGroup(accessor: ServicesAccessor, editor: EditorInputWithOpt
 	return handleGroupResult(group, editor, preferredGroup, editorGroupService, configurationService);
 }
 
+/**
+ * Whether an editor opens in the modal editor part: an editor that is always
+ * modal, or one with the `RequiresModal` capability unless the user turned
+ * modal editors off with `workbench.editor.useModal: 'off'`.
+ */
+function requiresModalEditorPart(editor: EditorInput | IUntypedEditorInput, modalEditorMode: UseModalEditorMode): boolean {
+	if (!isEditorInput(editor)) {
+		return false;
+	}
+
+	if (resolveModalEditorOptions(editor)?.alwaysModal) {
+		return true;
+	}
+
+	return editor.hasCapability(EditorInputCapabilities.RequiresModal) && modalEditorMode !== 'off';
+}
+
 function handleGroupResult(group: IEditorGroup, editor: EditorInputWithOptions | IUntypedEditorInput, preferredGroup: PreferredGroup | undefined, editorGroupService: IEditorGroupsService, configurationService: IConfigurationService): FindGroupResult {
-	const modalEditorPart = editorGroupService.activeModalEditorPart;
+	const modalEditorPart = editorGroupService.getModalEditorPart(group.windowId);
 	const modalEditorMode = configurationService.getValue<UseModalEditorMode>(USE_MODAL_EDITOR_SETTING);
-	const editorInput = isEditorInputWithOptions(editor) ? editor.editor : isEditorInput(editor) ? editor : undefined;
-	// The `RequiresModal` capability is honored unless the user has explicitly
-	// disabled modal editors via `workbench.editor.useModal: 'off'`, in which
-	// case the user preference wins.
-	const requiresModal = editorInput instanceof EditorInput && editorInput.hasCapability(EditorInputCapabilities.RequiresModal) && modalEditorMode !== 'off';
+	const editorInput = isEditorInputWithOptions(editor) ? editor.editor : editor;
+	const requiresModal = requiresModalEditorPart(editorInput, modalEditorMode);
 	if (modalEditorPart && preferredGroup !== MODAL_GROUP && modalEditorMode !== 'all' && !requiresModal) {
 		// Only allow to open in modal group if MODAL_GROUP is explicitly requested
 		// or when the setting is configured to open all editors modal or when the
@@ -63,10 +77,9 @@ function handleGroupResult(group: IEditorGroup, editor: EditorInputWithOptions |
 async function handleModalEditorPart(group: IEditorGroup, editor: EditorInputWithOptions | IUntypedEditorInput, modalEditorPart: IModalEditorPart, editorGroupService: IEditorGroupsService, preferredGroup: PreferredGroup | undefined): Promise<[IEditorGroup, EditorActivation | undefined]> {
 	const options = editor.options;
 
-	// If the resolved group is part of the modal, redirect
-	// to the main window active group instead
+	// Leave the modal without leaving its window.
 	if (modalEditorPart.groups.some(modalGroup => modalGroup.id === group.id)) {
-		group = editorGroupService.mainPart.activeGroup;
+		group = getWindowMainPart(editorGroupService, modalEditorPart.windowId).activeGroup;
 	}
 
 	// Try to close the modal editor part unless preserveFocus is set
@@ -108,9 +121,15 @@ function doFindGroup(input: EditorInputWithOptions | IUntypedEditorInput, prefer
 	const editor = isEditorInputWithOptions(input) ? input.editor : input;
 	const options = input.options;
 
-	// Group: Force modal if the editor has the RequiresModal capability,
-	// but respect `workbench.editor.useModal: 'off'` as an explicit opt-out.
-	if (isEditorInput(editor) && editor.hasCapability(EditorInputCapabilities.RequiresModal) && configurationService.getValue<UseModalEditorMode>(USE_MODAL_EDITOR_SETTING) !== 'off') {
+	// Group: Force modal if the editor requires it
+	if (requiresModalEditorPart(editor, configurationService.getValue<UseModalEditorMode>(USE_MODAL_EDITOR_SETTING))) {
+		// A shared singleton has one pane and save handler. Distinct inputs that merely match can still open in separate windows.
+		if (isEditorInput(editor) && editor.hasCapability(EditorInputCapabilities.Singleton)) {
+			const existing = editorGroupService.groups.find(group => group.contains(editor, { strictEquals: true }));
+			if (existing) {
+				return existing;
+			}
+		}
 		group = editorGroupService.createModalEditorPart(options?.modal)
 			.then(part => part.activeGroup);
 	}

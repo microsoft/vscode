@@ -59,6 +59,7 @@ export interface IAgentSessionsModel {
 	readonly resolved: boolean;
 
 	readonly sessions: IAgentSession[];
+	readonly sessionsIncludingAutomationRuns?: IAgentSession[];
 	getSession(resource: URI): IAgentSession | undefined;
 
 	/**
@@ -106,21 +107,6 @@ interface IAgentSessionData extends Omit<IChatSessionItem, 'archived' | 'childre
 }
 
 /**
- * Checks if the provided changes object represents valid diff information.
- */
-export function hasValidDiff(changes: IAgentSession['changes']): boolean {
-	if (!changes) {
-		return false;
-	}
-
-	if (changes instanceof Array) {
-		return changes.length > 0;
-	}
-
-	return changes.files > 0 || changes.insertions > 0 || changes.deletions > 0;
-}
-
-/**
  * Gets a summary of agent session changes, converting from array format to object format if needed.
  */
 export function getAgentChangesSummary(changes: IAgentSession['changes']) {
@@ -140,6 +126,11 @@ export function getAgentChangesSummary(changes: IAgentSession['changes']) {
 	}
 
 	return { files: changes.length, insertions, deletions };
+}
+
+export function getNonEmptyAgentChangesSummary(changes: IAgentSession['changes']) {
+	const summary = getAgentChangesSummary(changes);
+	return summary && (summary.files > 0 || summary.insertions > 0 || summary.deletions > 0) ? summary : undefined;
 }
 
 export interface IAgentSession extends IAgentSessionData {
@@ -248,16 +239,6 @@ export function isAgentSessionsModel(obj: unknown): obj is IAgentSessionsModel {
 	return Array.isArray(sessionsModel?.sessions) && typeof sessionsModel?.getSession === 'function';
 }
 
-export function countUnreadSessions(sessions: IAgentSession[]): number {
-	let unread = 0;
-	for (const session of sessions) {
-		if (!session.isArchived() && session.status === AgentSessionStatus.Completed && !session.isRead()) {
-			unread++;
-		}
-	}
-	return unread;
-}
-
 interface IAgentSessionState {
 	readonly archived?: boolean;
 	readonly pinned?: boolean;
@@ -327,6 +308,7 @@ export interface IMarshalledAgentSessionContext {
 
 	readonly session: IAgentSession;
 	readonly sessions: IAgentSession[]; // support for multi-selection
+	readonly showAutomationRuns?: boolean;
 }
 
 export function isMarshalledAgentSessionContext(thing: unknown): thing is IMarshalledAgentSessionContext {
@@ -336,6 +318,28 @@ export function isMarshalledAgentSessionContext(thing: unknown): thing is IMarsh
 	}
 
 	return false;
+}
+
+/**
+ * Adapts the argument of the shared sessions list menu, an array of selected sessions
+ * that only share a `resource` with agent sessions, to the marshalled context the agent
+ * session actions expect. Any other context is returned unchanged. Returns `undefined`
+ * when none of the selected sessions is a known agent session.
+ */
+export function toAgentSessionContext(context: IAgentSession | IMarshalledAgentSessionContext | readonly { readonly resource: URI }[] | undefined, getSession: (resource: URI) => IAgentSession | undefined): IAgentSession | IMarshalledAgentSessionContext | undefined {
+	if (!Array.isArray(context)) {
+		return context as IAgentSession | IMarshalledAgentSessionContext | undefined;
+	}
+
+	const sessions: IAgentSession[] = [];
+	for (const candidate of context as readonly { readonly resource: URI }[]) {
+		const session = URI.isUri(candidate?.resource) ? getSession(candidate.resource) : undefined;
+		if (session) {
+			sessions.push(session);
+		}
+	}
+
+	return sessions.length > 0 ? { $mid: MarshalledId.AgentSessionContext, session: sessions[0], sessions } : undefined;
 }
 
 //#endregion
@@ -542,8 +546,11 @@ export class AgentSessionsModel extends Disposable implements IAgentSessionsMode
 
 	private _sessions: ResourceMap<IInternalAgentSession>;
 	get sessions(): IAgentSession[] {
-		return this._dedupeMigratedCopilotCliSessions(Array.from(this._sessions.values()))
-			.filter(session => session.metadata?.isAutomation !== true);
+		return this.sessionsIncludingAutomationRuns.filter(session => session.metadata?.isAutomation !== true);
+	}
+
+	get sessionsIncludingAutomationRuns(): IAgentSession[] {
+		return this._dedupeMigratedCopilotCliSessions(Array.from(this._sessions.values()));
 	}
 
 	private readonly resolvers = this._register(new DisposableMap<string, ThrottledDelayer<void>>());

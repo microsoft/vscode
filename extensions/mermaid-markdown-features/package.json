@@ -173,15 +173,25 @@
           "description": "%config.markdown-mermaid.resizable.description%"
         },
         "markdown-mermaid.maxHeight": {
+          "order": 7,
           "type": "string",
           "default": "",
           "markdownDescription": "%config.markdown-mermaid.maxHeight.markdownDescription%"
+        },
+        "markdown-mermaid.interactiveEditing.enabled": {
+          "order": 8,
+          "type": "boolean",
+          "default": false,
+          "tags": [
+            "experimental"
+          ],
+          "description": "%config.markdown-mermaid.interactiveEditing.enabled.description%"
         }
       }
     },
     "markdown.previewScripts": [
       {
-        "path": "./markdown-preview-out/index.js",
+        "path": "./webview-out/markdown-preview.js",
         "type": "module"
       }
     ],
@@ -205,7 +215,7 @@
         "requiresMessaging": "optional",
         "entrypoint": {
           "extends": "vscode.markdown-it-renderer",
-          "path": "./notebook-out/index.js"
+          "path": "./webview-out/notebook.js"
         }
       }
     ],
