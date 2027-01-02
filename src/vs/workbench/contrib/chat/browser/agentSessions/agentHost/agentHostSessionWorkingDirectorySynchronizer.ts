@@ -107,7 +107,7 @@ import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent } from '../../..
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
-import { hasImmutablePrimaryWorkingDirectory } from './agentHostNewSessionFolderService.js';
+import { filterHostAddressableWorkingDirectories, hasImmutablePrimaryWorkingDirectory } from './agentHostNewSessionFolderService.js';
 
 export const IAgentHostSessionWorkingDirectorySynchronizer = createDecorator<IAgentHostSessionWorkingDirectorySynchronizer>('agentHostSessionWorkingDirectorySynchronizer');
 
@@ -447,7 +447,15 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 		}
 		// `slice(1)` keeps the immutable primary out of the removals.
 		const currentSet = new ResourceSet(current, toKey);
-		const additions = [...registration.pendingAdditions].filter(directory => !currentSet.has(directory));
+		const rawAdditions = [...registration.pendingAdditions].filter(directory => !currentSet.has(directory));
+		const additions = filterHostAddressableWorkingDirectories(rawAdditions, {
+			defaultDirectory: registration.connection.initializeResult.get()?.defaultDirectory,
+			resourceUris: registration.connection.resourceUris,
+			clientConnectionKind: registration.connection.clientConnectionKind,
+			provider: registration.provider,
+			isSessionsWindow: this._environmentService.isSessionsWindow,
+			logService: this._logService,
+		}) ?? [];
 		const candidates = current.slice(1).filter(directory => registration.pendingRemovals.has(directory));
 		if (retryRefused) {
 			registration.refusedRemovals.clear();
