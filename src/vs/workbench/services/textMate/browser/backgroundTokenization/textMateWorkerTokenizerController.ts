@@ -22,7 +22,7 @@ import { MonotonousIndexTransformer } from '../indexTransformer.js';
 import type { StateDeltas, TextMateTokenizationWorker } from './worker/textMateTokenizationWorker.worker.js';
 import type { applyStateStackDiff, StateStack } from 'vscode-textmate';
 import { linesLengthEditFromModelContentChange } from '../../../../../editor/common/model/textModelStringEdit.js';
-import { StringEdit } from '../../../../../editor/common/core/edits/stringEdit.js';
+import { StringEdit, StringReplacement } from '../../../../../editor/common/core/edits/stringEdit.js';
 import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
 import { AnnotationsUpdate, ISerializedAnnotation } from '../../../../../editor/common/model/tokens/annotations.js';
 
@@ -31,7 +31,7 @@ export class TextMateWorkerTokenizerController extends Disposable {
 
 	public readonly controllerId;
 	private readonly _pendingChanges: IModelContentChangedEvent[];
-	private readonly _lineEdits = new WeakCachedFunction(linesLengthEditFromModelContentChange);
+	private readonly _lineEdits;
 
 	/**
 	 * These states will eventually equal the worker states.
@@ -52,10 +52,12 @@ export class TextMateWorkerTokenizerController extends Disposable {
 		private readonly _configurationService: IConfigurationService,
 		private readonly _maxTokenizationLineLength: IObservable<number>,
 		private readonly _getTextMateLib?: () => Promise<typeof import('vscode-textmate')>,
+		computeLineEdit = linesLengthEditFromModelContentChange,
 	) {
 		super();
 		this.controllerId = TextMateWorkerTokenizerController._id++;
 		this._pendingChanges = [];
+		this._lineEdits = new WeakCachedFunction(computeLineEdit);
 		this._states = new TokenizationStateStore<StateStack>();
 		this._loggingEnabled = observableConfigValue('editor.experimental.asyncTokenizationLogging', false, this._configurationService);
 
@@ -219,17 +221,17 @@ export class TextMateWorkerTokenizerController extends Disposable {
 	}
 
 	private _stringEditFromChanges(model: ITextModel, pendingChanges: IModelContentChangedEvent[]): StringEdit {
-		const edits: StringEdit[] = [];
+		const replacements: StringReplacement[] = [];
 		for (const change of pendingChanges) {
 			for (const innerChanges of change.changes) {
 				const range = Range.lift(innerChanges.range);
 				const text = innerChanges.text;
 				const offsetEditStart = model.getOffsetAt(range.getStartPosition());
 				const offsetEditEnd = model.getOffsetAt(range.getEndPosition());
-				edits.push(StringEdit.replace(new OffsetRange(offsetEditStart, offsetEditEnd), text));
+				replacements.push(StringReplacement.replace(new OffsetRange(offsetEditStart, offsetEditEnd), text));
 			}
 		}
-		return StringEdit.compose(edits);
+		return StringEdit.composeSequentialReplacements(replacements);
 	}
 
 	private get _shouldLog() { return this._loggingEnabled.get(); }

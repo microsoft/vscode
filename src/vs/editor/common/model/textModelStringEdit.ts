@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { checkAdjacentItems } from '../../../base/common/assert.js';
 import { EditOperation } from '../core/editOperation.js';
 import { Range } from '../core/range.js';
 import { StringEdit, StringReplacement } from '../core/edits/stringEdit.js';
@@ -10,7 +11,7 @@ import { OffsetRange } from '../core/ranges/offsetRange.js';
 import { DetailedLineRangeMapping } from '../diff/rangeMapping.js';
 import { ITextModel, IIdentifiedSingleEditOperation } from '../model.js';
 import { IModelContentChange } from './mirrorTextModel.js';
-import { LengthEdit } from '../core/edits/lengthEdit.js';
+import { LengthEdit, LengthReplacement } from '../core/edits/lengthEdit.js';
 import { countEOL } from '../core/misc/eolCounter.js';
 
 export function offsetEditToEditOperations(offsetEdit: StringEdit, doc: ITextModel): IIdentifiedSingleEditOperation[] {
@@ -50,10 +51,13 @@ export function offsetEditFromLineRangeMapping(original: ITextModel, modified: I
 }
 
 export function linesLengthEditFromModelContentChange(contentChanges: readonly IModelContentChange[]): LengthEdit {
-	// Compose in model event order: later ranges are relative to the result of earlier changes.
-	return LengthEdit.compose(contentChanges.map(c => LengthEdit.replace(
-		// Expand the edit range to include the entire line
-		new OffsetRange(c.range.startLineNumber - 1, c.range.endLineNumber),
-		countEOL(c.text)[0] + 1)
+	const replacements = contentChanges.map(c => LengthReplacement.create(
+		c.range.startLineNumber - 1, c.range.endLineNumber, countEOL(c.text)[0] + 1
 	));
+	if (checkAdjacentItems(replacements, (a, b) => b.replaceRange.isBefore(a.replaceRange))) {
+		return LengthEdit.create(replacements.reverse());
+	}
+
+	// Changes can overlap when expanded to whole lines or come from merged events. Apply those in event order.
+	return LengthEdit.compose(replacements.map(r => LengthEdit.single(r)));
 }
