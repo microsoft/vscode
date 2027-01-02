@@ -177,7 +177,8 @@ class NullContext extends Context {
 class ConfigAwareContextValuesContainer extends Context {
 	private static readonly _keyPrefix = 'config.';
 
-	private readonly _values = TernarySearchTree.forConfigKeys<any>();
+	// Distinguish a cached undefined value from a path that only has cached children.
+	private readonly _values = TernarySearchTree.forConfigKeys<{ readonly value: ContextKeyValue }>();
 	private readonly _listener: IDisposable;
 
 	constructor(
@@ -189,10 +190,20 @@ class ConfigAwareContextValuesContainer extends Context {
 
 		this._listener = this._configurationService.onDidChangeConfiguration(event => {
 			if (event.source === ConfigurationTarget.DEFAULT) {
-				// new setting, reset everything
-				const allKeys = Array.from(this._values, ([k]) => k);
-				this._values.clear();
-				emitter.fire(new ArrayContextKeyChangeEvent(allKeys));
+				// Registering defaults can reparse other settings, so compare effective values rather than just affectedKeys.
+				const changedKeys = new Set<string>();
+				for (const [key, cached] of this._values) {
+					if (!equals(cached.value, this._getConfigurationValue(key))) {
+						changedKeys.add(key);
+					}
+				}
+				if (changedKeys.size) {
+					// Keep watching unchanged keys, but don't retain removed settings unless they're read again.
+					const unchanged = Array.from(this._values).filter(([key]) => !changedKeys.has(key));
+					this._values.clear();
+					this._values.fill(unchanged);
+					emitter.fire(new ArrayContextKeyChangeEvent([...changedKeys]));
+				}
 			} else {
 				const changedKeys: string[] = [];
 				for (const configKey of event.affectedKeys) {
@@ -225,29 +236,20 @@ class ConfigAwareContextValuesContainer extends Context {
 			return super.getValue(key);
 		}
 
-		if (this._values.has(key)) {
-			return this._values.get(key);
+		const cached = this._values.get(key);
+		if (cached) {
+			return cached.value;
 		}
 
-		const configKey = key.substr(ConfigAwareContextValuesContainer._keyPrefix.length);
-		const configValue = this._configurationService.getValue(configKey);
-		let value: any = undefined;
-		switch (typeof configValue) {
-			case 'number':
-			case 'boolean':
-			case 'string':
-				value = configValue;
-				break;
-			default:
-				if (Array.isArray(configValue)) {
-					value = JSON.stringify(configValue);
-				} else {
-					value = configValue;
-				}
-		}
-
-		this._values.set(key, value);
+		const value = this._getConfigurationValue(key);
+		this._values.set(key, { value });
 		return value;
+	}
+
+	private _getConfigurationValue(key: string): ContextKeyValue {
+		const configKey = key.slice(ConfigAwareContextValuesContainer._keyPrefix.length);
+		const value = this._configurationService.getValue<ContextKeyValue>(configKey);
+		return Array.isArray(value) ? JSON.stringify(value) : value;
 	}
 
 	override setValue(key: string, value: any): boolean {
@@ -260,13 +262,13 @@ class ConfigAwareContextValuesContainer extends Context {
 
 	override collectAllValues(): { [key: string]: any } {
 		const result: { [key: string]: any } = Object.create(null);
-		this._values.forEach((value, index) => result[index] = value);
+		this._values.forEach(({ value }, index) => result[index] = value);
 		return { ...result, ...super.collectAllValues() };
 	}
 
 	protected override _getCollectedValue(key: string): any {
 		// Like collectAllValues, only use the configuration values that are cached already
-		return this.hasOwnValue(key) ? super._getCollectedValue(key) : this._values.get(key);
+		return this.hasOwnValue(key) ? super._getCollectedValue(key) : this._values.get(key)?.value;
 	}
 }
 

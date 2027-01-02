@@ -8,7 +8,7 @@ import { $, addDisposableListener, EventType, getWindow, isHTMLElement, reset } 
 import { renderIcon } from '../../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
-import { Event as EventUtils } from '../../../../../../base/common/event.js';
+import { Emitter, Event as EventUtils } from '../../../../../../base/common/event.js';
 import { localize } from '../../../../../../nls.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { getDefaultHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
@@ -1440,12 +1440,15 @@ export class AgentTitleBarStatusRendering extends Disposable implements IWorkben
 	) {
 		super();
 
+		// The Command Center may have rendered the default submenu before this contribution runs.
+		const onDidRegister = this._register(new Emitter<void>());
 		this._register(actionViewItemService.register(MenuId.CommandCenter, MenuId.AgentsTitleBarControlMenu, (action, options) => {
 			if (!(action instanceof SubmenuItemAction)) {
 				return undefined;
 			}
 			return instantiationService.createInstance(AgentTitleBarStatusWidget, action, titleService.windowTitle, options);
-		}, undefined));
+		}, onDidRegister.event));
+		onDidRegister.fire();
 
 		// Add/remove CSS classes on workbench based on settings.
 		// Only hide the default command center search box (via unified-agents-bar)
