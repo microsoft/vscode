@@ -83,16 +83,27 @@ export interface IDocumentDiff {
 	readonly validity?: LinesDiffValidity;
 
 	/**
-	 * Why the requested algorithm's result was replaced by the built-in algorithm's result, if it was.
+	 * Why the preferred backend's result was replaced by a fallback backend's result, if it was.
 	 */
 	readonly fallback?: DiffFallbackReason;
+
+	/**
+	 * The backend that computed this diff.
+	 */
+	readonly backend?: DiffBackend;
 }
 
 /**
- * Why a diff from `@vscode/diff` was replaced by one from the built-in algorithm:
- * the package failed to load, threw while computing, or a sampled verification found its diff invalid.
+ * Why the preferred backend of `@vscode/diff` was replaced by a fallback:
+ * it failed to load, threw while computing, or a sampled verification found its diff invalid.
  */
 export type DiffFallbackReason = 'load' | 'compute' | 'invalid';
+
+/**
+ * `wasm` and `ts` are the backends of `@vscode/diff`.
+ * `builtin` is the built-in algorithm, only used if `@vscode/diff` cannot be loaded at all.
+ */
+export type DiffBackend = 'wasm' | 'ts' | 'builtin' | 'legacy';
 
 
 export const nullDocumentDiff: IDocumentDiff = Object.freeze({

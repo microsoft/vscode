@@ -5,7 +5,7 @@
 
 import { URI } from '../../../base/common/uri.js';
 import { IRange } from '../core/range.js';
-import { DiffFallbackReason, IDocumentDiff, IDocumentDiffProviderOptions } from '../diff/documentDiffProvider.js';
+import { DiffBackend, DiffFallbackReason, IDocumentDiff, IDocumentDiffProviderOptions } from '../diff/documentDiffProvider.js';
 import { LinesDiffValidity } from '../diff/verifyLinesDiff.js';
 import { IChange } from '../diff/legacyLinesDiffComputer.js';
 import { IColorInformation, IInplaceReplaceSupportResult, TextEdit } from '../languages.js';
@@ -72,8 +72,10 @@ export interface IDiffComputationResult {
 	moves: ITextMove[];
 	/** Only set if verification was requested. */
 	validity?: LinesDiffValidity;
-	/** Set if the result of the built-in algorithm was used instead of the requested one. */
+	/** Set if a fallback backend computed the diff instead of the preferred one. */
 	fallback?: DiffFallbackReason;
+	/** The backend that computed the diff. */
+	backend?: DiffBackend;
 }
 
 export type ILineChange = [
