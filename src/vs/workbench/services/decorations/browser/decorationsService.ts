@@ -115,10 +115,9 @@ class DecorationRule {
 			}
 
 			// bubble badge
-			// TODO @misolori update bubble badge to adopt letter: ThemeIcon instead of unicode
 			createCSSRule(
 				`.${this.bubbleBadgeClassName}::after`,
-				`content: "\uea71"; color: ${color}; font-family: codicon; font-size: 14px; margin-right: 14px; opacity: 0.4;`,
+				`content: var(--vscode-icon-circle-filled-content); color: ${color}; font-family: var(--vscode-icon-circle-filled-font-family); font-size: 14px; margin-right: 14px; opacity: 0.4;`,
 				element
 			);
 		}

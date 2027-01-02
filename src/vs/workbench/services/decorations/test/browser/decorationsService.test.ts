@@ -173,6 +173,34 @@ suite('DecorationsService', function () {
 		lowPriority.dispose();
 	});
 
+	test('Bubble badge uses the glyph and font of the product icon theme', function () {
+		const uri = URI.parse('foo:/folder/file');
+		const registration = service.registerDecorationsProvider({
+			label: 'Bubble',
+			onDidChange: Event.None,
+			provideDecorations: resource => resource.toString() === uri.toString() ? { letter: 'M', bubble: true } : undefined
+		});
+
+		service.getDecoration(uri, false)?.dispose();
+		const bubbleDecoration = service.getDecoration(URI.parse('foo:/folder/'), true)!;
+
+		const element = document.createElement('div');
+		element.className = bubbleDecoration.badgeClassName;
+		element.style.setProperty('--vscode-icon-circle-filled-content', '"X"');
+		element.style.setProperty('--vscode-icon-circle-filled-font-family', '"test-icon-font"');
+		document.body.appendChild(element);
+
+		const { content, fontFamily, fontSize, marginRight, opacity } = DOM.getWindow(element).getComputedStyle(element, '::after');
+		element.remove();
+		bubbleDecoration.dispose();
+		registration.dispose();
+
+		assert.deepStrictEqual(
+			{ content, fontFamily: fontFamily.replace(/"/g, ''), fontSize, marginRight, opacity },
+			{ content: '"X"', fontFamily: 'test-icon-font', fontSize: '14px', marginRight: '14px', opacity: '0.4' }
+		);
+	});
+
 	test('Clear decorations on provider dispose', async function () {
 		return runWithFakedTimers({}, async function () {
 
