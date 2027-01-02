@@ -5,7 +5,7 @@
 
 import type * as vscode from 'vscode';
 import { coalesceInPlace } from '../../../../base/common/arrays.js';
-import { ResourceMap } from '../../../../base/common/map.js';
+import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { URI } from '../../../../base/common/uri.js';
 import { CellEditType, ICellMetadataEdit, IDocumentMetadataEdit } from '../../../contrib/notebook/common/notebookCommon.js';
 import { NotebookEdit } from './notebooks.js';
@@ -129,7 +129,7 @@ export class WorkspaceEdit implements vscode.WorkspaceEdit {
 
 	// --- text (Maplike)
 	has(uri: URI): boolean {
-		return this._edits.some(edit => edit._type === FileEditType.Text && edit.uri.toString() === uri.toString());
+		return this._edits.some(edit => (edit._type === FileEditType.Text || edit._type === FileEditType.Snippet) && edit.uri.toString() === uri.toString());
 	}
 
 	set(uri: URI, edits: ReadonlyArray<TextEdit | SnippetTextEdit>): void;
@@ -212,7 +212,13 @@ export class WorkspaceEdit implements vscode.WorkspaceEdit {
 	}
 
 	get size(): number {
-		return this.entries().length;
+		const resources = new ResourceSet();
+		for (const candidate of this._edits) {
+			if (candidate._type === FileEditType.Text || candidate._type === FileEditType.Snippet) {
+				resources.add(candidate.uri);
+			}
+		}
+		return resources.size;
 	}
 
 	toJSON(): [URI, TextEdit[]][] {

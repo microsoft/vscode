@@ -456,6 +456,31 @@ suite('ExtHostTypes', function () {
 		assert.ok(!second.metadata);
 	});
 
+	test('WorkspaceEdit - has and size include snippet edits', function () {
+		const pos = new types.Position(0, 0);
+		const range = new types.Range(pos, pos);
+		const foo = URI.parse('foo://foo');
+		const bar = URI.parse('foo://bar');
+		const baz = URI.parse('foo://baz');
+
+		const edit = new types.WorkspaceEdit();
+		edit.insert(foo, pos, 'ONE');
+		edit.set(bar, [[new types.TextEdit(range, 'TWO'), undefined]]);
+		edit.set(baz, [[new types.SnippetTextEdit(range, new types.SnippetString('THREE')), undefined]]);
+		edit.set(baz, [new types.SnippetTextEdit(range, new types.SnippetString('FOUR'))]);
+
+		assert.deepStrictEqual({
+			has: [edit.has(foo), edit.has(bar), edit.has(baz), edit.has(URI.parse('foo://other'))],
+			size: edit.size,
+		}, {
+			has: [true, true, true, false],
+			size: 3,
+		});
+
+		edit.set(baz, undefined!);
+		assert.deepStrictEqual({ has: edit.has(baz), size: edit.size }, { has: false, size: 2 });
+	});
+
 	test('DocumentLink', () => {
 		assert.throws(() => new types.DocumentLink(null!, null!));
 		assert.throws(() => new types.DocumentLink(new types.Range(1, 1, 1, 1), null!));
