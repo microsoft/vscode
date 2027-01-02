@@ -3,13 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { isAncestorOfActiveElement } from '../../../../../../base/browser/dom.js';
 import { localize2 } from '../../../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { ClaudeSessionConfigKey } from '../../../../../../platform/agentHost/common/claudeSessionConfigKeys.js';
 import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { ContextKeyExpr } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IsSessionsWindowContext, WorkspaceFolderCountContext } from '../../../../../common/contextkeys.js';
+import type { IChatExecuteActionContext } from '../../actions/chatExecuteActions.js';
+import { IChatWidgetService } from '../../chat.js';
 import { ChatContextKeys, ChatContextKeyExprs } from '../../../common/actions/chatContextKeys.js';
 import { agentHostWorktreeChoicesWhen, ChatAgentHostFolderChipVisible } from './agentHostNewWorktreeToggle.js';
 import { SessionType } from '../../../common/chatSessionsService.js';
@@ -118,7 +122,18 @@ export class OpenAgentHostAutoApprovePickerAction extends Action2 {
 			}],
 		});
 	}
-	override async run(): Promise<void> { /* the action view item handles interaction */ }
+
+	override async run(accessor: ServicesAccessor, context?: IChatExecuteActionContext): Promise<void> {
+		// Toolbar focus does not necessarily update lastFocusedWidget.
+		const widget = accessor.get(IChatWidgetService).getAllWidgets().find(candidate => isAncestorOfActiveElement(candidate.domNode));
+		const input = widget?.input;
+		if (!input || (context?.widget && context.widget !== widget)) {
+			return;
+		}
+		const mode = input.getAgentHostPicker(SessionConfigKey.Mode);
+		const picker = mode?.combinesPermissions ? mode : input.getAgentHostPicker(SessionConfigKey.AutoApprove);
+		await picker?.showPermissions();
+	}
 }
 
 export class OpenAgentHostPermissionModePickerAction extends Action2 {
