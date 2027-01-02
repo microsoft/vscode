@@ -1589,7 +1589,9 @@ export let _runWhenIdle: (targetWindow: IdleApi, callback: (idle: IdleDeadline) 
 		};
 	} else {
 		_runWhenIdle = (targetWindow: typeof safeGlobal, runner, timeout?) => {
-			const handle: number = targetWindow.requestIdleCallback(runner, typeof timeout === 'number' ? { timeout } : undefined);
+			const handle: number = targetWindow.requestIdleCallback((deadline: IdleDeadline | undefined) => {
+				runner(deadline ?? { didTimeout: true, timeRemaining: () => 0 });
+			}, typeof timeout === 'number' ? { timeout } : undefined);
 			let disposed = false;
 			return {
 				dispose() {
