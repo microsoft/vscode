@@ -53,6 +53,11 @@ suite('Permission rules', () => {
 			['WebFetch(HTTPS://example.com)', 'HTTPS://example.com'],
 			['WebFetch(http://localhost:3000/path?query)', 'http://localhost:3000/path?query'],
 			['WebFetch(example.com:8443/path)', 'https://example.com:8443/path'],
+			['WebFetch(localhost:3000)', 'https://localhost:3000'],
+			['WebFetch(file://fixture.invalid/notes)', undefined],
+			['WebFetch(file:80)', undefined],
+			['WebFetch(vscode-remote://fixture.invalid/notes)', undefined],
+			['WebFetch(vscode-userdata:/notes)', undefined],
 			['WebFetch()', undefined],
 			['WebFetch(example.com', undefined],
 			['WebFetch(example.com))', undefined],
@@ -66,8 +71,8 @@ suite('Permission rules', () => {
 	test('URL request decisions convert to sorted and deduplicated WebFetch permissions', () => {
 		const cases: { approvals: Record<string, boolean | IUrlApprovalSettings>; allow: string[]; ask: string[] }[] = [
 			{ approvals: {}, allow: [], ask: [] },
-			{ approvals: { '*': true }, allow: ['WebFetch'], ask: [] },
-			{ approvals: { '*': { approveRequest: true, approveResponse: false } }, allow: ['WebFetch'], ask: [] },
+			{ approvals: { '*': true }, allow: ['WebFetch(http://*)', 'WebFetch(https://*)'], ask: [] },
+			{ approvals: { '*': { approveRequest: true, approveResponse: false } }, allow: ['WebFetch(http://*)', 'WebFetch(https://*)'], ask: [] },
 			{
 				approvals: { 'https://peet.io': true, 'HTTPS://peet.io': true, 'peet.io': true, 'http://example.com': { approveRequest: true }, 'https://*.example.com': true },
 				allow: ['WebFetch(*.example.com)', 'WebFetch(http://example.com)', 'WebFetch(peet.io)'], ask: [],
@@ -90,6 +95,54 @@ suite('Permission rules', () => {
 			},
 		];
 		assert.deepStrictEqual(cases.map(({ approvals }) => urlApprovalsToWebFetchRules(approvals)), cases.map(({ allow, ask }) => ({ allow, ask })));
+	});
+
+	test('file URL settings do not produce Agent Host permission rules', () => {
+		assert.deepStrictEqual(urlApprovalsToWebFetchRules({
+			'file://fixture.invalid/share': true,
+			'FILE://fixture.invalid/review': false,
+			'file:80': true,
+			'vscode-remote://fixture.invalid/share': true,
+			'vscode-userdata:/notes': false,
+			'https://example.test': true,
+			'localhost:3000': true,
+		}), { allow: ['WebFetch(example.test)', 'WebFetch(localhost:3000)'], ask: [] });
+	});
+
+	test('mirrored wildcard URL approvals match only HTTP(S) requests', () => {
+		const rules = urlApprovalsToWebFetchRules({ '*': true }).allow;
+		const cases: [string | undefined, boolean][] = [
+			['http://fixture.invalid/page', true],
+			['HTTP://fixture.invalid/page', true],
+			['https://fixture.invalid/page', true],
+			['HTTPS://fixture.invalid/page', true],
+			['file:///project/notes', false],
+			['FiLe:///project/notes', false],
+			['vscode-remote://fixture.invalid/project/notes', false],
+			[undefined, false],
+		];
+		assert.deepStrictEqual(cases.map(([url]) => [url, rules.some(rule => matchesPermissionRule(rule, {
+			kind: AgentPermissionKind.Url,
+			toolName: 'web_fetch',
+			url,
+		}, context))]), cases);
+	});
+
+	test('mirrored wildcard WebFetch grants retain the web user-information fallback', () => {
+		const rules = urlApprovalsToWebFetchRules({ '*': true }).allow;
+		const urls: [string, boolean][] = [
+			['https://user@example.test/page', true],
+			['http://user@example.test/page', true],
+			['HTTPS://user@example.test/page', true],
+			['https://example.test%2F@other.test/page', true],
+			['file://user@fixture.invalid/notes', false],
+			['vscode-remote://user@fixture.invalid/notes', false],
+		];
+		assert.deepStrictEqual(urls.map(([url]) => [url, rules.some(rule => matchesPermissionRule(rule, {
+			kind: AgentPermissionKind.Url,
+			toolName: 'web_fetch',
+			url,
+		}, context))]), urls);
 	});
 
 	test('identifies WebFetch rules independently of their specifier', () => {
@@ -312,6 +365,7 @@ suite('Permission rules', () => {
 	test('WebFetch patterns default to HTTPS and use shared hostname and path matching', () => {
 		const cases: [string, string | undefined, boolean][] = [
 			['WebFetch(peet.io)', 'https://peet.io/x', true],
+			['WebFetch(peet.io)', 'HTTPS://peet.io/x', true],
 			['WebFetch(peet.io)', 'http://peet.io/x', false],
 			['WebFetch(peet.io)', 'https://sub.peet.io', false],
 			['WebFetch(peet.io)', 'https://peet.io.evil.test', false],
@@ -325,6 +379,8 @@ suite('Permission rules', () => {
 			['WebFetch(*.peet.io)', 'http://sub.peet.io/path', false],
 			['WebFetch(http://example.com)', 'http://example.com/path', true],
 			['WebFetch(http://example.com)', 'https://example.com/path', false],
+			['WebFetch(HTTPS://peet.io)', 'https://peet.io/x', true],
+			['WebFetch(HTTPS://peet.io)', 'HTTP://peet.io/x', false],
 			['WebFetch(github.com/microsoft/vscode/wiki/*)', 'https://github.com/microsoft/vscode/wiki/Home', true],
 			['WebFetch(github.com/microsoft/vscode/wiki/*)', 'https://github.com/microsoft/vscode/issues/1', false],
 			['WebFetch(peet.io)', 'not a URL', false],
@@ -348,6 +404,20 @@ suite('Permission rules', () => {
 			['https://example.com/docs/*', undefined, false],
 		];
 		assert.deepStrictEqual(cases.map(([pattern, url]) => [pattern, url, matchesPermissionRule(`WebFetch(${pattern})`, { kind: AgentPermissionKind.Url, toolName: 'fetch', url }, context)]), cases);
+	});
+
+	test('case-variant file schemes cannot match explicit WebFetch approvals', () => {
+		const urls = [
+			'file://fixture.invalid/notes',
+			'File://fixture.invalid/notes',
+			'FILE://fixture.invalid/notes',
+			'https://fixture.invalid/notes',
+		];
+		assert.deepStrictEqual(urls.map(url => matchesPermissionRule(`WebFetch(${url})`, {
+			kind: AgentPermissionKind.Url,
+			toolName: 'web_fetch',
+			url,
+		}, context)), [false, false, false, true]);
 	});
 
 	test('Read and Edit resolve Claude path anchors and glob patterns', () => {

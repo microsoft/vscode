@@ -29,13 +29,14 @@ import { IChatContentPartRenderContext } from '../../../../browser/widget/chatCo
 import { ChatMarkdownAnchorService, IChatMarkdownAnchorService } from '../../../../browser/widget/chatContentParts/chatMarkdownAnchorService.js';
 import { CodeBlockPart, ICodeBlockData } from '../../../../browser/widget/chatContentParts/codeBlockPart.js';
 import { ToolConfirmationSubPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatToolConfirmationSubPart.js';
+import { ChatToolPostExecuteConfirmationPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatToolPostExecuteConfirmationPart.js';
 import { ChatTerminalToolConfirmationSubPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatTerminalToolConfirmationSubPart.js';
 import { renderToolConfirmationFeedback } from '../../../../browser/widget/chatContentParts/toolInvocationParts/toolConfirmationFeedback.js';
-import { IChatTerminalToolInvocationData, IChatToolInvocation } from '../../../../common/chatService/chatService.js';
+import { IChatTerminalToolInvocationData, IChatToolInvocation, ToolConfirmKind } from '../../../../common/chatService/chatService.js';
 import { ChatToolInvocation } from '../../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { IChatResponseViewModel } from '../../../../common/model/chatViewModel.js';
 import { IChatSessionsService } from '../../../../common/chatSessionsService.js';
-import { ILanguageModelToolsConfirmationService } from '../../../../common/tools/languageModelToolsConfirmationService.js';
+import { ILanguageModelToolConfirmationRef, ILanguageModelToolsConfirmationService } from '../../../../common/tools/languageModelToolsConfirmationService.js';
 import { ILanguageModelToolsService, IToolConfirmationFeedback, ToolDataSource } from '../../../../common/tools/languageModelToolsService.js';
 import { MockChatSessionsService } from '../../../common/mockChatSessionsService.js';
 import { ITerminalChatService } from '../../../../../terminal/browser/terminal.js';
@@ -53,10 +54,11 @@ suite('ToolConfirmationSubPart', () => {
 		readonly autoApproveEnabled?: boolean;
 	}
 
-	function renderConfirmation(message: string | MarkdownString, rawInput?: object, disclaimer?: MarkdownString, terminalData?: IChatTerminalToolInvocationData, feedback?: IToolConfirmationFeedback, host?: IHostConfirmation, editableInput = false) {
+	function renderConfirmation(message: string | MarkdownString, rawInput?: object, disclaimer?: MarkdownString, terminalData?: IChatTerminalToolInvocationData, feedback?: IToolConfirmationFeedback, host?: IHostConfirmation, editableInput = false, approvalContext?: { workingDirectory: URI; confirmResults?: boolean }) {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		const menus: IAction[][] = [];
 		const openedSettings: unknown[] = [];
+		const confirmationRefs: { pre?: ILanguageModelToolConfirmationRef; post?: ILanguageModelToolConfirmationRef } = {};
 		if (host) {
 			(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(TerminalContribSettingId.EnableAutoApprove, host.autoApproveEnabled !== false);
 			instantiationService.stub(IWorkbenchEnvironmentService, { remoteAuthority: host.remoteAuthority });
@@ -64,7 +66,10 @@ suite('ToolConfirmationSubPart', () => {
 			instantiationService.stub(IPreferencesService, { openSettings: async options => { openedSettings.push(options); return undefined; } });
 		}
 		instantiationService.stub(ILanguageModelToolsService, { getTool: () => undefined });
-		instantiationService.stub(ILanguageModelToolsConfirmationService, { getPreConfirmActions: () => [] });
+		instantiationService.stub(ILanguageModelToolsConfirmationService, {
+			getPreConfirmActions: ref => { confirmationRefs.pre = ref; return []; },
+			getPostConfirmActions: ref => { confirmationRefs.post = ref; return []; },
+		});
 		instantiationService.stub(IChatToolRiskAssessmentService, { isEnabled: () => false });
 		instantiationService.stub(IChatPetService, { unlockAchievement: () => false });
 		instantiationService.stub(IChatWidgetService, {});
@@ -111,8 +116,13 @@ suite('ToolConfirmationSubPart', () => {
 			content: [{ kind: 'markdownContent', content: new MarkdownString('') }],
 			contentIndex: 0,
 		});
+		const confirmationMessages = {
+			title: terminalData ? 'Run in terminal?' : 'Allow tool call?',
+			message, disclaimer, feedback, customOptions: host?.customOptions,
+			...(approvalContext ? { workingDirectory: approvalContext.workingDirectory, confirmResults: approvalContext.confirmResults } : {}),
+		};
 		const invocation = new ChatToolInvocation({
-			confirmationMessages: { title: terminalData ? 'Run in terminal?' : 'Allow tool call?', message, disclaimer, feedback, customOptions: host?.customOptions },
+			confirmationMessages,
 			toolSpecificData: terminalData ?? (rawInput ? { kind: 'input', rawInput, editable: editableInput } : undefined),
 		}, {
 			id: 'rename_chat',
@@ -124,12 +134,30 @@ suite('ToolConfirmationSubPart', () => {
 		const part = store.add(terminalData
 			? instantiationService.createInstance(ChatTerminalToolConfirmationSubPart, invocation, terminalData, context, renderer, editorPool, () => 500, 0)
 			: instantiationService.createInstance(ToolConfirmationSubPart, invocation, context, renderer, editorPool, () => 500, 0));
-		return { part, renderedInputs, invocation, menus, openedSettings, inputModel: model };
+		return { part, renderedInputs, invocation, menus, openedSettings, inputModel: model, confirmationRefs, instantiationService, context };
 	}
 
 	function messageText(part: { readonly domNode: HTMLElement }): string | undefined {
 		return part.domNode.querySelector('.message-wrapper')?.textContent?.replace(/\u00a0/g, ' ').trim();
 	}
+
+	test('pre-execution approval actions use the prepared working directory', () => {
+		const workingDirectory = URI.file('/session-root');
+		const { confirmationRefs } = renderConfirmation('Review this tool call.', undefined, undefined, undefined, undefined, undefined, false, { workingDirectory });
+
+		assert.strictEqual(confirmationRefs.pre?.workingDirectory?.toString(), workingDirectory.toString());
+	});
+
+	test('post-execution approval actions use the prepared working directory', async () => {
+		const workingDirectory = URI.file('/session-root');
+		const fixture = renderConfirmation('Review this tool call.', undefined, undefined, undefined, undefined, undefined, false, { workingDirectory, confirmResults: true });
+		IChatToolInvocation.confirmWith(fixture.invocation, { type: ToolConfirmKind.UserAction });
+		const state = await fixture.invocation.didExecuteTool({ content: [] });
+		assert.strictEqual(state.type, IChatToolInvocation.StateKind.WaitingForPostApproval);
+		store.add(fixture.instantiationService.createInstance(ChatToolPostExecuteConfirmationPart, fixture.invocation, fixture.context));
+
+		assert.strictEqual(fixture.confirmationRefs.post?.workingDirectory?.toString(), workingDirectory.toString());
+	});
 
 	for (const markdown of [false, true]) {
 		test(`shows read-only arguments with a ${markdown ? 'markdown' : 'plain-text'} message`, () => {

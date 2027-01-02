@@ -14,7 +14,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { withChatSurfaceMeta } from '../../common/meta/agentChatSurfaceMeta.js';
-import { pathRule, permissionGrantOptionId, PermissionGrantScope } from '../../common/permissionRules.js';
+import { pathRule, permissionGrantOptionId, PermissionGrantScope, urlApprovalsToWebFetchRules } from '../../common/permissionRules.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostDefaultUrlAllowRulesConfigKey, AgentHostEditAutoApprovePatternsConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, platformRootSchema, platformSessionSchema } from '../../common/agentHostSchema.js';
 import { ISessionDataService, SESSION_ATTACHMENTS_DIRNAME } from '../../common/sessionDataService.js';
 import { DEFAULT_EDIT_AUTO_APPROVE_PATTERNS, getChatSensitiveEditLocations, mergeChatEditAutoApprovePatterns } from '../../../chat/common/chatSettings.js';
@@ -323,6 +323,29 @@ suite('SessionPermissionManager', () => {
 		].map(event => permissions.getAutoApproval(event, sessionUri))), [undefined, undefined, undefined, undefined]);
 	});
 
+	test('explicit file URL deny and ask rules restrict bare WebFetch grants', async () => {
+		setPermissionRules(['WebFetch'], ['WebFetch(file://fixture.invalid/share/blocked.txt)'], ['WebFetch(file://fixture.invalid/share/review.txt)']);
+		const event = (permissionUrl: string): IToolApprovalEvent => ({
+			toolCallId: 'tc-url',
+			session: URI.parse(sessionUri),
+			permissionKind: AgentPermissionKind.Url,
+			permissionUrl,
+		});
+		assert.deepStrictEqual({
+			denied: await permissions.isDeniedByPermissions(event('file://fixture.invalid/share/blocked.txt'), sessionUri),
+			deniedCaseVariant: await permissions.isDeniedByPermissions(event('FiLe://fixture.invalid/share/blocked.txt'), sessionUri),
+			asked: await permissions.getAutoApproval(event('file://fixture.invalid/share/review.txt'), sessionUri),
+			askedCaseVariant: await permissions.getAutoApproval(event('FiLe://fixture.invalid/share/review.txt'), sessionUri),
+			web: await permissions.getAutoApproval(event('https://fixture.invalid/page'), sessionUri),
+		}, {
+			denied: true,
+			deniedCaseVariant: true,
+			asked: undefined,
+			askedCaseVariant: undefined,
+			web: ToolCallConfirmationReason.Setting,
+		});
+	});
+
 	test('ignoring defaults preserves explicit shell decisions and never writes implicit rules into permissions', async () => {
 		configService.updateRootConfig({ [AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey]: true });
 		setPermissionRules(['Shell(custom-command *)'], [], ['Shell(echo *)']);
@@ -365,6 +388,22 @@ suite('SessionPermissionManager', () => {
 		setPermissionRules(['WebFetch(*.example.com)']);
 		const results = await Promise.all(['https://a.example.com/path', 'https://example.com', 'https://notexample.com'].map(permissionUrl => permissions.getAutoApproval({ toolCallId: 'tc-url', session: URI.parse(sessionUri), permissionKind: AgentPermissionKind.Url, permissionUrl }, sessionUri)));
 		assert.deepStrictEqual(results, [ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, undefined]);
+	});
+
+	test('mirrored wildcard URL approvals do not auto-approve non-web requests', async () => {
+		const rules = urlApprovalsToWebFetchRules({ '*': true });
+		configService.updateRootConfig({ [SessionConfigKey.Permissions]: { allow: rules.allow, deny: [], ask: rules.ask } });
+		const urls = ['https://fixture.invalid/page', 'HTTPS://fixture.invalid/page', 'http://fixture.invalid/page', 'HTTP://fixture.invalid/page', 'https://user@fixture.invalid/page', 'http://user@fixture.invalid/page', 'file:///project/notes', 'FiLe:///project/notes', 'vscode-remote://fixture.invalid/project/notes', undefined];
+		const results = await Promise.all(urls.map(permissionUrl => permissions.getAutoApproval({
+			toolCallId: 'tc-url',
+			session: URI.parse(sessionUri),
+			permissionKind: AgentPermissionKind.Url,
+			permissionUrl,
+		}, sessionUri)));
+		assert.deepStrictEqual(results, [
+			ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting,
+			undefined, undefined, undefined, undefined,
+		]);
 	});
 
 	test('root WebFetch URL-pattern grants approve matching paths but not sibling paths', async () => {
@@ -794,6 +833,13 @@ suite('SessionPermissionManager', () => {
 			[['allow-once', 'Allow Once'], ['allow-session-rules:["WebFetch(http://[::1])"]', 'Allow Fetching http://[::1] in this Session'], ['allow-always-rules:["WebFetch(http://[::1])"]', 'Always Allow Fetching http://[::1]'], ['skip', 'Skip']],
 			[['allow-once', 'Allow Once'], ['skip', 'Skip']],
 		]);
+	});
+
+	test('file URL confirmations only offer one-time approval', () => {
+		const urls = ['file://files.example.test/share/notes', 'FiLe://files.example.test/share/notes', 'FILE://files.example.test/share/notes'];
+		assert.deepStrictEqual(urls.map(permissionUrl => permissions.createToolReadyAction(
+			confirmationSignal({ permissionKind: AgentPermissionKind.Url, permissionUrl }), sessionUri, 'turn'
+		).options?.map(option => option.id)), urls.map(() => ['allow-once', 'skip']));
 	});
 
 	for (const scope of ['session', 'always']) {

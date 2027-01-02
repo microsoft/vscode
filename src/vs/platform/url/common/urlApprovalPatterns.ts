@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { matchesSomeScheme, Schemas } from '../../../base/common/network.js';
 import { URI } from '../../../base/common/uri.js';
 import { isURLSafeForTrust, normalizeURLForTrust, normalizeURLPattern, serializeURLPattern } from './trustedDomains.js';
 import { testUrlMatchesGlob } from './urlGlob.js';
@@ -13,6 +14,15 @@ import { testUrlMatchesGlob } from './urlGlob.js';
 export interface IUrlApprovalSettings {
 	approveRequest?: boolean;
 	approveResponse?: boolean;
+}
+
+/** Distinguishes explicit non-web schemes from scheme-less hosts with numeric or wildcard ports. */
+export function isNonWebUrlPattern(pattern: string): boolean {
+	if (/^file:/i.test(pattern)) {
+		return true;
+	}
+	const scheme = /^(?<scheme>[a-z][a-z0-9+.-]*):(?=[^0-9*]|$)/i.exec(pattern)?.groups?.scheme?.toLowerCase();
+	return scheme !== undefined && scheme !== Schemas.http && scheme !== Schemas.https;
 }
 
 function getUrlApprovalValue(settings: boolean | IUrlApprovalSettings, checkRequest: boolean): boolean | undefined {
@@ -26,8 +36,12 @@ function normalizeSafeURL(url: URI): URI | undefined {
 	if (!isURLSafeForTrust(url)) {
 		return undefined;
 	}
-	const normalized = normalizeURLForTrust(url);
+	const normalized = normalizeURLForTrust(matchesSomeScheme(url, Schemas.http, Schemas.https) ? url.with({ scheme: url.scheme.toLowerCase() }) : url);
 	return isURLSafeForTrust(normalized) ? normalized : undefined;
+}
+
+function normalizeApprovalPattern(pattern: string): string {
+	return normalizeURLPattern(pattern).replace(/^https?:\/\//i, scheme => scheme.toLowerCase());
 }
 
 /**
@@ -125,15 +139,23 @@ export function isUrlApproved(
 	approvedUrls: Record<string, boolean | IUrlApprovalSettings>,
 	checkRequest: boolean
 ): boolean {
+	if (matchesSomeScheme(url, Schemas.file)) {
+		return false;
+	}
+
+	const webUrl = matchesSomeScheme(url, Schemas.http, Schemas.https);
 	const normalizedUrl = normalizeSafeURL(url);
 	if (!normalizedUrl) {
-		const settings = approvedUrls['*'];
+		const settings = webUrl ? approvedUrls['*'] : undefined;
 		return settings === undefined ? false : getUrlApprovalValue(settings, checkRequest) ?? false;
 	}
 
 	for (const [pattern, settings] of Object.entries(approvedUrls)) {
+		if (pattern === '*' && !webUrl) {
+			continue;
+		}
 		// Check if URL matches this pattern
-		if (testUrlMatchesGlob(normalizedUrl, normalizeURLPattern(pattern))) {
+		if (testUrlMatchesGlob(normalizedUrl, normalizeApprovalPattern(pattern))) {
 			const value = getUrlApprovalValue(settings, checkRequest);
 			if (value !== undefined) {
 				return value;
@@ -164,7 +186,7 @@ export function getMatchingPattern(
 	// Check patterns in order of specificity (most specific first)
 	for (const pattern of patterns) {
 		for (const approvedPattern of Object.keys(approvedUrls)) {
-			const normalizedPattern = normalizeURLPattern(approvedPattern);
+			const normalizedPattern = normalizeApprovalPattern(approvedPattern);
 			if (testUrlMatchesGlob(normalizedUrl, normalizedPattern) && testUrlMatchesGlob(URI.parse(pattern), normalizedPattern)) {
 				return approvedPattern;
 			}

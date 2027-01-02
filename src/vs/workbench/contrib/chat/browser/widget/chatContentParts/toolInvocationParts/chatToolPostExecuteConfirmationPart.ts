@@ -79,7 +79,8 @@ export class ChatToolPostExecuteConfirmationPart extends AbstractToolConfirmatio
 		const confirmActions = this.confirmationService.getPostConfirmActions({
 			toolId: this.toolInvocation.toolId,
 			source: this.toolInvocation.source,
-			parameters: state.parameters
+			parameters: state.parameters,
+			workingDirectory: state.confirmationMessages?.workingDirectory,
 		});
 
 		for (const action of confirmActions) {

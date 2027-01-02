@@ -108,6 +108,7 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 				parameters: state.parameters,
 				externalReadTarget: state.confirmationMessages?.externalReadTarget,
 				chatSessionResource: this.context.element.sessionResource,
+				workingDirectory: state.confirmationMessages?.workingDirectory,
 				combination,
 			});
 
