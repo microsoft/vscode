@@ -17,6 +17,7 @@ class AICodeAction extends vscode.CodeAction {
 
 export interface ImageCodeAction extends AICodeAction {
 	resolvedImagePath: string;
+	initialSelection?: vscode.Selection;
 	type: 'generate' | 'refine';
 	isUrl: boolean;
 }
@@ -78,6 +79,7 @@ export class QuickFixesProvider implements vscode.CodeActionProvider {
 						type: altTextQuickFixes.type,
 						resolvedImagePath: altTextQuickFixes.resolvedImagePath,
 						isUrl: altTextQuickFixes.isUrl,
+						initialSelection: altTextQuickFixes.initialSelection,
 					}
 				],
 			};
@@ -140,36 +142,22 @@ export class QuickFixesProvider implements vscode.CodeActionProvider {
 			return;
 		}
 		const currentLine = document.lineAt(range.start.line).text;
-		const generateImagePath = extractImageAttributes(currentLine);
-		const refineImagePath = extractImageAttributes(currentLine, true);
-		if (!generateImagePath && !refineImagePath) {
+		const image = extractImageAttributes(currentLine, range.start.character);
+		if (!image) {
 			return;
 		}
 
-		if (generateImagePath) {
-			const isUrl = this.isValidUrl(generateImagePath);
-			const resolvedImagePath = isUrl ? generateImagePath : path.resolve(path.dirname(document.uri.fsPath), generateImagePath);
-			return {
-				title: vscode.l10n.t('Generate alt text'),
-				kind: vscode.CodeActionKind.QuickFix,
-				resolvedImagePath,
-				type: 'generate',
-				isUrl,
-				isAI: true,
-			};
-		} else if (refineImagePath) {
-			const isUrl = this.isValidUrl(refineImagePath);
-			const resolvedImagePath = isUrl ? refineImagePath : path.resolve(path.dirname(document.uri.fsPath), refineImagePath);
-			return {
-				title: vscode.l10n.t('Refine alt text'),
-				kind: vscode.CodeActionKind.QuickFix,
-				resolvedImagePath,
-				type: 'refine',
-				isUrl,
-				isAI: true,
-			};
-		}
-
+		const { imagePath, hasAltText, altTextRange } = image;
+		const isUrl = this.isValidUrl(imagePath);
+		return {
+			title: hasAltText ? vscode.l10n.t('Refine alt text') : vscode.l10n.t('Generate alt text'),
+			kind: vscode.CodeActionKind.QuickFix,
+			resolvedImagePath: isUrl ? imagePath : path.resolve(path.dirname(document.uri.fsPath), imagePath),
+			initialSelection: altTextRange && new vscode.Selection(range.start.line, altTextRange.start, range.start.line, altTextRange.end),
+			type: hasAltText ? 'refine' : 'generate',
+			isUrl,
+			isAI: true,
+		};
 	}
 
 	private isValidUrl(imagePath: string): boolean {

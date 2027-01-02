@@ -257,7 +257,11 @@ ${message}`,
 			const fullQuery = arg.type === 'generate' ? baseQuery : `Refine the existing alt text for clarity and usefulness for screen readers. ${baseQuery}`;
 
 			const uri = arg.isUrl ? URI.parse(arg.resolvedImagePath) : URI.file(arg.resolvedImagePath);
-			return vscode.commands.executeCommand('vscode.editorChat.start', { message: fullQuery, attachments: [uri], autoSend: true, initialRange: vscode.window.activeTextEditor?.selection });
+			const initialSelection = 'initialSelection' in arg && arg.initialSelection instanceof vscode.Selection ? arg.initialSelection : undefined;
+			const message = initialSelection
+				? `${fullQuery} Change only the selected Markdown alt text on line ${initialSelection.start.line + 1}, starting at column ${initialSelection.start.character + 1}. Leave all other images unchanged.`
+				: fullQuery;
+			return vscode.commands.executeCommand('vscode.editorChat.start', { message, attachments: [uri], autoSend: true, initialSelection, initialRange: initialSelection ?? vscode.window.activeTextEditor?.selection });
 		}
 	};
 
