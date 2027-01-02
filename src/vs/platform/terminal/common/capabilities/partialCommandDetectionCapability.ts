@@ -61,8 +61,17 @@ export class PartialCommandDetectionCapability extends DisposableStore implement
 			const marker = this._terminal.registerMarker(0);
 			if (marker) {
 				this._commands.push(marker);
+				// The marker is disposed when its line is removed from the scrollback
+				marker.onDispose(() => this._removeCommand(marker));
 				this._onCommandFinished.fire(marker);
 			}
+		}
+	}
+
+	private _removeCommand(marker: IMarker): void {
+		const index = this._commands.indexOf(marker);
+		if (index !== -1) {
+			this._commands.splice(index, 1);
 		}
 	}
 
