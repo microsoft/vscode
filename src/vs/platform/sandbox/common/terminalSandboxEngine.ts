@@ -573,7 +573,11 @@ export class TerminalSandboxEngine extends Disposable {
 		const seen = new Set<string>();
 		const result: ITerminalSandboxCommand[] = [];
 		for (const command of commandDetails) {
-			const normalizedCommand = { keyword: command.keyword.toLowerCase(), args: [...command.args] };
+			const normalizedCommand: ITerminalSandboxCommand = {
+				keyword: command.keyword.toLowerCase(),
+				args: [...command.args],
+				...(command.environmentAssignments?.length ? { environmentAssignments: [...command.environmentAssignments] } : undefined),
+			};
 			const key = JSON.stringify(normalizedCommand);
 			if (!seen.has(key)) {
 				seen.add(key);

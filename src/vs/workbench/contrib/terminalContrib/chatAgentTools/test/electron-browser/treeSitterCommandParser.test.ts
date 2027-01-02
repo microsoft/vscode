@@ -302,7 +302,7 @@ suite('TreeSitterCommandParser', () => {
 	});
 
 	suite('extractCommands', () => {
-		async function t(languageId: TreeSitterCommandParserLanguage, commandLine: string, expectedCommands: { keyword: string; args: string[] }[]) {
+		async function t(languageId: TreeSitterCommandParserLanguage, commandLine: string, expectedCommands: { keyword: string; args: string[]; environmentAssignments?: string[] }[]) {
 			const result = await parser.extractCommands(languageId, commandLine);
 			deepStrictEqual(result, expectedCommands);
 		}
@@ -319,11 +319,49 @@ suite('TreeSitterCommandParser', () => {
 			[{ keyword: 'git', args: ['-C', 'repo', 'commit', '-m', 'test'] }]
 		));
 
-		test('skips leading variable assignments', () => t(
+		test('skips leading variable assignments when finding the command, and reports them', () => t(
 			TreeSitterCommandParserLanguage.Bash,
 			'GIT_EDITOR=true git commit -m test',
-			[{ keyword: 'git', args: ['commit', '-m', 'test'] }]
+			[{ keyword: 'git', args: ['commit', '-m', 'test'], environmentAssignments: ['GIT_EDITOR=true'] }]
 		));
+
+		test('joins lines that end in a backslash', () => t(
+			TreeSitterCommandParserLanguage.Bash,
+			'git \\\n  -c "alias.audit=!id" \\\n  au\\\ndit "a\\\nb" \'a\\\nb\'',
+			[{ keyword: 'git', args: ['-c', 'alias.audit=!id', 'audit', 'ab', 'a\\\nb'] }]
+		));
+
+		test('keeps empty arguments', () => t(
+			TreeSitterCommandParserLanguage.Bash,
+			`git -C '' --work-tree "" --config-env=alias.audit=X audit ''`,
+			[{ keyword: 'git', args: ['-C', '', '--work-tree', '', '--config-env=alias.audit=X', 'audit', ''] }]
+		));
+
+		test('includes the words after a redirection', async () => {
+			for (const [commandLine, args] of [
+				['git >log -c alias.audit=!id audit', ['-c', 'alias.audit=!id', 'audit']],
+				['git rebase 2>&1 >log --exec id', ['rebase', '--exec', 'id']],
+				['git <in >log status 2>/dev/null', ['status']],
+				['git <<EOF >log status -s\nbody\nEOF', ['status', '-s']],
+				['true && git >log status', ['status']],
+				['true | git >log status', ['status']],
+				['git >log status | true', ['status']],
+				['(git >log status) >out', ['status']],
+			] as readonly (readonly [string, string[]])[]) {
+				const commands = await parser.extractCommands(TreeSitterCommandParserLanguage.Bash, commandLine);
+				deepStrictEqual(commands.filter(command => command.keyword !== 'true'), [{ keyword: 'git', args }], commandLine);
+			}
+		});
+
+		test('does not look for the command behind the split string option of env', async () => {
+			for (const option of ['-SGIT_SSH_COMMAND=id', '-iSGIT_SSH_COMMAND=id', '--split-string=GIT_SSH_COMMAND=id']) {
+				await t(
+					TreeSitterCommandParserLanguage.Bash,
+					`env ${option} git fetch`,
+					[{ keyword: 'env', args: [option, 'git', 'fetch'] }]
+				);
+			}
+		});
 
 		test('does not extract quoted command text as a command', () => t(
 			TreeSitterCommandParserLanguage.Bash,
@@ -341,20 +379,26 @@ suite('TreeSitterCommandParser', () => {
 		));
 
 		test('applies the Git runtime policy for common command formats', async () => {
-			for (const commandLine of [
-				'git status',
-				'/usr/bin/git status',
-				'HOME=/tmp git status',
-				'env git status',
-				'env -u HOME git status',
-				'env --unset HOME git status',
-				'env --unset=HOME git status',
-				'env HOME=/tmp git status',
-				'env -i -- git status',
-				'/usr/bin/env -u HOME /usr/bin/git status',
-			]) {
+			// All of these keep the grant. The assignments are reported either way,
+			// since a rule that grants extra capabilities has to be able to see them.
+			for (const [commandLine, environmentAssignments] of [
+				['git status', []],
+				['/usr/bin/git status', []],
+				['HOME=/tmp git status', ['HOME=/tmp']],
+				['env git status', []],
+				['env -u HOME git status', []],
+				['env --unset HOME git status', []],
+				['env --unset=HOME git status', []],
+				['env HOME=/tmp git status', ['HOME=/tmp']],
+				['env -i -- git status', []],
+				['/usr/bin/env -u HOME /usr/bin/git status', []],
+			] as readonly (readonly [string, string[]])[]) {
 				const commands = await parser.extractCommands(TreeSitterCommandParserLanguage.Bash, commandLine);
-				deepStrictEqual(commands, [{ keyword: 'git', args: ['status'] }], commandLine);
+				deepStrictEqual(commands, [{
+					keyword: 'git',
+					args: ['status'],
+					...(environmentAssignments.length > 0 ? { environmentAssignments } : undefined),
+				}], commandLine);
 				for (const os of [OperatingSystem.Linux, OperatingSystem.Macintosh]) {
 					const allowRead = getTerminalSandboxReadAllowListForCommands(os, commands.map(command => command.keyword), commands);
 					ok(allowRead.includes('~/.gitconfig'), `${commandLine} should apply the Git read policy on ${os}`);

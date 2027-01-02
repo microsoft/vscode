@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { Parser, Query, QueryCapture, Tree } from '@vscode/tree-sitter-wasm';
+import type { Node, Parser, Query, QueryCapture, Tree } from '@vscode/tree-sitter-wasm';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
 import { BugIndicatingError, ErrorNoTelemetry } from '../../../../../base/common/errors.js';
 import { Lazy } from '../../../../../base/common/lazy.js';
@@ -116,13 +116,16 @@ export class TreeSitterCommandParser extends Disposable {
 	 * Example: `PATH=/bin /usr/bin/git commit -S -m "test" && npm install`
 	 * returns:
 	 * `[
-	 * 	{ keyword: 'git', args: ['commit', '-S', '-m', 'test'] },
+	 * 	{ keyword: 'git', args: ['commit', '-S', '-m', 'test'], environmentAssignments: ['PATH=/bin'] },
 	 * 	{ keyword: 'npm', args: ['install'] }
 	 * ]`.
 	 */
 	async extractCommands(languageId: TreeSitterCommandParserLanguage, commandLine: string): Promise<ITerminalSandboxCommand[]> {
+		const commandTexts = languageId === TreeSitterCommandParserLanguage.Bash
+			? (await this._queryTree(languageId, commandLine, '(command) @command')).map(e => this._getBashCommandText(e.node))
+			: await this.extractSubCommands(languageId, commandLine);
 		const commands: ITerminalSandboxCommand[] = [];
-		for (const commandText of await this.extractSubCommands(languageId, commandLine)) {
+		for (const commandText of commandTexts) {
 			const command = this._parseCommand(commandText);
 			if (command) {
 				commands.push(command);
@@ -215,13 +218,45 @@ export class TreeSitterCommandParser extends Disposable {
 	}
 
 	/**
+	 * Returns the text of a command and the words after its redirections. The
+	 * grammar makes those part of the redirection: in `git >log status` the
+	 * command is `git`, and `status` is a second destination.
+	 */
+	private _getBashCommandText(command: Node): string {
+		// A redirection after a list or a pipeline belongs to its last command.
+		let body = command;
+		while (body.parent && ['list', 'pipeline', 'negated_command'].includes(body.parent.type) && body.parent.lastNamedChild?.id === body.id) {
+			body = body.parent;
+		}
+		if (body.parent?.type !== 'redirected_statement') {
+			return command.text;
+		}
+		return [command.text, ...this._getWordsAfterRedirects(body.parent)].join(' ');
+	}
+
+	private _getWordsAfterRedirects(node: Node): string[] {
+		const words: string[] = [];
+		for (const redirect of node.childrenForFieldName('redirect')) {
+			if (redirect?.type === 'heredoc_redirect') {
+				words.push(...redirect.childrenForFieldName('argument').map(e => e?.text ?? ''), ...this._getWordsAfterRedirects(redirect));
+			} else if (redirect) {
+				// `>&-` closes the descriptor and has no destination.
+				words.push(...redirect.childrenForFieldName('destination').slice(redirect.text.includes('&-') ? 0 : 1).map(e => e?.text ?? ''));
+			}
+		}
+		return words;
+	}
+
+	/**
 	 * Parses a single tree-sitter command node into command details, ignoring
 	 * leading environment variable assignments such as `NODE_ENV=test npm run build`.
 	 */
 	private _parseCommand(commandText: string): ITerminalSandboxCommand | undefined {
 		const tokens = this._splitCommandTokens(commandText);
+		const environmentAssignments: string[] = [];
 		let commandIndex = 0;
 		while (commandIndex < tokens.length && this._isVariableAssignment(tokens[commandIndex])) {
+			environmentAssignments.push(tokens[commandIndex]);
 			commandIndex++;
 		}
 
@@ -232,6 +267,11 @@ export class TreeSitterCommandParser extends Disposable {
 		if (keyword === 'env') {
 			const wrappedCommandIndex = this._getEnvWrappedCommandIndex(tokens, commandIndex + 1);
 			if (wrappedCommandIndex !== undefined) {
+				for (const token of tokens.slice(commandIndex + 1, wrappedCommandIndex)) {
+					if (this._isVariableAssignment(token)) {
+						environmentAssignments.push(token);
+					}
+				}
 				commandIndex = wrappedCommandIndex;
 				keyword = this._normalizeCommandKeyword(tokens[commandIndex] ?? '');
 				if (!keyword) {
@@ -243,6 +283,9 @@ export class TreeSitterCommandParser extends Disposable {
 		return {
 			keyword,
 			args: tokens.slice(commandIndex + 1),
+			// Left off entirely when the command has no prefix assignments, so the
+			// common case keeps the shape it had.
+			...(environmentAssignments.length > 0 ? { environmentAssignments } : undefined),
 		};
 	}
 
@@ -256,6 +299,10 @@ export class TreeSitterCommandParser extends Disposable {
 				return i + 1 < tokens.length ? i + 1 : undefined;
 			}
 			if (token === '-' || token.startsWith('-')) {
+				// The value of `-S` holds more arguments, which can include assignments.
+				if (/^(-[i0v]*S|--s)/.test(token)) {
+					return undefined;
+				}
 				const option = token.includes('=') ? token.substring(0, token.indexOf('=')) : token;
 				if (!token.includes('=') && envOptionsWithValue.has(option)) {
 					i++;
@@ -269,17 +316,22 @@ export class TreeSitterCommandParser extends Disposable {
 
 	/**
 	 * Splits enough shell syntax for sandbox allow-listing: whitespace separates
-	 * tokens, quotes are removed, and backslash escapes preserve the escaped char.
+	 * tokens, quotes are removed, and backslash escapes preserve the escaped char
+	 * unless it is a line break. A pair of quotes with nothing in it is a token.
 	 */
 	private _splitCommandTokens(commandText: string): string[] {
 		const tokens: string[] = [];
 		let current = '';
 		let quote: '\'' | '"' | undefined;
+		let hasQuotes = false;
 		let escaping = false;
 
 		for (const char of commandText.trim()) {
 			if (escaping) {
-				current += char;
+				// The shell drops an escaped line break, which continues the line.
+				if (char !== '\n') {
+					current += char;
+				}
 				escaping = false;
 				continue;
 			}
@@ -300,13 +352,15 @@ export class TreeSitterCommandParser extends Disposable {
 
 			if (char === '\'' || char === '"') {
 				quote = char;
+				hasQuotes = true;
 				continue;
 			}
 
 			if (/\s/.test(char)) {
-				if (current) {
+				if (current || hasQuotes) {
 					tokens.push(current);
 					current = '';
+					hasQuotes = false;
 				}
 				continue;
 			}
@@ -318,7 +372,7 @@ export class TreeSitterCommandParser extends Disposable {
 			current += '\\';
 		}
 
-		if (current) {
+		if (current || hasQuotes) {
 			tokens.push(current);
 		}
 

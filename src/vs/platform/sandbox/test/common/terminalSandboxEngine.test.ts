@@ -17,7 +17,7 @@ import { AgentNetworkDomainSettingId } from '../../../networkFilter/common/setti
 import type { ISandboxDependencyStatus, } from '../../common/sandboxHelperService.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId, isTerminalSandboxSupported } from '../../common/settings.js';
 import { ITerminalSandboxEngineHost, ITerminalSandboxRuntimeInfo, TerminalSandboxEngine } from '../../common/terminalSandboxEngine.js';
-import { type ITerminalSandboxResolvedNetworkDomains, TerminalSandboxPrerequisiteCheck, TerminalSandboxPreCheckRemediation } from '../../common/terminalSandboxService.js';
+import { type ITerminalSandboxCommand, type ITerminalSandboxResolvedNetworkDomains, TerminalSandboxPrerequisiteCheck, TerminalSandboxPreCheckRemediation } from '../../common/terminalSandboxService.js';
 
 suite('TerminalSandboxEngine', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -565,6 +565,31 @@ suite('TerminalSandboxEngine', () => {
 		ok(config.filesystem.denyRead.includes('/real/deny-read'), 'Configured denyRead symlink target should be included');
 		ok(config.filesystem.denyWrite.includes('/deny-write-link'), 'Configured denyWrite symlink should be preserved');
 		ok(config.filesystem.denyWrite.includes('/real/deny-write'), 'Configured denyWrite symlink target should be included');
+	});
+
+	test('withholds the GnuPG grant from a Git command that can run a supplied program', async () => {
+		const engine = store.add(instantiationService.createInstance(TerminalSandboxEngine, createHost()));
+
+		async function getGnuPGAccess(commandLine: string, command: ITerminalSandboxCommand) {
+			await engine.wrapCommand(commandLine, false, 'bash', undefined, [command]);
+			const configPath = await engine.getSandboxConfigPath();
+			ok(configPath, 'Config path should be defined');
+			const config = JSON.parse(createdFiles.get(configPath)!);
+			return {
+				sockets: config.network.allowAllUnixSockets === true,
+				read: config.filesystem.allowRead.includes('/home/user/.gnupg'),
+				write: config.filesystem.allowWrite.includes('/home/user/.gnupg'),
+			};
+		}
+
+		const granted = { sockets: true, read: true, write: true };
+		const withheld = { sockets: false, read: false, write: false };
+
+		deepStrictEqual(await getGnuPGAccess('git fetch', { keyword: 'git', args: ['fetch'] }), granted);
+		// Only the assignment differs from the command before it.
+		deepStrictEqual(await getGnuPGAccess('GIT_SSH_COMMAND=id git fetch', { keyword: 'git', args: ['fetch'], environmentAssignments: ['GIT_SSH_COMMAND=id'] }), withheld);
+		deepStrictEqual(await getGnuPGAccess('git commit -S', { keyword: 'git', args: ['commit', '-S'] }), granted);
+		deepStrictEqual(await getGnuPGAccess(`git -c alias.audit='!id' audit`, { keyword: 'git', args: ['-c', 'alias.audit=!id', 'audit'] }), withheld);
 	});
 
 	test('keeps filesystem paths without symlinks when writing the config', async () => {
