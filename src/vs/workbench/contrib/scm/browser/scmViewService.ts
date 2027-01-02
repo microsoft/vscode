@@ -134,6 +134,7 @@ export class SCMViewService implements ISCMViewService {
 	readonly selectionModeConfig: IObservable<ISCMRepositorySelectionMode>;
 	readonly graphShowIncomingChangesConfig: IObservable<boolean>;
 	readonly graphShowOutgoingChangesConfig: IObservable<boolean>;
+	readonly graphDefaultHistoryFilterConfig: IObservable<'auto' | 'all'>;
 	readonly showStructuralDiff: IObservable<boolean>;
 	/** The user's choice from the View & Sort menu, which is only shown while `scm.structuralDiff.enabled` is set. */
 	private readonly showStructuralDiffChoice: ISettableObservable<boolean>;
@@ -267,6 +268,9 @@ export class SCMViewService implements ISCMViewService {
 		const explorerEnabledConfig = observableConfigValue<boolean>('scm.repositories.explorer', false, this.configurationService);
 		this.graphShowIncomingChangesConfig = observableConfigValue<boolean>('scm.graph.showIncomingChanges', true, this.configurationService);
 		this.graphShowOutgoingChangesConfig = observableConfigValue<boolean>('scm.graph.showOutgoingChanges', true, this.configurationService);
+		const defaultHistoryFilterConfig = observableConfigValue<string>('scm.graph.defaultHistoryFilter', 'auto', this.configurationService);
+		// Settings files are not validated against the enum at runtime, so normalize unknown values.
+		this.graphDefaultHistoryFilterConfig = derived(reader => defaultHistoryFilterConfig.read(reader) === 'all' ? 'all' : 'auto');
 		this.selectionModeConfig = observableConfigValue<ISCMRepositorySelectionMode>('scm.repositories.selectionMode', ISCMRepositorySelectionMode.Multiple, this.configurationService);
 		this.explorerEnabledConfig = derived(reader => {
 			return explorerEnabledConfig.read(reader) === true && this.selectionModeConfig.read(reader) === ISCMRepositorySelectionMode.Single;

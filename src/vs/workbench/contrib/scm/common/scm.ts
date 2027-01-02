@@ -262,6 +262,7 @@ export interface ISCMViewService {
 	readonly explorerEnabledConfig: IObservable<boolean>;
 	readonly graphShowIncomingChangesConfig: IObservable<boolean>;
 	readonly graphShowOutgoingChangesConfig: IObservable<boolean>;
+	readonly graphDefaultHistoryFilterConfig: IObservable<'auto' | 'all'>;
 
 	repositories: ISCMRepository[];
 	readonly onDidChangeRepositories: Event<ISCMViewVisibleRepositoryChangeEvent>;
