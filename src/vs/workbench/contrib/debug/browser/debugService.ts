@@ -61,6 +61,9 @@ import { DebugMemoryFileSystemProvider } from './debugMemory.js';
 import { DebugSession } from './debugSession.js';
 import { DebugTaskRunner, TaskRunResult } from './debugTaskRunner.js';
 
+/** How long a restart waits for the old adapter to disconnect and end. Longer than the timeout of the 'disconnect' request. */
+const RESTART_STOP_TIMEOUT = 5000;
+
 export class DebugService implements IDebugService {
 	declare readonly _serviceBrand: undefined;
 
@@ -964,14 +967,25 @@ export class DebugService implements IDebugService {
 		const shouldFocus = !!this.viewModel.focusedSession && session.getId() === this.viewModel.focusedSession.getId();
 		return doRestart(async () => {
 			// If the restart is automatic  -> disconnect, otherwise -> terminate #55064
-			if (isAutoRestart) {
-				await session.disconnect(true);
-			} else {
-				await session.terminate(true);
-			}
+			const stop = () => isAutoRestart ? session.disconnect(true) : session.terminate(true);
+			await stop();
 
 			return new Promise<boolean>((c, e) => {
 				setTimeout(async () => {
+					// The adapter can respond to 'terminate' before it is done. Starting the session again would then
+					// drop the old adapter without reporting that the session ended (#246811).
+					if (session.state !== State.Inactive) {
+						const ended = Event.toPromise(session.onDidEndAdapter);
+						try {
+							// Terminating a second time disconnects the adapter, which might never finish
+							await raceTimeout(Promise.all([stop(), ended]), RESTART_STOP_TIMEOUT);
+						} catch (error) {
+							return e(error);
+						} finally {
+							ended.cancel();
+						}
+					}
+
 					const taskResult = await runTasks();
 					if (taskResult !== TaskRunResult.Success) {
 						return c(false);
