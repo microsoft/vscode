@@ -445,7 +445,8 @@
 	}
 
 	.monaco-list-row.selected .session-title,
-	.monaco-list-row.selected .session-chat-title {
+	.monaco-list-row.selected .session-chat-title,
+	.monaco-list:focus .monaco-list-row.selected .session-history-size {
 		color: unset;
 	}
 
@@ -971,6 +972,7 @@
 
 	&.renaming {
 		.session-title,
+		.session-title-row > .session-history-size,
 		.session-compact-hover-description,
 		.session-search-hint-title,
 		.session-pending-voice-indicator,
@@ -1279,6 +1281,16 @@
 
 .session-meta-separator {
 	flex: none;
+}
+
+.session-meta-item.session-history-size {
+	flex: none;
+	color: var(--vscode-list-warningForeground);
+	font-size: var(--vscode-fontSize-label2);
+}
+
+.session-title-row > .session-history-size {
+	margin-left: var(--vscode-spacing-size60);
 }
 
 .session-nested-summary {
@@ -1754,6 +1766,7 @@
 
 	&.renaming {
 		.session-chat-title,
+		.session-chat-title-row > .session-history-size,
 		.session-search-hint-title {
 			display: none;
 		}

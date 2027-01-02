@@ -3,12 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ThrottlerByKey } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../../base/common/network.js';
-import { autorun, constObservable, IObservable, observableFromEvent, runOnChange } from '../../../../../../base/common/observable.js';
-import { basename, dirname, isEqualOrParent, joinPath, relativePath } from '../../../../../../base/common/resources.js';
+import { autorun, constObservable, IObservable, observableFromEvent, observableValue, runOnChange } from '../../../../../../base/common/observable.js';
+import { basename, dirname, getComparisonKey, isEqualOrParent, joinPath, relativePath } from '../../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
@@ -20,6 +21,7 @@ import { workspacelessScratchDir } from '../../../../../../platform/agentHost/co
 import { findDevContainerSample, getDevContainerSampleUrl } from '../../../../../../platform/agentHost/common/devContainerSamples.js';
 import { type ISessionGitState, readSessionEhcliAdoptable } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
@@ -48,7 +50,7 @@ import { IFocusedSessionHostService, ISessionHostService } from '../../../../../
 import { ISessionsRecentWorkspacesService } from '../../../browser/sessionsRecentWorkspacesService.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { IGitHubService } from '../../../browser/github/githubService.js';
-import { CopilotCLISessionType } from './baseAgentHostSessionsProvider.js';
+import { CopilotCLISessionType, type IAgentHostAdapterOptions } from './baseAgentHostSessionsProvider.js';
 import { DevContainerAgentHostSessionsProvider } from './devContainerAgentHostSessionsProvider.js';
 import { ReconnectableAgentHostAutomationStore } from './reconnectableAgentHostAutomationStore.js';
 import { IChatViewSessionsListService } from '../../../../chat/common/chatViewSessionsListService.js';
@@ -86,6 +88,7 @@ export class LocalAgentHostSessionsProvider extends DevContainerAgentHostSession
 
 	/** Whether it surfaces every agent, as the Agents window does, rather than only the agents editor windows show. */
 	private readonly _surfacesAllAgents: IObservable<boolean>;
+	private readonly _historySizeChecks = this._register(new ThrottlerByKey<string>());
 	override get order(): number {
 		return -1;
 	}
@@ -203,6 +206,7 @@ export class LocalAgentHostSessionsProvider extends DevContainerAgentHostSession
 		@IUriIdentityService uriIdentityService: IUriIdentityService,
 		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
 		@IChatViewSessionsListService chatViewSessionsListService: IChatViewSessionsListService,
+		@IFileService private readonly _fileService: IFileService,
 	) {
 		super(chatSessionsService, chatService, chatWidgetService, languageModelsService, _configurationService, logService, gitHubService, instantiationService, sessionHostService, focusedSessionHostService, activeClientService, mcpAppToolsService, storageService, dialogService, workspaceTrustManagementService, recentWorkspacesService, uriIdentityService);
 		this.initializeDevContainerSupport(devContainerAgentHostService, sessionsProvidersService, workspaceTrustRequestService);
@@ -395,8 +399,32 @@ export class LocalAgentHostSessionsProvider extends DevContainerAgentHostSession
 		return `${LOCAL_RESOURCE_SCHEME_PREFIX}${provider}`;
 	}
 
+	private readonly _createHistorySize: IAgentHostAdapterOptions['createHistorySize'] = (provider, session, chat) => {
+		if (provider !== CopilotCLISessionType.id) {
+			return undefined;
+		}
+		const bytes = observableValue<number | undefined>(this, undefined);
+		return {
+			bytes,
+			refresh: () => this._historySizeChecks.queue(getComparisonKey(chat ?? session), async () => {
+				let size: number | undefined;
+				try {
+					const file = await this._agentHostService.getSessionStateFile(session, chat);
+					size = file?.scheme === Schemas.file ? (await this._fileService.stat(file)).size : undefined;
+				} catch (error) {
+					if (!(error instanceof Error) || toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+						this._logService.warn('[LocalAgentHostSessionsProvider] Failed to check chat history size', error);
+						return;
+					}
+				}
+				bytes.set(size, undefined);
+			}),
+		};
+	};
+
 	protected _adapterOptions(agentProvider: string) {
 		return {
+			createHistorySize: this._createHistorySize,
 			readOnly: observableFromEvent(this, this._configurationService.onDidChangeConfiguration, () => this._isAgentDisabledByPolicy(agentProvider)),
 			supportsCanvasPresentation: (agentProvider: string) => agentProvider === CopilotCLISessionType.id,
 			// The local host is this build's, which takes chat folder changes from the Agents window only
