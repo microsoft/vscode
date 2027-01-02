@@ -26,6 +26,8 @@ import { IDefaultAccountService } from '../../../../platform/defaultAccount/comm
 import { ManagedSettingsFreshnessState } from '../../../../platform/policy/common/managedSettingsFreshness.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IWorkbenchAssignmentService } from '../../assignment/common/assignmentService.js';
+import { getArcDiffAssignment } from '../../assignment/common/arcDiffAssignment.js';
+import { arcDiffTreatment } from '../../../../platform/telemetry/common/arcDiffExperiment.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
 import { AccountPolicyGateUnsatisfiedReason, IAccountPolicyGateService } from '../../policies/common/accountPolicyService.js';
 import { EditorRemoteAgentHostServiceClient } from '../browser/editorRemoteAgentHostServiceClient.js';
@@ -118,6 +120,10 @@ class AgentHostPrewarmer extends Disposable {
 			type: ActionType.RootConfigChanged,
 			config: { [CopilotCliVSCodeAssignmentContextKey]: context },
 		});
+		const arc = await getArcDiffAssignment(this.assignmentService);
+		if (request === this._assignmentContextRequest && context && arc !== undefined) {
+			this.agentHostService.dispatch(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [arcDiffTreatment]: arc } });
+		}
 	}
 }
 

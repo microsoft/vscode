@@ -45,7 +45,7 @@ export class ArcTracker {
 	}
 }
 
-function toArcTextEdit(edit: BaseStringEdit): IArcTextEdit {
+export function toArcTextEdit(edit: BaseStringEdit): IArcTextEdit {
 	return {
 		replacements: edit.replacements.map(replacement => ({
 			start: replacement.replaceRange.start,

@@ -6,10 +6,33 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IArcTextReplacement } from '../../../../base/common/editArcTracker.js';
-import { computeDetailedDiff, computeDiffCounts, computeDiffHunks } from '../../node/diffWorkerMain.js';
+import { computeDetailedDiff, computeDiffCounts, computeDiffHunks, computeWasmDiffCounts } from '../../node/diffWorkerMain.js';
+import { FileAccess, nodeModulesPath } from '../../../../base/common/network.js';
 
 suite('Agent Host Diff Worker', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('raw WASM preserves short matches and the git line counts', async () => {
+		const url = FileAccess.asFileUri(`${nodeModulesPath}/@vscode/diff/dist/index.js`).toString(true);
+		const result = await computeWasmDiffCounts('a a😀a\r\n', 'b b😀b\r\n', 5000, url);
+		assert.deepStrictEqual(result, {
+			added: 1, removed: 1, usedWasm: true, hitTimeout: false,
+			changes: [0, 2, 5].map(startOffset => ({ startOffset, endOffsetExclusive: startOffset + 1, newText: 'b' })),
+		});
+	});
+
+	test('a failed package import retains precise attribution and does not poison subsequent requests', async () => {
+		const url = FileAccess.asFileUri(`${nodeModulesPath}/@vscode/diff/dist/index.js`).toString(true);
+		const fallback = await computeWasmDiffCounts('a a a a', 'b b b b', 5000, `${url}.missing`);
+		const retry = await computeWasmDiffCounts('a a a a', 'b b b b', 5000, url);
+		assert.deepStrictEqual({ fallback, retryUsedWasm: retry.usedWasm }, {
+			fallback: {
+				added: 1, removed: 1, usedWasm: false, hitTimeout: false,
+				changes: [0, 2, 4, 6].map(startOffset => ({ startOffset, endOffsetExclusive: startOffset + 1, newText: 'b' })),
+			},
+			retryUsedWasm: true,
+		});
+	});
 
 	test('returns line counts and character edits', () => {
 		const result = computeDiffCounts('alpha\nbeta\ngamma', 'alpha\nBETA\ngamma\nomega', 5_000);

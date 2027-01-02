@@ -12,6 +12,7 @@ export interface IDiffCountResult {
 	/** Whitespace-sensitive character edits without display-oriented merging of matching text, unless hitTimeout is true. */
 	changes: readonly IOffsetEdit[];
 	readonly hitTimeout?: boolean;
+	readonly usedWasm?: boolean;
 }
 
 export interface IOffsetEdit {
@@ -82,7 +83,7 @@ export interface IDiffComputeService {
 	 * @param modified - The modified text to compare against the original.
 	 * @param timeoutMs - Maximum time in milliseconds before aborting. Defaults to {@link DEFAULT_DIFF_TIMEOUT_MS}.
 	 */
-	computeDiffCounts(original: string, modified: string, timeoutMs?: number): Promise<IDiffCountResult>;
+	computeDiffCounts(original: string, modified: string, timeoutMs?: number, useRawWasm?: boolean): Promise<IDiffCountResult>;
 
 	/**
 	 * Computes whitespace-sensitive offset replacements between two text strings.

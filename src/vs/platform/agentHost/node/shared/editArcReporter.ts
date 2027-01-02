@@ -16,7 +16,11 @@ import { ILogService } from '../../../log/common/log.js';
 import { IEditArcTelemetryClassification, IEditArcTelemetryEvent } from '../../../telemetry/common/editArcTelemetry.js';
 import { ITelemetryService, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { AgentSession } from '../../common/agent.js';
-import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
+import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind, type IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
+import { ArcShadow, arcDiffTreatment, beginArcDiff, IArcDiffRun, reportArcDiff } from '../../../telemetry/common/arcDiffExperiment.js';
+import { CopilotCliVSCodeAssignmentContextKey } from '../../common/copilotCliConfig.js';
+import { createArcTextEditFromDiff } from './arcToolEdit.js';
+import { NodeWorkerDiffComputeService } from '../diffComputeService.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { AgentHostEditTelemetryEnabledConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
 import { IDiffComputeService } from '../../common/diffComputeService.js';
@@ -43,6 +47,8 @@ export interface IEditArcReporterLaunchParams {
 	readonly beforeText: string;
 	readonly afterText: string;
 	readonly initialEdit: IArcTextEdit;
+	readonly useRawWasm?: boolean;
+	readonly sampled?: boolean;
 	readonly modelId?: string;
 	/** The committed Auto tier, when the edit was produced under Auto. */
 	readonly autoTier?: string;
@@ -56,6 +62,8 @@ export interface IEditArcReporterLaunchParams {
 export const IEditArcReporterService = createDecorator<IEditArcReporterService>('editArcReporterService');
 
 export interface IEditArcReporterService {
+	beginEdit?(context: IAgentHostClientTelemetryContext | undefined, filePath: string, before: string, after: string): IArcDiffRun | undefined;
+	reportDiff?(run: IArcDiffRun, outcome: 'wasm' | 'timeout' | 'fallback' | 'error'): void;
 	readonly _serviceBrand: undefined;
 	reportEdit(params: IEditArcReporterLaunchParams): Promise<void>;
 }
@@ -66,10 +74,12 @@ export class NullEditArcReporterService implements IEditArcReporterService {
 }
 
 interface IResourceState extends IDisposable {
+	readonly key: string;
 	readonly resource: URI;
 	readonly repositoryRoot: Promise<URI | undefined>;
 	readonly reporters: Set<EditArcReporter>;
 	logicalText: string;
+	readonly useRawWasm: boolean;
 	isDisposing: boolean;
 }
 
@@ -86,6 +96,8 @@ export class EditArcReporterService extends Disposable implements IEditArcReport
 	private readonly _resources = this._register(new DisposableMap<string, IResourceState>());
 	private _reporterCount = 0;
 	private _retainedCharacters = 0;
+	private _assignment: boolean | undefined;
+	private _shadowWorker: NodeWorkerDiffComputeService | undefined;
 
 	constructor(
 		private readonly _sampleScheduleMs: readonly number[] = SAMPLE_SCHEDULE_MS,
@@ -104,9 +116,29 @@ export class EditArcReporterService extends Disposable implements IEditArcReport
 		}));
 	}
 
+	beginEdit(context: IAgentHostClientTelemetryContext | undefined, filePath: string, before: string, after: string): IArcDiffRun | undefined {
+		if (!this._isEnabled() || context?.connectionKind !== AgentHostClientConnectionKind.Local || context.transportKind !== AgentHostTransportKind.MessagePort || context.hostLaunchKind !== AgentHostLaunchKind.VSCodeMainProcess || before === after) {
+			return undefined;
+		}
+		const config = this._configurationService.getRootConfigValues?.();
+		const value = config?.[arcDiffTreatment];
+		const hostContext = config?.[CopilotCliVSCodeAssignmentContextKey];
+		if (typeof value !== 'boolean' || typeof hostContext !== 'string' || !hostContext || (context.assignmentContext && context.assignmentContext !== hostContext)) {
+			return undefined;
+		}
+		this._assignment ??= value;
+		const eligible = extname(filePath).toLowerCase() !== '.ipynb' && Math.max(before.length, after.length) <= MAX_TRACKED_FILE_SIZE_CHARS;
+		return beginArcDiff(this._telemetryService, this._assignment, eligible);
+	}
+
+	reportDiff(run: IArcDiffRun, outcome: 'wasm' | 'timeout' | 'fallback' | 'error'): void {
+		reportArcDiff(this._telemetryService, run, 'initial', outcome);
+	}
+
 	async reportEdit(params: IEditArcReporterLaunchParams): Promise<void> {
 		const resource = URI.file(params.filePath);
-		const key = extUriBiasedIgnorePathCase.getComparisonKey(resource);
+		// Local and remote initiators can edit the same file. Keep both reporting histories alive.
+		const key = `${params.useRawWasm ? 'wasm' : 'builtin'}:${extUriBiasedIgnorePathCase.getComparisonKey(resource)}`;
 		await this._resourceSequencer.queue(key, async () => {
 			if (!this._isEnabled()) {
 				this._logService.trace(`[EditArcReporter] Skipping ${params.filePath}: telemetry is disabled`);
@@ -141,9 +173,11 @@ export class EditArcReporterService extends Disposable implements IEditArcReport
 				return;
 			}
 
-			state ??= this._createResourceState(key, resource, params.afterText);
+			state ??= this._createResourceState(key, resource, params.afterText, !!params.useRawWasm);
 			const resourceState = state;
-			const reporter: EditArcReporter = new EditArcReporter(params, this._sampleScheduleMs, resourceState.repositoryRoot, this._gitService, this._telemetryService, this._logService, (timeDelayMs): Promise<void> => this.reconcileAndSample(resourceState, reporter, timeDelayMs), () => {
+			const shadow = params.sampled && params.useRawWasm ? new ArcShadow(this._telemetryService, () => this._isEnabled() && !this._store.isDisposed) : undefined;
+			shadow?.update(params.beforeText, params.afterText, () => this._controlEdit(params.beforeText, params.afterText, true));
+			const reporter: EditArcReporter = new EditArcReporter(params, shadow, this._sampleScheduleMs, resourceState.repositoryRoot, this._gitService, this._telemetryService, this._logService, (timeDelayMs): Promise<void> => this.reconcileAndSample(resourceState, reporter, timeDelayMs), () => {
 				resourceState.reporters.delete(reporter);
 				this._reporterCount--;
 				this._retainedCharacters -= retainedCharacters;
@@ -157,13 +191,15 @@ export class EditArcReporterService extends Disposable implements IEditArcReport
 		});
 	}
 
-	private _createResourceState(key: string, resource: URI, logicalText: string): IResourceState {
+	private _createResourceState(key: string, resource: URI, logicalText: string, useRawWasm: boolean): IResourceState {
 		const store = new DisposableStore();
 		const fileDirectory = URI.file(dirname(resource.fsPath));
 		const state: IResourceState = {
+			key,
 			resource,
 			repositoryRoot: this._gitService.getRepositoryRoot(fileDirectory),
 			logicalText,
+			useRawWasm,
 			reporters: new Set(),
 			isDisposing: false,
 			dispose: () => {
@@ -201,11 +237,11 @@ export class EditArcReporterService extends Disposable implements IEditArcReport
 			return true;
 		}
 		if (state.logicalText === params.beforeText) {
-			await this._applyEdit(state, params.initialEdit, params.afterText);
+			await this._applyEdit(state, params.initialEdit, params.afterText, true);
 			return true;
 		}
 
-		const detailed = await this._diffComputeService.computeDetailedDiff(state.logicalText, params.afterText);
+		const detailed = await this._reconcileDiff(state, params.afterText);
 		if (detailed.hitTimeout) {
 			this._logService.warn(`[EditArcReporter] Could not update older reporters before ${params.toolCallId}: detailed diff timed out`);
 			return false;
@@ -230,7 +266,7 @@ export class EditArcReporterService extends Disposable implements IEditArcReport
 			return true;
 		}
 
-		const detailed = await this._diffComputeService.computeDetailedDiff(state.logicalText, currentText);
+		const detailed = await this._reconcileDiff(state, currentText);
 		if (detailed.hitTimeout) {
 			this._logService.warn(`[EditArcReporter] Detailed diff timed out for ${state.resource.fsPath}`);
 			return false;
@@ -239,9 +275,33 @@ export class EditArcReporterService extends Disposable implements IEditArcReport
 		return true;
 	}
 
-	private async _applyEdit(state: IResourceState, edit: IArcTextEdit, afterText: string): Promise<void> {
+	private async _controlEdit(before: string, after: string, initial: boolean): Promise<IArcTextEdit | undefined> {
+		// Never put the comparison in front of a production diff on the single worker queue.
+		const worker = this._shadowWorker ??= this._register(new NodeWorkerDiffComputeService(this._logService));
+		if (initial) {
+			const result = await worker.computeDiffCounts(before, after, 150);
+			return result.hitTimeout ? undefined : createArcTextEditFromDiff(result.changes, before, after);
+		}
+		const result = await worker.computeDetailedDiff(before, after, 150);
+		return result.hitTimeout ? undefined : result;
+	}
+
+	private async _reconcileDiff(state: IResourceState, after: string) {
+		if (!state.useRawWasm) {
+			return this._diffComputeService.computeDetailedDiff(state.logicalText, after);
+		}
+		const run = { start: performance.now(), sampled: false };
+		const result = await this._diffComputeService.computeDiffCounts(state.logicalText, after, undefined, true);
+		reportArcDiff(this._telemetryService, run, 'reconcile', result.hitTimeout ? 'timeout' : result.usedWasm ? 'wasm' : 'fallback');
+		const edit = createArcTextEditFromDiff(result.changes, state.logicalText, after);
+		return { replacements: edit?.replacements ?? [], hitTimeout: !edit || !!result.hitTimeout };
+	}
+
+	private async _applyEdit(state: IResourceState, edit: IArcTextEdit, afterText: string, initial = false): Promise<void> {
+		const before = state.logicalText;
 		for (const reporter of state.reporters) {
 			reporter.handleEdit(edit);
+			reporter.shadow?.update(before, afterText, () => this._controlEdit(before, afterText, initial));
 		}
 		state.logicalText = afterText;
 	}
@@ -261,8 +321,7 @@ export class EditArcReporterService extends Disposable implements IEditArcReport
 	}
 
 	async reconcileAndSample(state: IResourceState, reporter: EditArcReporter, timeDelayMs: number): Promise<void> {
-		const key = extUriBiasedIgnorePathCase.getComparisonKey(state.resource);
-		await this._resourceSequencer.queue(key, async () => {
+		await this._resourceSequencer.queue(state.key, async () => {
 			if (!this._isEnabled()) {
 				reporter.dispose();
 				return;
@@ -283,6 +342,7 @@ class EditArcReporter extends Disposable {
 
 	constructor(
 		private readonly _params: IEditArcReporterLaunchParams,
+		readonly shadow: ArcShadow | undefined,
 		private readonly _sampleScheduleMs: readonly number[],
 		private readonly _repositoryRoot: Promise<URI | undefined>,
 		private readonly _gitService: IAgentHostGitService,
@@ -356,6 +416,7 @@ class EditArcReporter extends Disposable {
 			currentDeletedLineCount: currentLineCounts.deletedLineCounts,
 		};
 		this._telemetryService.publicLog2<IAgentHostEditArcTelemetryEvent, IAgentHostEditArcTelemetryClassification>('editTelemetry.reportEditArc', event);
+		this.shadow?.sample(timeDelayMs, event.arc, event.originalCharCount);
 		if (provider === 'copilotcli' && isAgentHostTelemetryService(this._telemetryService)) {
 			const {
 				didBranchChange,

@@ -66,12 +66,16 @@ let packageDiffComputer: Promise<IPackageDiffComputer> | undefined;
  */
 export function getPackageDiffComputer(): Promise<IPackageDiffComputer> {
 	if (!packageDiffComputer) {
-		packageDiffComputer = getExternalDiffComputer(true).then(
-			computer => ({ computer, wasm: true }),
-			async () => ({ computer: await getExternalDiffComputer(false), wasm: false }),
-		);
+		packageDiffComputer = createPackageDiffComputer(getExternalDiffComputer);
 	}
 	return packageDiffComputer;
+}
+
+export function createPackageDiffComputer(create: (useWasm: boolean) => Promise<IExternalDiffComputer>): Promise<IPackageDiffComputer> {
+	return create(true).then(
+		computer => ({ computer, wasm: true }),
+		async () => ({ computer: await create(false), wasm: false }),
+	);
 }
 
 export async function createExternalLinesDiffComputer(externalModule: ExternalDiffModule, useWasm: boolean): Promise<ILinesDiffComputer> {
