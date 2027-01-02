@@ -8,6 +8,7 @@ import { InternalSuggestOptions } from '../../../../../../../editor/common/confi
 import { Position } from '../../../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../../../editor/common/core/range.js';
 import { IWordAtPosition, getWordAtText } from '../../../../../../../editor/common/core/wordHelper.js';
+import { isLocation } from '../../../../../../../editor/common/languages.js';
 import { ITextModel } from '../../../../../../../editor/common/model.js';
 
 export const attachedContextCompletionSortText = '\u0000';
@@ -92,6 +93,18 @@ export function getAttachedContextCompletionMatch(typedWord: string, leader: str
 		{ ...FuzzyScoreOptions.default, firstMatchCanBeWeak: !suggestOptions.matchOnWordStartOnly }
 	);
 	return score ? { filterText: typedWord, score: score[0] } : undefined;
+}
+
+/**
+ * Returns the label shown for an attached context in the chat input completions.
+ * Selections from the same file include their line range so they can be told apart.
+ */
+export function getAttachedContextCompletionLabel(name: string, kind: string, value: unknown): string {
+	if (kind !== 'file' || !isLocation(value)) {
+		return name;
+	}
+	const { startLineNumber, endLineNumber } = value.range;
+	return startLineNumber === endLineNumber ? `${name}:${startLineNumber}` : `${name}:${startLineNumber}-${endLineNumber}`;
 }
 
 export function escapeForCharClass(text: string): string {

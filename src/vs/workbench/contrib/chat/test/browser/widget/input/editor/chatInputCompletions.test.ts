@@ -53,7 +53,7 @@ import { AgentCompletions, BuiltinDynamicCompletions, SlashCommandCompletions } 
 import { InputEditorCommandArgumentHint } from '../../../../../browser/widget/input/editor/chatInputCommandArgumentHint.js';
 import { AgentHostCompletionReferenceKind, createChatReferenceVariableEntry, toAgentHostCompletionVariableEntry } from '../../../../../common/attachments/chatVariableEntries.js';
 import { IChatVariablesService, IDynamicVariable } from '../../../../../common/attachments/chatVariables.js';
-import { attachedContextCompletionAdditionalTriggerCharacters, attachedContextCompletionSortText, computeCompletionRanges, escapeForCharClass, getAttachedContextCompletionMatch, getAttachedContextCompletionSortText, getCompletionRangeWord, getPromptSlashCommandFilterText, isAtTriggerCharacterToken } from '../../../../../browser/widget/input/editor/chatInputCompletionUtils.js';
+import { attachedContextCompletionAdditionalTriggerCharacters, attachedContextCompletionSortText, computeCompletionRanges, escapeForCharClass, getAttachedContextCompletionLabel, getAttachedContextCompletionMatch, getAttachedContextCompletionSortText, getCompletionRangeWord, getPromptSlashCommandFilterText, isAtTriggerCharacterToken } from '../../../../../browser/widget/input/editor/chatInputCompletionUtils.js';
 import { IChatInputCompletionItem, IChatInputCompletionsParams, IChatInputCompletionsResult, IChatSession, IChatSessionContentProvider, IChatSessionsService, SessionType } from '../../../../../common/chatSessionsService.js';
 import { IChatService } from '../../../../../common/chatService/chatService.js';
 import { ICustomizationHarnessService } from '../../../../../common/customizationHarnessService.js';
@@ -1341,6 +1341,25 @@ suite('attached context completion ranking', () => {
 			hashName: '#screen',
 			hashAttachment: '#att',
 			unmatched: undefined,
+		});
+	});
+
+	test('distinguishes selections from the same file by line range', () => {
+		const uri = URI.file('/workspace/example.f90');
+		assert.deepStrictEqual({
+			first: getAttachedContextCompletionLabel('example.f90', 'file', { uri, range: new Range(10, 1, 15, 1) }),
+			second: getAttachedContextCompletionLabel('example.f90', 'file', { uri, range: new Range(30, 1, 35, 1) }),
+			singleLine: getAttachedContextCompletionLabel('example.f90', 'file', { uri, range: new Range(7, 1, 7, 20) }),
+			wholeFile: getAttachedContextCompletionLabel('example.f90', 'file', uri),
+			directory: getAttachedContextCompletionLabel('src', 'directory', URI.file('/workspace/src')),
+			symbol: getAttachedContextCompletionLabel('MyClass', 'symbol', { uri, range: new Range(10, 1, 15, 1) }),
+		}, {
+			first: 'example.f90:10-15',
+			second: 'example.f90:30-35',
+			singleLine: 'example.f90:7',
+			wholeFile: 'example.f90',
+			directory: 'src',
+			symbol: 'MyClass',
 		});
 	});
 
