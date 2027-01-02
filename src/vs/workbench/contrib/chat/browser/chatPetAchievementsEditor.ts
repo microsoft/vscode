@@ -5,6 +5,7 @@
 
 import * as DOM from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
+import { Gesture } from '../../../../base/browser/touch.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -74,6 +75,8 @@ export class ChatPetAchievementsEditor extends EditorPane {
 			tabindex: '-1',
 			'aria-label': localize('chatPet.customization.label', "Customize Blobby"),
 		}));
+		// Let a swipe starting on a card scroll the page; taps still use the controls' click handlers.
+		this.editorDisposables.add(Gesture.ignoreTarget(this.container));
 		const focusTracker = this.editorDisposables.add(DOM.trackFocus(this.container));
 		this.editorDisposables.add(focusTracker.onDidFocus(() => this.focusedContextKey.set(true)));
 		this.editorDisposables.add(focusTracker.onDidBlur(() => this.focusedContextKey.set(false)));

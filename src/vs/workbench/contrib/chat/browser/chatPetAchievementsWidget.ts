@@ -61,6 +61,7 @@ export class ChatPetAchievementsWidget extends Disposable {
 			vertical: ScrollbarVisibility.Auto,
 		}));
 		this.container.appendChild(this.scrollable.getDomNode());
+		this.content.style.overflow = ''; // Allow native touch scrolling inside the workbench scrollbar.
 		this._register(DOM.addDisposableListener(this.content, DOM.EventType.SCROLL, () => {
 			const scrollTop = this.content.scrollTop;
 			if (scrollTop !== this.scrollable.getScrollPosition().scrollTop) {

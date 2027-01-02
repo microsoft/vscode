@@ -34,6 +34,7 @@ import { ChatPetAchievementsEditor } from '../../browser/chatPetAchievementsEdit
 import { ChatPetAchievementsWidget } from '../../browser/chatPetAchievementsWidget.js';
 import { ChatPetAppearanceTarget, ChatPetService, ChatPetVariant, IChatPetService } from '../../browser/chatPetService.js';
 import { CHAT_PET_CHANGE_COLOR_COMMAND_ID, getChatPetBodyColor } from '../../browser/chatPetColors.js';
+import { ChatPetColorsWidget } from '../../browser/chatPetColorsWidget.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import '../../../modernUI/browser/media/tabs.css';
 import '../../../modernUI/browser/media/connectedEditorTabs.css';
@@ -336,6 +337,38 @@ suite('Chat Pet Achievements Editor', () => {
 			hat: ChatPetAccessoryIds.CowboyHat,
 			unseen: false,
 		});
+	});
+
+	test('both narrow customization pages can scroll to their last control', () => {
+		const parent = mainWindow.document.body.appendChild(document.createElement('div'));
+		store.add(toDisposable(() => parent.remove()));
+		const service = store.add(new ChatPetService(store.add(new TestStorageService()), new NullTelemetryServiceShape(), new NullLogService(), createEnvironment()));
+		service.toggle();
+		service.unlockAchievement(ChatPetAchievementIds.Blobby);
+		const instantiation = store.add(new TestInstantiationService());
+		instantiation.stub(IChatPetService, service);
+		instantiation.stub(IThemeService, new TestThemeService());
+		instantiation.stub(ILogService, new NullLogService());
+		instantiation.stub(ICommandService, new class extends mock<ICommandService>() { }());
+
+		for (const createWidget of [
+			(container: HTMLElement) => instantiation.createInstance(ChatPetAchievementsWidget, container, () => { }, createTarget()),
+			(container: HTMLElement) => instantiation.createInstance(ChatPetColorsWidget, container, () => { }, createTarget()),
+		]) {
+			const container = parent.appendChild(document.createElement('div'));
+			const page = store.add(createWidget(container));
+			page.layout(new Dimension(350, 240));
+			const content = container.querySelector<HTMLElement>('.chat-pet-achievements-content')!;
+			const lastButton = Array.from(content.querySelectorAll<HTMLElement>('.monaco-button')).at(-1)!;
+			lastButton.scrollIntoView({ block: 'nearest' });
+			const viewport = content.getBoundingClientRect();
+			const button = lastButton.getBoundingClientRect();
+			assert.deepStrictEqual({
+				nativeScroll: mainWindow.getComputedStyle(content).overflowY,
+				scrolled: content.scrollTop > 0,
+				inside: button.bottom <= viewport.bottom && button.top >= viewport.top && button.right <= viewport.right,
+			}, { nativeScroll: 'auto', scrolled: true, inside: true });
+		}
 	});
 
 	test('navigates between Achievements and Color with editor options and accessible tab keys', async () => {
