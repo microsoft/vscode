@@ -880,4 +880,68 @@ suite('AgentHostGitService', () => {
 			);
 		});
 	});
+
+	suite('argument validation', () => {
+		const repoDir = URI.file('/repo');
+
+		function createRecordingGitService() {
+			const gitCalls: string[][] = [];
+			let rootLookups = 0;
+			const service = new class extends AgentHostGitService {
+				override async getRepositoryRoot(): Promise<URI | undefined> {
+					rootLookups++;
+					return repoDir;
+				}
+				protected override async _runGit(_workingDirectory: URI, args: readonly string[]): Promise<string | undefined> {
+					gitCalls.push([...args]);
+					return '';
+				}
+			}(...gitArguments());
+			return { service, gitCalls, getRootLookups: () => rootLookups };
+		}
+
+		test('rejects option-like, NUL, and newline arguments without invoking git', async () => {
+			const { service, gitCalls, getRootLookups } = createRecordingGitService();
+
+			await assert.rejects(() => service.checkout(repoDir, '-p'), /Invalid git treeish/);
+			await assert.rejects(() => service.checkout(repoDir, 'main\n--help'), /Invalid git treeish/);
+			await assert.rejects(() => service.fetch(repoDir, { kind: GitRefType.RemoteHead, name: '--upload-pack=evil/main', remote: '--upload-pack=evil', ref: 'refs/remotes/origin/main' }), /Invalid git remote/);
+			await assert.rejects(() => service.pull(repoDir, { remote: '--upload-pack=evil' }), /Invalid git remote/);
+			await assert.rejects(() => service.pull(repoDir, { remote: 'origin', ref: '--exec=evil' }), /Invalid git ref/);
+			await assert.rejects(() => service.push(repoDir, { remote: '--receive-pack=evil' }), /Invalid git remote/);
+			await assert.rejects(() => service.push(repoDir, { remote: 'origin', ref: '-f' }), /Invalid git ref/);
+			await assert.rejects(() => service.getDiffPatchBetweenRefs(repoDir, { fromRef: '--ext-diff', toRef: 'HEAD', paths: ['a.ts'], maxBuffer: 1024 }), /Invalid git fromRef/);
+
+			const fallbacks = await Promise.all([
+				service.hasUpstream(repoDir, '-q'),
+				service.diffTreePaths(repoDir, '-p', 'HEAD'),
+				service.computeFileDiffsBetweenRefs(repoDir, { sessionUri: 'copilot:/s', fromRef: 'HEAD\0', toRef: 'HEAD' }),
+				service.getBranchDiffSafetyInfo(repoDir, '--output=x'),
+				service.showBlob(repoDir, '-p', 'a.ts'),
+				service.showBlob(repoDir, 'HEAD:b', 'a.ts'),
+				service.showBlob(repoDir, 'HEAD', 'a\0b'),
+			]);
+
+			assert.deepStrictEqual(
+				{ fallbacks, gitCalls, rootLookups: getRootLookups() },
+				{ fallbacks: [false, undefined, undefined, undefined, undefined, undefined, undefined], gitCalls: [], rootLookups: 0 },
+			);
+		});
+
+		test('inserts -- positional separator in fetch, pull, and push for valid refs', async () => {
+			const { service, gitCalls } = createRecordingGitService();
+
+			await service.checkout(repoDir, 'main');
+			await service.fetch(repoDir, { kind: GitRefType.RemoteHead, name: 'origin/feature', remote: 'origin', ref: 'refs/remotes/origin/feature' });
+			await service.pull(repoDir, { remote: 'origin', ref: 'main', rebase: true });
+			await service.push(repoDir, { remote: 'origin', ref: 'refs/heads/feat:refs/heads/feat', setUpstream: true });
+
+			assert.deepStrictEqual(gitCalls, [
+				['checkout', '-q', 'main'],
+				['fetch', '--', 'origin', '+refs/heads/feature:refs/remotes/origin/feature'],
+				['pull', '-r', '--', 'origin', 'main'],
+				['push', '--set-upstream', '--', 'origin', 'refs/heads/feat:refs/heads/feat'],
+			]);
+		});
+	});
 });
