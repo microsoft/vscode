@@ -7,6 +7,7 @@ import { strictEqual } from 'assert';
 import { fromNow, fromNowByDay, getDurationString, getExpirationTime, getRemainingTimeInSeconds, isExpired, safeIntl } from '../../common/date.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from './utils.js';
 import { LANGUAGE_DEFAULT } from '../../common/platform.js';
+import { runWithFakedTimers } from './virtualScheduling/index.js';
 
 suite('Date', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -47,6 +48,34 @@ suite('Date', () => {
 			strictEqual(fromNow(Date.now() - 5000, undefined, undefined, false), 'now');
 			strictEqual(fromNow(Date.now() - 5000, undefined, undefined, true), '5 secs');
 		});
+		test('units roll over into the next unit', () => {
+			// https://github.com/microsoft/vscode/issues/353257
+			strictEqual(fromNow(Date.now() - 59 * 60 * 1000 - 45 * 1000), '1 hr');
+			strictEqual(fromNow(Date.now() - 59 * 60 * 1000), '59 mins');
+			strictEqual(fromNow(Date.now() - 23 * 60 * 60 * 1000 - 40 * 60 * 1000), '1 day');
+			strictEqual(fromNow(Date.now() - 23 * 60 * 60 * 1000), '23 hrs');
+			strictEqual(fromNow(Date.now() - 6 * 24 * 60 * 60 * 1000 - 18 * 60 * 60 * 1000), '1 wk');
+			strictEqual(fromNow(Date.now() - 6 * 24 * 60 * 60 * 1000), '6 days');
+			strictEqual(fromNow(Date.now() - 350 * 24 * 60 * 60 * 1000), '1 yr');
+			strictEqual(fromNow(Date.now() - 340 * 24 * 60 * 60 * 1000), '11 mos');
+		});
+		test('exact rollover cutoffs round into the next unit', () => runWithFakedTimers({ startTime: Date.UTC(2026, 0, 1) }, async () => {
+			// each unit owns the durations that round into it, so the exact rounding
+			// cutoffs must not keep the previous unit's label: one second below the
+			// cutoff stays with the old unit, at the cutoff the value rounds into the
+			// next one (59m30s -> 1 hr, 23h30m -> 1 day, 6d12h -> 1 wk, 30d -> 1 mo,
+			// 11.5 months -> 1 yr)
+			strictEqual(fromNow(Date.now() - 59 * 60 * 1000 - 29 * 1000), '59 mins');
+			strictEqual(fromNow(Date.now() - 59 * 60 * 1000 - 30 * 1000), '1 hr');
+			strictEqual(fromNow(Date.now() - 23 * 60 * 60 * 1000 - 29 * 60 * 1000 - 59 * 1000), '23 hrs');
+			strictEqual(fromNow(Date.now() - 23 * 60 * 60 * 1000 - 30 * 60 * 1000), '1 day');
+			strictEqual(fromNow(Date.now() - 6 * 24 * 60 * 60 * 1000 - 11 * 60 * 60 * 1000 - 59 * 60 * 1000 - 59 * 1000), '6 days');
+			strictEqual(fromNow(Date.now() - 6 * 24 * 60 * 60 * 1000 - 12 * 60 * 60 * 1000), '1 wk');
+			strictEqual(fromNow(Date.now() - 29 * 24 * 60 * 60 * 1000 - 23 * 60 * 60 * 1000 - 59 * 60 * 1000 - 59 * 1000), '4 wks');
+			strictEqual(fromNow(Date.now() - 30 * 24 * 60 * 60 * 1000), '1 mo');
+			strictEqual(fromNow(Date.now() - 344 * 24 * 60 * 60 * 1000 - 23 * 60 * 60 * 1000 - 59 * 60 * 1000 - 59 * 1000), '11 mos');
+			strictEqual(fromNow(Date.now() - 345 * 24 * 60 * 60 * 1000), '1 yr');
+		}));
 	});
 
 	suite('fromNowByDay', () => {
