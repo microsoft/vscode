@@ -55,7 +55,7 @@ import { CopilotChatSettingId, CopilotToolId } from '../../common/tools/copilotT
 import { ILanguageModelToolsConfirmationService } from '../../common/tools/languageModelToolsConfirmationService.js';
 import { TerminalToolId } from '../../common/tools/terminalToolIds.js';
 import { CopilotConnectorToolId } from '../../common/tools/copilotConnectorToolIds.js';
-import { CountTokensCallback, createToolSchemaUri, IBeginToolCallOptions, IExternalPreToolUseHookResult, IExternalReadTarget, ILanguageModelToolsService, IPreparedToolInvocation, isToolSet, IToolData, IToolImpl, IToolInvocation, IToolInvokedEvent, IToolResult, IToolResultInputOutputDetails, IToolSet, SpecedToolAliases, stringifyPromptTsxPart, ToolAndToolSetEnablementMap, ToolDataSource, ToolInvocationPresentation, toolMatchesModel, ToolSet, ToolSetForModel, VSCodeToolReference } from '../../common/tools/languageModelToolsService.js';
+import { CountTokensCallback, createToolSchemaUri, IBeginToolCallOptions, IExternalPreToolUseHookResult, IExternalReadTarget, ILanguageModelToolsService, IPreparedToolInvocation, isToolSet, IToolConfirmationMessages, IToolData, IToolImpl, IToolInvocation, IToolInvokedEvent, IToolResult, IToolResultInputOutputDetails, IToolSet, SpecedToolAliases, stringifyPromptTsxPart, ToolAndToolSetEnablementMap, ToolDataSource, ToolInvocationPresentation, toolMatchesModel, ToolSet, ToolSetForModel, VSCodeToolReference } from '../../common/tools/languageModelToolsService.js';
 import { IToolResultCompressor } from '../../common/tools/toolResultCompressor.js';
 import { getToolConfirmationAlert } from '../accessibility/chatAccessibilityProvider.js';
 import { IChatWidgetService } from '../chat.js';
@@ -70,6 +70,14 @@ interface IToolEntry {
 
 interface ITrackedCall {
 	store: IDisposable;
+}
+
+/** A tool call that is waiting for the user to confirm it. */
+interface IPendingConfirmation {
+	readonly invocation: ChatToolInvocation;
+	readonly tool: IToolData;
+	readonly dto: IToolInvocation;
+	readonly confirmationMessages: IToolConfirmationMessages;
 }
 
 export const enum AutoApproveStorageKeys {
@@ -143,6 +151,9 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 	private readonly _ctxToolsCount: IContextKey<number>;
 
 	private readonly _callsByRequestId = new Map<string, ITrackedCall[]>();
+
+	/** Tool calls that are waiting for the user to confirm them. */
+	private readonly _pendingConfirmations = new Set<IPendingConfirmation>();
 
 	/** Pending tool calls in the streaming phase, keyed by toolCallId */
 	private readonly _pendingToolCalls = new Map<string, { readonly invocation: ChatToolInvocation; readonly toolSessionResource: URI | undefined; readonly sessionResource: URI | undefined }>();
@@ -728,7 +739,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 					if (!IChatToolInvocation.executionConfirmedOrDenied(toolInvocation) && !autoConfirmed) {
 						this.playAccessibilitySignal([toolInvocation], dto.context?.sessionResource);
 					}
-					const userConfirmed = await IChatToolInvocation.awaitConfirmation(toolInvocation, token);
+					const userConfirmed = await this._awaitConfirmation({ invocation: toolInvocation, tool: tool.data, dto, confirmationMessages: preparedInvocation.confirmationMessages }, token);
 					await this._logToolApprovalTelemetry(tool, dto, userConfirmed);
 					if (userConfirmed.type === ToolConfirmKind.Denied || userConfirmed.type === ToolConfirmKind.Skipped) {
 						this._handleConfirmationDenied(tool, dto, userConfirmed);
@@ -1017,14 +1028,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		}
 
 		// No hook decision - use normal auto-confirm logic
-		const approveCombination = preparedInvocation?.confirmationMessages?.approveCombination;
-		let combination: { label: string; key: string } | undefined;
-		if (approveCombination) {
-			combination = {
-				label: typeof approveCombination.label === 'string' ? approveCombination.label : approveCombination.label.value,
-				key: approveCombination.key,
-			};
-		}
+		const combination = this._getApproveCombination(preparedInvocation?.confirmationMessages);
 		const autoConfirmed = await this.shouldAutoConfirm(tool.data.id, tool.data.runsInWorkspace, tool.data.source, dto.parameters, sessionResource, dto.chatRequestId, combination, dto.context?.workingDirectory, preparedInvocation?.confirmationMessages?.externalReadTarget);
 		return { autoConfirmed, preparedInvocation };
 	}
@@ -1480,6 +1484,70 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * Waits until the tool call is confirmed or denied. When the user confirms it, other calls
+	 * waiting in the same session are confirmed too if the user's choice also covers them.
+	 */
+	private async _awaitConfirmation(pending: IPendingConfirmation, token: CancellationToken): Promise<ConfirmedReason> {
+		this._pendingConfirmations.add(pending);
+		let reason: ConfirmedReason;
+		try {
+			reason = await IChatToolInvocation.awaitConfirmation(pending.invocation, token);
+		} finally {
+			this._pendingConfirmations.delete(pending);
+		}
+
+		if (reason.type === ToolConfirmKind.UserAction) {
+			this._confirmPendingWithSavedApproval(pending.dto.context?.sessionResource);
+		}
+		return reason;
+	}
+
+	/**
+	 * Confirms the calls waiting in the session that a saved approval now covers, such as after the
+	 * user chose "Allow in this Session" for one of several parallel calls.
+	 */
+	private _confirmPendingWithSavedApproval(sessionResource: URI | undefined): void {
+		for (const { invocation, tool, dto, confirmationMessages } of [...this._pendingConfirmations]) {
+			if (!isEqual(dto.context?.sessionResource, sessionResource)) {
+				continue;
+			}
+
+			// Keep asking when this call needs an explicit choice, e.g. because a hook asked for it, or
+			// when the user edited the input, since the approval may not cover what they typed. Terminal
+			// commands have their own approval rules, which are evaluated per command.
+			if (confirmationMessages.allowAutoConfirm === false
+				|| toolIdsThatAlwaysRequireConfirmation.has(tool.id)
+				|| !this.isToolEligibleForAutoApproval(tool)
+				|| invocation.toolSpecificData?.kind === 'terminal'
+				|| (invocation.toolSpecificData?.kind === 'input' && invocation.toolSpecificData.userEdited)
+			) {
+				continue;
+			}
+
+			const reason = this._confirmationService.getPreConfirmAction({
+				toolId: tool.id,
+				source: tool.source,
+				parameters: dto.parameters,
+				chatSessionResource: sessionResource,
+				workingDirectory: dto.context?.workingDirectory,
+				combination: this._getApproveCombination(confirmationMessages),
+				externalReadTarget: confirmationMessages.externalReadTarget,
+			});
+			if (reason) {
+				IChatToolInvocation.confirmWith(invocation, reason);
+			}
+		}
+	}
+
+	private _getApproveCombination(confirmationMessages: IToolConfirmationMessages | undefined): { label: string; key: string } | undefined {
+		const approveCombination = confirmationMessages?.approveCombination;
+		return approveCombination && {
+			label: typeof approveCombination.label === 'string' ? approveCombination.label : approveCombination.label.value,
+			key: approveCombination.key,
+		};
 	}
 
 	private async shouldAutoConfirm(toolId: string, runsInWorkspace: boolean | undefined, source: ToolDataSource, parameters: unknown, chatSessionResource: URI | undefined, chatRequestId: string | undefined, combination?: { label: string; key: string }, workingDirectory?: URI, externalReadTarget?: IExternalReadTarget): Promise<ConfirmedReason | undefined> {

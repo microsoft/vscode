@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { Barrier, DeferredPromise } from '../../../../../../base/common/async.js';
+import { Barrier, DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
@@ -27,6 +27,7 @@ import { ConfirmationOptionKind } from '../../../../../../platform/agentHost/com
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { IExtensionService } from '../../../../../services/extensions/common/extensions.js';
+import { LanguageModelToolsConfirmationService } from '../../../browser/tools/languageModelToolsConfirmationService.js';
 import { LanguageModelToolsService } from '../../../browser/tools/languageModelToolsService.js';
 import { IChatToolRiskAssessmentService, IToolRiskAssessment, ToolRiskLevel, ToolRiskPromptKind } from '../../../browser/tools/chatToolRiskAssessmentService.js';
 import { ChatModel, IChatModel } from '../../../common/model/chatModel.js';
@@ -6273,5 +6274,114 @@ suite('LanguageModelToolsService', () => {
 
 			assert.strictEqual(dialogService.confirmCalls, 1);
 		});
+	});
+
+	suite('parallel tool calls waiting for confirmation', () => {
+		interface ICallOptions {
+			readonly toolId?: string;
+			readonly sessionId?: string;
+			readonly hookAsks?: boolean;
+			readonly userEdited?: boolean;
+			readonly terminal?: boolean;
+		}
+
+		/** Starts all calls and waits until each of them asks for confirmation. */
+		async function startCalls(calls: Record<string, ICallOptions>) {
+			const confirmationService = store.add(workbenchInstantiationService(undefined, store).createInstance(LanguageModelToolsConfirmationService));
+			const setup = createTestToolsService(store, { confirmationService });
+			const completed: string[] = [];
+			const impl: IToolImpl = {
+				prepareToolInvocation: async context => ({
+					confirmationMessages: { title: 'Confirm?', message: 'Proceed?' },
+					toolSpecificData: context.parameters.terminal
+						? { kind: 'terminal', commandLine: { original: 'echo' }, language: 'sh' }
+						: { kind: 'input', rawInput: context.parameters },
+				}),
+				invoke: async invocation => {
+					completed.push(invocation.callId);
+					return { content: [{ kind: 'text', value: 'ran' }] };
+				},
+			};
+			const tools = new Map(['toolA', 'toolB'].map(id => [id, registerToolForTest(setup.service, store, id, impl)]));
+			for (const sessionId of ['session1', 'session2']) {
+				stubGetSession(setup.chatService, sessionId, { requestId: `request-${sessionId}` });
+			}
+			const invocations = new Map<string, ChatToolInvocation>();
+			setup.chatService.appendProgress = (_request, progress) => {
+				if (progress instanceof ChatToolInvocation) {
+					invocations.set(progress.toolCallId, progress);
+				}
+			};
+
+			const results = new Map<string, Promise<IToolResult>>();
+			for (const [callId, options] of Object.entries(calls)) {
+				const dto = tools.get(options.toolId ?? 'toolA')!.makeDto({ terminal: options.terminal }, { sessionId: options.sessionId ?? 'session1' }, callId);
+				if (options.hookAsks) {
+					dto.preToolUseResult = { permissionDecision: 'ask' };
+				}
+				results.set(callId, setup.service.invokeTool(dto, async () => 0, CancellationToken.None));
+			}
+			await timeout(0);
+			for (const [callId, options] of Object.entries(calls)) {
+				const data = invocations.get(callId)!.toolSpecificData;
+				if (options.userEdited && data?.kind === 'input') {
+					data.userEdited = true;
+				}
+			}
+
+			const getWaiting = () => Object.keys(calls).filter(callId => invocations.get(callId)?.state.get().type === IChatToolInvocation.StateKind.WaitingForConfirmation);
+			return {
+				completed,
+				getWaiting,
+				allow: async (callId: string, label?: string) => {
+					if (label) {
+						const invocation = invocations.get(callId)!;
+						const action = confirmationService.getPreConfirmActions({ toolId: invocation.toolId, source: invocation.source, parameters: {} }).find(action => action.label === label);
+						assert.ok(action);
+						await action.select();
+					}
+					IChatToolInvocation.confirmWith(invocations.get(callId), { type: ToolConfirmKind.UserAction });
+					await timeout(0);
+				},
+				finish: async () => {
+					for (const callId of getWaiting()) {
+						IChatToolInvocation.confirmWith(invocations.get(callId), { type: ToolConfirmKind.Skipped });
+					}
+					await Promise.all(results.values());
+				},
+			};
+		}
+
+		test('allowing a tool in the session confirms only the matching calls', () => runWithFakedTimers({}, async () => {
+			const calls = await startCalls({
+				approved: {},
+				matching: {},
+				otherTool: { toolId: 'toolB' },
+				otherSession: { sessionId: 'session2' },
+				hookAsks: { hookAsks: true },
+				userEdited: { userEdited: true },
+				terminal: { terminal: true },
+			});
+			const waitingBefore = calls.getWaiting();
+			await calls.allow('approved', 'Allow in this Session');
+
+			assert.deepStrictEqual({ waitingBefore, waiting: calls.getWaiting(), completed: calls.completed }, {
+				waitingBefore: ['approved', 'matching', 'otherTool', 'otherSession', 'hookAsks', 'userEdited', 'terminal'],
+				waiting: ['otherTool', 'otherSession', 'hookAsks', 'userEdited', 'terminal'],
+				completed: ['approved', 'matching'],
+			});
+			await calls.finish();
+		}));
+
+		test('allowing a call once keeps matching calls waiting', () => runWithFakedTimers({}, async () => {
+			const calls = await startCalls({ approved: {}, matching: {} });
+			await calls.allow('approved');
+
+			assert.deepStrictEqual({ waiting: calls.getWaiting(), completed: calls.completed }, {
+				waiting: ['matching'],
+				completed: ['approved'],
+			});
+			await calls.finish();
+		}));
 	});
 });
