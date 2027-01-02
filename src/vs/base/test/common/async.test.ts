@@ -1352,6 +1352,40 @@ suite('Async', () => {
 		});
 	});
 
+	suite('runWhenGlobalIdle', () => {
+		test('fallback deadline does not count wall-clock jumps', async function () {
+			// The setTimeout fallback is only used where requestIdleCallback
+			// is unavailable when async.ts loads, such as in Node.
+			if (typeof globalThis.requestIdleCallback === 'function') {
+				this.skip();
+			}
+
+			const clock = sinon.useFakeTimers({ toFake: ['Date', 'performance'] });
+			try {
+				const remaining = new async.DeferredPromise<number[]>();
+				store.add(async.runWhenGlobalIdle(idle => {
+					const values = [idle.timeRemaining()];
+					clock.setSystemTime(Date.now() - 60_000);
+					values.push(idle.timeRemaining());
+					clock.tick(10);
+					values.push(idle.timeRemaining());
+					clock.tick(10);
+					values.push(idle.timeRemaining());
+					remaining.complete(values);
+				}));
+
+				assert.deepStrictEqual(await remaining.p, [
+					async.IDLE_FALLBACK_BUDGET_MS,
+					async.IDLE_FALLBACK_BUDGET_MS,
+					async.IDLE_FALLBACK_BUDGET_MS - 10,
+					0
+				]);
+			} finally {
+				clock.restore();
+			}
+		});
+	});
+
 	suite('ProcessTimeRunOnceScheduler', () => {
 		test('does not count wall-clock jumps', () => {
 			const clock = sinon.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
