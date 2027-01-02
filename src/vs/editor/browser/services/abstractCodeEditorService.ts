@@ -102,22 +102,24 @@ export abstract class AbstractCodeEditorService extends Disposable implements IC
 	}
 
 	getFocusedCodeEditor(): ICodeEditor | null {
+		const activeDocument = dom.getActiveDocument();
+		let editorWithTextFocus: ICodeEditor | null = null;
 		let editorWithWidgetFocus: ICodeEditor | null = null;
 
 		const editors = this.listCodeEditors();
 		for (const editor of editors) {
-
 			if (editor.hasTextFocus()) {
-				// bingo!
-				return editor;
-			}
-
-			if (editor.hasWidgetFocus()) {
+				// An auxiliary window can receive focus without the previous window losing it.
+				if (editor.getContainerDomNode().ownerDocument === activeDocument) {
+					return editor;
+				}
+				editorWithTextFocus ??= editor;
+			} else if (editor.hasWidgetFocus()) {
 				editorWithWidgetFocus = editor;
 			}
 		}
 
-		return editorWithWidgetFocus;
+		return editorWithTextFocus ?? editorWithWidgetFocus;
 	}
 
 
