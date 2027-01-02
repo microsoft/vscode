@@ -8,6 +8,7 @@ import glob from 'glob';
 import vfs from 'vinyl-fs';
 import { stylelintFilter } from './filters.ts';
 import { findClassAttributeSubstringSelector, findRootAnchoredHas } from './lib/stylelint/validateHasSelectors.ts';
+import { findColorSchemeDeclaration, findHardcodedNativeScrollbarColor } from './lib/stylelint/validateNativeScrollbars.ts';
 import { getVariableNameValidator } from './lib/stylelint/validateVariableNames.ts';
 import { validateCodiconFontSizes, validateFontSizeTokens, validateFontWeightTokens, validateCornerRadiusTokens, validateSpacingTokens, validateStrokeTokens, validateDeprecatedTokens } from './lib/stylelint/validateDesignTokens.ts';
 
@@ -35,8 +36,11 @@ export default function gulpstylelint(reporter: Reporter, designTokensEverywhere
 	const extensionCssPattern = /^extensions[\/\\]/;
 	const testCssPattern = /[\/\\](?:test|test-data|testData)[\/\\]/;
 	const designSystemPattern = /^src[\/\\]vs[\/\\]sessions[\/\\]/;
+	const workbenchCssPattern = /^src[\/\\]vs[\/\\](?:workbench|sessions)[\/\\]/;
 	const layerCheckerDisablePattern = /\/\*\s*stylelint-disable\s+layer-checker\s*\*\//;
 	const hasAnchorCheckerDisablePattern = /^\s*\/\*\s*stylelint-disable\s+has-anchor-checker\s*\*\/\s*$/;
+	const colorSchemeCheckerDisablePattern = /^\s*\/\*\s*stylelint-disable\s+workbench-color-scheme\s*\*\/\s*$/;
+	const scrollbarColorCheckerDisablePattern = /^\s*\/\*\s*stylelint-disable\s+native-scrollbar-color\s*\*\/\s*$/;
 
 	// Per-category tally of design-token suggestions for the summary footer.
 	const designTokenCounts: Record<string, number> = { codicon: 0, 'font-size': 0, weight: 0, radius: 0, spacing: 0, stroke: 0, deprecated: 0 };
@@ -83,6 +87,22 @@ export default function gulpstylelint(reporter: Reporter, designTokensEverywhere
 			if (classAttributeSubstringOffset !== undefined) {
 				reporter(file.relative + '(' + lineNumberAtOffset(contents, classAttributeSubstringOffset) + ',1): Class attribute substring selectors make unrelated class mutations trigger style recalculation. Use a stable marker class instead', true);
 				errorCount++;
+			}
+		}
+
+		if (workbenchCssPattern.test(file.relative) && !testCssPattern.test(file.relative)) {
+			const scrollbarColorOffset = lines.some(line => scrollbarColorCheckerDisablePattern.test(line)) ? undefined : findHardcodedNativeScrollbarColor(contents);
+			if (scrollbarColorOffset !== undefined) {
+				reporter(file.relative + '(' + lineNumberAtOffset(contents, scrollbarColorOffset) + ',1): Native scrollbar colors must use theme variables or transparent', true);
+				errorCount++;
+			}
+
+			if (!lines.some(line => colorSchemeCheckerDisablePattern.test(line))) {
+				const colorSchemeOffset = findColorSchemeDeclaration(contents);
+				if (colorSchemeOffset !== undefined) {
+					reporter(file.relative + '(' + lineNumberAtOffset(contents, colorSchemeOffset) + ',1): Workbench components inherit color-scheme from the theme class', true);
+					errorCount++;
+				}
 			}
 		}
 

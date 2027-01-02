@@ -64,3 +64,34 @@ suite('Workbench focus styles', () => {
 		});
 	}
 });
+
+suite('Workbench native controls', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('theme changes update native controls without changing the iframe scheme', () => {
+		const host = append(mainWindow.document.body, $('div'));
+		store.add(toDisposable(() => host.remove()));
+		const container = append(host, $('.monaco-workbench'));
+		const input = append(container, $('input'));
+		const image = append(container, $('img'));
+		const iframe = append(container, $('iframe'));
+
+		const schemes = ['vs-dark', 'vs', 'hc-black', 'hc-light', 'vs-dark'].map(theme => {
+			container.className = `monaco-workbench ${theme}`;
+			host.style.colorScheme = theme === 'vs-dark' || theme === 'hc-black' ? 'only light' : 'only dark';
+			return {
+				workbench: mainWindow.getComputedStyle(container).colorScheme,
+				input: mainWindow.getComputedStyle(input).colorScheme,
+				image: mainWindow.getComputedStyle(image).colorScheme,
+				iframe: mainWindow.getComputedStyle(iframe).colorScheme,
+			};
+		});
+
+		assert.deepStrictEqual(schemes, ['dark only', 'light only', 'dark only', 'light only', 'dark only'].map(scheme => ({
+			workbench: scheme,
+			input: scheme,
+			image: scheme,
+			iframe: 'normal',
+		})));
+	});
+});
