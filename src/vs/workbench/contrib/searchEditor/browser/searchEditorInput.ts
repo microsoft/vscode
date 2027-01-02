@@ -31,7 +31,7 @@ import { ISearchConfigurationProperties } from '../../../services/search/common/
 import { bufferToReadable, VSBuffer } from '../../../../base/common/buffer.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IResourceEditorInput } from '../../../../platform/editor/common/editor.js';
-import { IDisposable } from '../../../../base/common/lifecycle.js';
+import { MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
@@ -150,18 +150,16 @@ export class SearchEditorInput extends EditorInput {
 		return serializeSearchConfiguration(configurationModel.config) + '\n' + resultsModel.getValue();
 	}
 
-	private configChangeListenerDisposable: IDisposable | undefined;
+	private readonly configChangeListener = this._register(new MutableDisposable());
 	private registerConfigChangeListeners(model: SearchConfigurationModel) {
-		this.configChangeListenerDisposable?.dispose();
 		if (!this.isDisposed()) {
-			this.configChangeListenerDisposable = model.onConfigDidUpdate(() => {
+			this.configChangeListener.value = model.onConfigDidUpdate(() => {
 				if (this.lastLabel !== this.getName()) {
 					this._onDidChangeLabel.fire();
 					this.lastLabel = this.getName();
 				}
 				this.memento.getMemento(StorageScope.WORKSPACE, StorageTarget.MACHINE).searchConfig = model.config;
 			});
-			this._register(this.configChangeListenerDisposable);
 		}
 	}
 

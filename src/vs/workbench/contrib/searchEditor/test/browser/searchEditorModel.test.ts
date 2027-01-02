@@ -12,7 +12,7 @@ import { Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
@@ -26,7 +26,7 @@ import { IReplaceService } from '../../../search/browser/replace.js';
 import { INotebookSearchService } from '../../../search/common/notebookSearch.js';
 import { SearchEditor } from '../../browser/searchEditor.js';
 import { getOrMakeSearchEditorInput } from '../../browser/searchEditorInput.js';
-import { SearchEditorModel, searchEditorModelFactory } from '../../browser/searchEditorModel.js';
+import { SearchConfigurationModel, SearchEditorData, SearchEditorModel, searchEditorModelFactory } from '../../browser/searchEditorModel.js';
 import '../../browser/media/searchEditor.css';
 
 suite('SearchEditorModel', () => {
@@ -117,5 +117,21 @@ suite('SearchEditorModel', () => {
 		model.dispose();
 
 		assert.strictEqual(searchEditorModelFactory.models.get(resource), replacementModelReference);
+	});
+
+	test('releases the previous config listener when the models are resolved again', async () => {
+		const services = workbenchInstantiationService(undefined, disposables);
+		let disposeCount = 0;
+		const configurationModel = upcastPartial<SearchConfigurationModel>({ onConfigDidUpdate: () => ({ dispose: () => disposeCount++ }) });
+		searchEditorModelFactory.models.set(resource, { resolve: () => Promise.resolve(upcastPartial<SearchEditorData>({ configurationModel })) });
+		const input = services.invokeFunction(getOrMakeSearchEditorInput, { from: 'model', modelUri: resource });
+		await input.resolveModels();
+		await input.resolveModels();
+		const beforeDispose = disposeCount;
+
+		// Disposing the input must only dispose the current listener, not the previous one again
+		input.dispose();
+
+		assert.deepStrictEqual([beforeDispose, disposeCount], [1, 2]);
 	});
 });
