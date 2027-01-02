@@ -85,6 +85,10 @@ export interface IResponsesRequest {
 	};
 	readonly temperature?: number;
 	readonly top_p?: number;
+	readonly min_p?: number;
+	readonly top_k?: number;
+	readonly presence_penalty?: number;
+	readonly repetition_penalty?: number;
 	readonly max_output_tokens?: number;
 	readonly [key: string]: unknown;
 }
@@ -346,6 +350,18 @@ export function responsesRequestToBridge(vendor: string, body: IResponsesRequest
 	}
 	if (typeof body.top_p === 'number') {
 		modelOptions.top_p = body.top_p;
+	}
+	if (typeof body.min_p === 'number') {
+		modelOptions.min_p = body.min_p;
+	}
+	if (typeof body.top_k === 'number') {
+		modelOptions.top_k = body.top_k;
+	}
+	if (typeof body.presence_penalty === 'number') {
+		modelOptions.presence_penalty = body.presence_penalty;
+	}
+	if (typeof body.repetition_penalty === 'number') {
+		modelOptions.repetition_penalty = body.repetition_penalty;
 	}
 	if (typeof body.max_output_tokens === 'number') {
 		modelOptions.max_tokens = body.max_output_tokens;

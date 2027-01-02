@@ -2077,6 +2077,40 @@
                         "minimum": 0,
                         "maximum": 1,
                         "markdownDescription": "Nucleus sampling probability. Set to `null` to omit the parameter."
+                      },
+                      "min_p": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "minimum": 0,
+                        "maximum": 1,
+                        "markdownDescription": "Min-p sampling parameter. Set to `null` to omit the parameter."
+                      },
+                      "top_k": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "minimum": 0,
+                        "markdownDescription": "Top-k sampling parameter. Set to `null` to omit the parameter."
+                      },
+                      "presence_penalty": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "minimum": -2,
+                        "maximum": 2,
+                        "markdownDescription": "Presence penalty. Set to `null` to omit the parameter."
+                      },
+                      "repetition_penalty": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "minimum": 0,
+                        "markdownDescription": "Repetition penalty. Set to `null` to omit the parameter."
                       }
                     },
                     "additionalProperties": false

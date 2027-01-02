@@ -33,8 +33,13 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			azureApiKeyHeaderWithOthers: { url: 'https://r.openai.azure.com/openai/v1/chat/completions', requestHeaders: { 'api-key': '${apiKey}', 'X-Org': 'acme' } },
 			emptyHeaders: { url: 'https://api.example.test/v1/chat/completions', requestHeaders: {} },
 			emptyModelOptions: { url: 'https://api.example.test/v1/chat/completions', modelOptions: {} },
-			// The provider applies only `temperature` and `top_p` of the model's options.
+			// The provider applies only the sampling options of the model's options, which the runtime does not send.
 			modelOptionsWithoutSampling: { url: 'https://api.example.test/v1/chat/completions', modelOptions: { seed: 7 } },
+			modelOptionsMinP: { url: 'https://api.example.test/v1/chat/completions', modelOptions: { min_p: 0.1 } },
+			modelOptionsTopK: { url: 'https://api.example.test/v1/chat/completions', modelOptions: { top_k: 40 } },
+			modelOptionsPresencePenalty: { url: 'https://api.example.test/v1/chat/completions', modelOptions: { presence_penalty: 0.5 } },
+			modelOptionsRepetitionPenalty: { url: 'https://api.example.test/v1/chat/completions', modelOptions: { repetition_penalty: 1.1 } },
+			modelOptionsNullMinP: { url: 'https://api.example.test/v1/chat/completions', modelOptions: { min_p: null } },
 			matchingEffortFormat: { url: 'https://api.example.test/v1/chat/completions', reasoningEffortFormat: 'chat-completions' },
 			// The provider sends no effort to a model that declares none.
 			otherEffortFormatWithoutEfforts: { url: 'https://api.example.test/v1/chat/completions', reasoningEffortFormat: 'responses', supportsReasoningEffort: [] },
@@ -96,6 +101,11 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			streamingOff: { bridgeReason: 'streaming' },
 			modelOptions: { bridgeReason: 'modelOptions' },
 			modelOptionsOmittingParameter: { bridgeReason: 'modelOptions' },
+			modelOptionsMinP: { bridgeReason: 'modelOptions' },
+			modelOptionsTopK: { bridgeReason: 'modelOptions' },
+			modelOptionsPresencePenalty: { bridgeReason: 'modelOptions' },
+			modelOptionsRepetitionPenalty: { bridgeReason: 'modelOptions' },
+			modelOptionsNullMinP: { bridgeReason: 'modelOptions' },
 			literalKeyHeader: { bridgeReason: 'requestHeaders' },
 			credentialLikeHeader: { bridgeReason: 'requestHeaders' },
 			keyInOtherHeader: { bridgeReason: 'requestHeaders' },

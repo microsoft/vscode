@@ -22,6 +22,10 @@ export type EndpointEditToolName = 'find-replace' | 'multi-find-replace' | 'appl
 export interface IChatModelRequestOptions {
 	temperature?: number | null;
 	top_p?: number | null;
+	min_p?: number | null;
+	top_k?: number | null;
+	presence_penalty?: number | null;
+	repetition_penalty?: number | null;
 }
 
 const allEndpointEditToolNames: ReadonlySet<EndpointEditToolName> = new Set([

@@ -18,6 +18,9 @@ const AUTH_HEADERS: ReadonlySet<string> = new Set(['api-key', 'authorization', '
 /** Most `requestHeaders` the extension sends. */
 const MAX_REQUEST_HEADERS = 20;
 
+/** The sampling options the extension applies to each request, which the runtime cannot apply. */
+const SUPPORTED_MODEL_OPTION_KEYS: readonly string[] = ['temperature', 'top_p', 'min_p', 'top_k', 'presence_penalty', 'repetition_penalty'];
+
 /** The settings of one Custom Endpoint model that the agent host's runtime needs to call it. */
 export interface ICustomEndpointModelSettings {
 	/** The model's `url`. */
@@ -57,7 +60,7 @@ export type CustomEndpointBridgeReason =
 	| 'apiType'
 	/** Streaming is turned off, and the runtime always streams. */
 	| 'streaming'
-	/** The model sets `modelOptions.temperature` or `modelOptions.top_p`, which the runtime cannot apply. */
+	/** The model sets a sampling option (`modelOptions.temperature`, `top_p`, `min_p`, `top_k`, `presence_penalty` or `repetition_penalty`), which the runtime cannot apply. */
 	| 'modelOptions'
 	/** The headers carry an auth header the runtime can't send itself, or a header that may carry a credential. */
 	| 'requestHeaders'
@@ -129,7 +132,8 @@ export function resolveCustomEndpointRuntimeEndpoint(route: ICustomEndpointModel
 		return { bridgeReason: 'streaming' };
 	}
 	// The extension applies only these of the model's options to its requests.
-	if (route.modelOptions !== undefined && (!isRecord(route.modelOptions) || route.modelOptions.temperature !== undefined || route.modelOptions.top_p !== undefined)) {
+	const modelOptions = route.modelOptions;
+	if (modelOptions !== undefined && (!isRecord(modelOptions) || SUPPORTED_MODEL_OPTION_KEYS.some(key => modelOptions[key] !== undefined))) {
 		return { bridgeReason: 'modelOptions' };
 	}
 	const url = resolveCustomEndpointUrl(route.url, route.apiType);
