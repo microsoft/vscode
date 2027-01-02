@@ -1374,7 +1374,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 	override set headerVisible(visible: boolean) {
 		const changed = visible !== super.headerVisible;
 		super.headerVisible = visible;
-		if (changed) {
+		if (changed && !visible) {
 			this.updateActions();
 		}
 	}

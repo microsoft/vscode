@@ -42,9 +42,9 @@ import { IExtensionService } from '../../../services/extensions/common/extension
 import { COMPACT_FLOATING_PANEL_MARGIN, FLOATING_PANEL_MARGIN, isHorizontal, IWorkbenchLayoutService, LayoutSettings, Position } from '../../../services/layout/browser/layoutService.js';
 import { IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { ViewContainerMenuActions } from './viewMenuActions.js';
+import { ViewContainerMenuActions, ViewsSubMenu } from './viewMenuActions.js';
 
-export const ViewsSubMenu = new MenuId('Views');
+export { ViewsSubMenu };
 MenuRegistry.appendMenuItem(MenuId.ViewContainerTitle, {
 	submenu: ViewsSubMenu,
 	title: nls.localize('views', "Views"),

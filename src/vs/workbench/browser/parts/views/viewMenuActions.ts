@@ -7,9 +7,11 @@ import { IAction } from '../../../../base/common/actions.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { getActionBarActions, PrimaryAndSecondaryActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { MenuId, IMenuActionOptions, IMenuService, IMenu } from '../../../../platform/actions/common/actions.js';
+import { MenuId, IMenuActionOptions, IMenuService, IMenu, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IViewDescriptorService, ViewContainer, ViewContainerLocationToString } from '../../../common/views.js';
+
+export const ViewsSubMenu = new MenuId('Views');
 
 export interface IViewMenuActionsOptions {
 	readonly primaryActionGroups?: string[];
@@ -33,7 +35,12 @@ export class ViewMenuActions extends Disposable {
 		super();
 		this.menu = this._register(menuService.createMenu(menuId, contextKeyService, { emitEventsForSubmenuChanges: true }));
 		this._register(this.menu.onDidChange(() => {
+			const previous = this.actions;
 			this.actions = undefined;
+			// An empty container menu contributes nothing to the merged view's toolbar.
+			if (menuId === MenuId.ViewContainerTitle && previous && isEmpty(previous) && isEmpty(this.getActions())) {
+				return;
+			}
 			this._onDidChange.fire();
 		}));
 	}
@@ -42,6 +49,10 @@ export class ViewMenuActions extends Disposable {
 	private getActions(): PrimaryAndSecondaryActions {
 		if (!this.actions) {
 			this.actions = getActionBarActions(this.menu.getActions(this.options), group => this.isPrimaryActionGroup(group), undefined, true);
+			if (this.menuId === MenuId.ViewContainerTitle) {
+				this.actions.secondary = this.actions.secondary.filter(action =>
+					!(action instanceof SubmenuItemAction) || action.item.submenu !== ViewsSubMenu || action.actions.some(item => item.enabled));
+			}
 		}
 		return this.actions;
 	}
@@ -73,6 +84,10 @@ export class ViewMenuActions extends Disposable {
 		}
 		return [];
 	}
+}
+
+function isEmpty(actions: PrimaryAndSecondaryActions): boolean {
+	return actions.primary.length === 0 && actions.secondary.length === 0;
 }
 
 export class ViewContainerMenuActions extends ViewMenuActions {
