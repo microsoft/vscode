@@ -30,7 +30,7 @@ export function toSlashes(osPath: string) {
  * Using it on a Linux or MaxOS path might change it.
  */
 export function toPosixPath(osPath: string) {
-	if (osPath.indexOf('/') === -1) {
+	if (osPath.indexOf('/') === -1 || (hasDriveLetter(osPath, true) && isPathSeparator(osPath.charCodeAt(2)))) {
 		osPath = toSlashes(osPath);
 	}
 	if (/^[a-zA-Z]:(\/|$)/.test(osPath)) { // starts with a drive letter

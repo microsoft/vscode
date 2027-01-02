@@ -352,6 +352,22 @@ suite('Resources', () => {
 
 	});
 
+	test('resolve mixed separators in absolute Windows drive paths', () => {
+		const base = URI.parse('foo://server/foo/bar');
+		assert.deepStrictEqual(
+			['c:\\a1/b1', 'c:/a1\\b1'].map(path => resolvePath(base, path).path),
+			['/c:/a1/b1', '/c:/a1/b1']
+		);
+	});
+
+	test('resolve preserves literal backslashes in POSIX paths', () => {
+		const base = URI.parse('foo://server/foo/bar');
+		assert.deepStrictEqual(
+			['/a1\\b1/file.js', 'a1\\b1/file.js'].map(path => resolvePath(base, path).path),
+			['/a1\\b1/file.js', '/foo/bar/a1\\b1/file.js']
+		);
+	});
+
 	function assertIsEqual(u1: URI, u2: URI, ignoreCase: boolean | undefined, expected: boolean) {
 
 		const util = ignoreCase ? extUriIgnorePathCase : extUri;
