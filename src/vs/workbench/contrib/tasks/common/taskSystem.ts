@@ -153,7 +153,7 @@ export interface ITaskSystemInfoResolver {
 export interface ITaskSystem {
 	readonly onDidStateChange: Event<ITaskEvent>;
 	reconnect(task: Task, resolver: ITaskResolver): ITaskExecuteResult;
-	run(task: Task, resolver: ITaskResolver): ITaskExecuteResult;
+	run(task: Task, resolver: ITaskResolver, trigger?: string, inputValues?: ReadonlyMap<string, string>): ITaskExecuteResult;
 	rerun(): ITaskExecuteResult | undefined;
 	isActive(): Promise<boolean>;
 	isActiveSync(): boolean;

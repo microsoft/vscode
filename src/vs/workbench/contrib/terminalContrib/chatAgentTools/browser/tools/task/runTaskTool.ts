@@ -11,22 +11,31 @@ import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, ITo
 import { ITaskService, ITaskSummary, Task } from '../../../../../tasks/common/taskService.js';
 import { TaskRunSource } from '../../../../../tasks/common/tasks.js';
 import { ITerminalInstance, ITerminalService } from '../../../../../terminal/browser/terminal.js';
-import { collectTerminalResults, getTaskDefinition, getTaskForTool, resolveDependencyTasks, tasksMatch } from '../../taskHelpers.js';
+import { collectTerminalResults, getPickStringInputs, getTaskDefinition, getTaskForTool, resolveDependencyTasks, tasksMatch } from '../../taskHelpers.js';
 import { MarkdownString } from '../../../../../../../base/common/htmlContent.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { Codicon } from '../../../../../../../base/common/codicons.js';
 import { taskInvocationUnavailable, toolResultDetailsFromResponse, toolResultMessageFromResponse } from './taskHelpers.js';
 import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { DisposableStore } from '../../../../../../../base/common/lifecycle.js';
+import { LRUCache } from '../../../../../../../base/common/map.js';
 import { TaskToolClassification, TaskToolEvent } from './taskToolsTelemetry.js';
 import { TerminalToolId } from '../toolIds.js';
+import { isString } from '../../../../../../../base/common/types.js';
 
 interface IRunTaskToolInput extends IToolInvocation {
 	id: string;
 	workspaceFolder: string;
+	inputs?: Record<string, string>;
 }
 
 export class RunTaskTool implements IToolImpl {
+
+	/**
+	 * The input values each call was prepared with, or `undefined` if it was prepared as a call that doesn't start the task.
+	 * Limited in size, since calls that are declined are never invoked.
+	 */
+	private readonly _preparedInputs = new LRUCache<string, ReadonlyMap<string, string> | undefined>(100);
 
 	constructor(
 		@ITaskService private readonly _tasksService: ITaskService,
@@ -39,6 +48,9 @@ export class RunTaskTool implements IToolImpl {
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
 		const args = invocation.parameters as IRunTaskToolInput;
 		const context = invocation.context;
+		const wasPrepared = this._preparedInputs.has(invocation.callId);
+		const preparedInputs = this._preparedInputs.get(invocation.callId);
+		this._preparedInputs.delete(invocation.callId);
 
 		if (!context) {
 			return taskInvocationUnavailable();
@@ -55,6 +67,15 @@ export class RunTaskTool implements IToolImpl {
 			return { content: [{ kind: 'text', value: `The task ${taskLabel} is already running.` }], toolResultMessage: new MarkdownString(localize('chat.taskAlreadyRunning', 'The task \`{0}\` is already running.', taskLabel)) };
 		}
 
+		const { inputValues, invalidInputs } = await this._getInputs(task, args);
+		if (invalidInputs.length > 0) {
+			return { content: [{ kind: 'text', value: `The task ${taskLabel} was not started because "inputs" needs the value of an option for each of these: ${JSON.stringify(invalidInputs)}. If it is not clear which option the user wants, ask them.` }], toolResultMessage: new MarkdownString(localize('chat.taskNeedsInputs', 'The task \`{0}\` needs inputs.', taskLabel)) };
+		}
+		// The needed inputs change when a dependency starts or stops, so don't start the task with anything that wasn't part of the confirmation
+		if (wasPrepared && (!preparedInputs || Array.from(inputValues.keys()).some(id => !preparedInputs.has(id)))) {
+			return { content: [{ kind: 'text', value: `The task ${taskLabel} was not started because the inputs it needs have changed. Run it again.` }], toolResultMessage: new MarkdownString(localize('chat.taskInputsChanged', 'The inputs of the task \`{0}\` have changed.', taskLabel)) };
+		}
+
 		const dependencyTasks = await resolveDependencyTasks(task, args.workspaceFolder, this._configurationService, this._tasksService);
 		const startMarkersByTerminalInstanceId = new Map<number, ReturnType<ITerminalInstance['registerMarker']>>();
 		const startMarkersDisposableStore = new DisposableStore();
@@ -66,7 +87,7 @@ export class RunTaskTool implements IToolImpl {
 			}
 		}
 		try {
-			const raceResult = await Promise.race([this._tasksService.run(task, undefined, TaskRunSource.ChatAgent), timeout(3000)]);
+			const raceResult = await Promise.race([this._tasksService.run(task, { inputValues }, TaskRunSource.ChatAgent), timeout(3000)]);
 			const result: ITaskSummary | undefined = raceResult && typeof raceResult === 'object' ? raceResult as ITaskSummary : undefined;
 
 			const resources = this._tasksService.getTerminalsForTasks(dependencyTasks ?? task);
@@ -126,6 +147,21 @@ export class RunTaskTool implements IToolImpl {
 		}
 	}
 
+	private async _getInputs(task: Task, args: IRunTaskToolInput) {
+		const inputs = await getPickStringInputs(task, this._configurationService, this._tasksService);
+		const inputValues = new Map<string, string>();
+		const invalidInputs: typeof inputs = [];
+		for (const input of inputs) {
+			const value = args.inputs?.[input.id];
+			if (value !== undefined && input.options.some(option => (isString(option) ? option : option.value) === value)) {
+				inputValues.set(input.id, value);
+			} else {
+				invalidInputs.push(input);
+			}
+		}
+		return { inputValues, invalidInputs };
+	}
+
 	private async _isTaskActive(task: Task): Promise<boolean> {
 		const busyTasks = await this._tasksService.getBusyTasks();
 		return busyTasks?.some(t => tasksMatch(t, task)) ?? false;
@@ -145,7 +181,15 @@ export class RunTaskTool implements IToolImpl {
 			return { invocationMessage: new MarkdownString(localize('chat.taskAlreadyActive', 'The task is already running.')) };
 		}
 
-		if (await this._isTaskActive(task)) {
+		const { inputValues, invalidInputs } = await this._getInputs(task, args);
+		this._preparedInputs.set(context.toolCallId, invalidInputs.length > 0 ? undefined : inputValues);
+		if (invalidInputs.length > 0) {
+			// The task won't be started, so there is nothing to confirm
+			return { invocationMessage: new MarkdownString(localize('chat.checkingTaskInputs', 'Checking inputs for \`{0}\`', taskLabel)) };
+		}
+
+		// Always confirm input values, since another instance of the task could be started with them
+		if (inputValues.size === 0 && await this._isTaskActive(task)) {
 			return {
 				invocationMessage: new MarkdownString(localize('chat.taskIsAlreadyRunning', '\`{0}\` is already running.', taskLabel)),
 				pastTenseMessage: new MarkdownString(localize('chat.taskWasAlreadyRunning', '\`{0}\` was already running.', taskLabel)),
@@ -159,7 +203,12 @@ export class RunTaskTool implements IToolImpl {
 				? localize('chat.startedTask', 'Started \`{0}\`', taskLabel)
 				: localize('chat.ranTask', 'Ran \`{0}\`', taskLabel)),
 			confirmationMessages: task
-				? { title: localize('chat.allowTaskRunTitle', 'Allow task run?'), message: localize('chat.allowTaskRunMsg', 'Allow to run the task \`{0}\`?', taskLabel) }
+				? {
+					title: localize('chat.allowTaskRunTitle', 'Allow task run?'),
+					message: inputValues.size > 0
+						? localize('chat.allowTaskRunWithInputsMsg', 'Allow to run the task \`{0}\` with \`{1}\`?', taskLabel, Array.from(inputValues, ([id, value]) => `${id}: ${value}`).join(', '))
+						: localize('chat.allowTaskRunMsg', 'Allow to run the task \`{0}\`?', taskLabel)
+				}
 				: undefined
 		};
 	}
@@ -185,6 +234,13 @@ export const RunTaskToolData: IToolData = {
 			'id': {
 				'type': 'string',
 				'description': 'The task ID to run.'
+			},
+			'inputs': {
+				'type': 'object',
+				'description': 'The chosen option for each pickString input of the task, keyed by input ID. If the options are not known, omit this to get them.',
+				'additionalProperties': {
+					'type': 'string'
+				}
 			}
 		},
 		'required': [

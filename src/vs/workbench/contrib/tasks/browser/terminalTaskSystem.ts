@@ -264,7 +264,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 		return this.run(task, resolver, Triggers.reconnect);
 	}
 
-	public run(task: Task, resolver: ITaskResolver, trigger: string = Triggers.command): ITaskExecuteResult {
+	public run(task: Task, resolver: ITaskResolver, trigger: string = Triggers.command, inputValues?: ReadonlyMap<string, string>): ITaskExecuteResult {
 		task = task.clone(); // A small amount of task state is stored in the task (instance) and tasks passed in to run may have that set already.
 		const instances = InMemoryTask.is(task) || this._isTaskEmpty(task) ? [] : this._getInstances(task);
 		const validInstance = instances.length < ((task.runOptions && task.runOptions.instanceLimit) ?? 1);
@@ -280,7 +280,8 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 		}
 
 		try {
-			const executeResult = { kind: TaskExecuteKind.Started, task, started: {}, promise: this._executeTask(task, resolver, trigger, new Set(), new Map(), undefined) };
+			const alreadyResolved = new Map(Array.from(inputValues ?? [], ([id, value]) => [`input:${id}`, value]));
+			const executeResult = { kind: TaskExecuteKind.Started, task, started: {}, promise: this._executeTask(task, resolver, trigger, new Set(), new Map(), alreadyResolved) };
 			executeResult.promise.then(summary => {
 				this._lastTask = this._currentTask;
 			}, error => {

@@ -7,6 +7,7 @@ import * as assert from 'assert';
 import { importAMDNodeModule } from '../../../../../amdX.js';
 import { DeferredPromise, Sequencer, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import * as path from '../../../../../base/common/path.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -339,6 +340,51 @@ suite('TerminalTaskSystem workspace trust', () => {
 		await trust.setWorkspaceTrust(true);
 		await system._createTerminal(createTask('next'), { taskSystemInfo: undefined }, folder);
 		assert.deepStrictEqual(launches, ['create']);
+	});
+});
+
+suite('TerminalTaskSystem inputs', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('does not prompt for provided input values of the task and its dependencies', async () => {
+		const folder = new WorkspaceFolder({ uri: URI.file('/workspace'), name: 'workspace', index: 0 });
+		const createTask = (id: string, dependsOn: string[]) => new ContributedTask(id, {
+			kind: TaskSourceKind.Extension, label: 'test', extension: 'test', scope: TaskScope.Folder, workspaceFolder: folder
+		}, id, 'test', { type: 'test', _key: id }, {
+			runtime: RuntimeType.Process, name: 'recorder', args: ['${input:environment}', '${input:message}'], presentation: PresentationOptions.defaults
+		}, false, {}, { dependsOn: dependsOn.map(task => ({ uri: folder.uri, task })) });
+		const prompts: string[] = [];
+		const executed: { task: string; environment: string | undefined; message: string | undefined }[] = [];
+		const system = Object.assign(Object.create(TerminalTaskSystem.prototype), {
+			_workspaceTrustManagementService: { isWorkspaceTrusted: () => true },
+			_activeTasks: {},
+			_taskDependencies: {},
+			_showTaskLoadErrors: () => { },
+			_fireTaskEvent: () => { },
+			_taskSystemInfoResolver: () => undefined,
+			_pathService: { path: Promise.resolve(path) }, // used to find the executable on Windows
+			_configurationResolverService: {
+				resolveAsync: async (_folder: WorkspaceFolder, value: string) => value,
+				resolveWithInteraction: async (_folder: WorkspaceFolder, variables: string[]) => {
+					prompts.push(...variables.filter(variable => variable.startsWith('${input:')));
+					return new Map(variables.map(variable => [variable.slice(2, -1), 'prompted']));
+				}
+			},
+			_executeInTerminal: async (task: Task, _trigger: string, { values }: { values: Map<string, string> }) => {
+				executed.push({ task: task._id, environment: values.get('input:environment'), message: values.get('input:message') });
+				return { exitCode: 0 };
+			}
+		}) as TerminalTaskSystem;
+
+		await system.run(createTask('parent', ['dependency']), { resolve: async () => createTask('dependency', []) }, undefined, new Map([['environment', 'staging']])).promise;
+
+		assert.deepStrictEqual({ prompts, executed }, {
+			prompts: ['${input:message}'],
+			executed: [
+				{ task: 'dependency', environment: 'staging', message: 'prompted' },
+				{ task: 'parent', environment: 'staging', message: 'prompted' },
+			]
+		});
 	});
 });
 

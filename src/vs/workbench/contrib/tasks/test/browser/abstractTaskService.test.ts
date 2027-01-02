@@ -12,7 +12,7 @@ import { WorkspaceFolder } from '../../../../../platform/workspace/common/worksp
 import { AbstractTaskService } from '../../browser/abstractTaskService.js';
 import { ProblemMatcherRegistry } from '../../common/problemMatcher.js';
 import { ITaskProvider, IWorkspaceFolderTaskResult } from '../../common/taskService.js';
-import { ITaskSummary, TaskExecuteKind } from '../../common/taskSystem.js';
+import { ITaskResolver, ITaskSummary, TaskExecuteKind } from '../../common/taskSystem.js';
 import { ContributedTask, ITaskSet, JsonSchemaVersion, Task, TaskRunSource, TaskScope, TaskSourceKind } from '../../common/tasks.js';
 import { TestWorkspaceTrustManagementService } from '../../../../test/common/workbenchTestServices.js';
 
@@ -75,21 +75,22 @@ suite('AbstractTaskService', () => {
 		const task = new ContributedTask('test', {
 			kind: TaskSourceKind.Extension, label: 'test', extension: 'test', scope: TaskScope.Workspace, workspaceFolder: undefined
 		}, 'test', 'test', { type: 'test', _key: 'test' }, {}, false, {}, {});
-		const launches: Task[] = [];
+		const inputValues = new Map([['environment', 'staging']]);
+		const launches: { task: Task; inputValues: ReadonlyMap<string, string> | undefined }[] = [];
 		const service = Object.assign(Object.create(AbstractTaskService.prototype), {
 			_workspaceTrustManagementService: trust,
 			_trust: async () => true,
 			_createResolver: () => ({}),
 			_saveBeforeRun: async () => false,
 			_getTaskSystem: () => ({
-				run: (task: Task) => {
-					launches.push(task);
+				run: (task: Task, _resolver: ITaskResolver, _trigger?: string, inputValues?: ReadonlyMap<string, string>) => {
+					launches.push({ task, inputValues });
 					return { kind: TaskExecuteKind.Started, task, promise: Promise.resolve({ exitCode: 0 }) };
 				}
 			}),
 			_handleExecuteResult: async (result: { promise: Promise<ITaskSummary> }) => result.promise
 		}) as AbstractTaskService;
-		assert.deepStrictEqual({ result: await service.run(task), launches }, { result: { exitCode: 0 }, launches: [task] });
+		assert.deepStrictEqual({ result: await service.run(task, { inputValues }), launches }, { result: { exitCode: 0 }, launches: [{ task, inputValues }] });
 	});
 
 	for (const settlement of ['reject', 'resolve'] as const) {
