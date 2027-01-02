@@ -79,6 +79,11 @@
 		animation: agentSessionHoverFadeIn 0.2s ease-out forwards;
 		margin: 0 -8px;
 
+		/* Split the sticky row's 8px inset without covering more of the response. */
+		.monaco-tree-sticky-row:not(.source-node-partially-visible) .interactive-item-container.interactive-request.interactive-item-compact {
+			padding-block: var(--vscode-spacing-size40);
+		}
+
 		.interactive-session .interactive-item-container {
 			padding: 0;
 		}
