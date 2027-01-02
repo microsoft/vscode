@@ -2796,14 +2796,14 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	}
 }
 
-/* The number is not clipped at its box either, which would dim the edge of its first character. */
-.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label.github-reference .monaco-icon-suffix-container {
+/* Shorten the name before the issue number or file extension. */
+.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label:is(.github-reference, .file-attachment-label) .monaco-icon-suffix-container {
 	flex-shrink: 0;
 	overflow: visible;
 }
 
-/* The number reads as part of the name rather than as a description of it. */
-.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label.github-reference .label-suffix {
+/* These suffixes read as part of the name rather than as a description of it. */
+.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label:is(.github-reference, .file-attachment-label) .label-suffix {
 	color: inherit;
 }
 

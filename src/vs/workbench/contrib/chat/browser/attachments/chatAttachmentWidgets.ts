@@ -22,11 +22,12 @@ import * as event from '../../../../../base/common/event.js';
 import { IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
+import { normalizeDriveLetter } from '../../../../../base/common/labels.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { basename, dirname } from '../../../../../base/common/path.js';
-import { isEqual, joinPath } from '../../../../../base/common/resources.js';
+import { basename, dirname, posix } from '../../../../../base/common/path.js';
+import { basenameOrAuthority, isEqual, joinPath } from '../../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -327,6 +328,25 @@ export function getEffectiveImageOmittedState(omittedState: OmittedState | undef
 }
 
 
+function splitFileAttachmentLabel(resource: URI): { name: string; suffix: string } | undefined {
+	// ResourceLabels can replace the basename for these resources.
+	if (resource.scheme === Schemas.untitled || resource.scheme === Schemas.vscodeNotebookCell || resource.scheme === Schemas.vscodeNotebookCellOutput) {
+		return undefined;
+	}
+
+	const name = normalizeDriveLetter(basenameOrAuthority(resource));
+	// Reserve short compound extensions like .json.gz, not an entire dotted filename.
+	const maxSuffixLength = 16;
+	const extension = posix.extname(name);
+	if (extension.length <= 1 || extension.length > maxSuffixLength) {
+		return undefined;
+	}
+
+	const previous = posix.extname(name.slice(0, -extension.length));
+	const suffix = previous.length > 1 && previous.length + extension.length <= maxSuffixLength ? previous + extension : extension;
+	return { name: name.slice(0, -suffix.length), suffix };
+}
+
 export class FileAttachmentWidget extends AbstractChatAttachmentWidget {
 
 	constructor(
@@ -335,7 +355,7 @@ export class FileAttachmentWidget extends AbstractChatAttachmentWidget {
 		attachment: IChatRequestVariableEntry,
 		correspondingContentReference: IChatContentReference | undefined,
 		currentLanguageModel: ILanguageModelChatMetadataAndIdentifier | undefined,
-		options: { shouldFocusClearButton: boolean; supportsDeletion: boolean },
+		options: { shouldFocusClearButton: boolean; supportsDeletion: boolean; isCurrentInput?: boolean },
 		container: HTMLElement,
 		contextResourceLabels: ResourceLabels,
 		@ICommandService commandService: ICommandService,
@@ -361,15 +381,25 @@ export class FileAttachmentWidget extends AbstractChatAttachmentWidget {
 			this.renderOmittedWarning(friendlyName, ariaLabel);
 		} else {
 			const fileOptions: IFileLabelOptions = { hidePath: true, title: correspondingContentReference?.options?.status?.description };
-			this.label.setFile(resource, attachment.kind === 'file' ? {
-				...fileOptions,
-				fileKind: FileKind.FILE,
-				range,
-			} : {
-				...fileOptions,
-				fileKind: FileKind.FOLDER,
-				icon: !this.themeService.getFileIconTheme().hasFolderIcons ? FolderThemeIcon : undefined
-			});
+			if (attachment.kind === 'file') {
+				const label = options.isCurrentInput && !range ? splitFileAttachmentLabel(resource) : undefined;
+				if (label) {
+					this.label.setResource({ resource, name: label.name }, {
+						...fileOptions,
+						fileKind: FileKind.FILE,
+						suffix: label.suffix,
+						extraClasses: ['file-attachment-label'],
+					});
+				} else {
+					this.label.setFile(resource, { ...fileOptions, fileKind: FileKind.FILE, range });
+				}
+			} else {
+				this.label.setFile(resource, {
+					...fileOptions,
+					fileKind: FileKind.FOLDER,
+					icon: !this.themeService.getFileIconTheme().hasFolderIcons ? FolderThemeIcon : undefined
+				});
+			}
 
 			// If this is a folder whose contents would exceed the model's per-request image limit, surface a warning.
 			if (attachment.kind === 'directory' && typeof attachment.imageCount === 'number') {
