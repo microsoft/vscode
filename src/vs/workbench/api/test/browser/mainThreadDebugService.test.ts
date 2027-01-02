@@ -27,6 +27,7 @@ import { DebugStorage } from '../../../contrib/debug/common/debugStorage.js';
 import { DebugTelemetry } from '../../../contrib/debug/common/debugTelemetry.js';
 import { IDebugVisualizerService } from '../../../contrib/debug/common/debugVisualizers.js';
 import { Debugger } from '../../../contrib/debug/common/debugger.js';
+import { NullDebugService, NullDebugVisualizerService } from '../../../contrib/debug/common/nullDebugService.js';
 import { MockDebugAdapter } from '../../../contrib/debug/test/common/mockDebug.js';
 import { ITestResultService } from '../../../contrib/testing/common/testResultService.js';
 import { ITestService } from '../../../contrib/testing/common/testService.js';
@@ -132,6 +133,25 @@ suite('MainThreadDebugService', () => {
 		service.$unregisterDebugAdapterDescriptorFactory(1);
 
 		assert.strictEqual(registrationDisposed, true);
+	});
+
+	test('disposes the previous debug types when the debug types change', () => {
+		const calls: string[] = [];
+		const adapterManager = upcastPartial<IAdapterManager>({
+			registerDebugAdapterFactory: debugTypes => {
+				calls.push(`register ${debugTypes}`);
+				return toDisposable(() => calls.push(`dispose ${debugTypes}`));
+			}
+		});
+		const debugService = new class extends NullDebugService {
+			override getAdapterManager() { return adapterManager; }
+		};
+		const service = store.add(new MainThreadDebugService(SingleProxyRPCProtocol({}), debugService, new NullDebugVisualizerService()));
+
+		service.$registerDebugTypes(['a']);
+		service.$registerDebugTypes(['a', 'b']);
+
+		assert.deepStrictEqual(calls, ['register a', 'dispose a', 'register a,b']);
 	});
 
 	test('removes all breakpoints of an unregister call at once', async () => {
