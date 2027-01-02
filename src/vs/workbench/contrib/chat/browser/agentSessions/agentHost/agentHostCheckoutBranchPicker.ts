@@ -28,6 +28,7 @@ import { AgentHostInitialSessionConfig, retrySessionConfigSubscriptionOnCreation
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { affectsAgentHostProviderPreference, IAgentHostService, isLocalAgentHostProviderDisabledByPolicy } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { getAgentHostProviderPermissionDefaultSettingId } from '../../../common/agentHostConfigPolicy.js';
 
 /** Mounts the checkout branch picker only while the host offers it. */
 export class AgentHostCheckoutBranchPicker extends Disposable {
@@ -67,6 +68,11 @@ export class AgentHostCheckoutBranchPicker extends Disposable {
 		this._register(this._configurationService.onDidChangeConfiguration(event => {
 			if (affectsAgentHostProviderPreference(event, true)) {
 				this._reattach();
+			}
+			const sessionResource = this._widget.viewModel?.sessionResource;
+			const permissionDefault = sessionResource && getAgentHostProviderPermissionDefaultSettingId(getLocalAgentHostSessionProvider(sessionResource));
+			if (sessionResource && permissionDefault && event.affectsConfiguration(permissionDefault) && !this._provisional.get(sessionResource)) {
+				this._invalidateInitialResolve();
 			}
 		}));
 		this._register(agentHostService.onAgentHostExit(() => {
@@ -192,7 +198,7 @@ export class AgentHostCheckoutBranchPicker extends Disposable {
 	}
 
 	private async _refreshInitialResolved(sessionResource: URI, provider: string, resolution: IAgentHostSessionResolution): Promise<void> {
-		const result = await this._initialConfig.resolve(sessionResource, provider, resolution, this._readWorkingDirectory(), this._provisional.getInitialSessionConfig());
+		const result = await this._initialConfig.resolve(sessionResource, provider, resolution, this._readWorkingDirectory(), this._provisional.getInitialSessionConfig(provider));
 		if (result && result === this._initialConfig.value && isEqual(this._widget.viewModel?.sessionResource, sessionResource) && this._initialConfig.isCurrent(sessionResource, resolution)) {
 			this._initialResolved = { sessionResource, result };
 			this._sync();
