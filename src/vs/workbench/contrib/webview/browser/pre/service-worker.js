@@ -27,19 +27,17 @@ const shouldLimitHostResourceResponseBodies = searchParams.get('platform') === '
 /** @type {boolean | undefined} */
 let canReadBlobResponses;
 if (searchParams.get('isWebKit') === 'true') {
-	void checkBlobResponseSupport();
+	// Cross-site WebKit workers can create Blobs but fail to read them back.
+	void (async () => {
+		try {
+			await new Response(new Blob(['x'])).arrayBuffer();
+			canReadBlobResponses = true;
+		} catch {
+			canReadBlobResponses = false;
+		}
+	})();
 } else {
 	canReadBlobResponses = true;
-}
-
-// Cross-site WebKit workers can create Blobs but fail to read them back.
-async function checkBlobResponseSupport() {
-	try {
-		await new Response(new Blob(['x'])).arrayBuffer();
-		canReadBlobResponses = true;
-	} catch {
-		canReadBlobResponses = false;
-	}
 }
 
 /**
