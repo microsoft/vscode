@@ -36,6 +36,7 @@ import '../../browser/media/terminal.css';
 function createInstance(instanceId: number, title: string, hostLabel?: string): ITerminalInstance {
 	return new class extends mock<ITerminalInstance>() {
 		override readonly instanceId = instanceId;
+		override readonly onTitleChanged = Event.None;
 		override readonly title = title;
 		override readonly shellLaunchConfig: IShellLaunchConfig = { hostLabel };
 	};
@@ -57,7 +58,7 @@ suite('TerminalTabsAccessibilityProvider', () => {
 			}
 		});
 
-		assert.deepStrictEqual([local, remote, ...split].map(instance => provider.getAriaLabel(instance)), [
+		assert.deepStrictEqual([local, remote, ...split].map(instance => provider.getAriaLabel(instance).get()), [
 			'Terminal 1 zsh',
 			'Terminal 2 bash on devbox',
 			'Terminal 3 node on devbox, split 1 of 2',
@@ -85,11 +86,12 @@ suite('TerminalTabbedView', () => {
 	function createTab(instanceId: number): ITerminalInstance {
 		return new class extends mock<ITerminalInstance>() {
 			override readonly instanceId = instanceId;
+			override readonly onTitleChanged = Event.None;
 			override readonly title = `Terminal ${instanceId}`;
 			override readonly resource = URI.from({ scheme: Schemas.vscodeTerminal, path: `/${instanceId}` });
 			override readonly icon = Codicon.terminal;
 			override readonly shellLaunchConfig: IShellLaunchConfig = {};
-			override readonly statusList = upcastDeepPartial<ITerminalInstance['statusList']>({ statuses: [] });
+			override readonly statusList = upcastDeepPartial<ITerminalInstance['statusList']>({ statuses: [], onDidChangePrimaryStatus: Event.None });
 		};
 	}
 
