@@ -5,7 +5,7 @@
 
 
 import { WorkspaceFileEditOptions } from '../../../../editor/common/languages.js';
-import { IFileService, FileSystemProviderCapabilities, IFileContent, IFileStatWithMetadata } from '../../../../platform/files/common/files.js';
+import { IFileService, FileSystemProviderCapabilities, IFileContent, IFileCopyProgressCallback, IFileStatWithMetadata } from '../../../../platform/files/common/files.js';
 import { IProgress } from '../../../../platform/progress/common/progress.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWorkingCopyFileService, IFileOperationUndoRedoInfo, IMoveOperation, ICopyOperation, IDeleteOperation, ICreateOperation, ICreateFileOperation, WorkingCopyFileOperationCancellationError } from '../../../services/workingCopy/common/workingCopyFileService.js';
@@ -47,6 +47,7 @@ class RenameOperation implements IFileOperation {
 	constructor(
 		private readonly _edits: RenameEdit[],
 		private readonly _undoRedoInfo: IFileOperationUndoRedoInfo,
+		private readonly _fileProgress: IFileCopyProgressCallback | undefined,
 		@IWorkingCopyFileService private readonly _workingCopyFileService: IWorkingCopyFileService,
 		@IFileService private readonly _fileService: IFileService,
 	) { }
@@ -79,7 +80,7 @@ class RenameOperation implements IFileOperation {
 
 		let completed = moves.length;
 		try {
-			await this._workingCopyFileService.move(moves, token, this._undoRedoInfo);
+			await this._workingCopyFileService.move(moves, token, this._undoRedoInfo, this._fileProgress);
 		} catch (error) {
 			if (!(error instanceof WorkingCopyFileOperationCancellationError)) {
 				throw error;
@@ -92,7 +93,7 @@ class RenameOperation implements IFileOperation {
 			}
 		}
 
-		return new RenameOperation(undoes.slice(0, completed), { isUndoing: true }, this._workingCopyFileService, this._fileService);
+		return new RenameOperation(undoes.slice(0, completed), { isUndoing: true }, undefined, this._workingCopyFileService, this._fileService);
 	}
 
 	toString(): string {
@@ -114,6 +115,7 @@ class CopyOperation implements IFileOperation {
 	constructor(
 		private readonly _edits: CopyEdit[],
 		private readonly _undoRedoInfo: IFileOperationUndoRedoInfo,
+		private readonly _fileProgress: IFileCopyProgressCallback | undefined,
 		@IWorkingCopyFileService private readonly _workingCopyFileService: IWorkingCopyFileService,
 		@IFileService private readonly _fileService: IFileService,
 		@IInstantiationService private readonly _instaService: IInstantiationService
@@ -142,7 +144,7 @@ class CopyOperation implements IFileOperation {
 		// (2) perform the actual copy and use the return stats to build undo edits
 		let stats: readonly IFileStatWithMetadata[];
 		try {
-			stats = await this._workingCopyFileService.copy(copies, token, this._undoRedoInfo);
+			stats = await this._workingCopyFileService.copy(copies, token, this._undoRedoInfo, this._fileProgress);
 		} catch (error) {
 			if (!(error instanceof WorkingCopyFileOperationCancellationError)) {
 				throw error;
@@ -376,6 +378,7 @@ export class BulkFileEdits {
 		private readonly _confirmBeforeUndo: boolean,
 		private readonly _progress: IProgress<void>,
 		private readonly _token: CancellationToken,
+		private readonly _fileProgress: IFileCopyProgressCallback | undefined,
 		private readonly _edits: ResourceFileEdit[],
 		@IInstantiationService private readonly _instaService: IInstantiationService,
 		@IUndoRedoService private readonly _undoRedoService: IUndoRedoService,
@@ -424,10 +427,10 @@ export class BulkFileEdits {
 			let op: IFileOperation | undefined;
 			switch (group[0].type) {
 				case 'rename':
-					op = this._instaService.createInstance(RenameOperation, <RenameEdit[]>group, undoRedoInfo);
+					op = this._instaService.createInstance(RenameOperation, <RenameEdit[]>group, undoRedoInfo, this._fileProgress);
 					break;
 				case 'copy':
-					op = this._instaService.createInstance(CopyOperation, <CopyEdit[]>group, undoRedoInfo);
+					op = this._instaService.createInstance(CopyOperation, <CopyEdit[]>group, undoRedoInfo, this._fileProgress);
 					break;
 				case 'delete':
 					op = this._instaService.createInstance(DeleteOperation, <DeleteEdit[]>group, undoRedoInfo);

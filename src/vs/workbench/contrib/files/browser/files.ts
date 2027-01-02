@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../base/common/uri.js';
+import { IFileCopyProgressCallback } from '../../../../platform/files/common/files.js';
 import { IListService, IOpenEvent } from '../../../../platform/list/browser/listService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { OpenEditor, ISortOrderConfiguration } from '../common/files.js';
@@ -44,7 +45,7 @@ export interface IExplorerService {
 	 * cancellation and should show its own cancellable progress notification, passing
 	 * `ProgressLocation.Explorer` so that no second, non-cancellable notification is shown.
 	 */
-	applyBulkEdit(edit: ResourceFileEdit[], options: { undoLabel: string; progressLabel: string; confirmBeforeUndo?: boolean; progressLocation?: ProgressLocation.Explorer | ProgressLocation.Window; token?: CancellationToken }): Promise<void>;
+	applyBulkEdit(edit: ResourceFileEdit[], options: { undoLabel: string; progressLabel: string; confirmBeforeUndo?: boolean; progressLocation?: ProgressLocation.Explorer | ProgressLocation.Window; token?: CancellationToken; fileProgress?: IFileCopyProgressCallback }): Promise<void>;
 
 	/**
 	 * Selects and reveal the file element provided by the given resource if its found in the explorer.

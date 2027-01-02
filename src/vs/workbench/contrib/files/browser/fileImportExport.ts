@@ -6,18 +6,19 @@
 import { localize } from '../../../../nls.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { getFileNamesMessage, IConfirmation, IDialogService, IFileDialogService, IPromptButton } from '../../../../platform/dialogs/common/dialogs.js';
-import { ByteSize, FileSystemProviderCapabilities, IFileService, IFileStat, IFileStatWithMetadata } from '../../../../platform/files/common/files.js';
+import { ByteSize, FileSystemProviderCapabilities, IFileCopyProgressCallback, IFileService, IFileStat, IFileStatWithMetadata } from '../../../../platform/files/common/files.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IProgress, IProgressService, IProgressStep, ProgressLocation } from '../../../../platform/progress/common/progress.js';
 import { IExplorerService } from './files.js';
 import { IFilesConfiguration, UndoConfirmLevel, VIEW_ID } from '../common/files.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { Limiter, Promises, RunOnceWorker } from '../../../../base/common/async.js';
+import { Limiter, Promises } from '../../../../base/common/async.js';
 import { newWriteableBufferStream, VSBuffer } from '../../../../base/common/buffer.js';
 import { basename, dirname, joinPath } from '../../../../base/common/resources.js';
 import { ResourceFileEdit } from '../../../../editor/browser/services/bulkEditService.js';
 import { ExplorerItem } from '../common/explorerModel.js';
 import { URI } from '../../../../base/common/uri.js';
+import { ResourceMap } from '../../../../base/common/map.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { extractEditorsAndFilesDropData } from '../../../../platform/dnd/browser/dnd.js';
@@ -30,23 +31,19 @@ import { listenStream } from '../../../../base/common/stream.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { createSingleCallFunction } from '../../../../base/common/functional.js';
 import { coalesce } from '../../../../base/common/arrays.js';
-import { canceled } from '../../../../base/common/errors.js';
+import { canceled, CancellationError } from '../../../../base/common/errors.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { WebFileSystemAccess } from '../../../../platform/files/browser/webFileSystemAccess.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { ITransferProgressMessages, TransferProgressReporter } from './transferProgressReporter.js';
 
 //#region Browser File Upload (drag and drop, input element)
 
-interface IBrowserUploadOperation {
-	startTime: number;
-	progressScheduler: RunOnceWorker<IProgressStep>;
-
-	filesTotal: number;
-	filesUploaded: number;
-
-	totalBytesUploaded: number;
-}
+export const uploadProgressMessages: ITransferProgressMessages = {
+	manySmallFiles: (filesTransferred, filesTotal, rate) => localize('uploadProgressSmallMany', "{0} of {1} files ({2}/s)", filesTransferred, filesTotal, rate),
+	largeFile: (name, bytesTransferred, size, rate) => localize('uploadProgressLarge', "{0} ({1} of {2}, {3}/s)", name, bytesTransferred, size, rate)
+};
 
 interface IWebkitDataTransfer {
 	items: IWebkitDataTransferItem[];
@@ -85,6 +82,20 @@ export class BrowserFileUpload {
 	upload(target: ExplorerItem, source: DragEvent | FileList): Promise<void> {
 		const cts = new CancellationTokenSource();
 
+		// When uploading from a file list, the total number of bytes is known
+		// upfront, allowing for determinate progress on the whole upload. The
+		// per-file sizes allow to subtract files whose overwrite is declined.
+		let totalBytes: number | undefined = undefined;
+		let fileSizes: Map<string, number> | undefined = undefined;
+		if (!isDragEvent(source)) {
+			totalBytes = 0;
+			fileSizes = new Map<string, number>();
+			for (const file of source) {
+				totalBytes += file.size;
+				fileSizes.set(file.name, file.size);
+			}
+		}
+
 		// Indicate progress globally
 		const uploadPromise = this.progressService.withProgress(
 			{
@@ -93,7 +104,7 @@ export class BrowserFileUpload {
 				cancellable: true,
 				title: localize('uploadingFiles', "Uploading")
 			},
-			async progress => this.doUpload(target, this.toTransfer(source), progress, cts.token),
+			async progress => this.doUpload(target, this.toTransfer(source), totalBytes, fileSizes, progress, cts.token),
 			() => cts.dispose(true)
 		);
 
@@ -131,7 +142,7 @@ export class BrowserFileUpload {
 		return transfer;
 	}
 
-	private async doUpload(target: ExplorerItem, source: IWebkitDataTransfer, progress: IProgress<IProgressStep>, token: CancellationToken): Promise<void> {
+	private async doUpload(target: ExplorerItem, source: IWebkitDataTransfer, totalBytes: number | undefined, fileSizes: Map<string, number> | undefined, progress: IProgress<IProgressStep>, token: CancellationToken): Promise<void> {
 		const items = source.items;
 
 		// Somehow the items thing is being modified at random, maybe as a security
@@ -149,51 +160,58 @@ export class BrowserFileUpload {
 		}
 
 		const results: { isFile: boolean; resource: URI }[] = [];
-		const operation: IBrowserUploadOperation = {
-			startTime: Date.now(),
-			progressScheduler: new RunOnceWorker<IProgressStep>(steps => { progress.report(steps[steps.length - 1]); }, 1000),
+		const reporter = new TransferProgressReporter(entries.filter(entry => entry.isFile).length /* folders add their files while being read */, totalBytes, uploadProgressMessages, progress);
 
-			filesTotal: entries.length,
-			filesUploaded: 0,
+		try {
 
-			totalBytesUploaded: 0
-		};
-
-		// Upload all entries in parallel up to a
-		// certain maximum leveraging the `Limiter`
-		const uploadLimiter = new Limiter(BrowserFileUpload.MAX_PARALLEL_UPLOADS);
-		await Promises.settled(entries.map(entry => {
-			return uploadLimiter.queue(async () => {
-				if (token.isCancellationRequested) {
-					return;
-				}
-
-				// Confirm overwrite as needed
-				if (target && entry.name && target.getChild(entry.name)) {
-					const { confirmed } = await this.dialogService.confirm(getFileOverwriteConfirm(entry.name));
-					if (!confirmed) {
-						return;
-					}
-
-					await this.explorerService.applyBulkEdit([new ResourceFileEdit(joinPath(target.resource, entry.name), undefined, { recursive: true, folder: target.getChild(entry.name)?.isDirectory })], {
-						undoLabel: localize('overwrite', "Overwrite {0}", entry.name),
-						progressLabel: localize('overwriting', "Overwriting {0}", entry.name),
-					});
-
+			// Upload all entries in parallel up to a
+			// certain maximum leveraging the `Limiter`
+			const uploadLimiter = new Limiter(BrowserFileUpload.MAX_PARALLEL_UPLOADS);
+			await Promises.settled(entries.map(entry => {
+				return uploadLimiter.queue(async () => {
 					if (token.isCancellationRequested) {
 						return;
 					}
-				}
 
-				// Upload entry
-				const result = await this.doUploadEntry(entry, target.resource, target, progress, operation, token);
-				if (result) {
-					results.push(result);
-				}
-			});
-		}));
+					// Confirm overwrite as needed
+					if (target && entry.name && target.getChild(entry.name)) {
+						const { confirmed } = await this.dialogService.confirm(getFileOverwriteConfirm(entry.name));
+						if (!confirmed) {
 
-		operation.progressScheduler.dispose();
+							// Subtract the declined entry from the planned
+							// totals so that the upload can still complete
+							if (entry.isFile) {
+								reporter.removePlanned(1, fileSizes?.get(entry.name));
+							}
+
+							return;
+						}
+
+						await this.explorerService.applyBulkEdit([new ResourceFileEdit(joinPath(target.resource, entry.name), undefined, { recursive: true, folder: target.getChild(entry.name)?.isDirectory })], {
+							undoLabel: localize('overwrite', "Overwrite {0}", entry.name),
+							progressLabel: localize('overwriting', "Overwriting {0}", entry.name),
+						});
+
+						if (token.isCancellationRequested) {
+							return;
+						}
+					}
+
+					// Upload entry
+					const result = await this.doUploadEntry(entry, target.resource, target, reporter, token);
+					if (result) {
+						results.push(result);
+					}
+				});
+			}));
+
+			// Report terminal progress on success
+			if (!token.isCancellationRequested) {
+				reporter.complete();
+			}
+		} finally {
+			reporter.dispose();
+		}
 
 		// Open uploaded file in editor only if we upload just one
 		const firstUploadedFile = results[0];
@@ -202,42 +220,26 @@ export class BrowserFileUpload {
 		}
 	}
 
-	private async doUploadEntry(entry: IWebkitDataTransferItemEntry, parentResource: URI, target: ExplorerItem | undefined, progress: IProgress<IProgressStep>, operation: IBrowserUploadOperation, token: CancellationToken): Promise<{ isFile: boolean; resource: URI } | undefined> {
-		if (token.isCancellationRequested || !entry.name || (!entry.isFile && !entry.isDirectory)) {
+	private async doUploadEntry(entry: IWebkitDataTransferItemEntry, parentResource: URI, target: ExplorerItem | undefined, reporter: TransferProgressReporter, token: CancellationToken): Promise<{ isFile: boolean; resource: URI } | undefined> {
+		const entryName = entry.name;
+		if (token.isCancellationRequested || !entryName || (!entry.isFile && !entry.isDirectory)) {
 			return undefined;
 		}
 
-		// Report progress
+		// Report progress (only files count towards the file totals)
 		let fileBytesUploaded = 0;
 		const reportProgress = (fileSize: number, bytesUploaded: number): void => {
 			fileBytesUploaded += bytesUploaded;
-			operation.totalBytesUploaded += bytesUploaded;
 
-			const bytesUploadedPerSecond = operation.totalBytesUploaded / ((Date.now() - operation.startTime) / 1000);
-
-			// Small file
-			let message: string;
-			if (fileSize < ByteSize.MB) {
-				if (operation.filesTotal === 1) {
-					message = `${entry.name}`;
-				} else {
-					message = localize('uploadProgressSmallMany', "{0} of {1} files ({2}/s)", operation.filesUploaded, operation.filesTotal, ByteSize.formatSize(bytesUploadedPerSecond));
-				}
-			}
-
-			// Large file
-			else {
-				message = localize('uploadProgressLarge', "{0} ({1} of {2}, {3}/s)", entry.name, ByteSize.formatSize(fileBytesUploaded), ByteSize.formatSize(fileSize), ByteSize.formatSize(bytesUploadedPerSecond));
-			}
-
-			// Report progress but limit to update only once per second
-			operation.progressScheduler.work({ message });
+			reporter.report(entryName, fileSize, fileBytesUploaded, bytesUploaded);
 		};
-		operation.filesUploaded++;
-		reportProgress(0, 0);
+		if (entry.isFile) {
+			reporter.startFile();
+			reportProgress(0, 0);
+		}
 
 		// Handle file upload
-		const resource = joinPath(parentResource, entry.name);
+		const resource = joinPath(parentResource, entryName);
 		if (entry.isFile) {
 			const file = await new Promise<File>((resolve, reject) => entry.file(resolve, reject));
 
@@ -282,11 +284,8 @@ export class BrowserFileUpload {
 				}
 			} while (!done && !token.isCancellationRequested);
 
-			// Update operation total based on new counts
-			operation.filesTotal += childEntries.length;
-
 			// Split up files from folders to upload
-			const folderTarget = target?.getChild(entry.name) || undefined;
+			const folderTarget = target?.getChild(entryName) || undefined;
 			const fileChildEntries: IWebkitDataTransferItemEntry[] = [];
 			const folderChildEntries: IWebkitDataTransferItemEntry[] = [];
 			for (const childEntry of childEntries) {
@@ -297,15 +296,18 @@ export class BrowserFileUpload {
 				}
 			}
 
+			// Update operation total based on new file counts
+			reporter.addFiles(fileChildEntries.length);
+
 			// Upload files (up to `MAX_PARALLEL_UPLOADS` in parallel)
 			const fileUploadQueue = new Limiter(BrowserFileUpload.MAX_PARALLEL_UPLOADS);
 			await Promises.settled(fileChildEntries.map(fileChildEntry => {
-				return fileUploadQueue.queue(() => this.doUploadEntry(fileChildEntry, resource, folderTarget, progress, operation, token));
+				return fileUploadQueue.queue(() => this.doUploadEntry(fileChildEntry, resource, folderTarget, reporter, token));
 			}));
 
 			// Upload folders (sequentially give we don't know their sizes)
 			for (const folderChildEntry of folderChildEntries) {
-				await this.doUploadEntry(folderChildEntry, resource, folderTarget, progress, operation, token);
+				await this.doUploadEntry(folderChildEntry, resource, folderTarget, reporter, token);
 			}
 
 			return { isFile: false, resource };
@@ -389,6 +391,11 @@ export class BrowserFileUpload {
 //#endregion
 
 //#region External File Import (drag and drop)
+
+export const importProgressMessages: ITransferProgressMessages = {
+	manySmallFiles: (filesTransferred, filesTotal, rate) => localize('importProgressSmallMany', "{0} of {1} files ({2}/s)", filesTransferred, filesTotal, rate),
+	largeFile: (name, bytesTransferred, size, rate) => localize('importProgressLarge', "{0} ({1} of {2}, {3}/s)", name, bytesTransferred, size, rate)
+};
 
 export class ExternalFileImport {
 
@@ -579,17 +586,45 @@ export class ExternalFileImport {
 				localize({ comment: ['substitution will be the number of files that were copied'], key: 'copyingnFile' }, "Copying {0} resources", resourcesFiltered.length);
 			progress.report({ message: progressLabel });
 
+			// Resolve the number of files and the total number of bytes to
+			// copy upfront, so that determinate progress can be reported
+			// while the resources are being copied. Sources the provider
+			// copies natively emit no byte progress and are not sized.
+			const serviceManaged = resourcesFiltered.filter(({ resource }) => !isNativeTransfer(this.fileService, resource, target.resource));
+			const sizes = await resolveTransferSizes(this.fileService, serviceManaged.map(({ resource }) => resource), token);
+			if (token.isCancellationRequested) {
+				return;
+			}
+
+			// Only a fully sized selection can drive a determinate bar
+			const determinate = sizes.complete && serviceManaged.length === resourcesFiltered.length;
+
 			// The import notification is cancellable and shows the progress, so
 			// only indicate the progress of the copy in the Explorer
-			await this.explorerService.applyBulkEdit(resourceFileEdits, {
-				undoLabel: resourcesFiltered.length === 1 ?
-					localize({ comment: ['substitution will be the name of the file that was imported'], key: 'importFile' }, "Import {0}", basename(resourcesFiltered[0].resource)) :
-					localize({ comment: ['substitution will be the number of files that were imported'], key: 'importnFile' }, "Import {0} resources", resourcesFiltered.length),
-				progressLabel,
-				progressLocation: ProgressLocation.Explorer,
-				confirmBeforeUndo: undoLevel === UndoConfirmLevel.Verbose || undoLevel === UndoConfirmLevel.Default,
-				token
-			});
+			const reporter = new TransferProgressReporter(sizes.filesTotal, determinate ? sizes.totalBytes : undefined, importProgressMessages, progress);
+			const tracker = trackTransferProgress(reporter, sizes.fileSizes);
+			try {
+				await this.explorerService.applyBulkEdit(resourceFileEdits, {
+					undoLabel: resourcesFiltered.length === 1 ?
+						localize({ comment: ['substitution will be the name of the file that was imported'], key: 'importFile' }, "Import {0}", basename(resourcesFiltered[0].resource)) :
+						localize({ comment: ['substitution will be the number of files that were imported'], key: 'importnFile' }, "Import {0} resources", resourcesFiltered.length),
+					progressLabel,
+					progressLocation: ProgressLocation.Explorer,
+					confirmBeforeUndo: undoLevel === UndoConfirmLevel.Verbose || undoLevel === UndoConfirmLevel.Default,
+					token,
+					fileProgress: tracker.callback
+				});
+
+				// Credit all planned files and bytes and report terminal
+				// progress on success (the bulk edit swallows cancellation,
+				// so the token has to be checked in addition)
+				if (!token.isCancellationRequested) {
+					tracker.settle({ files: sizes.filesTotal, bytes: sizes.totalBytes });
+					reporter.complete();
+				}
+			} finally {
+				reporter.dispose();
+			}
 
 			if (token.isCancellationRequested) {
 				return;
@@ -611,14 +646,14 @@ export class ExternalFileImport {
 
 //#region Download (web, native)
 
+export const downloadProgressMessages: ITransferProgressMessages = {
+	manySmallFiles: (filesTransferred, filesTotal, rate) => localize('downloadProgressSmallMany', "{0} of {1} files ({2}/s)", filesTransferred, filesTotal, rate),
+	largeFile: (name, bytesTransferred, size, rate) => localize('downloadProgressLarge', "{0} ({1} of {2}, {3}/s)", name, bytesTransferred, size, rate)
+};
+
 interface IDownloadOperation {
-	startTime: number;
-	progressScheduler: RunOnceWorker<IProgressStep>;
+	readonly reporter: TransferProgressReporter;
 
-	filesTotal: number;
-	filesDownloaded: number;
-
-	totalBytesDownloaded: number;
 	fileBytesDownloaded: number;
 }
 
@@ -664,31 +699,109 @@ export class FileDownload {
 	}
 
 	private async doDownload(sources: readonly IDownloadSource[], progress: IProgress<IProgressStep>, cts: CancellationTokenSource): Promise<void> {
+
+		// Web: use DOM APIs to download files with optional support
+		// for folders and large files
+		if (isWeb) {
+
+			// Resolve all roots upfront so that one reporter can report over
+			// the entire selection: when every root is a file, the total size
+			// is known and drives a determinate bar, folders discover their
+			// contents while downloading
+			const stats: IFileStatWithMetadata[] = [];
+			for (const source of sources) {
+				if (cts.token.isCancellationRequested) {
+					return;
+				}
+
+				stats.push(await this.fileService.resolve(source.resource, { resolveMetadata: true }));
+			}
+
+			const allFiles = stats.every(stat => stat.isFile);
+			const operation: IDownloadOperation = {
+				reporter: new TransferProgressReporter(
+					stats.filter(stat => stat.isFile).length /* folders increment filesTotal within downloadFolder method */,
+					allFiles ? stats.reduce((sum, stat) => sum + stat.size, 0) : undefined,
+					downloadProgressMessages,
+					progress
+				),
+
+				fileBytesDownloaded: 0
+			};
+
+			try {
+				let handedOffToBrowser = false;
+				for (const stat of stats) {
+					if (cts.token.isCancellationRequested) {
+						return;
+					}
+
+					handedOffToBrowser = await this.doDownloadBrowser(stat, operation, cts) || handedOffToBrowser;
+				}
+
+				// Report terminal progress unless a download was handed off to
+				// the browser: its completion cannot be observed from here
+				if (!cts.token.isCancellationRequested && !handedOffToBrowser) {
+					operation.reporter.complete();
+				}
+			} finally {
+				operation.reporter.dispose();
+			}
+
+			return;
+		}
+
+		// Native: download via explorer bulk edits. Ask for every destination
+		// first so that the user is not kept waiting on size resolution between
+		// dialogs, then resolve the number of files and the total number of
+		// bytes across the entire selection, so that a single reporter can
+		// report accurate determinate progress over all sources.
+		const downloads: { source: IDownloadSource; destination: URI }[] = [];
 		for (const source of sources) {
 			if (cts.token.isCancellationRequested) {
+				return; // e.g. cancelled from the progress UI while a dialog was pending
+			}
+
+			const destination = await this.promptForDownloadDestination(source, progress);
+			if (!destination || cts.token.isCancellationRequested) {
+				cts.cancel(); // User canceled a download. In case there were multiple files selected we should cancel the remainder of the prompts #86100
 				return;
 			}
 
-			// Web: use DOM APIs to download files with optional support
-			// for folders and large files
-			if (isWeb) {
-				await this.doDownloadBrowser(source.resource, progress, cts);
-			}
-
-			// Native: use working copy file service to get at the contents
-			else {
-				await this.doDownloadNative(source, progress, cts);
-			}
+			downloads.push({ source, destination });
 		}
-	}
 
-	private async doDownloadBrowser(resource: URI, progress: IProgress<IProgressStep>, cts: CancellationTokenSource): Promise<void> {
-		const stat = await this.fileService.resolve(resource, { resolveMetadata: true });
-
+		// Resolve sizes upfront for determinate progress, but only for sources
+		// that will stream through the file service: a provider-native copy
+		// reports no byte progress and must not pay a progress-only tree walk
+		const serviceManaged = downloads.filter(({ source, destination }) => !isNativeTransfer(this.fileService, source.resource, destination));
+		const sizes = await resolveTransferSizes(this.fileService, serviceManaged.map(({ source }) => source.resource), cts.token);
 		if (cts.token.isCancellationRequested) {
 			return;
 		}
 
+		// Only a fully sized selection can drive a determinate bar
+		const determinate = sizes.complete && serviceManaged.length === downloads.length;
+
+		const reporter = new TransferProgressReporter(sizes.filesTotal, determinate ? sizes.totalBytes : undefined, downloadProgressMessages, progress);
+		try {
+			for (const { source, destination } of downloads) {
+				if (cts.token.isCancellationRequested) {
+					return;
+				}
+
+				await this.doDownloadNative(source, destination, reporter, sizes, cts);
+			}
+
+			if (!cts.token.isCancellationRequested) {
+				reporter.complete();
+			}
+		} finally {
+			reporter.dispose();
+		}
+	}
+
+	private async doDownloadBrowser(stat: IFileStatWithMetadata, operation: IDownloadOperation, cts: CancellationTokenSource): Promise<boolean /* whether the download was handed off to the browser */> {
 		const maxBlobDownloadSize = 32 * ByteSize.MB; // avoid to download via blob-trick >32MB to avoid memory pressure
 		const preferFileSystemAccessWebApis = stat.isDirectory || stat.size > maxBlobDownloadSize;
 
@@ -697,16 +810,6 @@ export class FileDownload {
 		if (preferFileSystemAccessWebApis && WebFileSystemAccess.supported(activeWindow)) {
 			try {
 				const parentFolder: FileSystemDirectoryHandle = await activeWindow.showDirectoryPicker();
-				const operation: IDownloadOperation = {
-					startTime: Date.now(),
-					progressScheduler: new RunOnceWorker<IProgressStep>(steps => { progress.report(steps[steps.length - 1]); }, 1000),
-
-					filesTotal: stat.isDirectory ? 0 : 1, // folders increment filesTotal within downloadFolder method
-					filesDownloaded: 0,
-
-					totalBytesDownloaded: 0,
-					fileBytesDownloaded: 0
-				};
 
 				if (stat.isDirectory) {
 					const targetFolder = await parentFolder.getDirectoryHandle(stat.name, { create: true });
@@ -714,8 +817,6 @@ export class FileDownload {
 				} else {
 					await this.downloadFileBrowser(parentFolder, stat, operation, cts.token);
 				}
-
-				operation.progressScheduler.dispose();
 			} catch (error) {
 				this.logService.warn(error);
 				cts.cancel(); // `showDirectoryPicker` will throw an error when the user cancels
@@ -733,8 +834,12 @@ export class FileDownload {
 
 			if (!cts.token.isCancellationRequested) {
 				triggerDownload(bufferOrUri, stat.name);
+
+				return true;
 			}
 		}
+
+		return false;
 	}
 
 	private async downloadFileBufferedBrowser(resource: URI, target: FileSystemWritableFileStream, operation: IDownloadOperation, token: CancellationToken): Promise<void> {
@@ -785,7 +890,7 @@ export class FileDownload {
 	private async downloadFileBrowser(targetFolder: FileSystemDirectoryHandle, file: IFileStatWithMetadata, operation: IDownloadOperation, token: CancellationToken): Promise<void> {
 
 		// Report progress
-		operation.filesDownloaded++;
+		operation.reporter.startFile();
 		operation.fileBytesDownloaded = 0; // reset for this file
 		this.reportProgress(file.name, 0, 0, operation);
 
@@ -804,7 +909,7 @@ export class FileDownload {
 
 	private async downloadFolderBrowser(folder: IFileStatWithMetadata, targetFolder: FileSystemDirectoryHandle, operation: IDownloadOperation, token: CancellationToken): Promise<void> {
 		if (folder.children) {
-			operation.filesTotal += (folder.children.map(child => child.isFile)).length;
+			operation.reporter.addFiles(folder.children.filter(child => child.isFile).length);
 
 			for (const child of folder.children) {
 				if (token.isCancellationRequested) {
@@ -825,30 +930,11 @@ export class FileDownload {
 
 	private reportProgress(name: string, fileSize: number, bytesDownloaded: number, operation: IDownloadOperation): void {
 		operation.fileBytesDownloaded += bytesDownloaded;
-		operation.totalBytesDownloaded += bytesDownloaded;
 
-		const bytesDownloadedPerSecond = operation.totalBytesDownloaded / ((Date.now() - operation.startTime) / 1000);
-
-		// Small file
-		let message: string;
-		if (fileSize < ByteSize.MB) {
-			if (operation.filesTotal === 1) {
-				message = name;
-			} else {
-				message = localize('downloadProgressSmallMany', "{0} of {1} files ({2}/s)", operation.filesDownloaded, operation.filesTotal, ByteSize.formatSize(bytesDownloadedPerSecond));
-			}
-		}
-
-		// Large file
-		else {
-			message = localize('downloadProgressLarge', "{0} ({1} of {2}, {3}/s)", name, ByteSize.formatSize(operation.fileBytesDownloaded), ByteSize.formatSize(fileSize), ByteSize.formatSize(bytesDownloadedPerSecond));
-		}
-
-		// Report progress but limit to update only once per second
-		operation.progressScheduler.work({ message });
+		operation.reporter.report(name, fileSize, operation.fileBytesDownloaded, bytesDownloaded);
 	}
 
-	private async doDownloadNative(explorerItem: IDownloadSource, progress: IProgress<IProgressStep>, cts: CancellationTokenSource): Promise<void> {
+	private async promptForDownloadDestination(explorerItem: IDownloadSource, progress: IProgress<IProgressStep>): Promise<URI | undefined> {
 		progress.report({ message: explorerItem.name });
 
 		let defaultUri: URI;
@@ -875,17 +961,29 @@ export class FileDownload {
 
 			// Remember as last used download folder
 			this.storageService.store(FileDownload.LAST_USED_DOWNLOAD_PATH_STORAGE_KEY, dirname(destination).fsPath, StorageScope.APPLICATION, StorageTarget.MACHINE);
+		}
 
-			// Perform download. The download notification is cancellable and shows
-			// the progress, so only indicate the progress of the copy in the Explorer
-			await this.explorerService.applyBulkEdit([new ResourceFileEdit(explorerItem.resource, destination, { overwrite: true, copy: true })], {
-				undoLabel: localize('downloadBulkEdit', "Download {0}", explorerItem.name),
-				progressLabel: localize('downloadingBulkEdit', "Downloading {0}", explorerItem.name),
-				progressLocation: ProgressLocation.Explorer,
-				token: cts.token
-			});
-		} else {
-			cts.cancel(); // User canceled a download. In case there were multiple files selected we should cancel the remainder of the prompts #86100
+		return destination;
+	}
+
+	private async doDownloadNative(explorerItem: IDownloadSource, destination: URI, reporter: TransferProgressReporter, sizes: ITransferSizes, cts: CancellationTokenSource): Promise<void> {
+
+		// Perform download. The download notification is cancellable and shows
+		// the progress, so only indicate the progress of the copy in the Explorer
+		const tracker = trackTransferProgress(reporter, sizes.fileSizes);
+		await this.explorerService.applyBulkEdit([new ResourceFileEdit(explorerItem.resource, destination, { overwrite: true, copy: true })], {
+			undoLabel: localize('downloadBulkEdit', "Download {0}", explorerItem.name),
+			progressLabel: localize('downloadingBulkEdit', "Downloading {0}", explorerItem.name),
+			progressLocation: ProgressLocation.Explorer,
+			token: cts.token,
+			fileProgress: tracker.callback
+		});
+
+		// Credit the planned files and bytes of this source on success so that
+		// items that produced no byte progress (e.g. provider-native copies or
+		// empty files) still advance the overall progress
+		if (!cts.token.isCancellationRequested) {
+			tracker.settle(sizes.roots.get(explorerItem.resource));
 		}
 	}
 }
@@ -893,6 +991,172 @@ export class FileDownload {
 //#endregion
 
 //#region Helpers
+
+const MAX_PARALLEL_RESOLVES = 20;
+
+interface ITransferSizes {
+
+	/**
+	 * Number of files and total bytes planned per transfer root.
+	 */
+	readonly roots: ResourceMap<{ files: number; bytes: number }>;
+
+	readonly filesTotal: number;
+	readonly totalBytes: number;
+	readonly fileSizes: ResourceMap<number>;
+
+	/**
+	 * Whether the resolved totals cover the complete selection. Failed or
+	 * cancelled resolves and skipped folder symlinks make the result
+	 * incomplete: incomplete totals must never drive a determinate bar.
+	 */
+	readonly complete: boolean;
+}
+
+/**
+ * Whether a transfer from `source` into the provider of `target` will be
+ * performed natively by the provider (same provider with fast-copy support):
+ * such transfers emit no byte progress and must not pay any progress-only
+ * metadata resolution.
+ */
+function isNativeTransfer(fileService: IFileService, source: URI, target: URI): boolean {
+	return source.scheme === target.scheme && fileService.hasCapability(source, FileSystemProviderCapabilities.FileFolderCopy);
+}
+
+async function resolveTransferSizes(fileService: IFileService, resources: readonly URI[], token: CancellationToken): Promise<ITransferSizes> {
+	const fileSizes = new ResourceMap<number>();
+	const roots = new ResourceMap<{ files: number; bytes: number }>();
+
+	let filesTotal = 0;
+	let totalBytes = 0;
+	let complete = true;
+
+	let root = { files: 0, bytes: 0 };
+	const addFile = (resource: URI, size: number): void => {
+		fileSizes.set(resource, size);
+		filesTotal++;
+		totalBytes += size;
+		root.files++;
+		root.bytes += size;
+	};
+
+	// Limit how many folders are resolved at the same time to not
+	// overwhelm the (potentially remote) file system with requests.
+	// Only the `resolve` calls go through the limiter, never the
+	// recursion itself: a task that would await its children's
+	// queued tasks while holding a slot can deadlock the limiter.
+	const resolveLimiter = new Limiter<IFileStatWithMetadata>(MAX_PARALLEL_RESOLVES);
+	const resolveFolder = async (stat: IFileStatWithMetadata): Promise<void> => {
+		if (token.isCancellationRequested) {
+			complete = false;
+			return;
+		}
+		if (!stat.children) {
+			return;
+		}
+
+		await Promises.settled(stat.children.map(async child => {
+			if (child.isDirectory) {
+
+				// Folder symbolic links are not traversed for sizing: following
+				// them can revisit ancestors or walk unrelated trees, and native
+				// copies preserve the link rather than its contents
+				if (child.isSymbolicLink) {
+					complete = false;
+					return;
+				}
+
+				try {
+					await resolveFolder(await resolveLimiter.queue(async () => {
+						if (token.isCancellationRequested) {
+							complete = false;
+							throw new CancellationError();
+						}
+
+						return fileService.resolve(child.resource, { resolveMetadata: true });
+					}));
+				} catch {
+					complete = false; // failed or cancelled resolves make the totals incomplete
+				}
+			} else {
+				addFile(child.resource, child.size);
+			}
+		}));
+	};
+
+	for (const resource of resources) {
+		root = { files: 0, bytes: 0 };
+		roots.set(resource, root);
+
+		if (token.isCancellationRequested) {
+			complete = false;
+			break;
+		}
+
+		try {
+			const stat = await fileService.resolve(resource, { resolveMetadata: true });
+			if (stat.isDirectory) {
+				await resolveFolder(stat);
+			} else {
+				addFile(stat.resource, stat.size);
+			}
+		} catch {
+			complete = false;
+		}
+	}
+
+	return { roots, filesTotal, totalBytes, fileSizes, complete };
+}
+
+interface ITransferProgressTracker {
+
+	/**
+	 * The callback to pass to the file operation being tracked.
+	 */
+	readonly callback: IFileCopyProgressCallback;
+
+	/**
+	 * Signals that the tracked operation completed successfully, crediting
+	 * the planned files and bytes that were not observed streaming (for
+	 * example when the operation was performed natively by the provider).
+	 * Must not be called on cancellation or failure.
+	 */
+	settle(planned: { files: number; bytes: number } | undefined): void;
+}
+
+/**
+ * Creates a progress tracker scoped to one logical operation: the file
+ * service reports the cumulative number of bytes copied per source file, so
+ * the last reported value per file is tracked to compute the delta of each
+ * report. A cumulative value below the last one means the same source is
+ * being copied again (e.g. to a second destination) and starts a new file.
+ */
+function trackTransferProgress(reporter: TransferProgressReporter, fileSizes: ResourceMap<number>): ITransferProgressTracker {
+	const lastBytesCopied = new ResourceMap<number>();
+
+	let startedFiles = 0;
+	let observedBytes = 0;
+
+	return {
+		callback: ({ resource, bytesCopied }) => {
+			let last = lastBytesCopied.get(resource);
+			if (last === undefined || bytesCopied < last) {
+				reporter.startFile();
+				startedFiles++;
+				last = 0;
+			}
+			lastBytesCopied.set(resource, bytesCopied);
+			observedBytes += bytesCopied - last;
+
+			reporter.report(basename(resource), fileSizes.get(resource) ?? 0, bytesCopied, bytesCopied - last);
+		},
+		settle: planned => {
+			if (planned) {
+				reporter.completeFiles(Math.max(0, planned.files - startedFiles), Math.max(0, planned.bytes - observedBytes));
+			}
+		}
+	};
+}
 
 export function getFileOverwriteConfirm(name: string): IConfirmation {
 	return {

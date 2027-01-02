@@ -9,7 +9,7 @@ import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IFilesConfiguration, ISortOrderConfiguration, SortOrder, LexicographicOptions, SESSIONS_FILES_VIEW_ID, VIEW_ID } from '../common/files.js';
 import { ExplorerItem, ExplorerModel, LargeFolderExplorerItem, NewExplorerItem } from '../common/explorerModel.js';
 import { URI } from '../../../../base/common/uri.js';
-import { FileOperationEvent, FileOperation, IFileService, FileChangesEvent, FileChangeType, IResolveFileOptions, FileSystemProviderCapabilities } from '../../../../platform/files/common/files.js';
+import { FileOperationEvent, FileOperation, IFileService, IFileCopyProgressCallback, FileChangesEvent, FileChangeType, IResolveFileOptions, FileSystemProviderCapabilities } from '../../../../platform/files/common/files.js';
 import { dirname, basename } from '../../../../base/common/resources.js';
 import { IConfigurationService, IConfigurationChangeEvent } from '../../../../platform/configuration/common/configuration.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
@@ -258,7 +258,7 @@ export class ExplorerService implements IExplorerService {
 		return [...items].filter(item => !(item instanceof NewExplorerItem || item instanceof LargeFolderExplorerItem));
 	}
 
-	async applyBulkEdit(edit: ResourceFileEdit[], options: { undoLabel: string; progressLabel: string; confirmBeforeUndo?: boolean; progressLocation?: ProgressLocation.Explorer | ProgressLocation.Window; token?: CancellationToken }): Promise<void> {
+	async applyBulkEdit(edit: ResourceFileEdit[], options: { undoLabel: string; progressLabel: string; confirmBeforeUndo?: boolean; progressLocation?: ProgressLocation.Explorer | ProgressLocation.Window; token?: CancellationToken; fileProgress?: IFileCopyProgressCallback }): Promise<void> {
 		const cancellationTokenSource = new CancellationTokenSource(options.token);
 		const location = options.progressLocation ?? ProgressLocation.Window;
 		const cancellable = !options.token && this.canCancelBulkEdit(edit);
@@ -284,6 +284,7 @@ export class ExplorerService implements IExplorerService {
 					label: options.undoLabel,
 					code: 'undoredo.explorerOperation',
 					progress,
+					fileProgress: options.fileProgress,
 					token: cancellationTokenSource.token,
 					confirmBeforeUndo: options.confirmBeforeUndo
 				});

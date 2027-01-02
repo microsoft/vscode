@@ -13,7 +13,7 @@ import { ResourceFileEdit } from '../../../../../editor/browser/services/bulkEdi
 import { WorkspaceFileEditOptions } from '../../../../../editor/common/languages.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { FileType, IFileContent, IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
+import { FileType, IFileContent, IFileCopyProgress, IFileCopyProgressCallback, IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
 import { InstantiationService } from '../../../../../platform/instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
@@ -21,7 +21,7 @@ import { Progress } from '../../../../../platform/progress/common/progress.js';
 import { IUndoRedoElement, IUndoRedoService, UndoRedoGroup } from '../../../../../platform/undoRedo/common/undoRedo.js';
 import { mock } from '../../../../test/common/workbenchTestServices.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
-import { ICopyOperation, ICreateFileOperation, ICreateOperation, IDeleteOperation, IWorkingCopyFileService, WorkingCopyFileOperationCancellationError } from '../../../../services/workingCopy/common/workingCopyFileService.js';
+import { ICopyOperation, ICreateFileOperation, ICreateOperation, IDeleteOperation, IFileOperationUndoRedoInfo, IWorkingCopyFileService, WorkingCopyFileOperationCancellationError } from '../../../../services/workingCopy/common/workingCopyFileService.js';
 import { BulkFileEdits } from '../../browser/bulkFileEdits.js';
 
 suite('BulkFileEdits', function () {
@@ -45,6 +45,35 @@ suite('BulkFileEdits', function () {
 			value
 		};
 	}
+
+
+	test('copy forwards file progress to the working copy file service', async function () {
+		const source = URI.parse('foo:/source.txt');
+		const target = URI.parse('foo:/target.txt');
+
+		const reports: IFileCopyProgress[] = [];
+		const workingCopyFileService = new class extends mock<IWorkingCopyFileService>() {
+			override async copy(operations: ICopyOperation[], token: CancellationToken, undoInfo?: IFileOperationUndoRedoInfo, progress?: IFileCopyProgressCallback): Promise<readonly IFileStatWithMetadata[]> {
+				progress?.({ resource: operations[0].file.source, bytesCopied: 7 });
+				return [fileContent(operations[0].file.target, FileType.File, VSBuffer.fromString('abc'))];
+			}
+		};
+		const fileService = new class extends mock<IFileService>() {
+			override async exists() { return false; }
+		};
+		const instantiationService = store.add(new InstantiationService(new ServiceCollection(
+			[IConfigurationService, new TestConfigurationService()],
+			[IFileService, fileService],
+			[ILogService, new NullLogService()],
+			[IUndoRedoService, new class extends mock<IUndoRedoService>() { override pushElement() { } }],
+			[IWorkingCopyFileService, workingCopyFileService],
+		), true));
+
+		const edits = [new ResourceFileEdit(source, target, { copy: true })];
+		await instantiationService.createInstance(BulkFileEdits, 'Copy', 'copy', new UndoRedoGroup(), undefined, false, Progress.None, CancellationToken.None, progress => reports.push(progress), edits).apply();
+
+		assert.deepStrictEqual(reports, [{ resource: source, bytesCopied: 7 }]);
+	});
 
 	async function applyAndUndo(edits: ResourceFileEdit[], fileService: IFileService, workingCopyFileService: IWorkingCopyFileService, token = CancellationToken.None): Promise<void> {
 		let undoElement: IUndoRedoElement | undefined;
@@ -76,6 +105,7 @@ suite('BulkFileEdits', function () {
 			false,
 			Progress.None,
 			token,
+			undefined,
 			edits
 		);
 

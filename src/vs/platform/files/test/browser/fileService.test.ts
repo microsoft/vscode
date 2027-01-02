@@ -7,14 +7,14 @@ import assert from 'assert';
 import { DeferredPromise, raceCancellationError, timeout } from '../../../../base/common/async.js';
 import { bufferToReadable, bufferToStream, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { CancellationError } from '../../../../base/common/errors.js';
+import { CancellationError, errorHandler, setUnexpectedErrorHandler } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { consumeStream, newWriteableStream, ReadableStreamEvents } from '../../../../base/common/stream.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { createFileSystemProviderError, FileChangesEvent, FileChangeType, FileOperationError, FileOperationResult, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType, IFileAtomicDeleteOptions, IFileAtomicOptions, IFileAtomicReadOptions, IFileAtomicWriteOptions, IFileChange, IFileOpenOptions, IFileReadStreamOptions, IFileSystemProviderCapabilitiesChangeEvent, IFileSystemProviderRegistrationEvent, IFileSystemProviderWithFileAtomicDeleteCapability, IFileSystemProviderWithFileAtomicReadCapability, IFileSystemProviderWithFileAtomicWriteCapability, IStat, isFileSystemWatcher } from '../../common/files.js';
+import { createFileSystemProviderError, FileChangesEvent, FileChangeType, FileOperationError, FileOperationResult, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType, IFileAtomicDeleteOptions, IFileAtomicOptions, IFileAtomicReadOptions, IFileAtomicWriteOptions, IFileChange, IFileOpenOptions, IFileReadStreamOptions, IFileSystemProviderCapabilitiesChangeEvent, IFileSystemProviderRegistrationEvent, IFileSystemProviderWithFileAtomicDeleteCapability, IFileSystemProviderWithFileAtomicReadCapability, IFileSystemProviderWithFileAtomicWriteCapability, IFileCopyProgress, IFileOverwriteOptions, IStat, isFileSystemWatcher } from '../../common/files.js';
 import { FileService } from '../../common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../common/inMemoryFilesystemProvider.js';
 import { NullFileSystemProvider } from '../common/nullFileSystemProvider.js';
@@ -690,6 +690,85 @@ suite('File Service', () => {
 		await assert.rejects(service.copy(URI.parse('source:/folder'), URI.parse('target:/folder'), false, cts.token), CancellationError);
 
 		assert.strictEqual(await service.exists(URI.parse('target:/folder')), false);
+	});
+
+	test('copying across providers reports an initial zero and cumulative byte progress', async () => {
+		const service = disposables.add(new FileService(new NullLogService()));
+		disposables.add(service.registerProvider('source', disposables.add(new InMemoryFileSystemProvider())));
+		disposables.add(service.registerProvider('target', disposables.add(new InMemoryFileSystemProvider())));
+
+		const source = URI.parse('source:/large');
+		await service.writeFile(source, VSBuffer.alloc(1024 * 1024));
+
+		const events: IFileCopyProgress[] = [];
+		await service.copy(source, URI.parse('target:/large'), false, CancellationToken.None, progress => events.push(progress));
+
+		assert.deepStrictEqual({
+			first: events[0],
+			atLeastTwo: events.length >= 2,
+			monotonic: events.every((event, i) => i === 0 || event.bytesCopied > events[i - 1].bytesCopied),
+			last: events[events.length - 1].bytesCopied,
+		}, {
+			first: { resource: source, bytesCopied: 0 },
+			atLeastTwo: true,
+			monotonic: true,
+			last: 1024 * 1024,
+		});
+	});
+
+	test('a throwing progress observer does not break the copy', async () => {
+		const service = disposables.add(new FileService(new NullLogService()));
+		disposables.add(service.registerProvider('source', disposables.add(new InMemoryFileSystemProvider())));
+		disposables.add(service.registerProvider('target', disposables.add(new InMemoryFileSystemProvider())));
+
+		const source = URI.parse('source:/large');
+		await service.writeFile(source, VSBuffer.alloc(1024 * 1024));
+
+		const unexpectedErrors: Error[] = [];
+		const previousHandler = errorHandler.getUnexpectedErrorHandler();
+		setUnexpectedErrorHandler(error => unexpectedErrors.push(error));
+		try {
+			let reports = 0;
+			const target = URI.parse('target:/large');
+			await service.copy(source, target, false, CancellationToken.None, () => {
+				reports++;
+				throw new Error('error from a progress observer');
+			});
+
+			// Progress reporting is observational: the copy must succeed with
+			// intact contents and the errors must be routed to the handler
+			assert.deepStrictEqual({
+				atLeastTwoReports: reports >= 2,
+				allReportsFailedOver: unexpectedErrors.length === reports && unexpectedErrors.every(error => error.message === 'error from a progress observer'),
+				targetBytes: (await service.readFile(target)).value.byteLength,
+			}, {
+				atLeastTwoReports: true,
+				allReportsFailedOver: true,
+				targetBytes: 1024 * 1024,
+			});
+		} finally {
+			setUnexpectedErrorHandler(previousHandler);
+		}
+	});
+
+	test('copying within a provider that copies natively reports no byte progress', async () => {
+		const service = disposables.add(new FileService(new NullLogService()));
+		const provider = disposables.add(new class extends InMemoryFileSystemProvider {
+			override get capabilities() { return super.capabilities | FileSystemProviderCapabilities.FileFolderCopy; }
+			async copy(from: URI, to: URI, opts: IFileOverwriteOptions): Promise<void> {
+				await this.writeFile(to, (await this.readFile(from)), { create: true, overwrite: opts.overwrite, unlock: false, atomic: false });
+			}
+		}());
+		disposables.add(service.registerProvider('test', provider));
+
+		const source = URI.parse('test:/large');
+		await service.writeFile(source, VSBuffer.alloc(1024 * 1024));
+
+		const events: IFileCopyProgress[] = [];
+		await service.copy(source, URI.parse('test:/copy'), false, CancellationToken.None, progress => events.push(progress));
+
+		assert.deepStrictEqual(events, []);
+		assert.strictEqual(await service.exists(URI.parse('test:/copy')), true);
 	});
 
 	test('cancelling a copy from a provider that reads whole files stops the read', async () => {
