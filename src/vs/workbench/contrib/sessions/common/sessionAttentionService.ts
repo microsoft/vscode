@@ -31,6 +31,8 @@ export interface IInboxSessionAttention {
 	readonly pendingInput?: { readonly notificationId: string; readonly provisionalId: string };
 	/** Completed before Inbox attention tracking first started without actionable notifications. */
 	readonly isHistoricalCompletion: boolean;
+	/** Epoch ms at which the oldest pending input prompt of a session waiting for the user started waiting. */
+	readonly needsInputSince?: number;
 }
 
 export interface ISessionAttentionService {
