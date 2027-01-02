@@ -7,6 +7,7 @@ import * as assert from 'assert';
 import { importAMDNodeModule } from '../../../../../amdX.js';
 import { DeferredPromise, Sequencer, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Platform } from '../../../../../base/common/platform.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -23,11 +24,28 @@ import { writeP } from '../../../terminal/browser/terminalTestHelpers.js';
 import { TestWorkspaceTrustManagementService } from '../../../../test/common/workbenchTestServices.js';
 import { TerminalTaskSystem } from '../../browser/terminalTaskSystem.js';
 import { assertTaskWorkspaceTrust, ITaskResolver, ITaskSummary } from '../../common/taskSystem.js';
-import { ContributedTask, DependsOrder, ITaskEvent, PanelKind, PresentationOptions, RuntimeType, Task, TaskEvent, TaskEventKind, TaskScope, TaskSourceKind } from '../../common/tasks.js';
+import { ContributedTask, DependsOrder, ITaskEvent, PanelKind, PresentationOptions, RuntimeType, ShellQuoting, Task, TaskEvent, TaskEventKind, TaskScope, TaskSourceKind } from '../../common/tasks.js';
 import { ApplyToKind, FileLocationKind, ProblemMatcher } from '../../common/problemMatcher.js';
 
 suite('TerminalTaskSystem shell integration', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('escapes smart quotes in PowerShell task arguments', () => {
+		const arg = { value: 'C:\\\u201cAlice\u2019s report\u201d\\\u2018\u201a\u201b\u201e.txt', quoting: ShellQuoting.Escape };
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Test argument quoting without launching a terminal.
+		const buildCommandLine = (shell: string) => TerminalTaskSystem.prototype['_buildShellCommandLine'](Platform.Windows, shell, undefined, 'echo', 'echo', [arg]);
+		assert.deepStrictEqual({
+			powershell: buildCommandLine('powershell.exe'),
+			pwsh: buildCommandLine('pwsh.exe'),
+			cmd: buildCommandLine('cmd.exe'),
+			bash: buildCommandLine('bash.exe')
+		}, {
+			powershell: 'echo C:\\`\u201cAlice`\u2019s` report`\u201d\\`\u2018`\u201a`\u201b`\u201e.txt',
+			pwsh: 'echo C:\\`\u201cAlice`\u2019s` report`\u201d\\`\u2018`\u201a`\u201b`\u201e.txt',
+			cmd: 'echo C:\\\u201cAlice\u2019s report\u201d\\\u2018\u201a\u201b\u201e.txt',
+			bash: 'echo C:\\\u201cAlice\u2019s\\ report\u201d\\\u2018\u201a\u201b\u201e.txt'
+		});
+	});
 
 	test('preserves task working directories in shell integration', async () => {
 		const { Terminal } = await importAMDNodeModule<typeof import('@xterm/xterm')>('@xterm/xterm', 'lib/xterm.js');
