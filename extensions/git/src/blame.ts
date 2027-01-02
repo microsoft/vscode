@@ -331,6 +331,12 @@ export class GitBlameController {
 			}
 		} else {
 			this._enablementDisposables = dispose(this._enablementDisposables);
+			for (const disposables of this._repositoryDisposables.values()) {
+				dispose(disposables);
+			}
+			this._repositoryDisposables.clear();
+			// Commits are not noticed while blame is turned off
+			this._HEAD = undefined;
 		}
 
 		this._updateTextEditorBlameInformation(window.activeTextEditor);
