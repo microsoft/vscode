@@ -226,8 +226,13 @@ export class HoverService extends Disposable implements IHoverService {
 		lifecycleOptions?: IHoverLifecycleOptions,
 	) {
 		const store = new DisposableStore();
+		const resolveOptions = (e?: MouseEvent) => {
+			const options = resolveHoverOptions(e);
+			options.container ??= lifecycleOptions?.container;
+			return options;
+		};
 		store.add(addDisposableListener(target, EventType.MOUSE_OVER, e => {
-			this.showDelayedHover(resolveHoverOptions(e), {
+			this.showDelayedHover(resolveOptions(e), {
 				groupId: lifecycleOptions?.groupId,
 				reducedDelay: lifecycleOptions?.reducedDelay,
 			});
@@ -236,12 +241,12 @@ export class HoverService extends Disposable implements IHoverService {
 			store.add(addDisposableListener(target, EventType.KEY_DOWN, e => {
 				const evt = new StandardKeyboardEvent(e);
 				if (evt.equals(KeyCode.Space) || evt.equals(KeyCode.Enter)) {
-					this.showInstantHover(resolveHoverOptions(), true);
+					this.showInstantHover(resolveOptions(), true);
 				}
 			}));
 		}
 
-		this._delayedHovers.set(target, { show: (focus: boolean) => { this.showInstantHover(resolveHoverOptions(), focus); } });
+		this._delayedHovers.set(target, { show: (focus: boolean) => { this.showInstantHover(resolveOptions(), focus); } });
 		store.add(toDisposable(() => this._delayedHovers.delete(target)));
 
 		return store;
