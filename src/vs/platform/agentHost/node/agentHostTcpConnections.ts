@@ -9,7 +9,7 @@ import { Disposable, IDisposable } from '../../../base/common/lifecycle.js';
 import { negotiateChannelFlowControl } from '../common/agentHostChannel.js';
 import { AgentHostChannelError } from '../common/agentHostChannelTelemetry.js';
 import type { AgentHostConnectionChannels } from './agentHostConnectionChannels.js';
-import { AgentHostTcpBudget, AgentHostTcpConnection, agentHostTcpMaxConnections, agentHostTcpReceiveLimits } from '../common/agentHostTcpConnection.js';
+import { AgentHostTcpBudget, AgentHostTcpConnection, agentHostTcpMaxConnections, getAgentHostTcpReceiveLimits } from '../common/agentHostTcpConnection.js';
 import type { CreateTcpConnectionParams, CreateTcpConnectionResult } from '../common/state/protocol/channels-tcp/commands.js';
 import type { SubscribeParams, SubscribeResult } from '../common/state/protocol/common/commands.js';
 import type { ChannelFlowControl } from '../common/state/protocol/common/state.js';
@@ -43,7 +43,8 @@ export class AgentHostTcpConnections extends Disposable {
 		this._writeBudget = new AgentHostTcpBudget(agentHostTcpMaxConnections, _budget);
 	}
 
-	async create(params: CreateTcpConnectionParams): Promise<CreateTcpConnectionResult> {
+	/** @param socketPath A local socket or named pipe chosen by the host. The client's host and port are then ignored. */
+	async create(params: CreateTcpConnectionParams, socketPath?: string): Promise<CreateTcpConnectionResult> {
 		if (!params || typeof params.channel !== 'string' || !/^ahp-tcp:[^\s?#]+$/.test(params.channel) || params.channel.length > 256
 			|| typeof params.host !== 'string' || !params.host.length || params.host.length > 253 || /[\s/?#@]/.test(params.host)
 			|| !Number.isInteger(params.port) || params.port < 1 || params.port > 65535) {
@@ -64,7 +65,9 @@ export class AgentHostTcpConnections extends Disposable {
 		}
 		let socket: Socket;
 		try {
-			socket = createConnection({ host: params.host, port: params.port, allowHalfOpen: true });
+			socket = socketPath !== undefined
+				? createConnection({ path: socketPath, allowHalfOpen: true })
+				: createConnection({ host: params.host, port: params.port, allowHalfOpen: true });
 		} catch (error) {
 			reservation.dispose();
 			this._logError(error instanceof Error ? error : new Error(String(error)));
@@ -131,7 +134,7 @@ export class AgentHostTcpConnections extends Disposable {
 		}
 		let flowControl: ChannelFlowControl | undefined;
 		try {
-			flowControl = negotiateChannelFlowControl(params.channel, params.flowControl!.receive, agentHostTcpReceiveLimits);
+			flowControl = negotiateChannelFlowControl(params.channel, params.flowControl!.receive, getAgentHostTcpReceiveLimits(this._transport));
 		} catch {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'TCP requires valid windowed delivery limits');
 		}
@@ -229,17 +232,23 @@ export class AgentHostTcpConnections extends Disposable {
 		clearTimeout(entry.lease);
 		entry.stream?.fail(error ?? new Error('TCP connection closed'), !!error);
 		entry.stream?.dispose();
-		if (mode === 'abort' && !entry.socket.destroyed && !entry.socket.connecting) {
+		// Only TCP sockets have an address, and only they can be reset.
+		if (mode === 'abort' && entry.socket.remoteAddress !== undefined && !entry.socket.destroyed && !entry.socket.connecting) {
 			entry.socket.resetAndDestroy();
 		} else {
 			entry.socket.destroy();
 		}
 	}
 
-	override dispose(): void {
+	/** Closes every opening and open connection. Peers are told when there is an error. */
+	closeAll(error?: Error): void {
 		for (const [channel, entry] of this._connections) {
-			this._remove(channel, entry);
+			this._remove(channel, entry, error);
 		}
+	}
+
+	override dispose(): void {
+		this.closeAll();
 		super.dispose();
 	}
 }

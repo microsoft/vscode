@@ -13,7 +13,7 @@ import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { AgentHostClientConnectionKind, AgentHostTransportKind } from '../../common/agentHostTelemetry.js';
 import { emitConnectionDiagnostic, getConnectionDiagnosticError, type IConnectionDiagnosticEvent } from '../../common/connectionDiagnostics.js';
 import type { AhpServerNotification, JsonRpcNotification, JsonRpcParseErrorResponse, JsonRpcRequest, JsonRpcResponse, ProtocolMessage } from '../../common/state/sessionProtocol.js';
-import type { IProtocolServer, IProtocolTransport, IRelayAuthenticatedParams } from '../../common/state/sessionTransport.js';
+import { isTcpMessage, measureRelayedMessage, type IProtocolServer, type IProtocolTransport, type IRelayAuthenticatedParams } from '../../common/state/sessionTransport.js';
 import { DEFAULT_MAX_CHUNK_BYTES, Reassembler } from '../../common/webPubSub/chunking.js';
 import { buildPublish, parseInbound, RELIABLE_JSON_SUBPROTOCOL, type SendToGroupCommand } from '../../common/webPubSub/framing.js';
 import { parseGroupName } from '../../common/webPubSub/groups.js';
@@ -204,6 +204,9 @@ class MissionControlLane extends Disposable implements IProtocolTransport {
 	get isActive(): boolean { return this._active; }
 	private readonly _ahpLogger: AhpJsonlLogger | undefined;
 	get acceptsBatch(): boolean { return !this._closed && this._acceptsBatch; }
+	private _unpublished = 0;
+	/** The relay's publish queue is limited in frames, not bytes. Charging each one 4 KiB makes TCP streams wait once 64 are unacknowledged. */
+	get bufferedAmount(): number { return this._unpublished * 4096; }
 
 	constructor(readonly clientId: string, readonly passive: boolean, private readonly _publish: (group: string, message: unknown, generation: number, onDidPublish?: () => void) => void, private readonly _prefix: string, private readonly _authentication?: MissionControlAuthentication, private readonly _rehandshake?: (lane: MissionControlLane, message: object) => void, private readonly _didClose?: (lane: MissionControlLane) => void, createAhpLogger?: (clientId: string, generation: number) => AhpJsonlLogger) {
 		super();
@@ -265,6 +268,7 @@ class MissionControlLane extends Disposable implements IProtocolTransport {
 	}
 
 	private _dispatch(message: ProtocolMessage): void {
+		measureRelayedMessage(message);
 		if (hasKey(message, { id: true, method: true })
 			&& (message.method === 'resourceRead' || message.method === 'resourceResolve' || message.method === 'resourceList')) {
 			if (this._resourceRequests.has(message.id)) {
@@ -329,9 +333,15 @@ class MissionControlLane extends Disposable implements IProtocolTransport {
 			if (resourceRequestId !== undefined) {
 				this._resourceRequests.delete(resourceRequestId);
 			}
-			// Admission credit follows relay acceptance, not completion of the filesystem operation.
-			this._publish(`${this._prefix}.${response ? 'to-client' : 'broadcast'}`, message, this.generation,
-				resourceRequestId !== undefined ? () => this._resourceResponsePublished() : undefined);
+			// Web PubSub orders messages within one group, and a stream's data must follow its subscribe response.
+			this._unpublished++;
+			this._publish(`${this._prefix}.${response || isTcpMessage(message) ? 'to-client' : 'broadcast'}`, message, this.generation, () => {
+				this._unpublished--;
+				// Admission credit follows relay acceptance, not completion of the filesystem operation.
+				if (resourceRequestId !== undefined) {
+					this._resourceResponsePublished();
+				}
+			});
 		} catch (error) {
 			this.dispose();
 			throw error;

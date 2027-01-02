@@ -1992,6 +1992,21 @@ suite('Mission Control WPS', () => {
 			f.drain();
 		});
 
+		test('sends stream data after its response, and reports a backlog that pauses streams before the publish queue overflows', async () => {
+			const f = await fixture();
+			const lane = f.open();
+			const data = { jsonrpc: '2.0', method: 'tcp/data', params: { channel: 'ahp-tcp:/stream', data: 'AA==' } } as const;
+			lane.send(response(0));
+			for (let i = 1; i < 64; i++) {
+				lane.send(data);
+			}
+			const backlog = lane.bufferedAmount;
+			f.drain();
+			assert.deepStrictEqual({ backlog, drained: lane.bufferedAmount, groups: [...new Set(f.socket.publishes.map(frame => frame.group))] }, {
+				backlog: 256 * 1024, drained: 0, groups: [`${prefix}.client.client-a.to-client`],
+			});
+		});
+
 		test('closes an overloaded client without closing the host or losing another client queue', async () => {
 			const f = await fixture();
 			const a = f.open();

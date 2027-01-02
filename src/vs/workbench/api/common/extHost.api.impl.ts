@@ -68,6 +68,7 @@ import { ExtHostFileSystem } from './extHostFileSystem.js';
 import { IExtHostConsumerFileSystem } from './extHostFileSystemConsumer.js';
 import { ExtHostFileSystemEventService, FileSystemWatcherCreateOptions } from './extHostFileSystemEventService.js';
 import { IExtHostFileSystemInfo } from './extHostFileSystemInfo.js';
+import { resolveGitHubEnvironment } from './extHostGitHubEnvironmentResolver.js';
 import { IExtHostInitDataService } from './extHostInitDataService.js';
 import { ExtHostInteractive } from './extHostInteractive.js';
 import { ExtHostLabelService } from './extHostLabelService.js';
@@ -1439,6 +1440,10 @@ export function createApiFactoryAndRegisterActors(accessor: ServicesAccessor): I
 			registerRemoteAuthorityResolver: (authorityPrefix: string, resolver: vscode.RemoteAuthorityResolver) => {
 				checkProposedApiEnabled(extension, 'resolvers');
 				return extensionService.registerRemoteAuthorityResolver(authorityPrefix, resolver);
+			},
+			resolveGitHubEnvironment: (authority, token) => {
+				checkProposedApiEnabled(extension, 'gitHubEnvironmentResolver');
+				return resolveGitHubEnvironment(rpcProtocol.getProxy(MainContext.MainThreadBrowserTunnelProxy), authority, token);
 			},
 			registerResourceLabelFormatter: (formatter: vscode.ResourceLabelFormatter) => {
 				checkProposedApiEnabled(extension, 'resolvers');

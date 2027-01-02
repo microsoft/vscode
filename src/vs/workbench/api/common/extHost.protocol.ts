@@ -1320,6 +1320,10 @@ export interface MainThreadBrowserTunnelProxyShape extends IDisposable {
 	/** Half-closes the connection once previously written data has been delivered. */
 	$endNetworkConnection(id: number): Promise<void>;
 	$closeNetworkConnection(id: number): void;
+	/** Gets access to the VS Code Server of this window's GitHub Environment. Rejects for failures that can pass, such as a lost network. */
+	$resolveGitHubEnvironment(authority: string, token: CancellationToken): Promise<{ readonly connectionToken: string } | { readonly refused: string }>;
+	/** Opens a connection to that server, used like the others. */
+	$openGitHubEnvironmentConnection(): Promise<number>;
 }
 
 export interface ExtHostBrowserTunnelProxyShape {

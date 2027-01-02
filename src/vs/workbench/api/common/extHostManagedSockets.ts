@@ -44,6 +44,9 @@ export class ExtHostManagedSockets implements IExtHostManagedSockets {
 		for (const socket of this._managedRemoteSockets.values()) {
 			// calling dispose() will lead to it removing itself from the map
 			socket.dispose();
+			// The remote protocol only reconnects a socket that it knows is closed.
+			socket.actual.end();
+			this._proxy.$onDidManagedSocketClose(socket.socketId, undefined);
 		}
 		// Unregister previous factory
 		if (this._factory) {

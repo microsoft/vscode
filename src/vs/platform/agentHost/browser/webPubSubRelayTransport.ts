@@ -23,7 +23,7 @@ import { AnswerShellAuthenticationExtensionMethod } from '../common/agentHostExt
 import { formatConnectionDiagnosticError, getConnectionDiagnosticError, type ConnectionCloseReason, type ConnectionHandshakeMethod, type ConnectionHandshakeState } from '../common/connectionDiagnostics.js';
 import { AhpJsonlLogger, getAhpLogByteLength } from '../common/ahpJsonlLogger.js';
 import { isJsonRpcResponse, type AhpServerNotification, type JsonRpcNotification, type JsonRpcRequest, type JsonRpcResponse, type ProtocolMessage } from '../common/state/sessionProtocol.js';
-import type { IClientTransport } from '../common/state/sessionTransport.js';
+import { measureRelayedMessage, type IClientTransport } from '../common/state/sessionTransport.js';
 import { Reassembler } from '../common/webPubSub/chunking.js';
 import { type InboundResult, type SendToGroupCommand, RELIABLE_JSON_SUBPROTOCOL, buildPublish, parseInbound } from '../common/webPubSub/framing.js';
 import { parseGroupName, type ParseGroupNameOptions } from '../common/webPubSub/groups.js';
@@ -506,6 +506,7 @@ export class WebPubSubRelayTransport extends Disposable implements IClientTransp
 		}
 		this._hostMessages++;
 		this._logProtocolMessage(payload, 's2c');
+		measureRelayedMessage(payload);
 		this._onMessage.fire(payload);
 	}
 

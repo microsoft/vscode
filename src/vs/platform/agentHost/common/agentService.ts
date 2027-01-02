@@ -1587,6 +1587,14 @@ export interface IAgentModelResponseRun {
 	run(onAction: (action: AgentModelResponseOutputAction) => void, token: CancellationToken): Promise<ModelResponseCompletedLifecycleState>;
 }
 
+/** The VS Code Server that a GitHub environment lets one connection reach, until the host withdraws it or the connection is lost. */
+export interface IGitHubEnvironmentServer {
+	/** Authenticates to this server only. Never log it. */
+	readonly connectionToken: string;
+	/** Opens a private, non-resumable stream to the server. */
+	openStream(): Promise<IAgentHostTcpConnection>;
+}
+
 /**
  * Consumer-facing connection to an agent host. Session handlers, terminal
  * contributions, and other features program against this interface.
@@ -1616,6 +1624,8 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
 	/** Opens a private, non-resumable stream in the connected host's network. */
 	openTcpConnection?(target: { host: string; port: number }): Promise<IAgentHostTcpConnection>;
+	/** Asks a GitHub environment for access to its VS Code Server. Waits for the host to decide, and rejects with a {@link ProtocolError} when it refuses. */
+	acquireGitHubEnvironmentServer?(token: CancellationToken): Promise<IGitHubEnvironmentServer>;
 	/**
 	 * Runs one model call outside any chat (AHP `createModelResponse`) and resolves with the response's final state.
 	 * Only name a model whose `modelResponses` the host advertises. `onDidChange` receives each state as the response

@@ -41,7 +41,7 @@ import { AgentHostChannelScheduler } from '../common/agentHostChannelDelivery.js
 import { AgentHostChannelSubscription, agentHostStateChannelPolicy, agentHostStateReceiveLimits, readAcceptedChannelFlowControl } from '../common/agentHostChannel.js';
 import { countsAgainstWindow } from '../common/state/protocol/window-exempt.generated.js';
 import { AgentHostChannelError, AgentHostChannelErrorCode, reportAgentHostChannelFailure } from '../common/agentHostChannelTelemetry.js';
-import { AgentHostTcpBudget, AgentHostTcpConnection, agentHostTcpReceiveLimits, type IAgentHostTcpConnection } from '../common/agentHostTcpConnection.js';
+import { AgentHostTcpBudget, AgentHostTcpConnection, getAgentHostTcpReceiveLimits, type IAgentHostTcpConnection } from '../common/agentHostTcpConnection.js';
 import { LoadClientCertificatesExtensionMethod, type IAgentHostClientCertificatesProvider } from '../common/clientCertificatesProtocol.js';
 import { AgentHostClientCertificatesCapabilityMetaKey } from '../common/meta/agentHostClientCertificatesMeta.js';
 import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationExtensionMethod, lookupClientProxyBasicAuthorizationParamsValidator, LookupClientProxyKerberosAuthorizationExtensionMethod, lookupClientProxyKerberosAuthorizationParamsValidator, ResolveClientProxyExtensionMethod, resolveClientProxyParamsValidator, type IAgentHostClientProxyProvider } from '../common/clientProxyProtocol.js';
@@ -59,12 +59,12 @@ import { FileSystemProviderErrorCode, toFileSystemProviderErrorCode } from '../.
 import { ConfigurationTarget, ConfigurationTargetToString, IConfigurationService } from '../../configuration/common/configuration.js';
 import { AgentPolicyError, type AgentProvider, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, type AgentExtensionMode, type AgentExtensionSource, type AgentExtensionStatus, IAgentCreateChatRequestOptions, IAgentCreateChatWorkspace, IAgentCreateSessionConfig, type IAgentExtensionInventory, IAgentResolveSessionConfigParams, IAgentSessionConfigCompletionsParams, IAgentSessionMetadata, AuthenticateParams, AuthenticateResult, IMcpNotification } from '../common/agent.js';
 import { isPolicyResolutionErrorData } from '../common/meta/errorMeta.js';
-import { AGENT_HOST_DEBUG_LOGS_CHUNK_BYTES, AGENT_HOST_DEBUG_LOGS_MAX_ENTRIES, IAgentConnection, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, type AgentHostDebugLogsArtifactKind, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, type IAgentHostModelSourceRegistration, type IMissionControlCredentialSealingRequest, type IAgentImportSessionOptions, type IAgentModelResponseParams } from '../common/agentService.js';
+import { AGENT_HOST_DEBUG_LOGS_CHUNK_BYTES, AGENT_HOST_DEBUG_LOGS_MAX_ENTRIES, IAgentConnection, type IGitHubEnvironmentServer, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, type AgentHostDebugLogsArtifactKind, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, type IAgentHostModelSourceRegistration, type IMissionControlCredentialSealingRequest, type IAgentImportSessionOptions, type IAgentModelResponseParams } from '../common/agentService.js';
 import { readAgentHostAuthenticationEncryption, type IAgentHostAuthenticationEncryption } from '../common/meta/agentHostAuthenticationEncryption.js';
 import { sealAgentHostCredential } from './agentHostCredentialSealing.js';
 import { getModelSourceRegistrationDigest } from '../common/agentHostCredentialSealing.js';
 import { supportsAgentHostDebugLogsCancellation } from '../common/meta/agentHostDebugLogsMeta.js';
-import { AcknowledgeAutomationDeletionExtensionMethod, AnswerShellAuthenticationExtensionMethod, CancelWorktreeDiskUsageExtensionMethod, MeasureWorktreeDiskUsageExtensionMethod, AgentHostSessionMoveUnsupportedError, MoveAgentHostSessionExtensionMethod, supportsAgentHostSessionMove, CompleteSavedChatContinuationExtensionMethod, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, ListAgentExtensionsExtensionMethod, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, SetAgentExtensionEnabledExtensionMethod, SetAgentHostDetachedWorktreeArchivedExtensionMethod, SetChatWorkspaceExtensionMethod, StopBackgroundWorkExtensionMethod, DeleteAutomationExtensionMethod, supportsAgentHostChatStateFile, supportsAgentHostCreateChatWorkspace, supportsAgentHostDevContainerEngines, supportsAgentHostDevContainers, type IAgentHostExtensionCommandMap, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, ReadSavedChatExtensionMethod, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, RequestDevTunnelSignInExtensionMethod, DevTunnelChangedNotification, type IAgentHostGitHubEnvironmentRegistration, AskDecisionsExtensionMethod, supportsAgentHostDecisions } from '../common/agentHostExtensionProtocol.js';
+import { AcknowledgeAutomationDeletionExtensionMethod, AnswerShellAuthenticationExtensionMethod, CancelWorktreeDiskUsageExtensionMethod, MeasureWorktreeDiskUsageExtensionMethod, AgentHostSessionMoveUnsupportedError, MoveAgentHostSessionExtensionMethod, supportsAgentHostSessionMove, CompleteSavedChatContinuationExtensionMethod, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, ListAgentExtensionsExtensionMethod, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, SetAgentExtensionEnabledExtensionMethod, SetAgentHostDetachedWorktreeArchivedExtensionMethod, SetChatWorkspaceExtensionMethod, StopBackgroundWorkExtensionMethod, DeleteAutomationExtensionMethod, supportsAgentHostChatStateFile, supportsAgentHostCreateChatWorkspace, supportsAgentHostDevContainerEngines, supportsAgentHostDevContainers, type IAgentHostExtensionCommandMap, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, ReadSavedChatExtensionMethod, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, RequestDevTunnelSignInExtensionMethod, RequestGitHubEnvironmentServerExtensionMethod, DevTunnelChangedNotification, type IAgentHostGitHubEnvironmentRegistration, AskDecisionsExtensionMethod, supportsAgentHostDecisions } from '../common/agentHostExtensionProtocol.js';
 import { agentHostGitHubEnvironmentStatusValidator, getAgentHostGitHubEnvironmentStatus, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
 import type { IAgentHostConnectionChannelAction, IAgentHostConnectionChannelSubscription } from '../common/agentHostConnectionChannel.js';
 import { agentHostDevTunnelStatusValidator, agentHostDevTunnelValidator, getAgentHostDevTunnelStatus, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
@@ -2393,7 +2393,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 					const result = vObj({ flowControl: vOptionalProp(vUnknown()), snapshot: vOptionalProp(vUnknown()) }).validateOrThrow(value);
 					if (result.flowControl !== undefined) {
 						if (!receive || result.snapshot !== undefined) {
-							throw new Error(receive === agentHostTcpReceiveLimits ? 'Invalid TCP subscription response' : 'Invalid windowed state subscription response');
+							throw new Error(receive !== agentHostStateReceiveLimits ? 'Invalid TCP subscription response' : 'Invalid windowed state subscription response');
 						}
 						// Install routing before a snapshot in the same transport batch.
 						acceptWindow(this._readAcceptedChannelFlowControl(result.flowControl, receive));
@@ -2417,7 +2417,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			return readAcceptedChannelFlowControl(value, receive);
 		} catch (error) {
 			if (error instanceof Error && error.message === 'Host increased the offered receive limits') {
-				error.message = `Host increased requested ${receive === agentHostTcpReceiveLimits ? 'TCP' : 'state'} receive limits`;
+				error.message = `Host increased requested ${receive !== agentHostStateReceiveLimits ? 'TCP' : 'state'} receive limits`;
 			}
 			throw error;
 		}
@@ -4625,7 +4625,6 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	async openTcpConnection(target: { host: string; port: number }): Promise<IAgentHostTcpConnection> {
-		// Relay envelopes/batches do not preserve original AHP JSON sizes for byte accounting.
 		if (this._isWebPubSubRelay()) {
 			throw new Error('TCP windowed delivery is unavailable on Web PubSub and Mission Control transports');
 		}
@@ -4633,6 +4632,26 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		if (!initialized?.tcpConnections || this._state.kind !== AgentHostClientState.Connected) {
 			throw new Error('Agent host does not support TCP connections on this transport');
 		}
+		return this._openTcpConnection(target);
+	}
+
+	async acquireGitHubEnvironmentServer(token: CancellationToken): Promise<IGitHubEnvironmentServer> {
+		// Losing the connection also ends the wait for the host's decision.
+		const access = await raceCancellationError(this._sendExtensionRequest(RequestGitHubEnvironmentServerExtensionMethod, {}), token);
+		const transport = this._transport;
+		return {
+			connectionToken: vObj({ connectionToken: vString() }).validateOrThrow(access).connectionToken,
+			openStream: async () => {
+				if (this._transport !== transport || this._state.kind !== AgentHostClientState.Connected) {
+					throw transportLostError(this._address);
+				}
+				// The command needs a destination, but the host replaces it with its own server.
+				return this._openTcpConnection({ host: 'localhost', port: 1 });
+			},
+		};
+	}
+
+	private async _openTcpConnection(target: { host: string; port: number }): Promise<IAgentHostTcpConnection> {
 		const reservation = this._tcpBudget.reserveConnection();
 		const transport = this._transport;
 		const scheduler = this._channelScheduler.value ??= new AgentHostChannelScheduler(transport, error => reportAgentHostChannelFailure(this._logService, this._telemetryService, 'client', undefined, error, true));
@@ -4643,7 +4662,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			if (this._transport !== transport || this._state.kind !== AgentHostClientState.Connected) {
 				throw new Error('Agent host disconnected while opening TCP');
 			}
-			await this._subscribeWindowedChannel(channel, agentHostTcpReceiveLimits, flowControl => {
+			await this._subscribeWindowedChannel(channel, getAgentHostTcpReceiveLimits(transport), flowControl => {
 				if (this._transport !== transport || this._state.kind !== AgentHostClientState.Connected) {
 					throw new Error('Invalid TCP subscription response');
 				}

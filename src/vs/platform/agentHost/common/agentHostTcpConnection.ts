@@ -6,11 +6,12 @@
 import { DeferredPromise } from '../../../base/common/async.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../base/common/buffer.js';
 import { Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
-import { vEnum, vObj, vOptionalProp, vString } from '../../../base/common/validation.js';
+import { vEnum, vNumber, vObj, vOptionalProp, vString } from '../../../base/common/validation.js';
 import { AgentHostChannelSubscription, type IAgentHostChannelPolicy } from './agentHostChannel.js';
 import { AgentHostChannelScheduler, validateChannelLimits } from './agentHostChannelDelivery.js';
 import { AgentHostChannelError, AgentHostChannelErrorCode } from './agentHostChannelTelemetry.js';
 import { withLegacyChannelReceiveLimits } from './agentHostProtocolTransition.js';
+import { AgentHostClientConnectionKind } from './agentHostTelemetry.js';
 import type { ChannelFlowControl, ChannelReceiveLimits } from './state/protocol/common/state.js';
 import type { JsonRpcNotification } from './state/sessionProtocol.js';
 import type { IProtocolTransport } from './state/sessionTransport.js';
@@ -21,20 +22,31 @@ export const agentHostTcpReceiveLimits: Readonly<ChannelReceiveLimits> = withLeg
 	maxFrameBytes: 16 * 1024,
 });
 
-const agentHostTcpChannelPolicy: IAgentHostChannelPolicy = {
-	resetMethod: 'tcp/reset',
-	maximumBufferedBytes: agentHostTcpReceiveLimits.windowBytes + agentHostTcpReceiveLimits.maxFrameBytes + 64 * 1024,
-	// TCP data messages are small chunks, so a larger message is a protocol error.
-	maximumReceivedMessageBytes: {
-		host: agentHostTcpReceiveLimits.windowBytes + agentHostTcpReceiveLimits.maxFrameBytes + 64 * 1024,
-		client: agentHostTcpReceiveLimits.windowBytes + agentHostTcpReceiveLimits.maxFrameBytes + 64 * 1024,
-	},
-	validateSnapshot(snapshot) {
-		if (Object.keys(snapshot.state).length) {
-			throw new AgentHostChannelError(AgentHostChannelErrorCode.InvalidSnapshot, 'Invalid TCP snapshot');
-		}
-	},
-};
+/** Mission Control adds hundreds of milliseconds, so its streams need more data in flight: about 750 KiB, in 16 KiB chunks. */
+const missionControlTcpReceiveLimits: Readonly<ChannelReceiveLimits> = withLegacyChannelReceiveLimits({
+	windowBytes: 2 * 1024 * 1024,
+	maxFrameBytes: 44 * 1024,
+});
+
+/** What each side offers, accepts and at most sends for a TCP channel on `transport`. */
+export function getAgentHostTcpReceiveLimits(transport: IProtocolTransport): Readonly<ChannelReceiveLimits> {
+	return transport.clientConnectionKind === AgentHostClientConnectionKind.MissionControl ? missionControlTcpReceiveLimits : agentHostTcpReceiveLimits;
+}
+
+function createTcpChannelPolicy(limits: ChannelReceiveLimits): IAgentHostChannelPolicy {
+	const maximumBufferedBytes = limits.windowBytes + limits.maxFrameBytes + 64 * 1024;
+	return {
+		resetMethod: 'tcp/reset',
+		maximumBufferedBytes,
+		// TCP data messages are small chunks, so a larger message is a protocol error.
+		maximumReceivedMessageBytes: { host: maximumBufferedBytes, client: maximumBufferedBytes },
+		validateSnapshot(snapshot) {
+			if (Object.keys(snapshot.state).length) {
+				throw new AgentHostChannelError(AgentHostChannelErrorCode.InvalidSnapshot, 'Invalid TCP snapshot');
+			}
+		},
+	};
+}
 
 /** Reserves opening/live sockets and application writes across their owning transport or host. */
 export class AgentHostTcpBudget {
@@ -88,6 +100,9 @@ export class AgentHostTcpConnection extends Disposable implements IAgentHostTcpC
 	private _receivedEnd = false;
 	private _error: Error | undefined;
 	private _chunkBytes: number;
+	private readonly _limits: Readonly<ChannelReceiveLimits>;
+	private _sentBytes = 0;
+	private _receivedBytes = 0;
 
 	constructor(
 		readonly resource: string,
@@ -99,6 +114,7 @@ export class AgentHostTcpConnection extends Disposable implements IAgentHostTcpC
 		private readonly _budget: AgentHostTcpBudget,
 	) {
 		super();
+		this._limits = getAgentHostTcpReceiveLimits(transport);
 		try {
 			const sendLimits = this._getSendLimits(_isHost ? flowControl.clientReceive : flowControl.hostReceive);
 			this._chunkBytes = this._getChunkBytes(sendLimits);
@@ -106,7 +122,7 @@ export class AgentHostTcpConnection extends Disposable implements IAgentHostTcpC
 				? { clientReceive: sendLimits, hostReceive: flowControl.hostReceive }
 				: { clientReceive: flowControl.clientReceive, hostReceive: sendLimits };
 			this._subscription = this._register(new AgentHostChannelSubscription(
-				resource, clampedFlowControl, _isHost, transport, _scheduler, agentHostTcpChannelPolicy,
+				resource, clampedFlowControl, _isHost, transport, _scheduler, createTcpChannelPolicy(this._limits),
 				message => this._accept(message), (error, notifiedPeer) => this._failed(error, notifiedPeer),
 			));
 		} catch (error) {
@@ -124,8 +140,8 @@ export class AgentHostTcpConnection extends Disposable implements IAgentHostTcpC
 	private _getSendLimits(limits: ChannelReceiveLimits): ChannelReceiveLimits {
 		validateChannelLimits(limits);
 		return withLegacyChannelReceiveLimits({
-			windowBytes: Math.min(limits.windowBytes, agentHostTcpReceiveLimits.windowBytes),
-			maxFrameBytes: Math.min(limits.maxFrameBytes, agentHostTcpReceiveLimits.maxFrameBytes),
+			windowBytes: Math.min(limits.windowBytes, this._limits.windowBytes),
+			maxFrameBytes: Math.min(limits.maxFrameBytes, this._limits.maxFrameBytes),
 		});
 	}
 
@@ -163,12 +179,15 @@ export class AgentHostTcpConnection extends Disposable implements IAgentHostTcpC
 		}
 		const result = vObj({
 			method: vEnum('tcp/data', 'tcp/eof'),
-			params: vObj({ data: vOptionalProp(vString()) }),
+			params: vObj({ data: vOptionalProp(vString()), offset: vOptionalProp(vNumber()) }),
 		}).validate(message);
 		if (result.error) {
 			throw new AgentHostChannelError(AgentHostChannelErrorCode.InvalidMessage, result.error.message);
 		}
 		const value = result.content;
+		if ((value.params.offset ?? this._receivedBytes) !== this._receivedBytes) {
+			throw new AgentHostChannelError(AgentHostChannelErrorCode.InvalidMessage, 'Missing TCP data');
+		}
 		let data: VSBuffer | undefined;
 		if (value.method === 'tcp/data') {
 			const encoded = value.params.data;
@@ -179,6 +198,7 @@ export class AgentHostTcpConnection extends Disposable implements IAgentHostTcpC
 			if (encodeBase64(data) !== encoded) {
 				throw new AgentHostChannelError(AgentHostChannelErrorCode.InvalidMessage, 'Noncanonical TCP base64 data');
 			}
+			this._receivedBytes += data.byteLength;
 		} else {
 			this._receivedEnd = true;
 		}
@@ -240,9 +260,10 @@ export class AgentHostTcpConnection extends Disposable implements IAgentHostTcpC
 				const end = Math.min(offset + this._chunkBytes, data.byteLength);
 				await this._subscription.send({
 					jsonrpc: '2.0', method: 'tcp/data', params: {
-						channel: this.resource, data: encodeBase64(data.slice(offset, end)),
+						channel: this.resource, data: encodeBase64(data.slice(offset, end)), ...this._getOffset(),
 					}
 				});
+				this._sentBytes += end - offset;
 				offset = end;
 			}
 		}).finally(() => {
@@ -250,6 +271,11 @@ export class AgentHostTcpConnection extends Disposable implements IAgentHostTcpC
 			this._pendingBytes -= data.byteLength;
 			this._pendingWrites--;
 		});
+	}
+
+	/** A message that the relay lost must fail the stream instead of corrupting or truncating it. */
+	private _getOffset(): { offset: number } | undefined {
+		return this._limits === missionControlTcpReceiveLimits ? { offset: this._sentBytes } : undefined;
 	}
 
 	private _enqueue(operation: () => Promise<void>): Promise<void> {
@@ -278,7 +304,7 @@ export class AgentHostTcpConnection extends Disposable implements IAgentHostTcpC
 		}
 		this._ended = true;
 		return this._enqueue(async () => {
-			await this._subscription.send({ jsonrpc: '2.0', method: 'tcp/eof', params: { channel: this.resource } });
+			await this._subscription.send({ jsonrpc: '2.0', method: 'tcp/eof', params: { channel: this.resource, ...this._getOffset() } });
 			this._sentEnd = true;
 		});
 	}
