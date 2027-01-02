@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { raceTimeout } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
@@ -13,6 +14,7 @@ import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ForkConversationAction, IForkConversationOptions } from '../../../../../workbench/contrib/chat/browser/actions/chatForkActions.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { ChatSessionForkError, IChatSessionRequestHistoryItem } from '../../../../../workbench/contrib/chat/common/chatSessionsService.js';
+import { ChatAgentLocation } from '../../../../../workbench/contrib/chat/common/constants.js';
 import { isAgentHostProviderId } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IFocusedSessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
@@ -47,7 +49,10 @@ registerAction2(class extends ForkConversationAction {
 				return false;
 			}
 
+			// A chat forked from the Sessions list may not be loaded; its history decides where the fork starts.
+			const reference = chatService.getSession(sourceSessionResource) ? undefined : await chatService.acquireOrLoadSession(sourceSessionResource, ChatAgentLocation.Chat, CancellationToken.None, 'AgentHostForkActions');
 			const requests = chatService.getSession(sourceSessionResource)?.getRequests();
+			reference?.dispose();
 			let turnId: string | undefined;
 			if (request) {
 				const requestIdx = requests?.findIndex(r => r.id === request.id) ?? -1;

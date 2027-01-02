@@ -19,7 +19,7 @@ import { INotificationService, IPromptChoice } from '../../../../../../platform/
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { ForkConversationActionId } from '../../../../../../workbench/contrib/chat/browser/actions/chatForkActions.js';
 import { IChatWidgetService } from '../../../../../../workbench/contrib/chat/browser/chat.js';
-import { IChatService } from '../../../../../../workbench/contrib/chat/common/chatService/chatService.js';
+import { IChatModelReference, IChatService } from '../../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { ChatSessionForkError, IChatSession, IChatSessionsService } from '../../../../../../workbench/contrib/chat/common/chatSessionsService.js';
 import { IChatModel, IChatRequestModel } from '../../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { IChatRequestViewModel } from '../../../../../../workbench/contrib/chat/common/model/chatViewModel.js';
@@ -73,10 +73,18 @@ suite('Agent Host fork actions', () => {
 			}
 		}());
 		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ getWidgetBySessionResource: () => undefined }));
+		let historyLoad: Promise<void> | undefined;
+		const loads: string[] = [];
 		instantiationService.stub(IChatService, upcastPartial<IChatService>({
-			getSession: () => upcastPartial<IChatModel>({
+			getSession: () => historyLoad ? undefined : upcastPartial<IChatModel>({
 				getRequests: () => requestIds.map(id => upcastPartial<IChatRequestModel>({ id })),
 			}),
+			acquireOrLoadSession: async resource => {
+				loads.push(`load ${resource}`);
+				await historyLoad;
+				historyLoad = undefined;
+				return upcastPartial<IChatModelReference>({ dispose: () => loads.push(`release ${resource}`) });
+			},
 		}));
 		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
 			getSession: resource => isEqual(resource, source.resource) ? source : forkAvailable && isEqual(resource, forkChat.resource) ? forkSession : undefined,
@@ -136,6 +144,8 @@ suite('Agent Host fork actions', () => {
 				}
 			},
 			setForkError: (error: Error | undefined) => forkError = error,
+			loads,
+			setHistoryLoad: (load: Promise<void>) => historyLoad = load,
 			run: async (toSide: boolean, slashCommand = false, title?: string, initialMessage?: { readonly text: string }) => {
 				const options = toSide || title !== undefined || initialMessage !== undefined ? { ...(toSide ? { toSide: true } : {}), ...(title !== undefined ? { title } : {}), ...(initialMessage ? { initialMessage } : {}) } : undefined;
 				await instantiationService.invokeFunction(
@@ -246,6 +256,23 @@ suite('Agent Host fork actions', () => {
 			});
 		});
 	}
+
+	test('loads the history of a chat that is not open, and does not open the fork after navigating away meanwhile', async () => {
+		const harness = createHarness(true);
+		const load = new DeferredPromise<void>();
+		harness.setHistoryLoad(load.p);
+		const run = harness.run(false, true);
+		await timeout(0);
+		harness.navigationRequest.set({ token: CancellationToken.None }, undefined);
+		load.complete();
+		await run;
+
+		assert.deepStrictEqual({ loads: harness.loads, forks: harness.forkCalls, opens: harness.opens }, {
+			loads: [`load ${harness.sourceChat.resource}`, `release ${harness.sourceChat.resource}`],
+			forks: [{ kind: 'chat', source: harness.sourceChat.resource, requestId: 'request-2' }],
+			opens: [],
+		});
+	});
 
 	test('captures navigation before resolving the checkpoint history', async () => {
 		const harness = createHarness(true, true);

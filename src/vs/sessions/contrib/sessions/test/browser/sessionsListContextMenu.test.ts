@@ -508,7 +508,7 @@ suite('Sessions list context menus', () => {
 
 	test('session menus list open, triage, organize, and manage actions with group membership after Pin', async () => {
 		const session = createTestSession('Session');
-		session.capabilities.set({ ...session.capabilities.get(), supportsMultipleChats: true, supportsRename: true, supportsDelete: true }, undefined);
+		session.capabilities.set({ ...session.capabilities.get(), supportsMultipleChats: true, supportsFork: true, supportsRename: true, supportsDelete: true }, undefined);
 		const harness = createListHarness(disposables, [session.session], { groups: [group] });
 		const { instantiationService, store } = harness;
 		const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
@@ -544,6 +544,7 @@ suite('Sessions list context menus', () => {
 			menu: [
 				'Open in',
 				'New Nested Session',
+				'Fork Session',
 				'Open Customizations',
 				'---',
 				'Mark as Unread',

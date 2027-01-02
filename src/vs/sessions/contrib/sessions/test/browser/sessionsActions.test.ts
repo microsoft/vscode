@@ -29,6 +29,7 @@ import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ServiceIdentifier } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IChatWidget, IChatWidgetService } from '../../../../../workbench/contrib/chat/browser/chat.js';
+import { ForkConversationActionId } from '../../../../../workbench/contrib/chat/browser/actions/chatForkActions.js';
 import { KeybindingsRegistry } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { KeybindingResolver, ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/common/resolvedKeybindingItem.js';
@@ -740,6 +741,7 @@ suite('Sessions - Actions', () => {
 	test('disables single-session context menu actions for multiselection', () => {
 		const actionIds = new Set([
 			'sessions.chatCompositeBar.addChat',
+			'sessions.list.forkSession',
 			RENAME_SESSION_COMMAND_ID,
 		]);
 		const actions = MenuRegistry.getMenuItems(Menus.SessionItemContextMenu)
@@ -755,9 +757,28 @@ suite('Sessions - Actions', () => {
 			id: 'sessions.chatCompositeBar.addChat',
 			precondition: '!sessionItem.isMultiSelection',
 		}, {
+			id: 'sessions.list.forkSession',
+			precondition: 'chatIsEnabled && !sessionItem.isMultiSelection',
+		}, {
 			id: RENAME_SESSION_COMMAND_ID,
 			precondition: '!sessionItem.isMultiSelection',
 		}]);
+	});
+
+	test('Fork Session forks the main chat of the clicked session', async () => {
+		const instantiationService = disposables.add(new TestInstantiationService());
+		const { session } = createTestSession('Session');
+		const commands: string[] = [];
+		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({
+			executeCommand: async (commandId: string, resource: URI) => {
+				commands.push(`${commandId} ${resource}`);
+				return undefined;
+			},
+		}));
+
+		await CommandsRegistry.getCommand('sessions.list.forkSession')!.handler(instantiationService, [session]);
+
+		assert.deepStrictEqual(commands, [`${ForkConversationActionId} ${session.mainChat.get().resource}`]);
 	});
 
 	test('groups the session pane actions before the session management actions', () => {
