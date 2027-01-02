@@ -66,6 +66,18 @@ suite('TextModelSearch', () => {
 		model2.dispose();
 	}
 
+	function assertPreviousMatch(text: string, searchParams: SearchParams, searchStart: Position, expectedMatch: FindMatch | null, captureMatches = false): void {
+		for (const eol of [EndOfLineSequence.LF, EndOfLineSequence.CRLF]) {
+			const model = createTextModel(text);
+			try {
+				model.setEOL(eol);
+				assert.deepStrictEqual(TextModelSearch.findPreviousMatch(model, searchParams, searchStart, captureMatches), expectedMatch);
+			} finally {
+				model.dispose();
+			}
+		}
+	}
+
 	const regularText = [
 		'This is some foo - bar text which contains foo and bar - as in Barcelona.',
 		'Now it begins a word fooBar and now it is caps Foo-isn\'t this great?',
@@ -110,6 +122,56 @@ suite('TextModelSearch', () => {
 				[2, 48, 2, 51]
 			]
 		);
+	});
+
+	test('Previous matches keep positive lookahead context', () => {
+		assertFindMatches('foobar foobar', 'foo(?=bar)', true, true, null, [
+			[1, 1, 1, 4],
+			[1, 8, 1, 11]
+		]);
+	});
+
+	test('Previous matches keep negative lookahead context', () => {
+		assertPreviousMatch('foo foobar', new SearchParams('foo(?!bar)', true, true, null), new Position(1, 8), new FindMatch(new Range(1, 1, 1, 4), null));
+	});
+
+	test('Previous matches use the actual line end', () => {
+		assertPreviousMatch('foo foobar', new SearchParams('foo$', true, true, null), new Position(1, 4), null);
+	});
+
+	test('Previous whole-word matches keep the following word character', () => {
+		assertPreviousMatch('foo foobar', new SearchParams('foo', false, true, USUAL_WORD_SEPARATORS), new Position(1, 8), new FindMatch(new Range(1, 1, 1, 4), null));
+	});
+
+	test('Previous empty matches keep lookahead context', () => {
+		assertPreviousMatch('foobar foobar', new SearchParams('(?=bar)', true, true, null), new Position(1, 4), new FindMatch(new Range(1, 4, 1, 4), null));
+	});
+
+	test('Previous captured matches keep Unicode offsets and lookahead context', () => {
+		assertPreviousMatch('😀foobar 😀foobar', new SearchParams('(foo)(?=bar)', true, true, null), new Position(1, 6), new FindMatch(new Range(1, 3, 1, 6), ['foo', 'foo']), true);
+	});
+
+	test('Previous matches do not truncate a greedy match at the search start', () => {
+		assertPreviousMatch('foo suffix', new SearchParams('foo.*', true, true, null), new Position(1, 4), new FindMatch(new Range(1, 1, 1, 11), null));
+	});
+
+	test('Previous multiline matches keep positive lookahead context', () => {
+		assertFindMatches('foo\nbar foo\nbar', 'foo(?=\\nbar)', true, true, null, [
+			[1, 1, 1, 4],
+			[2, 5, 2, 8]
+		]);
+	});
+
+	test('Previous multiline matches keep negative lookahead context', () => {
+		assertPreviousMatch('foo\nbad foo\nbar', new SearchParams('foo(?!\\nbar)', true, true, null), new Position(2, 8), new FindMatch(new Range(1, 1, 1, 4), null));
+	});
+
+	test('Previous multiline matches use the actual line end', () => {
+		assertPreviousMatch('foo\nbar suffix', new SearchParams('foo\\nbar$', true, true, null), new Position(2, 4), null);
+	});
+
+	test('Previous matches still wrap when a match ends after the search start', () => {
+		assertPreviousMatch('prefix foo suffix', new SearchParams('foo', false, true, null), new Position(1, 9), new FindMatch(new Range(1, 8, 1, 11), null));
 	});
 
 	test('/^/ find', () => {
