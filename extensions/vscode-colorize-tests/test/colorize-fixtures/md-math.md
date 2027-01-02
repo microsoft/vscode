@@ -188,3 +188,43 @@ Not a single opener: \\$$x$.
 
 Continue $$x\$$ past the escaped delimiter
     and close here\\$$ outside.
+
+```math
+\theta
+```
+
+~~~~text
+```math
+\theta
+```
+~~~~
+
+- Indented code
+
+	  $$
+	  \theta
+	  $$
+
+[^note]: An equation $\theta$.
+
+        $\theta$
+
+    ```text
+    $\theta$
+    ```
+
+Name | Value
+--- | ---
+value | $\theta$
+code | `$\theta$`
+|$x|y$|
+|$x$ `$y$`|$\theta$|
+| $\theta$ \ | `$x$` |
+
+[value $\theta$]
+
+[value $x$ and `$y$`]
+
+[literal <span title="$z$">text</span>]
+
+[explicit $x$](url) and [reference $y$][ref]

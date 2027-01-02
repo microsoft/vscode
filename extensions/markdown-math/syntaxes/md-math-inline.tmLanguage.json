@@ -1,6 +1,7 @@
 {
 	"fileTypes": [],
-	"injectionSelector": "L:meta.paragraph.markdown - (comment, string, markup.math.inline.markdown, markup.fenced_code.block.markdown)",
+	"comment": "Allow math in shortcut titles but not in strings nested inside them. Let the table grammar split cells before matching math.",
+	"injectionSelector": "L:(meta.paragraph.markdown - string, string.other.link.title.markdown.shortcut) - (comment, string string, markup.math, markup.inline.raw.string.markdown, markup.fenced_code.block.markdown, markup.raw.block.markdown), R:markup.table.markdown - (comment, string, markup.math, markup.inline.raw.string.markdown, markup.fenced_code.block.markdown, markup.raw.block.markdown)",
 	"patterns": [
 		{
 			"match": "\\\\\\$",

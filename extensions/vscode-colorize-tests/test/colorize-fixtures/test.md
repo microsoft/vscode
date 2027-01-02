@@ -104,3 +104,54 @@ Pop
 * Definitions can include multiple paragraphs too
 
 *[ABBR]: Markdown plus abbreviations (produces an <abbr> tag)
+
+- parent
+    - child
+	  **bold**
+- parent
+    - child
+      **bold**
+
+__outer __inner__ tail__
+
+*outer ***inner*** tail*
+
+> [^n]: note
+>
+> 	    **six**
+>
+> 		  **eight**
+
+| A | B |
+| --- | --- |
+| **bold** \ | plain |
+| [link](url) `code` \ | **next** |
+
+Name | Value
+--- | ---
+one
+a | <em>text</em>
+
+<pre>code</pre> <em>suffix</em> **literal**
+**after**
+
+- ~~~md
+  [^n]: note
+outside
+
+Some text
+<br>
+More **text**
+
+- item
+  <custom-tag />
+  **continued**
+  <div>
+  **literal**
+
+--- | ---
+TODO ordinary prose
+
+A | B | C
+--- | ---
+**not a table**

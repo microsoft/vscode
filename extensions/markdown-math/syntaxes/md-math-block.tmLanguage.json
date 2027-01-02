@@ -1,5 +1,6 @@
 {
 	"fileTypes": [],
+	"comment": "Match up to three extra spaces after a space-indented list prefix before the paragraph rule wins. After a tab, even fewer spaces can start indented code.",
 	"injectionSelector": "L:text.html.markdown - (comment, string, meta.paragraph.markdown, markup.math.block.markdown, markup.fenced_code.block.markdown, markup.raw.block.markdown)",
 	"patterns": [
 		{
@@ -13,7 +14,7 @@
 		"double_dollar_math_block": {
 			"name": "markup.math.block.markdown",
 			"contentName": "meta.embedded.math.markdown",
-			"begin": "(?<=^\\s*)(\\${2})(?![^$]*\\${2})",
+			"begin": "(?<=^\\s*)(?:(?<= )[ ]{1,3})?(\\${2})(?![^$]*\\${2})",
 			"beginCaptures": {
 				"1": {
 					"name": "punctuation.definition.math.begin.markdown"
@@ -48,7 +49,7 @@
 		"single_dollar_math_block": {
 			"name": "markup.math.block.markdown",
 			"contentName": "meta.embedded.math.markdown",
-			"begin": "(?<=^\\s*)(\\$)(?![^$]*\\$|\\d)",
+			"begin": "(?<=^\\s*)(?:(?<= )[ ]{1,3})?(\\$)(?![^$]*\\$|\\d)",
 			"beginCaptures": {
 				"1": {
 					"name": "punctuation.definition.math.begin.markdown"
