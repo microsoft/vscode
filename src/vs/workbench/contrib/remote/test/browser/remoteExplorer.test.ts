@@ -4,23 +4,66 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IMenuService, MenuId } from '../../../../../platform/actions/common/actions.js';
+import { MenuService } from '../../../../../platform/actions/common/menuService.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { ITunnelService, RemoteTunnel, TunnelPrivacyId, TunnelProtocol } from '../../../../../platform/tunnel/common/tunnel.js';
+import { IViewDescriptorService, ViewContainerLocation } from '../../../../common/views.js';
 import { IExternalUriOpener, IExternalUriOpenerService } from '../../../externalUriOpener/common/externalUriOpenerService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { NotificationService } from '../../../../services/notification/common/notificationService.js';
 import { IRemoteExplorerService } from '../../../../services/remote/common/remoteExplorerService.js';
 import { Tunnel, TunnelModel } from '../../../../services/remote/common/tunnelModel.js';
+import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { isCandidateRemappedTunnelLocalEndpoint, OnAutoForwardedAction } from '../../browser/remoteExplorer.js';
 import { OpenPortInPreviewAction, TunnelPanel } from '../../browser/tunnelView.js';
+
+suite('TunnelPanel', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('Port Visibility lists each option once after a provider update and removes it on disposal', () => {
+		const context = store.add(new ContextKeyService(new TestConfigurationService()));
+		const services = workbenchInstantiationService({ contextKeyService: () => context }, store);
+		const menus = services.stub(IMenuService, store.add(services.createInstance(MenuService)));
+		services.stub(IViewDescriptorService, { getViewLocationById: () => ViewContainerLocation.Panel, onDidChangeLocation: Event.None });
+		services.stub(IRemoteExplorerService, {});
+		const providerAdded = store.add(new Emitter<void>());
+		const privacyOptions = [
+			{ id: TunnelPrivacyId.Private, label: 'Private', themeIcon: 'lock' },
+			{ id: TunnelPrivacyId.Public, label: 'Public', themeIcon: 'globe' },
+		];
+		services.stub(ITunnelService, { privacyOptions, canChangePrivacy: true, canChangeProtocol: true, onAddedTunnelProvider: providerAdded.event });
+		const panel = store.add(services.createInstance(TunnelPanel, upcastPartial({}), { id: TunnelPanel.ID, title: 'Ports' }));
+		const menu = () => menus.getMenuActions(MenuId.TunnelPrivacy, context.createOverlay([['tunnelPrivacy', TunnelPrivacyId.Public]])).flatMap(([, actions]) => actions);
+
+		privacyOptions.push(...privacyOptions);
+		providerAdded.fire();
+		const actions = menu();
+		panel.dispose();
+
+		assert.deepStrictEqual({
+			options: actions.map(({ label, checked }) => ({ label, checked })),
+			remainingItems: menu().map(action => action.id),
+			remainingCommands: actions.filter(action => CommandsRegistry.getCommand(action.id)).map(action => action.id),
+		}, {
+			options: [{ label: 'Private', checked: false }, { label: 'Public', checked: true }],
+			remainingItems: [],
+			remainingCommands: [],
+		});
+	});
+});
 
 suite('AutomaticPortForwarding', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();

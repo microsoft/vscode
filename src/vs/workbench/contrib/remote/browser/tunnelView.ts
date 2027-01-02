@@ -20,6 +20,7 @@ import { Event } from '../../../../base/common/event.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { toDisposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ActionRunner, IAction } from '../../../../base/common/actions.js';
+import { distinct } from '../../../../base/common/arrays.js';
 import { IMenuService, MenuId, MenuRegistry } from '../../../../platform/actions/common/actions.js';
 import { ILocalizedString } from '../../../../platform/action/common/action.js';
 import { getFlatActionBarActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
@@ -585,6 +586,7 @@ export class TunnelPanel extends ViewPane {
 	private panelContainer: HTMLElement | undefined;
 	private table: WorkbenchTable<ITunnelItem> | undefined;
 	private readonly tableDisposables: DisposableStore = this._register(new DisposableStore());
+	private readonly privacyActionDisposables = this._register(new DisposableStore());
 	private tunnelTypeContext: IContextKey<TunnelType>;
 	private tunnelCloseableContext: IContextKey<boolean>;
 	private tunnelPrivacyContext: IContextKey<TunnelPrivacyId | string | undefined>;
@@ -668,10 +670,11 @@ export class TunnelPanel extends ViewPane {
 	}
 
 	private registerPrivacyActions() {
-		for (const privacyOption of this.tunnelService.privacyOptions) {
+		this.privacyActionDisposables.clear();
+		for (const privacyOption of distinct(this.tunnelService.privacyOptions, option => option.id)) {
 			const optionId = `remote.tunnel.privacy${privacyOption.id}`;
-			CommandsRegistry.registerCommand(optionId, ChangeTunnelPrivacyAction.handler(privacyOption.id));
-			MenuRegistry.appendMenuItem(MenuId.TunnelPrivacy, ({
+			this.privacyActionDisposables.add(CommandsRegistry.registerCommand(optionId, ChangeTunnelPrivacyAction.handler(privacyOption.id)));
+			this.privacyActionDisposables.add(MenuRegistry.appendMenuItem(MenuId.TunnelPrivacy, {
 				order: 0,
 				command: {
 					id: optionId,
