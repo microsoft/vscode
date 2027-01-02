@@ -8,6 +8,9 @@ import assert from 'assert';
 import { ValidationState, IProblemReporter, ValidationStatus } from '../../../../../base/common/parsers.js';
 import { MarkerSeverity } from '../../../../../platform/markers/common/markers.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { mock } from '../../../../../base/test/common/mock.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { FileType, IFileService, IFileSystemProvider } from '../../../../../platform/files/common/files.js';
 
 class ProblemReporter implements IProblemReporter {
 	private _validationStatus: ValidationStatus;
@@ -394,5 +397,39 @@ suite('ProblemPatternRegistry - msCompile', () => {
 		const line = 'warning: The variable \'x\' is declared but never used';
 		const result = matcher.handle([line]);
 		assert.strictEqual(result.match, null);
+	});
+});
+
+suite('ProblemMatcher - search file location', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('matches the reported file name on path segment boundaries', async () => {
+		const directories: Record<string, [string, FileType][]> = {
+			'/project/src': [['domain.c', FileType.File], ['lib', FileType.Directory]],
+			'/project/src/lib': [['main.c', FileType.File]],
+		};
+		const fileService = new class extends mock<IFileService>() {
+			override getProvider() {
+				return new class extends mock<IFileSystemProvider>() {
+					override async readdir(resource: URI) {
+						return directories[resource.path] ?? [];
+					}
+				};
+			}
+		};
+		const matcher: matchers.ProblemMatcher = {
+			owner: 'test',
+			applyTo: matchers.ApplyToKind.allDocuments,
+			fileLocation: matchers.FileLocationKind.Search,
+			filePrefix: { include: ['/project/src'] },
+			pattern: { regexp: /test/ }
+		};
+		const resources = await Promise.all(['main.c', 'lib/main.c', '/lib/main.c', 'domain.c'].map(filename => matchers.getResource(filename, matcher, fileService)));
+		assert.deepStrictEqual(resources.map(resource => resource.path), [
+			'/project/src/lib/main.c',
+			'/project/src/lib/main.c',
+			'/project/src/lib/main.c',
+			'/project/src/domain.c',
+		]);
 	});
 });
