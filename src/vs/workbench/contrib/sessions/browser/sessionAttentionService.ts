@@ -124,8 +124,11 @@ export class SessionAttentionService extends Disposable implements ISessionAtten
 				this.chatService.chatModels.read(reader);
 				for (const session of this.sessionsManagementService.getSessions()) {
 					if (!session.isArchived.read(reader) && session.status.read(reader) === SessionStatus.NeedsInput) {
-						for (const chat of this.getNeedsInputChats(session, reader)) {
-							this.ensureChatModelLoaded(chat.resource);
+						// Session status can lag behind the chat. Loading an inactive peer can resume its runtime.
+						for (const chat of session.chats.read(reader)) {
+							if (chat.status.read(reader) === SessionStatus.NeedsInput) {
+								this.ensureChatModelLoaded(chat.resource);
+							}
 						}
 					}
 				}

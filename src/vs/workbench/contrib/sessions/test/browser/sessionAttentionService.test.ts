@@ -556,6 +556,27 @@ suite('SessionAttentionService', () => {
 		});
 	});
 
+	test('does not load inactive peers when a chat stops waiting before its session does', () => {
+		const session = createSession('input', SessionStatus.NeedsInput);
+		const active = session.chats.get()[0];
+		const peers = Array.from({ length: 52 }, (_, index) => upcastPartial<IChat>({
+			resource: URI.parse(`test:///chat/peer-${index}`), status: observableValue('peer.status', SessionStatus.Completed),
+		}));
+		(session.chats as ISettableObservable<readonly IChat[]>).set([active, ...peers], undefined);
+		const fixture = createFixture([session]);
+		fixture.chat.setRequests(active.resource, [pendingRequest('r', [question('q')])]);
+		store.add(fixture.service.acquireSessionAttention());
+		const ids = () => fixture.service.sessionAttention.get().get('input')!.notificationIds;
+
+		fixture.chat.setRequests(active.resource, []);
+		(active.status as ISettableObservable<SessionStatus>).set(SessionStatus.InProgress, undefined);
+		const provisional = ids();
+		(session.status as ISettableObservable<SessionStatus>).set(SessionStatus.InProgress, undefined);
+		assert.deepStrictEqual({ acquired: fixture.chat.acquired, provisional, resolved: ids() }, {
+			acquired: [], provisional: ['input:needsInput:100'], resolved: [],
+		});
+	});
+
 	test('scans waiting chats first, chooses the oldest pending request and ignores answered or hidden responses', () => {
 		const session = createSession('input', SessionStatus.NeedsInput);
 		const fixture = createFixture([session]);
@@ -577,8 +598,11 @@ suite('SessionAttentionService', () => {
 			upcastPartial<IChatRequestModel>({ ...pendingRequest('cancelled', [question('cancelled')]), response: upcastPartial<IChatResponseModel>({ ...hidden.response, isCanceled: true }) }),
 			upcastPartial<IChatRequestModel>({ ...pendingRequest('complete-plan', [upcastPartial<IChatPlanReview>({ kind: 'planReview', isUsed: false })]), response: upcastPartial<IChatResponseModel>({ ...pendingRequest('complete-plan', [upcastPartial<IChatPlanReview>({ kind: 'planReview', isUsed: false })]).response, isComplete: true }) }),
 		]);
-		assert.deepStrictEqual({ oldest, waitingOnly, ignored: ids(), acquired: fixture.chat.acquired }, {
-			oldest: ['input:needsInput:qc:old:old'], waitingOnly: ['input:needsInput:qc:new:new'], ignored: ['input:needsInput:100'], acquired: [],
+		const ignored = ids();
+		(first.status as ISettableObservable<SessionStatus>).set(SessionStatus.InProgress, undefined);
+		assert.deepStrictEqual({ oldest, waitingOnly, ignored, sessionOnly: ids(), acquired: fixture.chat.acquired }, {
+			oldest: ['input:needsInput:qc:old:old'], waitingOnly: ['input:needsInput:qc:new:new'], ignored: ['input:needsInput:100'],
+			sessionOnly: ['input:needsInput:qc:old:old'], acquired: [],
 		});
 	});
 
