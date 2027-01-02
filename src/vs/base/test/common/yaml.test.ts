@@ -161,6 +161,35 @@ suite('YAML Parser', () => {
 			assertScalar(input, node, { value: 'hello\nworld', format: 'double' });
 		});
 
+		test('double-quoted scalar with valid hex and unicode escapes', () => {
+			assertScalar('"\\x41"', parseOk('"\\x41"'), { value: 'A', format: 'double' });
+			assertScalar('"\\u0041"', parseOk('"\\u0041"'), { value: 'A', format: 'double' });
+			assertScalar('"\\U0001F600"', parseOk('"\\U0001F600"'), { value: '😀', format: 'double' });
+			assertScalar('"\\U0010FFFF"', parseOk('"\\U0010FFFF"'), { value: '\u{10FFFF}', format: 'double' });
+			assertScalar('"a\\u0020\n  b"', parseOk('"a\\u0020\n  b"'), { value: 'a  b', format: 'double' });
+		});
+
+		test('double-quoted scalar ignores out-of-range and non-hex escapes without throwing', () => {
+			for (const [input, expected] of [
+				['"\\U00110000"', '\\U00110000'],
+				['"\\UFFFFFFFF"', '\\UFFFFFFFF'],
+				['"\\u-001"', '\\u-001'],
+				['"\\U-0000001"', '\\U-0000001'],
+				['"\\u 041"', '\\u 041'],
+				['"\\u+041"', '\\u+041'],
+				['"\\u004z"', '\\u004z'],
+				['"\\x+1"', '\\x+1'],
+				['"\\x 1"', '\\x 1'],
+				['"\\x1z"', '\\x1z'],
+				['"\\U0000004z"', '\\U0000004z'],
+				['"\\x4"', '\\x4'],
+				['"\\u12"', '\\u12'],
+				['"\\U1234"', '\\U1234'],
+			]) {
+				assertScalar(input, parseOk(input), { value: expected, format: 'double' });
+			}
+		});
+
 		test('single-quoted scalar with escaped single quote', () => {
 			const input = `'it''s a test'`;
 			const node = parseOk(input);

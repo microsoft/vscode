@@ -178,7 +178,7 @@ function keysAt(model: ITextModel, lineNumber: number, prefix: string, value = '
 		try {
 			root = parse(text, []);
 		} catch {
-			// The parser throws on some text, such as an escape that names no character.
+			// Return no completions if the parser throws.
 			return undefined;
 		}
 		const routes = root?.type === 'map' ? root.properties.find(property => property.key.value === 'routes')?.value : undefined;
