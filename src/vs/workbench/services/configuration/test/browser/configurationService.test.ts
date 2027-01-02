@@ -11,6 +11,7 @@ import { IEnvironmentService } from '../../../../../platform/environment/common/
 import { allSettings, IConfigurationDefaults, IConfigurationNode, IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope, keyFromOverrideIdentifiers } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { ConfigurationService } from '../../../../../platform/configuration/common/configurationService.js';
 import { getGlobalConfigurationValue } from '../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
+import { ApplicationConfiguration } from '../../browser/configuration.js';
 import { ConfigurationDefaultOverridesContribution, WorkspaceService } from '../../browser/configurationService.js';
 import { ConfigurationEditingErrorCode } from '../../common/configurationEditing.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
@@ -3614,6 +3615,17 @@ suite('WorkspaceConfigurationService - Profiles', () => {
 		assert.strictEqual(testObject.getValue('configurationService.profiles.applicationSetting2'), 'applicationValue');
 		assert.strictEqual(testObject.getValue('configurationService.profiles.testSetting2'), 'userValue');
 		assert.strictEqual(testObject.getValue('configurationService.profiles.testSetting'), 'profileValue');
+	}));
+
+	test('does not keep the application configuration after switching to the default profile', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const spy = sinon.spy(ApplicationConfiguration.prototype, 'dispose');
+		disposables.add(toDisposable(() => spy.restore()));
+
+		await userDataProfileService.updateCurrentProfile(instantiationService.get(IUserDataProfilesService).defaultProfile);
+		const callCountAfterSwitch = spy.callCount;
+		testObject.dispose();
+
+		assert.deepStrictEqual({ callCountAfterSwitch, callCountAfterDispose: spy.callCount }, { callCountAfterSwitch: 1, callCountAfterDispose: 1 });
 	}));
 
 	test('switch to non default from default profile with settings applied to all profiles', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
