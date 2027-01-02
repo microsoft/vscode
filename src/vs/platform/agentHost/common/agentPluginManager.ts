@@ -55,6 +55,9 @@ export interface IAgentPluginManager {
 	/** Directory for immutable host-owned plugin copies, such as automation captures. */
 	readonly hostPluginsPath: URI;
 
+	/** Cache-backed managers refresh retained revisions before a batch and return the URIs that need to be copied again. */
+	refreshPluginCache?(retained: readonly ClientPluginCustomization[]): Promise<ReadonlySet<string>>;
+
 	/**
 	 * Syncs a set of client-provided plugin customizations to local storage.
 	 * Customizations with an {@link AGENT_HOST_FILE_SCHEME} URI are already on

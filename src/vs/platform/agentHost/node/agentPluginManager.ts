@@ -140,6 +140,29 @@ export class AgentPluginManager implements IAgentPluginManager {
 		return URI.joinPath(this.basePath, '.host');
 	}
 
+	async refreshPluginCache(retained: readonly ClientPluginCustomization[]): Promise<ReadonlySet<string>> {
+		await this._ensureCacheLoaded();
+		const missing = new Set<string>();
+		await Promise.all(retained.map(async ref => {
+			if (URI.parse(ref.uri).scheme === AGENT_HOST_FILE_SCHEME) {
+				return;
+			}
+			const entry = this._findEntry(ref.uri, ref.nonce);
+			if (!entry) {
+				missing.add(ref.uri);
+				return;
+			}
+			if (!await this._isCachedDirectoryPresent(entry)) {
+				this._removeEntryRef(entry);
+				missing.add(ref.uri);
+				return;
+			}
+			this._touchLru(ref.uri, ref.nonce);
+		}));
+		await this._persistCache();
+		return missing;
+	}
+
 	async syncCustomizations(
 		clientId: string,
 		customizations: ClientPluginCustomization[],
@@ -371,23 +394,21 @@ export class AgentPluginManager implements IAgentPluginManager {
 	 * against the global cap.
 	 */
 	private async _pruneMissingEntries(): Promise<void> {
-		const present = await Promise.all(this._lru.map(async entry => {
-			try {
-				await this._fileService.stat(this._dirFor(entry.uri, entry.nonce));
-				return true;
-			} catch (err) {
-				// Only a confirmed absence justifies dropping the entry.
-				// `exists()` reports false for transient I/O and permission
-				// failures too, which would evict a still-valid revision and
-				// force a full re-copy of the bundle later.
-				return toFileOperationResult(err) !== FileOperationResult.FILE_NOT_FOUND;
-			}
-		}));
+		const present = await Promise.all(this._lru.map(entry => this._isCachedDirectoryPresent(entry)));
 		for (let i = this._lru.length - 1; i >= 0; i--) {
 			if (!present[i]) {
 				this._logService.trace(`[AgentPluginManager] Dropping cache entry with no directory: ${this._lru[i].uri}`);
 				this._lru.splice(i, 1);
 			}
+		}
+	}
+
+	private async _isCachedDirectoryPresent(entry: ICacheEntry): Promise<boolean> {
+		try {
+			return (await this._fileService.stat(this._dirFor(entry.uri, entry.nonce))).isDirectory;
+		} catch (err) {
+			// Only a confirmed absence justifies recopying; exists() also returns false on transient errors.
+			return toFileOperationResult(err) !== FileOperationResult.FILE_NOT_FOUND;
 		}
 	}
 

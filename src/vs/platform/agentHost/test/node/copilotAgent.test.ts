@@ -82,7 +82,9 @@ import { hasModelResponsesCapability, isModelHidden } from '../../common/meta/ag
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
 import { AgentHostGitHubMcpServerEnabledSettingId, buildAgentHostOTelEnv } from '../../common/agentService.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostBrowserUseEnabledConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpServersConfigKey, AgentHostProxyConfigKey, AgentHostSystemProxyEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, telemetryLevelToAgentHostConfigValue } from '../../common/agentHostSchema.js';
+import { AGENT_CLIENT_SCHEME, toAgentClientUri } from '../../common/agentClientUri.js';
 import { IAgentPluginManager, ISyncedCustomization } from '../../common/agentPluginManager.js';
+import { AgentPluginManager } from '../../node/agentPluginManager.js';
 import { toClientPluginMcpDefaultCwdsMeta, toClientPluginStandaloneMeta } from '../../common/meta/clientPluginCustomizationMeta.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
 import { AgentSession, type IAgent, AgentExtensionConsentOption, AgentModelSourceUnavailableError, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, GITHUB_COPILOT_PROTECTED_RESOURCE, type AgentSignal, type AuthenticateParams, type IAgentCanvasInfo, type IAgentChatAdoptionResult, type IAgentChatSessionSettings, type IAgentChatContext, type IAgentChatMetadata, type IAgentCreateChatForkSource, type IAgentCreateChatOptions, type IAgentCreateChatResult, type IAgentCreateSessionConfig, type IAgentDiscoveredChat, type IAgentMaterializeChatEvent, type IAgentPrewarmClaim, type IAgentSpawnChatEvent, fixedChatOwnerRef, type IAgentChatOwnerRef } from '../../common/agent.js';
@@ -26071,6 +26073,35 @@ suite('CopilotAgent', () => {
 			}]);
 		});
 
+		test('client updates refresh retained cache entries and rematerialize evicted ones', async () => {
+			const fileService = createInMemoryFileService(disposables, Schemas.file);
+			disposables.add(fileService.registerProvider(AGENT_CLIENT_SCHEME, disposables.add(new InMemoryFileSystemProvider())));
+			const pluginManager = new AgentPluginManager(URI.file('/cache'), fileService, new NullLogService(), 2);
+			const agent = createTestAgent(disposables, { fileService, pluginManager });
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'retained-plugins');
+			const controller = agent['_getOrCreateActiveClient'](session, undefined).pluginController;
+			const [a, b, c, d] = await Promise.all(['a', 'b', 'c', 'd'].map(async (name): Promise<ClientPluginCustomization> => {
+				const uri = URI.file(`/plugins/${name}`);
+				await fileService.writeFile(URI.joinPath(toAgentClientUri(uri, 'client'), '.mcp.json'), VSBuffer.fromString('{"mcpServers":{}}'));
+				return { type: CustomizationType.Plugin, name, uri: uri.toString(), id: customizationId(uri.toString()), nonce: '1' };
+			}));
+			const copy = spy(fileService, 'copy');
+			disposables.add(toDisposable(() => copy.restore()));
+			await controller.sync('client', [a]);
+			const dir = controller.currentAppliedCustomizations().plugins[0].pluginDir!;
+			await pluginManager.syncCustomizations('client', [b]);
+			await controller.sync('client', [a, c]);
+			const retained = await fileService.exists(dir);
+			await pluginManager.syncCustomizations('client', [d]);
+			const evicted = !await fileService.exists(dir);
+			await controller.sync('client', [a]);
+			assert.deepStrictEqual({
+				retained, evicted, restored: await fileService.exists(dir),
+				copies: copy.args.map(([source]) => source.path.split('/').at(-1)),
+			}, { retained: true, evicted: true, restored: true, copies: ['a', 'b', 'c', 'd', 'a'] });
+		});
+
 		test('identical active-client republishes do not retry failed customization sync', async () => {
 			let syncCalls = 0;
 			const firstSync = new DeferredPromise<void>();
@@ -29472,42 +29503,41 @@ suite('CopilotAgent', () => {
 				const h = await createHarness({ failSync: retry, deferSync: !retry, syncGate: gate.p });
 				const options: Partial<SinonFakeTimersConfig> & { shouldClearNativeTimers: boolean } = { toFake: ['setTimeout', 'clearTimeout'], shouldClearNativeTimers: true };
 				const clock = useFakeTimers(options);
-				try {
-					h.agent.getOrCreateActiveClient(h.chat, h.session, { clientId: 'foreground' });
-					if (retry) {
-						await getDefaultChatCustomizations(h.agent, h.session);
-					} else {
-						await h.startSync();
-					}
-					const sending = h.agent.chats.sendMessage(h.chat, 'hello', undefined, undefined, 'turn-1', 'foreground', h.context);
-					await h.syncBlocked.p;
-					await clock.tickAsync(29_999);
-					const sendsBeforeDeadline = h.oldRuntime.sendCalls + h.newRuntime.sendCalls;
-					// Stop virtual time here so a second wait during snapshotting cannot finish.
-					await clock.tickAsync(1_001);
-					await sending;
-					const atDeadline = h.resumeConfigs.at(-1)?.plugins?.directories;
-					const active = h.agent['_getOrCreateActiveClient'](h.session, undefined);
-					const published = Event.toPromise(Event.filter(active.pluginController.onDidPublish, action => action.type === ActionType.SessionCustomizationUpdated
-						&& action.customization.type === CustomizationType.Plugin && action.customization.uri === h.pluginDirectory.toString() && action.customization.load?.kind === CustomizationLoadStatus.Loaded));
-					gate.complete();
-					await published;
-					const snapshot = await active.snapshot(h.chat.toString());
-					assert.deepStrictEqual({
-						sendsBeforeDeadline, atDeadline,
-						sends: h.oldRuntime.sendCalls + h.newRuntime.sendCalls,
-						syncs: h.syncCalls.length,
-						recovered: snapshot.plugins.map(plugin => plugin.pluginDir?.fsPath),
-					}, {
-						sendsBeforeDeadline: 0, atDeadline: retry ? [h.healthyDirectory.fsPath] : [],
-						sends: 1, syncs: retry ? 2 : 1,
-						recovered: [h.pluginDirectory.fsPath, h.healthyDirectory.fsPath],
-					});
-				} finally {
+				afterTest(async () => {
 					clock.restore();
 					gate.complete();
 					await disposeAgent(h.agent);
+				});
+				h.agent.getOrCreateActiveClient(h.chat, h.session, { clientId: 'foreground' });
+				if (retry) {
+					await getDefaultChatCustomizations(h.agent, h.session);
+				} else {
+					await h.startSync();
 				}
+				const sending = h.agent.chats.sendMessage(h.chat, 'hello', undefined, undefined, 'turn-1', 'foreground', h.context);
+				await h.syncBlocked.p;
+				await clock.tickAsync(29_999);
+				const sendsBeforeDeadline = h.oldRuntime.sendCalls + h.newRuntime.sendCalls;
+				// Stop virtual time here so a second wait during snapshotting cannot finish.
+				await clock.tickAsync(1_001);
+				await sending;
+				const atDeadline = h.resumeConfigs.at(-1)?.plugins?.directories;
+				const active = h.agent['_getOrCreateActiveClient'](h.session, undefined);
+				const published = Event.toPromise(Event.filter(active.pluginController.onDidPublish, action => action.type === ActionType.SessionCustomizationUpdated
+					&& action.customization.type === CustomizationType.Plugin && action.customization.uri === h.pluginDirectory.toString() && action.customization.load?.kind === CustomizationLoadStatus.Loaded));
+				gate.complete();
+				await published;
+				const snapshot = await active.snapshot(h.chat.toString());
+				assert.deepStrictEqual({
+					sendsBeforeDeadline, atDeadline,
+					sends: h.oldRuntime.sendCalls + h.newRuntime.sendCalls,
+					syncs: h.syncCalls.length,
+					recovered: snapshot.plugins.map(plugin => plugin.pluginDir?.fsPath),
+				}, {
+					sendsBeforeDeadline: 0, atDeadline: retry ? [h.healthyDirectory.fsPath] : [],
+					sends: 1, syncs: retry ? 2 : 1,
+					recovered: [h.pluginDirectory.fsPath, h.healthyDirectory.fsPath],
+				});
 			});
 		}
 
@@ -36971,6 +37001,72 @@ suite('CopilotAgent', () => {
 
 	suite('standalone client customizations', () => {
 
+		test('a pending client revision keeps the selected agent from the previous revision', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const fileService = createInMemoryFileService(disposables, Schemas.file);
+			const root = URI.file('/cache/bundle/one');
+			const reviewer = URI.joinPath(root, 'agents/reviewer.agent.md');
+			await fileService.writeFile(reviewer, VSBuffer.fromString('---\nname: Reviewer\ntools: [read]\n---\nReview only.'));
+			const gate = new DeferredPromise<void>();
+			class PluginManager extends TestAgentPluginManager {
+				override async syncCustomizations(_clientId: string, inputs: ClientPluginCustomization[]): Promise<ISyncedCustomization[]> {
+					if (inputs[0].nonce === 'two') {
+						await gate.p;
+					}
+					return inputs.map(customization => ({ customization: { ...customization, load: { kind: CustomizationLoadStatus.Loaded } }, pluginDir: root }));
+				}
+			}
+			const agent = createTestAgent(disposables, { fileService, pluginManager: new PluginManager() });
+			const active = agent['_getOrCreateActiveClient'](AgentSession.uri('copilotcli', 'pending-agent'), undefined);
+			const plugin: ClientPluginCustomization = { type: CustomizationType.Plugin, id: 'bundle', name: 'bundle', uri: 'client-customizations:/bundle', nonce: 'one' };
+			try {
+				await active.pluginController.sync('client', [plugin]);
+				const selected = reviewer.toString();
+				const before = getCopilotAgentSelectionName(await active.snapshot(undefined, undefined, selected), selected);
+				await active.pluginController.sync('client', [{ ...plugin, nonce: 'two' }]);
+				const during = await active.snapshot(undefined, undefined, selected);
+				assert.ok(before && getCopilotAgentSelectionName(during, selected) === before);
+			} finally {
+				gate.complete();
+				await disposeAgent(agent);
+			}
+		}));
+
+		test('a missing agent during sync blocks the turn but not history or explicit deselection', async () => {
+			const session = AgentSession.uri('copilotcli', 'pending-agent-resume');
+			const chat = defaultChatUri(session);
+			const context = exactChatContext(session, chat, session);
+			const workspace = URI.file('/workspace');
+			const sdkSessionId = 'restored-agent-chat';
+			const client = new TestCopilotClient([sdkSession(sdkSessionId, workspace.fsPath)]);
+			const runtime = new MockCopilotSession(sdkSessionId);
+			client.resumeSession = async () => runtime as unknown as CopilotSession;
+			const sessionDataService = disposables.add(new TestSessionDataService());
+			const database = sessionDataService.openDatabase(session);
+			try {
+				await database.object.setMetadata('copilot.workingDirectory', workspace.toString());
+			} finally {
+				database.dispose();
+			}
+			const pluginManager = new TestAgentPluginManager();
+			pluginManager.syncCustomizations = async (_clientId, inputs) => inputs.map(input => ({ customization: { ...input, load: { kind: CustomizationLoadStatus.Loading } } }));
+			const agent = createTestAgent(disposables, { copilotClient: client, useRealResumePath: true, sessionDataService, pluginManager, fileService: createInMemoryFileService(disposables, Schemas.file) });
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'token');
+			const reviewer = { uri: 'file:///cache/agents/reviewer.agent.md' };
+			await agent.materializeChat(chat, context, JSON.stringify({ sdkSessionId, agent: reviewer }));
+			await agent.chats.getMessages(chat, context);
+			agent.getOrCreateActiveClient(chat, session, { clientId: 'client' }).customizations = [{ type: CustomizationType.Plugin, id: 'bundle', name: 'bundle', uri: 'client-customizations:/bundle' }];
+			await assert.rejects(agent.chats.sendMessage(chat, 'blocked', [workspace], undefined, 'first', 'client', context), /selected agent is unavailable/);
+			const builtin = COPILOT_BUILTIN_AGENTS[0];
+			await agent.chats.changeAgent(chat, { uri: getCopilotBuiltinAgentUri(builtin).toString() }, context);
+			await agent.chats.changeAgent(chat, reviewer, context);
+			await assert.rejects(agent.chats.sendMessage(chat, 'still blocked', [workspace], undefined, 'retry', 'client', context), /selected agent is unavailable/);
+			assert.deepStrictEqual(runtime.agentSelectionCalls, [builtin.name, undefined]);
+			await agent.chats.changeAgent(chat, undefined, context);
+			await agent.chats.sendMessage(chat, 'allowed', [workspace], undefined, 'second', 'client', context);
+			assert.strictEqual(runtime.sendCalls, 1);
+		});
+
 		test('restores a legacy singleton selection when other bundle filenames collide and updates persisted provider data', async () => {
 			const fileService = createInMemoryFileService(disposables, Schemas.file);
 			const root = URI.file('/cache/bundle/current');
@@ -37392,7 +37488,9 @@ suite('CopilotAgent', () => {
 
 			const sessionDataService = disposables.add(new TestSessionDataService());
 			await settleFileEvents(fileService);
-			const { agent } = createTestAgentContext(disposables, { sessionDataService, copilotClient: client, fileService, userHome: URI.file('/mock-home') });
+			const pluginManager = new TestAgentPluginManager();
+			pluginManager.syncCustomizations = async (_clientId, inputs) => inputs.map(input => ({ customization: { ...input, load: { kind: CustomizationLoadStatus.Loading } } }));
+			const { agent } = createTestAgentContext(disposables, { sessionDataService, copilotClient: client, fileService, userHome: URI.file('/mock-home'), pluginManager });
 
 			let launchAgentName: string | undefined;
 			const internals = agent as unknown as AgentInternals;
@@ -37408,6 +37506,7 @@ suite('CopilotAgent', () => {
 				session: AgentSession.uri('copilotcli', 'agent-translate'),
 				workingDirectories: [repoFolder],
 				agent: { uri: repoAgentFile.toString() },
+				activeClient: { clientId: 'client', tools: [], customizations: [{ type: CustomizationType.Plugin, id: 'pending', name: 'pending', uri: 'client-customizations:/pending' }] },
 			});
 			assert.strictEqual(result.provisional, true);
 			await agent.chats.sendMessage(defaultChatUri(result.session), 'hello', worktreeFolder, undefined, undefined, undefined, exactChatContext(result.session, defaultChatUri(result.session), result.session));

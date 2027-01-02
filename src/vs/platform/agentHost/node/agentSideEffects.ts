@@ -677,7 +677,7 @@ export class AgentSideEffects extends Disposable {
 		// Agent progress received during the fetch is newer than this snapshot.
 		if (current !== currentBeforeFetch) {
 			if (supersededRetries < MAX_SUPERSEDED_CUSTOMIZATION_PUBLISH_RETRIES) {
-				this._publishSessionCustomizationsSoon(agent, session, supersededRetries + 1);
+				return this._publishSessionCustomizations(agent, session, supersededRetries + 1);
 			}
 			return;
 		}
@@ -692,16 +692,17 @@ export class AgentSideEffects extends Disposable {
 	}
 
 	/** Republishes a session's customizations from its current chats, as after a chat moved into or out of it (Block 4). */
-	republishSessionCustomizations(session: ProtocolURI): void {
+	republishSessionCustomizations(session: ProtocolURI): Promise<void> {
 		const agent = this._options.getAgent(session);
 		if (agent && this._stateManager.getSessionState(session)) {
-			this._publishSessionCustomizationsSoon(agent, session);
+			return this._publishSessionCustomizationsSoon(agent, session);
 		}
+		return Promise.resolve();
 	}
 
-	private _publishSessionCustomizationsSoon(agent: IAgent, session: ProtocolURI, supersededRetries = 0): void {
+	private _publishSessionCustomizationsSoon(agent: IAgent, session: ProtocolURI): Promise<void> {
 		const previous = this._pendingSessionCustomizationPublishes.get(session) ?? Promise.resolve();
-		const publish = previous.then(() => this._publishSessionCustomizations(agent, session, supersededRetries)).catch(err => {
+		const publish = previous.then(() => this._publishSessionCustomizations(agent, session, 0)).catch(err => {
 			this._logService.error('[AgentSideEffects] getChatCustomizations failed', err);
 		});
 		this._pendingSessionCustomizationPublishes.set(session, publish);
@@ -710,6 +711,7 @@ export class AgentSideEffects extends Disposable {
 				this._pendingSessionCustomizationPublishes.delete(session);
 			}
 		});
+		return publish;
 	}
 
 	private _publishPendingCustomizationEnablementRefreshes(): void {
