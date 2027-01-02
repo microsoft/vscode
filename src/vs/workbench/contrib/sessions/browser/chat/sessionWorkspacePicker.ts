@@ -291,6 +291,7 @@ export interface IWorkspacePickerTrigger {
 	readonly icon?: ThemeIcon;
 	readonly hideIconWhenAttached?: boolean;
 	readonly reflectsWorkspace?: boolean;
+	readonly optional?: IObservable<boolean>;
 	readonly clearable?: IObservable<boolean>;
 	readonly group?: string;
 	readonly attachesContext?: boolean;
@@ -1111,8 +1112,11 @@ export class WorkspacePicker extends Disposable {
 			triggerDisposables.add(dom.addDisposableListener(slot, dom.EventType.FOCUS_OUT, () => {
 				slot.classList.remove('workspace-focus-visible');
 			}));
+		}
+		if (options?.clearable || options?.optional) {
 			triggerDisposables.add(autorun(reader => {
 				options.clearable?.read(reader);
+				options.optional?.read(reader);
 				this._renderTriggerLabel(trigger);
 			}));
 		}
@@ -3225,6 +3229,8 @@ export class WorkspacePicker extends Disposable {
 			const clearable = reflectsWorkspace && options.clearable?.get() === true && !this._getAllowedFolders();
 			const canClear = clearable && workspace !== undefined;
 			const readOnly = reflectsWorkspace && this._isReadOnly();
+			const optional = !readOnly && !this._selectedFolderUri && options.optional?.get() === true;
+			trigger.classList.toggle('workspace-optional', optional);
 			contents.slot.classList.toggle('workspace-clearable', canClear);
 			if (contents.clearButton) {
 				contents.clearButton.element.hidden = !canClear;
@@ -3287,7 +3293,7 @@ export class WorkspacePicker extends Disposable {
 					? localize('workspacePicker.windowFolderAriaLabel', "New session in this window's folder {0}", label)
 					: label && label !== emptyLabel
 						? localize('workspacePicker.categorySelectionAriaLabel', "{0}: {1}", options.label ?? options.ariaLabel, label)
-						: options.ariaLabel);
+						: optional ? localize('workspacePicker.optionalAriaLabel', "{0} (optional)", options.label ?? options.ariaLabel) : options.ariaLabel);
 			if (chip && badgeCount === 0) {
 				// What it is, a folder, a worktree or New Worktree, by name for screen readers
 				trigger.setAttribute('aria-label', chip.description);
