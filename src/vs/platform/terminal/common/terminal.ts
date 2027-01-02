@@ -375,7 +375,7 @@ export interface IPtyService {
 	getDefaultSystemShell(osOverride?: OperatingSystem): Promise<string>;
 	getEnvironment(): Promise<IProcessEnvironment>;
 	getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix'): Promise<string>;
-	getRevivedPtyNewId(workspaceId: string, id: number): Promise<number | undefined>;
+	resolveTerminalEditor(workspaceId: string, id: number, terminalSessionId?: string): Promise<IResolvedTerminalEditor | undefined>;
 	setTerminalLayoutInfo(args: ISetTerminalLayoutInfoArgs): Promise<void>;
 	getTerminalLayoutInfo(args: IGetTerminalLayoutInfoArgs): Promise<ITerminalsLayoutInfo | undefined>;
 	reduceConnectionGraceTime(): Promise<void>;
@@ -447,7 +447,14 @@ export interface ICrossVersionSerializedTerminalState {
 	state: unknown;
 }
 
+export interface IResolvedTerminalEditor {
+	readonly id: number;
+	readonly isRevived: boolean;
+}
+
 export interface ISerializedTerminalState {
+	/** Stable across pty host restarts, unlike the numeric id. */
+	terminalSessionId?: string;
 	id: number;
 	shellLaunchConfig: IShellLaunchConfig;
 	processDetails: IProcessDetails;
@@ -591,6 +598,7 @@ export interface IShellLaunchConfig {
 	attachPersistentProcess?: {
 		id: number;
 		findRevivedId?: boolean;
+		terminalSessionId?: string;
 		pid: number;
 		title: string;
 		titleSource: TitleEventSource;
@@ -788,6 +796,7 @@ export interface ITerminalLaunchError {
 }
 
 export interface IProcessReadyEvent {
+	terminalSessionId?: string;
 	pid: number;
 	cwd: string;
 	windowsPty: IProcessReadyWindowsPty | undefined;
@@ -1208,7 +1217,7 @@ export interface ITerminalBackend extends ITerminalBackendPtyServiceContribution
 	 * Attaches to the process revived for a restored terminal, otherwise to its original process. The
 	 * local backend refuses an original process whose pid differs from `pid`, unless `pid` is 0 (unknown).
 	 */
-	attachToRevivedProcess(id: number, pid: number): Promise<ITerminalChildProcess | undefined>;
+	attachToRevivedProcess(id: number, pid: number, terminalSessionId?: string): Promise<ITerminalChildProcess | undefined>;
 	listProcesses(): Promise<IProcessDetails[]>;
 	getLatency(): Promise<IPtyHostLatencyMeasurement[]>;
 	getDefaultSystemShell(osOverride?: OperatingSystem): Promise<string>;

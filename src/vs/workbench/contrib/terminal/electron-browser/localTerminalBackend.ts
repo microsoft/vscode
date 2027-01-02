@@ -234,12 +234,15 @@ export class LocalTerminalBackend extends BaseTerminalBackend implements ITermin
 		return undefined;
 	}
 
-	async attachToRevivedProcess(id: number, pid: number): Promise<ITerminalChildProcess | undefined> {
+	async attachToRevivedProcess(id: number, pid: number, terminalSessionId?: string): Promise<ITerminalChildProcess | undefined> {
 		await this._connectToDirectProxy();
 		try {
-			const newId = await this._proxy.getRevivedPtyNewId(this._getWorkspaceId(), id);
-			if (newId !== undefined) {
-				return await this.attachToProcess(newId, undefined, true);
+			const resolved = await this._proxy.resolveTerminalEditor(this._getWorkspaceId(), id, terminalSessionId);
+			if (resolved) {
+				return await this.attachToProcess(resolved.id, undefined, resolved.isRevived);
+			}
+			if (terminalSessionId !== undefined) {
+				return undefined;
 			}
 			// The original ID may belong to another window's process after a pty host restart
 			return await this.attachToProcess(id, pid > 0 ? pid : undefined);

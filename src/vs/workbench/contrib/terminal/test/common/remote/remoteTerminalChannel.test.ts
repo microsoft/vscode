@@ -32,7 +32,7 @@ class CapturingChannel implements IChannel {
 	createRequest: ICreateTerminalProcessArguments | undefined;
 
 	call<T>(command: string, arg?: unknown): Promise<T> {
-		if (command === RemoteTerminalChannelRequest.GetRevivedPtyNewId) {
+		if (command === RemoteTerminalChannelRequest.ResolveTerminalEditor) {
 			this.revivedPtyRequest = arg;
 		}
 		if (command === RemoteTerminalChannelRequest.CreateProcess && isCreateTerminalProcessArguments(arg)) {
@@ -59,8 +59,10 @@ suite('RemoteTerminalChannelClient', () => {
 		instantiationService.stub(IWorkspaceContextService, context);
 		const channel = new CapturingChannel();
 		const client = instantiationService.createInstance(RemoteTerminalChannelClient, 'ssh-remote+target-host', channel);
-		await client.getRevivedPtyNewId(21);
+		await client.resolveTerminalEditor(21);
 		deepStrictEqual(channel.revivedPtyRequest, [context.getWorkspace().id, 21]);
+		await client.resolveTerminalEditor(21, 'session');
+		deepStrictEqual(channel.revivedPtyRequest, [context.getWorkspace().id, 21, 'session']);
 	});
 
 	test('serializes only target-eligible PATH mutations while retaining non-PATH mutations', async () => {

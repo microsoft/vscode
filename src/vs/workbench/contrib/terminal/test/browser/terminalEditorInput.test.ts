@@ -39,6 +39,7 @@ suite('TerminalEditorInput', () => {
 		const instance = new class extends mock<ITerminalInstance>() {
 			override readonly shouldPersist = shouldPersist;
 			override readonly persistentProcessId = 1;
+			override readonly terminalSessionId = 'session';
 			override readonly shellLaunchConfig = {};
 			override readonly cwd = cwd;
 			override readonly onExit = Event.None;
@@ -61,7 +62,9 @@ suite('TerminalEditorInput', () => {
 			const { input } = createInput(true, [], cwd);
 			const serialized = serializer.serialize(input);
 			assert.ok(serialized);
-			assert.strictEqual(JSON.parse(serialized).cwd, cwd ?? '');
+			const state = JSON.parse(serialized);
+			assert.strictEqual(state.cwd, cwd ?? '');
+			assert.strictEqual(state.terminalSessionId, 'session');
 		}
 	});
 

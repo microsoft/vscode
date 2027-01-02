@@ -724,6 +724,7 @@ export interface ITerminalEditorService extends ITerminalInstanceHost {
 export const terminalEditorId = 'terminalEditor';
 
 interface ITerminalEditorInputObject {
+	readonly terminalSessionId?: string;
 	readonly id: number;
 	readonly pid: number;
 	readonly title: string;
@@ -967,6 +968,7 @@ export interface ITerminalInstance extends IBaseTerminalInstance {
 	 * that supports reconnection.
 	 */
 	readonly persistentProcessId: number | undefined;
+	readonly terminalSessionId?: string;
 
 	/**
 	 * Whether the process should be persisted across reloads.
