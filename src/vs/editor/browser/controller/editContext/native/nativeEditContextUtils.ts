@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { addDisposableListener, getShadowRoot } from '../../../../../base/browser/dom.js';
-import { IDisposable, Disposable } from '../../../../../base/common/lifecycle.js';
+import { IDisposable, Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 
 export interface ITypeData {
@@ -15,6 +15,8 @@ export interface ITypeData {
 }
 
 export class FocusTracker extends Disposable {
+	private static readonly _instances = new Set<FocusTracker>();
+
 	private _isFocused: boolean = false;
 	private _isPaused: boolean = false;
 
@@ -24,6 +26,8 @@ export class FocusTracker extends Disposable {
 		private readonly _onFocusChange: (newFocusValue: boolean) => void,
 	) {
 		super();
+		FocusTracker._instances.add(this);
+		this._register(toDisposable(() => FocusTracker._instances.delete(this)));
 		this._register(addDisposableListener(this._domNode, 'focus', () => {
 			_logService.trace('NativeEditContext.focus');
 			if (this._isPaused) {
@@ -53,6 +57,20 @@ export class FocusTracker extends Disposable {
 	}
 
 	private _handleFocusedChanged(focused: boolean): void {
+		if (focused) {
+			// Without OS focus, the browser dispatches no blur event to the previously
+			// focused element, so trackers that still claim focus need to re-check.
+			// This runs even when this tracker already claims focus, because another
+			// tracker can take focus while this one is paused.
+			for (const other of FocusTracker._instances) {
+				if (other !== this && other._isFocused && !other._isPaused) {
+					other.refreshFocusState();
+				}
+			}
+			// A focus change callback above can move focus again
+			const shadowRoot = getShadowRoot(this._domNode);
+			focused = this._domNode === (shadowRoot ? shadowRoot.activeElement : this._domNode.ownerDocument.activeElement);
+		}
 		if (this._isFocused === focused) {
 			return;
 		}
