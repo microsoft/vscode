@@ -8,8 +8,8 @@ import { URI } from '../../../base/common/uri.js';
 import { MainThreadTelemetryShape, MainContext } from './extHost.protocol.js';
 import { ExtHostConfigProvider, IExtHostConfiguration } from './extHostConfiguration.js';
 import { nullExtensionDescription } from '../../services/extensions/common/extensions.js';
-import * as vscode from 'vscode';
-import { ExtensionIdentifierMap } from '../../../platform/extensions/common/extensions.js';
+import type * as vscode from 'vscode';
+import { ExtensionIdentifierMap, IExtensionDescription } from '../../../platform/extensions/common/extensions.js';
 import { IExtensionApiFactory, IExtensionRegistries } from './extHost.api.impl.js';
 import { IExtHostRpcService } from './extHostRpcService.js';
 import { IExtHostInitDataService } from './extHostInitDataService.js';
@@ -30,7 +30,7 @@ interface IAlternativeModuleProvider {
 
 export interface INodeModuleFactory extends Partial<IAlternativeModuleProvider> {
 	readonly nodeModuleName: string | string[];
-	load(request: string, parent: URI, original: LoadFunction): any;
+	load(request: string, parent: URI, original: LoadFunction, ancestors?: readonly URI[]): any;
 }
 
 export abstract class RequireInterceptor {
@@ -148,6 +148,25 @@ class NodeModuleAliasingModuleFactory implements IAlternativeModuleProvider {
 
 //#region --- vscode-module
 
+export function findExtensionForModule(extensionPaths: ExtensionPaths, parent: URI, ancestors?: readonly URI[]): IExtensionDescription | undefined {
+	const ext = extensionPaths.findSubstr(parent);
+	if (ext) {
+		return ext;
+	}
+
+	// A workspace or monorepo package can live outside the extension folder while
+	// still being loaded by the extension. Attribute its `vscode` require call to
+	// the extension that (transitively) loaded it.
+	for (const ancestor of ancestors ?? []) {
+		const ancestorExt = extensionPaths.findSubstr(ancestor);
+		if (ancestorExt) {
+			return ancestorExt;
+		}
+	}
+
+	return undefined;
+}
+
 class VSCodeNodeModuleFactory implements INodeModuleFactory {
 	public readonly nodeModuleName = 'vscode';
 
@@ -163,10 +182,10 @@ class VSCodeNodeModuleFactory implements INodeModuleFactory {
 	) {
 	}
 
-	public load(_request: string, parent: URI): any {
+	public load(_request: string, parent: URI, _original?: LoadFunction, ancestors?: readonly URI[]): any {
 
 		// get extension id from filename and api for extension
-		const ext = this._extensionPaths.findSubstr(parent);
+		const ext = findExtensionForModule(this._extensionPaths, parent, ancestors);
 		if (ext) {
 			let apiImpl = this._extApiImpl.get(ext.identifier);
 			if (!apiImpl) {
