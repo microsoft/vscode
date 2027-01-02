@@ -303,6 +303,7 @@ export class DebugHoverWidget implements IContentWidget {
 		this.showAtPosition = position;
 		this.positionPreference = [ContentWidgetPositionPreference.ABOVE, ContentWidgetPositionPreference.BELOW];
 		const store = new lifecycle.DisposableStore();
+		this._isVisible?.store.dispose();
 		this._isVisible = { store };
 
 		if (!expression.hasChildren) {
@@ -423,6 +424,7 @@ export class DebugHoverWidget implements IContentWidget {
 	}
 
 	dispose(): void {
+		this.hide();
 		this.toDispose = lifecycle.dispose(this.toDispose);
 	}
 }
