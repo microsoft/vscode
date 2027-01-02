@@ -13,13 +13,8 @@ use std::collections::{HashMap, HashSet};
 use oxc_allocator::Allocator;
 use oxc_ast::{AstKind, ast::*};
 use oxc_parser::{Parser, config::TokensParserConfig};
-use oxc_semantic::SemanticBuilder;
+use oxc_semantic::{NodeId, ScopeId, SemanticBuilder, SymbolFlags, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
-use oxc_syntax::{
-	operator::UnaryOperator,
-	scope::ScopeId,
-	symbol::{SymbolFlags, SymbolId},
-};
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 use crate::config::Config;
@@ -1287,7 +1282,7 @@ pub fn analyze(path: &str, source: &str, config: &Config) -> FileFacts {
 		.collect();
 
 	// A function expression that is called right away, such as `(() => { ... })()`.
-	let is_iife = |function: oxc_syntax::node::NodeId| -> bool {
+	let is_iife = |function: NodeId| -> bool {
 		let span = nodes.get_node(function).kind().span();
 		let mut up = nodes.parent_id(function);
 		loop {
@@ -1303,7 +1298,7 @@ pub fn analyze(path: &str, source: &str, config: &Config) -> FileFacts {
 
 	// A function that may run while its enclosing code runs: immediately invoked, or passed as an
 	// argument to a call that runs (such as `list.forEach(x => register(x))`).
-	let runs_at_load = |function: oxc_syntax::node::NodeId, deferred: &[bool]| -> bool {
+	let runs_at_load = |function: NodeId, deferred: &[bool]| -> bool {
 		if is_iife(function) {
 			return true;
 		}
