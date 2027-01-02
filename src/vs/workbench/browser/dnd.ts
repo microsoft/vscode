@@ -558,7 +558,7 @@ export function fillEditorsDragData(accessor: ServicesAccessor, resourcesOrEdito
 	// Contributions
 	const contributions = Registry.as<IDragAndDropContributionRegistry>(Extensions.DragAndDropContribution).getAll();
 	for (const contribution of contributions) {
-		contribution.setData(resources, event);
+		contribution.setData(resources, event, options);
 	}
 
 	// Editors: enables cross window DND of editors
