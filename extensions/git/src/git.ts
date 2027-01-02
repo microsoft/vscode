@@ -2557,7 +2557,7 @@ export class Repository {
 	}
 
 	async addRemote(name: string, url: string): Promise<void> {
-		const args = ['remote', 'add', name, url];
+		const args = ['remote', 'add', '--', name, url];
 		await this.exec(args);
 	}
 
@@ -2782,6 +2782,10 @@ export class Repository {
 	}
 
 	async cherryPick(commitHash: string): Promise<void> {
+		if (!commitHash || commitHash.startsWith('-')) {
+			throw new Error('Expected a commit hash');
+		}
+
 		try {
 			await this.exec(['cherry-pick', commitHash]);
 		} catch (err) {
