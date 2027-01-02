@@ -181,6 +181,24 @@ flakySuite('PFS', function () {
 		assert.ok(!fs.existsSync(parentDir));
 	});
 
+	test('rename does not fall back to copy and delete for case-only trailing-dot paths', async () => {
+		const source = join(testDir, 'trailing.');
+		const target = join(testDir, 'TRAILING.');
+		await fs.promises.writeFile(source, 'keep');
+
+		const originalRename = fs.promises.rename;
+		const failure = Object.assign(new Error('EPERM'), { code: 'EPERM' });
+		fs.promises.rename = async () => {
+			throw failure;
+		};
+		try {
+			await assert.rejects(Promises.rename(source, target, 0), error => error === failure);
+			assert.strictEqual(await fs.promises.readFile(source, 'utf8'), 'keep');
+		} finally {
+			fs.promises.rename = originalRename;
+		}
+	});
+
 	test('atomic rename replaces an existing file', async () => {
 		const source = join(testDir, 'source');
 		const target = join(testDir, 'target');

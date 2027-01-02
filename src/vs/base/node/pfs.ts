@@ -559,7 +559,7 @@ async function rename(source: string, target: string, windowsRetryTimeout: numbe
 		//
 		// 2.) The user tries to rename a file/folder that ends with a dot. This is not
 		// really possible to move then, at least on UNC devices.
-		if (source.toLowerCase() !== target.toLowerCase() && error.code === 'EXDEV' || source.endsWith('.')) {
+		if (source.toLowerCase() !== target.toLowerCase() && (error.code === 'EXDEV' || source.endsWith('.'))) {
 			await copy(source, target, { preserveSymlinks: false /* copying to another device */ });
 			await rimraf(source, RimRafMode.MOVE);
 		} else {
