@@ -84,6 +84,24 @@ function getFullBufferLineAsString(lineIndex: number, buffer: IBuffer): { lineDa
 	return { lineData, lineIndex };
 }
 
+function getWrappedRowWidth(buffer: IBuffer, row: number, cols: number): number {
+	// xterm leaves a padding cell when a wide character wraps to the next row.
+	const lastCell = buffer.getLine(row)?.getCell(cols - 1);
+	return lastCell?.getWidth() === 1 && !lastCell.getChars() && buffer.getLine(row + 1)?.getCell(0)?.getWidth() === 2 ? cols - 1 : cols;
+}
+
+function getWrappedPosition(buffer: IBuffer, cols: number, row: number, last: number, offset: number): { row: number; x: number } {
+	while (row < last) {
+		const width = getWrappedRowWidth(buffer, row, cols);
+		if (offset < width) {
+			break;
+		}
+		offset -= width;
+		row++;
+	}
+	return { row, x: offset };
+}
+
 export interface IXtermTerminalOptions {
 	/** The columns to initialize the terminal with. */
 	cols: number;
@@ -563,7 +581,83 @@ export class XtermTerminal extends Disposable implements IXtermTerminal, IDetach
 
 	resize(columns: number, rows: number): void {
 		this._logService.debug('resizing', columns, rows);
-		this.raw.resize(columns, rows);
+		const reflow = columns !== this.raw.cols ? this._prepareConptyReflow(columns, rows) : undefined;
+		if (!reflow) {
+			this.raw.resize(columns, rows);
+			return;
+		}
+
+		// Keep the entire wrapped line until we map the cursor offset, including when scrollback is disabled.
+		const scrollback = this.raw.options.scrollback;
+		const needsSpace = scrollback !== undefined && reflow.overflow > scrollback;
+		if (needsSpace) {
+			this.raw.options.scrollback = reflow.overflow;
+		}
+		try {
+			this.raw.resize(columns, rows);
+			this._restoreConptyCursor(reflow.offset, reflow.canClipPrediction);
+		} finally {
+			if (needsSpace) {
+				// Restoring scrollback resizes the buffer again and clamps a pending wrap to the last cell.
+				const cursorX = this.raw.buffer.active.cursorX;
+				this.raw.options.scrollback = scrollback;
+				this._core._bufferService.buffer.x = cursorX;
+			}
+		}
+	}
+
+	/** ConPTY queries the cursor after resize, but xterm reflows text without tracking the cursor within it. */
+	private _prepareConptyReflow(columns: number, rows: number): { offset: number; overflow: number; canClipPrediction: boolean } | undefined {
+		const { reflowCursorLine, windowsPty } = this.raw.options;
+		if (!reflowCursorLine || windowsPty?.backend !== 'conpty' || (windowsPty.buildNumber && windowsPty.buildNumber < 21376)) {
+			return undefined;
+		}
+
+		// xterm normally flushes in resize. Queued echoes and cursor queries must see the original cursor.
+		this._core._writeBuffer.flushSync();
+		const buffer = this.raw.buffer.active;
+		if (buffer.type !== 'normal') {
+			return undefined;
+		}
+
+		const coreBuffer = this._core._bufferService.buffer;
+		const cursorLine = buffer.baseY + buffer.cursorY;
+		const { first, last } = coreBuffer.getWrappedRangeForLine(cursorLine);
+		if (first === last && !buffer.getLine(cursorLine)?.translateToString(true, Math.max(0, columns - 1))) {
+			return undefined;
+		}
+
+		let offset = buffer.cursorX;
+		for (let row = first; row < cursorLine; row++) {
+			offset += getWrappedRowWidth(buffer, row, this.raw.cols);
+		}
+		const originalHeight = last - first + 1;
+		// Allow for a padding cell per row when a wide character wraps.
+		const reflowedHeight = Math.ceil(originalHeight * this.raw.cols / Math.max(1, columns - 1));
+		// xterm trims rows before reflow, even when the wider line will fit in the new viewport.
+		const maxHeight = Math.max(originalHeight, reflowedHeight);
+		const overflow = Math.max(0, Math.max(0, first - buffer.baseY) + maxHeight - rows);
+		const input = this._capabilities.get(TerminalCapability.CommandDetection)?.promptInputModel;
+		const canClipPrediction = overflow > 0 && !!input && input.ghostTextIndex >= 0 && input.ghostTextIndex === input.cursorIndex;
+		// xterm treats rows below the cursor as disposable blank space during reflow.
+		coreBuffer.y = last - buffer.baseY;
+		return { offset, overflow, canClipPrediction };
+	}
+
+	private _restoreConptyCursor(offset: number, canClipPrediction: boolean): void {
+		const buffer = this.raw.buffer.active;
+		const coreBuffer = this._core._bufferService.buffer;
+		const { first, last } = coreBuffer.getWrappedRangeForLine(buffer.baseY + buffer.cursorY);
+		const { row, x } = getWrappedPosition(buffer, this.raw.cols, first, last, offset);
+		if (canClipPrediction && first < buffer.baseY && last === buffer.length - 1) {
+			const baseY = Math.max(first, row - this.raw.rows + 1);
+			coreBuffer.lines.splice(baseY + this.raw.rows, buffer.baseY - baseY);
+			coreBuffer.ybase = baseY;
+			coreBuffer.ydisp = Math.min(coreBuffer.ydisp, baseY);
+		}
+		coreBuffer.y = Math.max(0, row - buffer.baseY);
+		// xterm uses x === cols for a pending wrap after the final cell.
+		coreBuffer.x = Math.min(x, this.raw.cols);
 	}
 
 	updateLogLevel(): void {

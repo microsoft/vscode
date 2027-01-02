@@ -18,6 +18,14 @@ export interface IXtermCore {
 
 	_bufferService: {
 		buffer: {
+			x: number;
+			y: number;
+			ybase: number;
+			ydisp: number;
+			lines: {
+				splice(start: number, deleteCount: number): void;
+			};
+			getWrappedRangeForLine(y: number): { first: number; last: number };
 			setWrapped(lineIndex: number, isWrapped: boolean): void;
 		};
 	};
@@ -33,6 +41,7 @@ export interface IXtermCore {
 
 	_writeBuffer: {
 		_pendingData: number;
+		flushSync(): void;
 	};
 
 	_renderService: {
