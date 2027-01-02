@@ -807,6 +807,28 @@ suite('WorkspaceTrustEditor', () => {
 		assert.strictEqual(container.querySelector('a[href="command:settings.filterUntrusted"]')?.textContent, '2 workspace settings');
 	}));
 
+	test('memory leak: showing the editor again does not add more listeners', async () => {
+		let listeners = 0;
+		const subscribe = () => {
+			listeners++;
+			return toDisposable(() => listeners--);
+		};
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(IWorkbenchConfigurationService, 'onDidChangeRestrictedSettings', subscribe);
+		instantiationService.stub(IWorkspaceTrustManagementService, 'onDidChangeTrust', subscribe);
+		instantiationService.stub(IWorkspaceTrustManagementService, 'onDidChangeTrustedFolders', subscribe);
+		instantiationService.stub(IExtensionsWorkbenchService, { onChange: subscribe });
+		const editor = store.add(instantiationService.createInstance(WorkspaceTrustEditor, new TestEditorGroupView(0)));
+		editor.create(container);
+		const input = store.add(new WorkspaceTrustEditorInput());
+		await editor.setInput(input, {}, {}, CancellationToken.None);
+		const before = listeners;
+		editor.clearInput();
+		await editor.setInput(input, {}, {}, CancellationToken.None);
+
+		assert.strictEqual(listeners, before);
+	});
+
 	test('header shadow tracks native scrolling of the body (#131746)', () => {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(IWorkspaceTrustManagementService, store.add(new TestWorkspaceTrustManagementService()));

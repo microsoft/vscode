@@ -845,11 +845,13 @@ export class WorkspaceTrustEditor extends EditorPane {
 		await this.render();
 	}
 
+	private readonly inputListeners = this._register(new DisposableStore());
 	private registerListeners(): void {
-		this._register(this.extensionWorkbenchService.onChange(() => this.render()));
-		this._register(this.configurationService.onDidChangeRestrictedSettings(() => this.render()));
-		this._register(this.workspaceTrustManagementService.onDidChangeTrust(() => this.render()));
-		this._register(this.workspaceTrustManagementService.onDidChangeTrustedFolders(() => this.render()));
+		this.inputListeners.clear();
+		this.inputListeners.add(this.extensionWorkbenchService.onChange(() => this.render()));
+		this.inputListeners.add(this.configurationService.onDidChangeRestrictedSettings(() => this.render()));
+		this.inputListeners.add(this.workspaceTrustManagementService.onDidChangeTrust(() => this.render()));
+		this.inputListeners.add(this.workspaceTrustManagementService.onDidChangeTrustedFolders(() => this.render()));
 	}
 
 	private getHeaderContainerClass(trusted: boolean): string {
