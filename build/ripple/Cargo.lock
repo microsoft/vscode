@@ -655,7 +655,6 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "oxc_str",
- "oxc_syntax",
  "rayon",
  "serde",
  "serde_json",
