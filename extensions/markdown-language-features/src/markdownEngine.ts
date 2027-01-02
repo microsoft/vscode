@@ -225,6 +225,24 @@ export class MarkdownItEngine implements IMdParser {
 		return this.#tokenizeDocument(document, config, engine);
 	}
 
+	public async getHeadingLinks(document: ITextDocument): Promise<{ text: string; fragment: string; line: number }[]> {
+		const tokens = await this.tokenize(document);
+		const slugifier = this.slugifier.createBuilder();
+		const headings: { text: string; fragment: string; line: number }[] = [];
+		for (let index = 0; index < tokens.length; index++) {
+			const token = tokens[index];
+			const inline = tokens[index + 1];
+			if (token.type === 'heading_open' && token.map && inline?.type === 'inline') {
+				const text = this.#tokenToPlainText(inline);
+				const fragment = slugifier.add(text).value;
+				if (fragment) {
+					headings.push({ text, fragment, line: token.map[0] });
+				}
+			}
+		}
+		return headings;
+	}
+
 	public cleanCache(): void {
 		this.#tokenCache.clean();
 	}
