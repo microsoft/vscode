@@ -698,17 +698,21 @@ export function getDefaultNewChatSessionTypeAndReasonFromServices(
 	}
 
 	const preferCopilotHarness = agentHostEnabled && isCopilotHarnessPreferred(configurationService, managedSandboxEnforced);
+	const copilotHarnessDefault = agentHostEnabled && isCopilotHarnessDefault(configurationService, managedSandboxEnforced);
 	const localChatHidden = options?.localChatHidden ?? false;
+	const localAgentEnabled = isEditorLocalAgentEnabled(configurationService, workspace, agentHostEnabled && managedSandboxEnforced, localChatHidden);
 	const remembered = getUsableRememberedSessionType(storageService, configurationService, chatSessionsService, workspace, agentHostEnabled, managedSandboxEnforced, localChatHidden);
-	if (remembered && (remembered !== localChatSessionType || !preferCopilotHarness)) {
+	// A remembered Copilot session yields to Local when Local is explicitly chosen in settings. The temporary Local policy keeps the remembered choice.
+	const shouldBypassRemembered =
+		(remembered === localChatSessionType && preferCopilotHarness) ||
+		(remembered === SessionType.AgentHostCopilot && !preferCopilotHarness && !copilotHarnessDefault && !isTemporaryDefaultToLocalHarnessEnabled(configurationService) && localAgentEnabled);
+	if (remembered && !shouldBypassRemembered) {
 		return { sessionType: remembered, selectionReason: 'rememberedSelection' };
 	}
 
 	let resolved: IResolvedNewChatSessionType;
 	if (options?.currentSessionType && isNewChatSessionTypeUsable(options.currentSessionType, configurationService, chatSessionsService, workspace, agentHostEnabled, managedSandboxEnforced, false, localChatHidden)) {
 		resolved = { sessionType: options.currentSessionType, selectionReason: 'currentSession' };
-	} else if (remembered) {
-		resolved = { sessionType: remembered, selectionReason: 'rememberedSelection' };
 	} else {
 		resolved = {
 			sessionType: getComputedDefaultSessionType(configurationService, chatSessionsService, workspace, agentHostEnabled, managedSandboxEnforced, false, localChatHidden),
