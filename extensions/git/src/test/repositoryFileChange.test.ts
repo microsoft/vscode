@@ -17,6 +17,7 @@ interface IFileChangeHarness {
 	readonly dotGit: { path: string; commonPath?: string };
 	readonly operations: { isIdle(): boolean; isRunning(kind: OperationKind): boolean };
 	readonly logger: { trace(message: string): void };
+	readonly autorefresh: boolean;
 	eventuallyUpdateWhenIdleAndWait(): void;
 }
 
@@ -27,7 +28,7 @@ suite('Repository - onFileChange', () => {
 	const root = path.join(base, 'worktree');
 	const dotGit = path.join(base, 'main', '.git', 'worktrees', 'worktree');
 
-	function scheduledUpdates(isRepositoryHuge: false | { limit: number }, paths: string[], operation?: OperationKind): string[] {
+	function scheduledUpdates(isRepositoryHuge: false | { limit: number }, paths: string[], operation?: OperationKind, autorefresh = true): string[] {
 		const scheduled: string[] = [];
 		for (const changedPath of paths) {
 			let updated = false;
@@ -37,6 +38,7 @@ suite('Repository - onFileChange', () => {
 				dotGit: { path: dotGit, commonPath: path.join(base, 'main', '.git') },
 				operations: { isIdle: () => operation === undefined, isRunning: kind => operation === kind },
 				logger: { trace: () => { } },
+				autorefresh,
 				eventuallyUpdateWhenIdleAndWait: () => { updated = true; }
 			};
 			onFileChange.call(harness, Uri.file(changedPath));
@@ -84,6 +86,13 @@ suite('Repository - onFileChange', () => {
 			refresh: [index],
 			checkout: []
 		});
+	});
+
+	test('no update is scheduled when autorefresh is disabled', () => {
+		assert.deepStrictEqual(
+			scheduledUpdates(false, [path.join(root, 'src', 'file.ts'), path.join(dotGit, 'index')], undefined, false),
+			[]
+		);
 	});
 });
 
