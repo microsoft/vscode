@@ -198,6 +198,10 @@ export class NotebookService implements INotebookService {
 			cellExecutionList.push({ cell, executionCount: cell.executionSummary?.executionOrder });
 		}));
 
+		this._disposables.push(workspace.onDidCloseNotebookDocument(notebook => {
+			this._cellExecution.delete(notebook.uri.toString());
+		}));
+
 		this._disposables.push(workspace.onDidChangeNotebookDocument(e => {
 			if (!this.isVariableFilteringEnabled) {
 				return;
