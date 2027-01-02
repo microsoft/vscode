@@ -768,6 +768,13 @@ document.addEventListener('dblclick', event => {
 
 const passThroughLinkSchemes = ['http:', 'https:', 'mailto:', 'vscode:', 'vscode-insiders:'];
 
+/**
+ * Matches Windows drive paths, including markdown-it's encoded `C:%5C`, and `file:` links, which VS Code resolves.
+ */
+function isLocalFileLink(href: string): boolean {
+	return /^(?:[a-z]:(?:[\\/]|%5c)|file:)/i.test(href);
+}
+
 document.addEventListener('click', event => {
 	if (!event) {
 		return;
@@ -790,7 +797,7 @@ document.addEventListener('click', event => {
 			}
 
 			// If original link doesn't look like a url, delegate back to VS Code to resolve
-			if (hrefText && !/^[a-z\-]+:/i.test(hrefText)) {
+			if (hrefText && (!/^[a-z\-]+:/i.test(hrefText) || isLocalFileLink(hrefText))) {
 				messaging.postMessage('openLink', { href: hrefText });
 				event.preventDefault();
 				event.stopPropagation();
