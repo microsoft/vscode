@@ -1268,6 +1268,8 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 				this.resizePane(firstPane, newFirstPaneSize);
 			}
 		}
+
+		this.saveViewSizes();
 	}
 
 	override dispose(): void {
