@@ -265,15 +265,15 @@ type Cursor = {
 	color: string | null;
 };
 
-const enum ShouldRenderValue {
-	NotNeeded = 0,
-	Maybe = 1,
-	Needed = 2
+const enum RenderReason {
+	Cursor,
+	Decorations,
+	Full
 }
 
 export class DecorationsOverviewRuler extends ViewPart {
 
-	private _actualShouldRender: ShouldRenderValue = ShouldRenderValue.NotNeeded;
+	private _renderReason: RenderReason = RenderReason.Full;
 
 	private readonly _tokensColorTrackerListener: IDisposable;
 	private readonly _domNode: FastDomNode<HTMLCanvasElement>;
@@ -314,7 +314,6 @@ export class DecorationsOverviewRuler extends ViewPart {
 			this._register(painter.onDidChangeCanPaint(() => {
 				// Repaint everything with whichever paints next.
 				this._renderedDecorations = [];
-				this._markRenderingIsNeeded();
 				this.forceShouldRender();
 			}));
 		}
@@ -357,7 +356,7 @@ export class DecorationsOverviewRuler extends ViewPart {
 		this._painterCanvas?.setHeight(this._settings.domHeight);
 
 		if (renderNow) {
-			this._render();
+			this._render(RenderReason.Full);
 		}
 
 		return true;
@@ -365,18 +364,22 @@ export class DecorationsOverviewRuler extends ViewPart {
 
 	// ---- begin view event handlers
 
-	private _markRenderingIsNeeded(): true {
-		this._actualShouldRender = ShouldRenderValue.Needed;
+	private _requestRender(reason: RenderReason): true {
+		// A cursor event must not mask an earlier invalidation in the same frame.
+		this._renderReason = Math.max(this._renderReason, reason);
 		return true;
 	}
 
-	private _markRenderingIsMaybeNeeded(): true {
-		this._actualShouldRender = ShouldRenderValue.Maybe;
-		return true;
+	public override forceShouldRender(): void {
+		this._renderReason = RenderReason.Full;
+		super.forceShouldRender();
 	}
 
 	public override onConfigurationChanged(e: viewEvents.ViewConfigurationChangedEvent): boolean {
-		return this._updateSettings(false) ? this._markRenderingIsNeeded() : false;
+		if (this._updateSettings(false)) {
+			return this._requestRender(RenderReason.Full);
+		}
+		return e.hasChanged(EditorOption.effectiveAllowVariableFonts) && this._requestRender(RenderReason.Decorations);
 	}
 	public override onCursorStateChanged(e: viewEvents.ViewCursorStateChangedEvent): boolean {
 		this._cursorPositions = [];
@@ -388,25 +391,29 @@ export class DecorationsOverviewRuler extends ViewPart {
 			this._cursorPositions.push({ position: e.selections[i].getPosition(), color });
 		}
 		this._cursorPositions.sort((a, b) => Position.compare(a.position, b.position));
-		return this._markRenderingIsMaybeNeeded();
+		return this._requestRender(RenderReason.Cursor);
 	}
 	public override onDecorationsChanged(e: viewEvents.ViewDecorationsChangedEvent): boolean {
 		if (e.affectsOverviewRuler) {
-			return this._markRenderingIsMaybeNeeded();
+			return this._requestRender(RenderReason.Decorations);
 		}
 		return false;
 	}
 	public override onFlushed(e: viewEvents.ViewFlushedEvent): boolean {
-		return this._markRenderingIsNeeded();
+		return this._requestRender(RenderReason.Full);
+	}
+	public override onLinesChanged(e: viewEvents.ViewLinesChangedEvent): boolean {
+		// Injected text can move a marker across a wrap boundary without changing the line count.
+		return this._context.configuration.options.get(EditorOption.wrappingInfo).wrappingColumn !== -1 && this._requestRender(RenderReason.Decorations);
 	}
 	public override onScrollChanged(e: viewEvents.ViewScrollChangedEvent): boolean {
-		return e.scrollHeightChanged ? this._markRenderingIsNeeded() : false;
+		return e.scrollHeightChanged && this._requestRender(RenderReason.Full);
 	}
 	public override onZonesChanged(e: viewEvents.ViewZonesChangedEvent): boolean {
-		return this._markRenderingIsNeeded();
+		return this._requestRender(RenderReason.Full);
 	}
 	public override onThemeChanged(e: viewEvents.ViewThemeChangedEvent): boolean {
-		return this._updateSettings(false) ? this._markRenderingIsNeeded() : false;
+		return this._requestRender(this._updateSettings(false) ? RenderReason.Full : RenderReason.Decorations);
 	}
 
 	// ---- end view event handlers
@@ -425,8 +432,8 @@ export class DecorationsOverviewRuler extends ViewPart {
 	}
 
 	public render(editorCtx: RestrictedRenderingContext): void {
-		this._render();
-		this._actualShouldRender = ShouldRenderValue.NotNeeded;
+		this._render(this._renderReason);
+		this._renderReason = RenderReason.Cursor;
 	}
 
 	/** Paint with {@link _painter}. Returns `false` when the 2D canvas must paint this frame. */
@@ -471,7 +478,7 @@ export class DecorationsOverviewRuler extends ViewPart {
 		}
 	}
 
-	private _render(): void {
+	private _render(reason: RenderReason): void {
 		const backgroundColor = this._settings.backgroundColor;
 		if (this._settings.overviewRulerLanes === 0) {
 			// overview ruler is off
@@ -481,17 +488,14 @@ export class DecorationsOverviewRuler extends ViewPart {
 			return;
 		}
 
-		const decorations = this._context.viewModel.getAllOverviewRulerDecorations(this._context.theme);
-		decorations.sort(OverviewRulerDecorationsGroup.compareByRenderingProps);
-
-		const decorationsChanged = !OverviewRulerDecorationsGroup.equalsArr(this._renderedDecorations, decorations);
-		if (this._actualShouldRender === ShouldRenderValue.Maybe && decorationsChanged) {
-			this._actualShouldRender = ShouldRenderValue.Needed;
+		let decorations = this._renderedDecorations;
+		let decorationsChanged = false;
+		if (reason !== RenderReason.Cursor) {
+			decorations = this._context.viewModel.getAllOverviewRulerDecorations(this._context.theme);
+			decorations.sort(OverviewRulerDecorationsGroup.compareByRenderingProps);
+			decorationsChanged = !OverviewRulerDecorationsGroup.equalsArr(this._renderedDecorations, decorations);
 		}
-		if (this._actualShouldRender === ShouldRenderValue.Maybe && !equals(this._renderedCursorPositions, this._cursorPositions, (a, b) => a.position.lineNumber === b.position.lineNumber && a.color === b.color)) {
-			this._actualShouldRender = ShouldRenderValue.Needed;
-		}
-		if (this._actualShouldRender === ShouldRenderValue.Maybe) {
+		if (reason !== RenderReason.Full && !decorationsChanged && equals(this._renderedCursorPositions, this._cursorPositions, (a, b) => a.position.lineNumber === b.position.lineNumber && a.color === b.color)) {
 			// both decorations and cursor positions are unchanged, nothing to do
 			return;
 		}
