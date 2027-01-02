@@ -34,6 +34,9 @@ export class AuxiliaryWindowsMainService extends Disposable implements IAuxiliar
 	private readonly _onDidTriggerSystemContextMenu = this._register(new Emitter<{ window: IAuxiliaryWindow; x: number; y: number }>());
 	readonly onDidTriggerSystemContextMenu = this._onDidTriggerSystemContextMenu.event;
 
+	private readonly _onDidAssignParent = this._register(new Emitter<IAuxiliaryWindow>());
+	readonly onDidAssignParent = this._onDidAssignParent.event;
+
 	private readonly windows = new Map<number /* webContents ID */, AuxiliaryWindow>();
 
 	private readonly pendingWindowOptionsQueue: { readonly options: BrowserWindowConstructorOptions; readonly mode: WindowMode; readonly disableMaximize: boolean }[] = [];
@@ -86,6 +89,7 @@ export class AuxiliaryWindowsMainService extends Disposable implements IAuxiliar
 				this.logService.trace('[aux window] vscode:registerAuxiliaryWindow: Registering auxiliary window to main window');
 
 				auxiliaryWindow.parentId = mainWindowId;
+				this._onDidAssignParent.fire(auxiliaryWindow);
 			}
 
 			return event.sender.id;

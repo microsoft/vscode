@@ -20,6 +20,9 @@ export interface IAuxiliaryWindowsMainService {
 	readonly onDidChangeAlwaysOnTop: Event<{ window: IAuxiliaryWindow; alwaysOnTop: boolean }>;
 	readonly onDidTriggerSystemContextMenu: Event<{ readonly window: IAuxiliaryWindow; readonly x: number; readonly y: number }>;
 
+	/** Fires when an auxiliary window registered with its main window, which sets its `parentId`. */
+	readonly onDidAssignParent: Event<IAuxiliaryWindow>;
+
 	createWindow(details: HandlerDetails): BrowserWindowConstructorOptions;
 	registerWindow(webContents: WebContents): void;
 
