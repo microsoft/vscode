@@ -5,7 +5,7 @@
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { ResolvedLanguageConfiguration } from '../../../languages/languageConfigurationRegistry.js';
 import { BracketKind } from '../../../languages/supports/languageBracketsConfiguration.js';
-import { BracketAstNode } from './ast.js';
+import { AstNodeKind, BracketAstNode } from './ast.js';
 import { toLength } from './length.js';
 import { DenseKeyProvider, identityKeyProvider, SmallImmutableSet } from './smallImmutableSet.js';
 import { OpeningBracketId, Token, TokenKind } from './tokenizer.js';
@@ -21,7 +21,7 @@ export class BracketTokens {
 			const length = toLength(0, openingBracket.bracketText.length);
 			const openingTextId = getId(openingBracket);
 			const bracketIds = SmallImmutableSet.getEmpty().add(openingTextId, identityKeyProvider);
-			map.set(openingBracket.bracketText, new Token(
+			map.set(openingBracket.bracketText.toLowerCase(), new Token(
 				length,
 				TokenKind.OpeningBracket,
 				openingTextId,
@@ -37,7 +37,7 @@ export class BracketTokens {
 			for (const bracket of closingBrackets) {
 				bracketIds = bracketIds.add(getId(bracket), identityKeyProvider);
 			}
-			map.set(closingBracket.bracketText, new Token(
+			map.set(closingBracket.bracketText.toLowerCase(), new Token(
 				length,
 				TokenKind.ClosingBracket,
 				getId(closingBrackets[0]),
@@ -53,6 +53,9 @@ export class BracketTokens {
 	private _regExpGlobal: RegExp | null = null;
 
 	constructor(
+		/**
+		 * The keys are lower case, because brackets are matched case insensitively.
+		*/
 		private readonly map: Map<string, Token>
 	) { }
 
@@ -84,9 +87,9 @@ export class BracketTokens {
 	}
 
 	findClosingTokenText(openingBracketIds: SmallImmutableSet<OpeningBracketId>): string | undefined {
-		for (const [closingText, info] of this.map) {
-			if (info.kind === TokenKind.ClosingBracket && info.bracketIds.intersects(openingBracketIds)) {
-				return closingText;
+		for (const { kind, bracketIds, astNode } of this.map.values()) {
+			if (kind === TokenKind.ClosingBracket && bracketIds.intersects(openingBracketIds) && astNode?.kind === AstNodeKind.Bracket) {
+				return astNode.text;
 			}
 		}
 		return undefined;

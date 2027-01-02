@@ -64,6 +64,29 @@ suite('Bracket Pair Colorizer - Brackets', () => {
 
 		disposableStore.dispose();
 	});
+
+	test('Matches case insensitively and keeps the configured spelling (#197970)', () => {
+		const languageId = 'testMode1';
+		const disposableStore = new DisposableStore();
+		const languageConfigService = disposableStore.add(new TestLanguageConfigurationService());
+		disposableStore.add(languageConfigService.register(languageId, {
+			colorizedBracketPairs: [['BEGIN', 'END']]
+		}));
+
+		const brackets = new LanguageAgnosticBracketTokens(new DenseKeyProvider<string>(), l => languageConfigService.getLanguageConfiguration(l))
+			.getSingleLanguageBracketTokens(languageId);
+		const openingToken = brackets.getToken('BEGIN');
+
+		assert.deepStrictEqual({
+			lowerCaseIsSameToken: openingToken !== undefined && brackets.getToken('begin') === openingToken,
+			closingText: openingToken && brackets.findClosingTokenText(openingToken.bracketIds),
+		}, {
+			lowerCaseIsSameToken: true,
+			closingText: 'END',
+		});
+
+		disposableStore.dispose();
+	});
 });
 
 function tokenToObject(token: Token | undefined, text: string): any {
