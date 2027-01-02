@@ -4859,7 +4859,10 @@ export class CommandCenter {
 			return undefined;
 		}
 
-		const basename = path.basename(uri.fsPath);
+		// The file can have had another name at either side when the item is a commit
+		const originalUri = item.previousResourceUri ?? toGitUri(uri, item.previousRef);
+		const modifiedUri = this.getTimelineItemUri(item, uri);
+		const basename = path.basename(modifiedUri.fsPath);
 
 		let title;
 		if ((item.previousRef === 'HEAD' || item.previousRef === '~') && item.ref === '') {
@@ -4868,14 +4871,19 @@ export class CommandCenter {
 		else if (item.previousRef === 'HEAD' && item.ref === '~') {
 			title = l10n.t('{0} (Index)', basename);
 		} else {
-			title = l10n.t('{0} ({1}) \u2194 {0} ({2})', basename, item.shortPreviousRef, item.shortRef);
+			const originalBasename = item.previousResourceUri ? path.basename(originalUri.fsPath) : basename;
+			title = l10n.t('{0} ({1}) \u2194 {2} ({3})', originalBasename, item.shortPreviousRef, basename, item.shortRef);
 		}
 
 		return {
 			command: 'vscode.diff',
 			title: l10n.t('Open Comparison'),
-			arguments: [toGitUri(uri, item.previousRef), item.ref === '' ? uri : toGitUri(uri, item.ref), title, options]
+			arguments: [originalUri, modifiedUri, title, options]
 		};
+	}
+
+	private getTimelineItemUri(item: GitTimelineItem, uri: Uri): Uri {
+		return item.resourceUri ?? (item.ref === '' ? uri : toGitUri(uri, item.ref));
 	}
 
 	@command('git.timeline.viewCommit', { repository: false })
@@ -4965,30 +4973,33 @@ export class CommandCenter {
 
 		const { item: selected } = this._selectedForCompare;
 
-		const basename = path.basename(uri.fsPath);
+		const leftUri = this.getTimelineItemUri(selected, uri);
+		const rightUri = this.getTimelineItemUri(item, uri);
+		const leftBasename = path.basename(leftUri.fsPath);
+		const rightBasename = path.basename(rightUri.fsPath);
 		let leftTitle;
 		if ((selected.previousRef === 'HEAD' || selected.previousRef === '~') && selected.ref === '') {
-			leftTitle = l10n.t('{0} (Working Tree)', basename);
+			leftTitle = l10n.t('{0} (Working Tree)', leftBasename);
 		}
 		else if (selected.previousRef === 'HEAD' && selected.ref === '~') {
-			leftTitle = l10n.t('{0} (Index)', basename);
+			leftTitle = l10n.t('{0} (Index)', leftBasename);
 		} else {
-			leftTitle = l10n.t('{0} ({1})', basename, selected.shortRef);
+			leftTitle = l10n.t('{0} ({1})', leftBasename, selected.shortRef);
 		}
 
 		let rightTitle;
 		if ((item.previousRef === 'HEAD' || item.previousRef === '~') && item.ref === '') {
-			rightTitle = l10n.t('{0} (Working Tree)', basename);
+			rightTitle = l10n.t('{0} (Working Tree)', rightBasename);
 		}
 		else if (item.previousRef === 'HEAD' && item.ref === '~') {
-			rightTitle = l10n.t('{0} (Index)', basename);
+			rightTitle = l10n.t('{0} (Index)', rightBasename);
 		} else {
-			rightTitle = l10n.t('{0} ({1})', basename, item.shortRef);
+			rightTitle = l10n.t('{0} ({1})', rightBasename, item.shortRef);
 		}
 
 
 		const title = l10n.t('{0} \u2194 {1}', leftTitle, rightTitle);
-		await commands.executeCommand('vscode.diff', selected.ref === '' ? uri : toGitUri(uri, selected.ref), item.ref === '' ? uri : toGitUri(uri, item.ref), title);
+		await commands.executeCommand('vscode.diff', leftUri, rightUri, title);
 	}
 
 	@command('git.rebaseAbort', { repository: true })
