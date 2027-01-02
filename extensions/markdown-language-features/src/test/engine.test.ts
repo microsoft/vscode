@@ -71,6 +71,16 @@ suite('markdown.engine', () => {
 			}, { formulas: [String.raw`\text{\&amp;lt;}`], literalCode: true, literalPlaintext: true, literalDisplay: true });
 		});
 
+		test('Preserves headings and multi-letter products after a display marker in a split attribute', async () => {
+			const markdown = '<div title="start\n\n$$\nliteral">\n\n# After\n\n$(AB) CD $ then $ z $';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual({
+				heading: html.match(/<h1\b[^>]*data-line="(\d+)"[^>]*>After<\/h1>/)?.[1],
+				formulas: mathAnnotations(html),
+				hasError: html.includes('katex-error'),
+			}, { heading: '5', formulas: ['(AB) CD ', ' z '], hasError: false });
+		});
+
 		test('Restores Markdown math after HTML in a quote or list item', async () => {
 			const probe = String.raw`$\text{\&amp;lt;}$`;
 			const markdown = `> <div>one\n\n${probe}\n\n- <div>two\n- ${probe}\n\n${probe}`;
