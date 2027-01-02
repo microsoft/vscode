@@ -125,8 +125,11 @@ suite('ExtHostMcp', () => {
 			sinon.stub(stream, 'getReader').returns(reader);
 			const cancel = sinon.spy(reader, 'cancel');
 			const warnings: string[] = [];
+			const states: McpConnectionState[] = [];
 			const proxy = Object.assign(new class extends mock<MainThreadMcpShape>() {
-				override $onDidChangeState(): void { }
+				override $onDidChangeState(_id: number, state: McpConnectionState): void {
+					states.push(state);
+				}
 				override $onDidPublishLog(_id: number, level: LogLevel, message: string): void {
 					if (level === LogLevel.Warning) {
 						warnings.push(message);
@@ -152,7 +155,7 @@ suite('ExtHostMcp', () => {
 			}(1, { type: McpServerTransportType.HTTP, uri: URI.parse(TEST_MCP_URL), headers: [] }, proxy, store.add(new NullLogService())));
 			const sending = handle.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }));
 			await Promise.all([reading.p, backchannelStopped.p]);
-			return { handle, controller, cancel, sending, warnings };
+			return { handle, controller, cancel, sending, warnings, states };
 		};
 
 		test('does not cancel an already-aborted reader when disposed', async () => {
@@ -174,6 +177,14 @@ suite('ExtHostMcp', () => {
 				cancellations: 1,
 				warnings: ['Error reading SSE stream: Error: fixture stream read failed'],
 			});
+		});
+
+		test('marks the connection failed when a streamable HTTP event exceeds the size limit', async () => {
+			const { controller, cancel, sending, states } = await createStreamingHandle();
+			controller.enqueue(new TextEncoder().encode(`data: ${'x'.repeat(16 * 1024 * 1024)}\n\n`));
+			await sending;
+			assert.strictEqual(cancel.callCount, 1);
+			assert.strictEqual(states[states.length - 1]?.state, McpConnectionState.Kind.Error);
 		});
 	});
 

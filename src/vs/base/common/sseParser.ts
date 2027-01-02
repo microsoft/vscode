@@ -38,15 +38,18 @@ export interface ISSEEvent {
  */
 export type SSEEventHandler = (event: ISSEEvent) => void;
 
-export interface ISSEParserOptions {
-	/** Maximum number of bytes in one line, excluding its line ending. */
-	maxLineBytes?: number;
-	/** Maximum number of bytes in one event, including line endings. */
-	maxEventBytes?: number;
+/** Error thrown when an SSE event exceeds the configured size limit. */
+export class SSEParserLimitError extends Error {
+	constructor() {
+		super('SSE event exceeds the configured size limit');
+		this.name = 'SSEParserLimitError';
+	}
 }
 
-const DEFAULT_MAX_LINE_BYTES = 1024 * 1024;
-const DEFAULT_MAX_EVENT_BYTES = 16 * 1024 * 1024;
+export interface ISSEParserOptions {
+	/** Maximum number of bytes in one event, including non-empty line endings and excluding the blank dispatch line. */
+	maxEventBytes?: number;
+}
 
 const enum Chr {
 	CR = 13, // '\r'
@@ -70,7 +73,6 @@ export class SSEParser {
 	private endedOnCR = false;
 	private readonly onEventHandler: SSEEventHandler;
 	private readonly decoder: TextDecoder;
-	private readonly maxLineBytes: number;
 	private readonly maxEventBytes: number;
 	/**
 	 * Creates a new SSE parser.
@@ -80,8 +82,11 @@ export class SSEParser {
 	constructor(onEvent: SSEEventHandler, options: ISSEParserOptions = {}) {
 		this.onEventHandler = onEvent;
 		this.decoder = new TextDecoder('utf-8');
-		this.maxLineBytes = options.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES;
-		this.maxEventBytes = options.maxEventBytes ?? DEFAULT_MAX_EVENT_BYTES;
+		// Preserve the parser's existing behavior unless the caller opts into a resource limit.
+		this.maxEventBytes = options.maxEventBytes ?? Number.POSITIVE_INFINITY;
+		if (options.maxEventBytes !== undefined && (!Number.isSafeInteger(options.maxEventBytes) || options.maxEventBytes < 0)) {
+			throw new RangeError('SSE parser limits must be non-negative safe integers');
+		}
 	}
 
 	/**
@@ -111,6 +116,12 @@ export class SSEParser {
 		// If the data stream was bifurcated between a CR and LF, avoid processing the CR as an extra newline
 		if (this.endedOnCR && chunk[0] === Chr.LF) {
 			offset++;
+			// The previous feed counted the CR. Count the LF too when the CR
+			// terminated a non-empty line in the current event.
+			if (this.eventBytes > 0) {
+				this.assertWithinEventLimit(this.eventBytes + 1);
+				this.eventBytes++;
+			}
 		}
 		this.endedOnCR = false;
 
@@ -124,7 +135,10 @@ export class SSEParser {
 			}
 			const lineBytes = this.bufferedLineBytes + index - offset;
 			const lineEndingBytes = chunk[index] === Chr.CR && chunk[index + 1] === Chr.LF ? 2 : 1;
-			this.assertWithinLimits(lineBytes, this.eventBytes + lineBytes + lineEndingBytes);
+			// The blank line terminates and dispatches an event. It does not add
+			// to the event's retained size, which also lets CRLF be split across
+			// chunks without delaying dispatch to determine the delimiter length.
+			this.assertWithinEventLimit(lineBytes === 0 ? this.eventBytes : this.eventBytes + lineBytes + lineEndingBytes);
 
 			let str = '';
 			if (this.bufferedLineBytes > 0) {
@@ -143,7 +157,7 @@ export class SSEParser {
 		if (offset < chunk.length) {
 			const remainingBytes = chunk.length - offset;
 			const bufferedLineBytes = this.bufferedLineBytes + remainingBytes;
-			this.assertWithinLimits(bufferedLineBytes, this.eventBytes + bufferedLineBytes);
+			this.assertWithinEventLimit(this.eventBytes + bufferedLineBytes);
 			this.ensureBufferCapacity(bufferedLineBytes);
 			this.buffer.set(chunk.subarray(offset), this.bufferedLineBytes);
 			this.bufferedLineBytes = bufferedLineBytes;
@@ -157,16 +171,16 @@ export class SSEParser {
 			return;
 		}
 
-		const capacity = Math.min(this.maxLineBytes, Math.max(requiredBytes, Math.max(64, this.buffer.byteLength * 2)));
+		const capacity = Math.min(this.maxEventBytes, Math.max(requiredBytes, Math.max(64, this.buffer.byteLength * 2)));
 		const buffer = new Uint8Array(capacity);
 		buffer.set(this.buffer.subarray(0, this.bufferedLineBytes));
 		this.buffer = buffer;
 	}
 
-	private assertWithinLimits(lineBytes: number, eventBytes: number): void {
-		if (lineBytes > this.maxLineBytes || eventBytes > this.maxEventBytes) {
+	private assertWithinEventLimit(eventBytes: number): void {
+		if (eventBytes > this.maxEventBytes) {
 			this.reset();
-			throw new Error(lineBytes > this.maxLineBytes ? 'SSE line exceeds the configured size limit' : 'SSE event exceeds the configured size limit');
+			throw new SSEParserLimitError();
 		}
 	}
 

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { ISSEEvent, SSEParser } from '../../common/sseParser.js';
+import { ISSEEvent, SSEParser, SSEParserLimitError } from '../../common/sseParser.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from './utils.js';
 
 // Helper function to convert string to Uint8Array for testing
@@ -221,26 +221,54 @@ suite('SSEParser', () => {
 		assert.strictEqual(receivedEvents[2].data, ' third event');
 	});
 
-	test('rejects an incomplete line above the configured byte limit and can be reused', () => {
-		const events: ISSEEvent[] = [];
-		const parser = new SSEParser(event => events.push(event), { maxLineBytes: 8 });
-
+	test('event limit bounds an incomplete line without a separate line limit', () => {
+		const parser = new SSEParser(() => undefined, { maxEventBytes: 8 });
 		parser.feed(toUint8Array('data: '));
-		assert.throws(() => parser.feed(toUint8Array('123')), /SSE line exceeds the configured size limit/);
-
-		parser.feed(toUint8Array('data: x\n\n'));
-		assert.deepStrictEqual(events, [{ type: 'message', data: 'x' }]);
+		assert.throws(() => parser.feed(toUint8Array('123')), SSEParserLimitError);
 	});
 
 	test('rejects an event above the configured byte limit', () => {
 		const events: ISSEEvent[] = [];
-		const parser = new SSEParser(event => events.push(event), { maxLineBytes: 16, maxEventBytes: 12 });
+		const parser = new SSEParser(event => events.push(event), { maxEventBytes: 12 });
 
 		parser.feed(toUint8Array('data: 1\n'));
 		assert.throws(() => parser.feed(toUint8Array('data: 2\n')), /SSE event exceeds the configured size limit/);
 
 		parser.feed(toUint8Array('data: x\n\n'));
 		assert.deepStrictEqual(events, [{ type: 'message', data: 'x' }]);
+	});
+
+	test('counts a CRLF split across chunks against the configured event limit', () => {
+		const events: ISSEEvent[] = [];
+		const acceptedParser = new SSEParser(event => events.push(event), { maxEventBytes: 18 });
+		for (const chunk of ['data: 1\r', '\n', 'data: 2\r', '\n', '\r', '\n']) {
+			acceptedParser.feed(toUint8Array(chunk));
+		}
+		assert.deepStrictEqual(events, [{ type: 'message', data: '1\n2' }]);
+
+		const rejectedParser = new SSEParser(() => undefined, { maxEventBytes: 17 });
+		for (const chunk of ['data: 1\r', '\n', 'data: 2\r']) {
+			rejectedParser.feed(toUint8Array(chunk));
+		}
+		assert.throws(() => rejectedParser.feed(toUint8Array('\n')), /SSE event exceeds the configured size limit/);
+	});
+
+	test('does not impose limits on callers that do not opt in', () => {
+		const data = 'x'.repeat(1024 * 1024 + 1);
+		parser.feed(toUint8Array(`data: ${data}\n\n`));
+		assert.deepStrictEqual(receivedEvents, [{ type: 'message', data }]);
+	});
+
+	test('allows a large line below the configured event limit', () => {
+		const data = 'x'.repeat(1024 * 1024 + 1);
+		const events: ISSEEvent[] = [];
+		const parser = new SSEParser(event => events.push(event), { maxEventBytes: 2 * 1024 * 1024 });
+		parser.feed(toUint8Array(`data: ${data}\n\n`));
+		assert.deepStrictEqual(events, [{ type: 'message', data }]);
+	});
+
+	test('rejects invalid configured event limits', () => {
+		assert.throws(() => new SSEParser(() => undefined, { maxEventBytes: Number.NaN }), /limits must be non-negative safe integers/);
 	});
 
 	test('resets correctly', () => {
