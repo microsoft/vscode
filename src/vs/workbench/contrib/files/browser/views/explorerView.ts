@@ -406,7 +406,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 				// Update the collapse / expand  button state
 				this.updateAnyCollapsedContext();
 				// Find resource to focus from active editor input if set
-				this.selectActiveFile(true);
+				this.selectActiveFile();
 			}
 		}));
 
@@ -427,7 +427,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 
 		if (this.tree.getFocusedPart() === AbstractTreePart.Tree) {
 			const focused = this.tree.getFocus();
-			if (focused.length === 1 && this._autoReveal) {
+			if (focused.length === 1 && (this._autoReveal === true || this._autoReveal === 'force')) {
 				this.tree.reveal(focused[0], 0.5);
 			}
 		}
@@ -496,7 +496,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		}
 	}
 
-	private async selectActiveFile(reveal = this._autoReveal): Promise<void> {
+	private async selectActiveFile(): Promise<void> {
 		if (this._autoReveal) {
 			const activeFile = EditorResourceAccessor.getCanonicalUri(this.editorService.activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
 
@@ -507,7 +507,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 					// No action needed, active file is already focused and selected
 					return;
 				}
-				return this.explorerService.select(activeFile, reveal);
+				return this.explorerService.select(activeFile, this._autoReveal);
 			}
 		}
 	}
