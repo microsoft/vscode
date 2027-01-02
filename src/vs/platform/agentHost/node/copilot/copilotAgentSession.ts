@@ -14136,6 +14136,9 @@ export class CopilotAgentSession extends Disposable {
 		}));
 
 		store.add(wrapper.onUsage(e => {
+			if (isNextActionPredictionUsage(e.data)) {
+				return;
+			}
 			this._resumeSubagentForEvent(e);
 			if (!e.agentId && this._shouldDropLateRootTurnEvent('assistant.usage')) {
 				return;
@@ -14328,7 +14331,8 @@ export class CopilotAgentSession extends Disposable {
 		// Losing this re-emit to a turn that ended mid-flight costs only the session
 		// total's freshness; the turn's own cost was already reported synchronously.
 		store.add(wrapper.onUsage(async e => {
-			if (!e.agentId && this._shouldDropLateRootTurnEvent('assistant.usage')) {
+			const isPrediction = isNextActionPredictionUsage(e.data);
+			if (!e.agentId && !isPrediction && this._shouldDropLateRootTurnEvent('assistant.usage')) {
 				return;
 			}
 			const isSubagentEvent = !!this._parentToolCallIdForSubagentEvent(e);
@@ -14344,7 +14348,7 @@ export class CopilotAgentSession extends Disposable {
 			};
 			await this._refreshSessionUsageMetrics();
 			const attribution = isSubagentEvent ? undefined : await this._readContextAttribution();
-			if (!turnId) {
+			if (!turnId || (isPrediction && this._shouldDropLateRootTurnEvent('assistant.usage', true))) {
 				return;
 			}
 			// If the turn changed while we were awaiting, don't pollute the
@@ -16789,6 +16793,14 @@ function readCopilotUsage(raw: unknown): { totalNanoAiu: number } & Record<strin
 		return undefined;
 	}
 	return { ...(usage as Record<string, unknown>), totalNanoAiu };
+}
+
+/**
+ * Whether `assistant.usage` reports a suggestion Next Action Prediction drafted. It counts in the
+ * session total, but it is not the agent's usage: not a turn's cost, model or context.
+ */
+function isNextActionPredictionUsage(data: { readonly initiator?: string }): boolean {
+	return data.initiator === 'next-action-prediction';
 }
 
 /**
