@@ -24,6 +24,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
+import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService, IWorkspaceRecency } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
@@ -490,6 +491,7 @@ function createTestPicker(
 	instantiationService.stub(ISessionWorkspacesService, options?.sessionWorkspacesService ?? new TestSessionWorkspacesService());
 	instantiationService.stub(ILabelService, upcastPartial<ILabelService>({ getUriLabel: uri => uri.path }));
 	instantiationService.stub(IProductService, upcastPartial<IProductService>({ quality: options?.quality }));
+	instantiationService.stub(IDefaultAccountService, upcastPartial<IDefaultAccountService>({ resolveGitHubUrl: path => `https://github.com/${path}` }));
 	if (agentHostFilterService) {
 		instantiationService.stub(IAgentHostFilterService, agentHostFilterService);
 		instantiationService.stub(IWorkbenchLayoutService, layoutService ?? {});
@@ -9329,6 +9331,7 @@ function createTestablePicker(
 	instantiationService.stub(ISessionsRecentWorkspacesService, disposables.add(instantiationService.createInstance(SessionsRecentWorkspacesService)));
 	instantiationService.stub(ITelemetryService, NullTelemetryService);
 	instantiationService.stub(IProductService, upcastPartial<IProductService>({}));
+	instantiationService.stub(IDefaultAccountService, {});
 	return disposables.add(instantiationService.createInstance(TestablePicker, options));
 }
 
@@ -10673,6 +10676,7 @@ suite('WorkspacePicker - Tab discovery', () => {
 		instantiationService.stub(ISessionsRecentWorkspacesService, disposables.add(instantiationService.createInstance(SessionsRecentWorkspacesService)));
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
 		instantiationService.stub(IProductService, upcastPartial<IProductService>({}));
+		instantiationService.stub(IDefaultAccountService, {});
 		const picker = disposables.add(instantiationService.createInstance(TestablePicker, {}));
 		// Recent workspace group ('Cloud') is not added as a tab — only
 		// browse actions and the always-present Remote group contribute tabs.
