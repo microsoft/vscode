@@ -15,7 +15,6 @@ import { IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { getExtensionForMimeType, isTextStreamMime } from '../../../../../../base/common/mime.js';
 import { FileAccess, Schemas, matchesScheme, matchesSomeScheme } from '../../../../../../base/common/network.js';
 import { equals } from '../../../../../../base/common/objects.js';
-import * as osPath from '../../../../../../base/common/path.js';
 import { isMacintosh, isWeb } from '../../../../../../base/common/platform.js';
 import { dirname, extname, isEqual, joinPath } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -822,12 +821,8 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 						// Uri without scheme, such as a file path
 						await this._handleResourceOpening(tryDecodeURIComponent(data.href));
 					} else {
-						// uri with scheme
-						if (osPath.isAbsolute(data.href)) {
-							await this._openUri(URI.file(data.href));
-						} else {
-							await this._openUri(URI.parse(data.href));
-						}
+						// uri with scheme, or a Windows path whose drive letter looks like one
+						await this._openUri(await resolveOutputLink(data.href, this.pathService));
 					}
 					break;
 				}
@@ -2015,6 +2010,21 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 		this.pendingWebviewIdleCreationRequest.clear();
 		super.dispose();
 	}
+}
+
+/**
+ * Resolves a link that starts with a URI scheme or a Windows drive letter. Drive paths
+ * are resolved against the remote when there is one, because that is where the kernel runs.
+ */
+export async function resolveOutputLink(href: string, pathService: IPathService): Promise<URI> {
+	const path = await pathService.path;
+	if (!path.isAbsolute(href)) {
+		return URI.parse(href);
+	}
+
+	const uri = await pathService.fileURI(href);
+	const userHome = await pathService.userHome();
+	return userHome.scheme === Schemas.vscodeRemote ? uri.with({ scheme: userHome.scheme, authority: userHome.authority }) : uri;
 }
 
 function copyBufferIfNeeded(buffer: Uint8Array, transfer: ArrayBuffer[]): Uint8Array {
