@@ -52,7 +52,12 @@ export class ExtensionsWatcher extends Disposable {
 	}
 
 	private registerListeners(): void {
-		this._register(this.userDataProfilesService.onDidChangeProfiles(e => this.onDidChangeProfiles(e.added)));
+		this._register(this.userDataProfilesService.onDidChangeProfiles(e => {
+			for (const profile of e.removed) {
+				this.extensionsProfileWatchDisposables.deleteAndDispose(profile.id);
+			}
+			this.onDidChangeProfiles(e.added);
+		}));
 		this._register(this.extensionsProfileScannerService.onAddExtensions(e => this.onAddExtensions(e)));
 		this._register(this.extensionsProfileScannerService.onDidAddExtensions(e => this.onDidAddExtensions(e)));
 		this._register(this.extensionsProfileScannerService.onRemoveExtensions(e => this.onRemoveExtensions(e)));
