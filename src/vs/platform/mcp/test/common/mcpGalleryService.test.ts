@@ -793,3 +793,37 @@ suite('McpGalleryService - getMcpServer validation', () => {
 		});
 	});
 });
+
+suite('McpGalleryService - getReadme', () => {
+
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	const readmeUrl = 'https://raw.githubusercontent.com/owner/repo/main/README.md';
+
+	async function getReadmeFor(statusCode: number, body: string): Promise<string> {
+		const store = disposables.add(new DisposableStore());
+		const service = store.add(new McpGalleryService(new StatusRequestService(statusCode, body), {} as IFileService, new NullLogService(), createManifestService(manifest)));
+		try {
+			return await service.getReadme({ readmeUrl } as IGalleryMcpServer, CancellationToken.None);
+		} catch (error) {
+			return `error: ${error.message}`;
+		}
+	}
+
+	test('returns the README only for a successful response', async () => {
+		const results = await Promise.all([
+			getReadmeFor(200, '# Server'),
+			getReadmeFor(404, '404: Not Found'),
+			getReadmeFor(429, '429: Too Many Requests'),
+			getReadmeFor(500, '500: Internal Server Error'),
+			getReadmeFor(204, ''),
+		]);
+
+		assert.deepStrictEqual(results, [
+			'# Server',
+			`error: Failed to fetch README from ${readmeUrl}`,
+			`error: Failed to fetch README from ${readmeUrl}`,
+			`error: Failed to fetch README from ${readmeUrl}`,
+			`error: Failed to fetch README from ${readmeUrl}`,
+		]);
+	});
+});
