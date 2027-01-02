@@ -2001,7 +2001,7 @@ export interface ContextKeyInfo {
 
 export class RawContextKey<T extends ContextKeyValue> extends ContextKeyDefinedExpr {
 
-	private static _info: ContextKeyInfo[] = [];
+	private static readonly _info = new Map<string, ContextKeyInfo>();
 
 	static all(): IterableIterator<ContextKeyInfo> {
 		return RawContextKey._info.values();
@@ -2013,11 +2013,14 @@ export class RawContextKey<T extends ContextKeyValue> extends ContextKeyDefinedE
 		super(key, null);
 		this._defaultValue = defaultValue;
 
-		// collect all context keys into a central place
+		// collect all context keys into a central place, once per key since widgets create the same key for each instance
+		if (metaOrHide === true || RawContextKey._info.has(key)) {
+			return;
+		}
 		if (typeof metaOrHide === 'object') {
-			RawContextKey._info.push({ ...metaOrHide, key });
-		} else if (metaOrHide !== true) {
-			RawContextKey._info.push({ key, description: metaOrHide, type: defaultValue !== null && defaultValue !== undefined ? typeof defaultValue : undefined });
+			RawContextKey._info.set(key, { ...metaOrHide, key });
+		} else {
+			RawContextKey._info.set(key, { key, description: metaOrHide, type: defaultValue !== null && defaultValue !== undefined ? typeof defaultValue : undefined });
 		}
 	}
 

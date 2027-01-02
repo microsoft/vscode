@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { isLinux, isMacintosh, isWindows, isChromeOS } from '../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { ContextKeyExpr, ContextKeyExpression, implies } from '../../common/contextkey.js';
+import { ContextKeyExpr, ContextKeyExpression, implies, RawContextKey } from '../../common/contextkey.js';
 
 function createContext(ctx: any) {
 	return {
@@ -431,5 +431,23 @@ suite('ContextKeyExpr', () => {
 				ContextKeyExpr.has('vim.use<C-r>'),
 			)!
 		));
+	});
+});
+
+suite('RawContextKey', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('creating the same key again does not add another info', () => {
+		new RawContextKey<boolean>('test.rawContextKey.repeated', false, 'first');
+		new RawContextKey<boolean>('test.rawContextKey.repeated', false);
+		new RawContextKey<string>('test.rawContextKey.repeated', undefined, { type: 'string', description: 'second' });
+		new RawContextKey<string>('test.rawContextKey.other', undefined, { type: 'string', description: 'other' });
+		new RawContextKey<boolean>('test.rawContextKey.hidden', false, true);
+
+		assert.deepStrictEqual([...RawContextKey.all()].filter(info => info.key.startsWith('test.rawContextKey.')), [
+			{ key: 'test.rawContextKey.repeated', description: 'first', type: 'boolean' },
+			{ type: 'string', description: 'other', key: 'test.rawContextKey.other' },
+		]);
 	});
 });
