@@ -137,7 +137,7 @@ export class TerminalChatWidget extends Disposable {
 		this._container.classList.add('terminal-inline-chat');
 		this._terminalElement.appendChild(this._container);
 
-		this._inlineChatWidget = instantiationService.createInstance(
+		this._inlineChatWidget = this._register(instantiationService.createInstance(
 			TerminalInlineChatWidget,
 			{
 				location: ChatAgentLocation.Terminal,
@@ -167,7 +167,7 @@ export class TerminalChatWidget extends Disposable {
 					defaultMode: ChatMode.Ask
 				}
 			},
-		);
+		));
 		this._register(this._inlineChatWidget.chatWidget.onDidChangeViewModel(() => this._saveInputState()));
 		this._register(Event.any(
 			this._inlineChatWidget.onDidChangeHeight,
@@ -553,7 +553,7 @@ export class TerminalChatWidget extends Disposable {
 }
 
 
-class TerminalInlineChatWidget extends InlineChatWidget {
+export class TerminalInlineChatWidget extends InlineChatWidget {
 
 
 	constructor(
