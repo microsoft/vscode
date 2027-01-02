@@ -13,6 +13,10 @@ const testFileName = vscode.Uri.file('test.md');
 
 suite('markdown.engine', () => {
 	suite('rendering', () => {
+		function mathAnnotations(html: string) {
+			return Array.from(html.matchAll(/<annotation encoding="application\/x-tex">([^<]+)<\/annotation>/g), match => match[1]);
+		}
+
 		const input = '# hello\n\nworld!';
 		const output = '<h1 data-line="0" class="code-line" dir="auto" id="hello">hello</h1>\n'
 			+ '<p data-line="2" class="code-line" dir="auto">world!</p>\n';
@@ -26,6 +30,102 @@ suite('markdown.engine', () => {
 		test('Renders a string', async () => {
 			const engine = createNewMarkdownEngine();
 			assert.strictEqual((await engine.render(input)).html, output);
+		});
+
+		test('Renders inline and display math in HTML without interpreting jQuery in a table as math', async () => {
+			const markdown = '<div>$a &lt; b$ and $$c &#62; d$$</div>\n\n| Calls |\n|---|\n| $("#dialog").show() / $.getJSON |';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual({
+				formulas: mathAnnotations(html),
+				hasDisplay: html.includes('class="katex-display"'),
+				hasError: html.includes('katex-error'),
+				hasJQuery: html.includes('$.getJSON'),
+			}, { formulas: ['a &lt; b', 'c &gt; d'], hasDisplay: true, hasError: false, hasJQuery: true });
+		});
+
+		test('Preserves SVG labels, image text and programming dollars next to math', async () => {
+			const svg = '<svg><text>$x$</text><rect width="20" height="20"/></svg>';
+			const markdown = `${svg}\n\n<div>${svg}</div>\n\n<span>$5 <img src="p.png" alt="$"></span> ![graph $x$](p.png)\n\n$(this).hide(); $("#id").show() and $(y)$`;
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual({
+				svgCount: html.split(svg).length - 1,
+				imageAlt: Array.from(html.matchAll(/ alt="([^"]*)"/g), match => match[1]),
+				formulas: mathAnnotations(html),
+			}, { svgCount: 2, imageAlt: ['$', 'graph $x$'], formulas: ['(y)'] });
+		});
+
+		test('Distinguishes punctuation after padded math from shell parameters', async () => {
+			const markdown = 'What is $x $? Then echo $x $? Next $ z $.';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual({
+				formulas: mathAnnotations(html),
+				shell: html.includes('echo $x $?'),
+			}, { formulas: ['x ', ' z '], shell: true });
+		});
+
+		test('Keeps Markdown after multiline displays and prices inside image labels', async () => {
+			const markdown = '$$\nx\n$$ then **after** ![![$5](i.png) $ x $](o.png) and $ z $\n\n# End';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual({
+				formulas: mathAnnotations(html).map(tex => tex.trim()),
+				suffix: html.includes('then <strong>after</strong>'),
+				alt: html.match(/ alt="([^"]*)"/)?.[1],
+				heading: html.match(/<h1\b[^>]*data-line="(\d+)"[^>]*>End<\/h1>/)?.[1],
+			}, { formulas: ['x', 'z'], suffix: true, alt: '$5 $ x $', heading: '4' });
+		});
+
+		test('Tracks HTML context across split tags, implicit end tags and plaintext', async () => {
+			const markdown = [
+				'<div><code title="one\n\n<div>$x$">$y$</code></div>',
+				'<ul><li>one</ul>',
+				String.raw`$\text{\&lt;}$`,
+				'<div><plaintext>$x$</plaintext> $y$</div>',
+				'$$z$$',
+			].join('\n\n');
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual({
+				formulas: mathAnnotations(html),
+				literalCode: html.includes('$y$</code>'),
+				literalPlaintext: html.includes('$x$</plaintext> $y$'),
+				literalDisplay: html.includes('$$z$$'),
+			}, { formulas: [String.raw`\text{\&amp;lt;}`], literalCode: true, literalPlaintext: true, literalDisplay: true });
+		});
+
+		test('Preserves headings and multi-letter products after a display marker in a split attribute', async () => {
+			const markdown = '<div title="start\n\n$$\nliteral">\n\n# After\n\n$(AB) CD $ then $ z $';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual({
+				heading: html.match(/<h1\b[^>]*data-line="(\d+)"[^>]*>After<\/h1>/)?.[1],
+				formulas: mathAnnotations(html),
+				hasError: html.includes('katex-error'),
+			}, { heading: '5', formulas: ['(AB) CD ', ' z '], hasError: false });
+		});
+
+		test('Restores Markdown math after HTML in a quote or list item', async () => {
+			const probe = String.raw`$\text{\&amp;lt;}$`;
+			const markdown = `> <div>one\n\n${probe}\n\n- <div>two\n- ${probe}\n\n${probe}`;
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			const literal = String.raw`\text{\&amp;amp;lt;}`;
+			assert.deepStrictEqual(mathAnnotations(html), [literal, literal, literal]);
+		});
+
+		test('Renders comparisons inside formatted link labels', async () => {
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', '[<b>$a<b>c$</b>](url)');
+			assert.deepStrictEqual({
+				formulas: mathAnnotations(html),
+				boldTags: html.match(/<\/?b>/g),
+			}, { formulas: ['a&lt;b&gt;c'], boldTags: ['<b>', '</b>'] });
+		});
+
+		test('Keeps one source marker outside an HTML paragraph containing math', async () => {
+			const markdown = '# Heading\n\n<p>before $x$ between $$y$$ after</p>';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual({
+				markers: html.match(/<div\b/g)?.length,
+				markerBeforeParagraph: /<div\s+data-line="2" class="code-line"[^>]*><\/div>\s*<p>before /.test(html),
+				textBetweenFormulas: html.includes('</span> between <span '),
+				textAfterDisplay: html.includes('</span> after</p>'),
+			}, { markers: 1, markerBeforeParagraph: true, textBetweenFormulas: true, textAfterDisplay: true });
 		});
 	});
 

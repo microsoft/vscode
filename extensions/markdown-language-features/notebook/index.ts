@@ -122,11 +122,42 @@ const allowedSvgTags = Object.freeze([
 	'vkern',
 ]);
 
+// KaTeX's visual HTML is aria-hidden. Keep its presentation MathML for assistive technology.
+const allowedMathMlTags = Object.freeze([
+	'math',
+	'menclose',
+	'mfrac',
+	'mi',
+	'mlabeledtr',
+	'mn',
+	'mo',
+	'mover',
+	'mpadded',
+	'mphantom',
+	'mroot',
+	'mrow',
+	'mspace',
+	'msqrt',
+	'mstyle',
+	'msub',
+	'msubsup',
+	'msup',
+	'mtable',
+	'mtd',
+	'mtext',
+	'mtr',
+	'munder',
+	'munderover',
+]);
+
 const sanitizerOptions: DOMPurifyConfig = {
 	ALLOWED_TAGS: [
 		...allowedHtmlTags,
 		...allowedSvgTags,
+		...allowedMathMlTags,
 	],
+	// Otherwise DOMPurify unwraps the annotation and exposes the TeX a second time.
+	ADD_FORBID_CONTENTS: ['annotation'],
 };
 
 export const activate: ActivationFunction<void> = (ctx) => {
