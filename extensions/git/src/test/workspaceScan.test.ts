@@ -131,6 +131,16 @@ suite('git workspace scan', () => {
 		assert.deepStrictEqual(getOpenRepositories(), { feature: 'worktree', lib: 'submodule' });
 	});
 
+	test('does not run git on scanned folders without a .git entry', async () => {
+		await getConfiguration().update('detectSubmodules', false, ConfigurationTarget.Global);
+		// Running git in this folder would resolve to, and open, the parent repository
+		await fs.promises.mkdir(path.join(root, 'src'));
+
+		await scan();
+
+		assert.deepStrictEqual(getOpenRepositories(), { feature: 'worktree' });
+	});
+
 	test('opens a submodule or a worktree that is opened directly when git.detectSubmodules is disabled', async () => {
 		await getConfiguration().update('detectSubmodules', false, ConfigurationTarget.Global);
 
