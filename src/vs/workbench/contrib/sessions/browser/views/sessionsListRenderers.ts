@@ -1446,6 +1446,7 @@ export interface ISessionItemTemplate {
 	readonly hoverDelegate: IHoverDelegate;
 	readonly externalApplicationBadge: HTMLElement;
 	readonly externalApplicationBadgeLabel: HTMLElement;
+	readonly remoteIcon: HTMLElement;
 	/** While searching, the search hint of a row without a details row. */
 	readonly titleSearchHint: HTMLElement;
 	readonly titleInputContainer: HTMLElement;
@@ -1610,6 +1611,11 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		const externalApplicationBadge = DOM.append(titleRow, $('span.session-external-application-badge.session-external-application-badge-title'));
 		externalApplicationBadge.setAttribute('aria-hidden', 'true');
 		const externalApplicationBadgeLabel = DOM.append(externalApplicationBadge, $('span.session-external-application-badge-label'));
+		// Remote-host marker: a plain remote icon (the list's own remote glyph)
+		// shown when the session's agent executes on another machine. The row's
+		// hover names the environment; the icon is the scannable signal.
+		const remoteIcon = DOM.append(titleRow, $('.session-remote-icon' + ThemeIcon.asCSSSelector(Codicon.remote)));
+		remoteIcon.setAttribute('aria-hidden', 'true');
 		// The row's ARIA label names the search hint.
 		const titleSearchHint = DOM.append(titleRow, $('span.session-search-hint.session-search-hint-title', { 'aria-hidden': 'true' }));
 		const titleInputContainer = DOM.append(titleRow, $('.session-title-input.session-inline-rename-input'));
@@ -1707,7 +1713,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			}));
 		}
 
-		return { container, statusIcon, inlineStatusIcon, inlineStatusContainer, title, titleRow, hoverDelegate, externalApplicationBadge, externalApplicationBadgeLabel, titleSearchHint, titleInputContainer, compactHoverDescription, titleToolbar, renderedSession, pendingVoiceIndicator, attentionIndicator, comparisonAttemptStatus, comparisonAttemptStatusLabel, detailsRow, approvalRow, approvalLabel, approvalButtonContainer, inputNeededRow, inputNeededLabel, ciRow, ciLabel, ciButtonContainer, contextKeyService, statusContext, isReadContext, isArchivedContext, isQuickChatContext, supportsMultipleChatsContext, supportsDeleteContext, disposables, elementDisposables };
+		return { container, statusIcon, inlineStatusIcon, inlineStatusContainer, title, titleRow, hoverDelegate, externalApplicationBadge, externalApplicationBadgeLabel, remoteIcon, titleSearchHint, titleInputContainer, compactHoverDescription, titleToolbar, renderedSession, pendingVoiceIndicator, attentionIndicator, comparisonAttemptStatus, comparisonAttemptStatusLabel, detailsRow, approvalRow, approvalLabel, approvalButtonContainer, inputNeededRow, inputNeededLabel, ciRow, ciLabel, ciButtonContainer, contextKeyService, statusContext, isReadContext, isArchivedContext, isQuickChatContext, supportsMultipleChatsContext, supportsDeleteContext, disposables, elementDisposables };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionItemTemplate): void {
@@ -2096,6 +2102,19 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			const titleText = comparisonAttemptLabel ?? this.rowConfig.getTitle?.(element, reader) ?? element.title.read(reader);
 			template.title.set(titleText, matches);
 		}));
+		// Remote-host marker — the environment is fixed for the session's life,
+		// but the host's label is not: it is resolved when the hover opens so a
+		// renamed host never shows a stale name.
+		const remoteEnvironmentLabel = element.environment !== 'local'
+			? this.sessionsProvidersService.getProvider(element.providerId)?.environment.label
+			: undefined;
+		template.remoteIcon.style.display = remoteEnvironmentLabel ? '' : 'none';
+		if (remoteEnvironmentLabel) {
+			template.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(template.remoteIcon, () => {
+				const label = this.sessionsProvidersService.getProvider(element.providerId)?.environment.label ?? remoteEnvironmentLabel;
+				return { content: localize('sessionRemoteIconHover', "This session's agent runs on {0}.", label) };
+			}));
+		}
 		const removeHighPriority = this.options.removeHighPriority;
 		const isHighPriority = this.rowConfig.highPrioritySessionIds?.map(ids => !!ids?.has(element.sessionId));
 		if (removeHighPriority && isHighPriority) {

@@ -421,6 +421,8 @@ export class SessionChatInputToolbar extends Disposable {
 	private readonly _referenceSections: IObservable<readonly IChatPillSection[]>;
 	/** Customization sections shown in the customizations pill. */
 	private readonly _customizationSections: IObservable<readonly IChatPillSection[]>;
+	/** Host section shown in the host pill; empty while the session runs on the local machine. */
+	private readonly _hostSections: IObservable<readonly IChatPillSection[]>;
 
 	/** The chat the pills act on, with its session, which a host of the main window outside its panes activates the pane of. */
 	private _actionTarget(): IActionTarget {
@@ -495,6 +497,33 @@ export class SessionChatInputToolbar extends Disposable {
 			derived(this, reader => this._chat.read(reader)?.customizations?.read(reader) ?? []),
 			derived(this, reader => this._session.read(reader)?.workspace.read(reader)?.folders ?? [])));
 		this._customizationSections = sessionCustomizations.sections;
+
+		// The host pill names the machine the session's agent executes on. It is
+		// suppressed for local sessions, where a pill would repeat what the user
+		// already knows; remote and cloud hosts are listed under their environment label.
+		// Providers fire when a renamed host updates its label, so the pill re-reads it.
+		const hostProviderChanges = observableSignalFromEvent(this, sessionsProvidersService.onDidChangeProviders);
+		this._hostSections = derived(this, reader => {
+			hostProviderChanges.read(reader);
+			const session = this._session.read(reader);
+			if (!session || session.environment === 'local') {
+				return [];
+			}
+			const environmentLabel = sessionsProvidersService.getProvider(session.providerId)?.environment.label;
+			if (!environmentLabel) {
+				return [];
+			}
+			return [{
+				title: localize('sessionChatPills.host', "Host"),
+				entries: [{
+					id: `host:${session.environment}`,
+					label: environmentLabel,
+					icon: Codicon.remote,
+					tooltip: localize('sessionChatPills.hostHover', "This session's agent runs on {0}. Commands and file paths use that machine's operating system and native path syntax, not the client machine's.", environmentLabel),
+					open: () => { /* informational pill: the hover carries the detail */ },
+				}],
+			}];
+		});
 
 		const pillsVisible = derived(this, reader => this._debugData.read(reader) !== undefined || !this._isSubagentChat.read(reader));
 		this._backgroundActivities = this._register(instantiationService.createInstance(SessionBackgroundActivitiesControl, this._session, this._chat, pillsEnabled, constObservable(true)));
@@ -771,6 +800,7 @@ export class SessionChatInputToolbar extends Disposable {
 			browsers: { sections: this._browsers.sections },
 			subagents: this._backgroundActivities,
 			backgroundShells,
+			host: { sections: this._hostSections },
 		}, SESSION_CHAT_PILL_KINDS, pinScope));
 		const actionRunner = this._register(new SessionActivatingActionRunner(this._sessionHost, this._sessionsService, () => this._actionTarget()));
 		this._inputPills = this._register(instantiationService.createInstance(ChatInputPills, undefined, {

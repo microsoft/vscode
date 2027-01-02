@@ -9,6 +9,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { $, addDisposableGenericMouseDownListener, addDisposableListener, addStandardDisposableListener, DisposableResizeObserver, EventHelper, EventType, getWindow, isMouseEvent } from '../../../../../base/browser/dom.js';
 import { IconLabel } from '../../../../../base/browser/ui/iconLabel/iconLabel.js';
+import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
 import { IKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
@@ -17,6 +18,7 @@ import { autorun, derived, IObservable, IReader, observableValue } from '../../.
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { localize } from '../../../../../nls.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { ISessionHost, sessionMenuArgs } from '../../../../services/sessions/browser/sessionHost.js';
 import { getChatCapabilities, getUntitledSessionTitle, IChat, ISession, isSessionCreated, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -98,6 +100,8 @@ export class SessionHeaderBar extends Disposable {
 	private readonly _titleTextEl: HTMLElement;
 	private readonly _titleLabel: IconLabel;
 	private _titlePath = '';
+	private readonly _remoteEl: HTMLElement;
+	private _remoteHoverContent: string | undefined;
 	private readonly _toolbar: MenuWorkbenchToolBar;
 	private readonly _titleActionsEl: HTMLElement;
 
@@ -166,6 +170,7 @@ export class SessionHeaderBar extends Disposable {
 		@IContextMenuService private readonly _contextMenuService: IContextMenuService,
 		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
+		@ISessionsProvidersService private readonly _sessionsProvidersService: ISessionsProvidersService,
 		@IConfigurationService configurationService: IConfigurationService,
 		@IHoverService hoverService: IHoverService,
 		@ISessionHost private readonly _sessionHost: ISessionHost,
@@ -183,6 +188,25 @@ export class SessionHeaderBar extends Disposable {
 		this._iconEl = $('.chat-composite-bar-session-icon');
 		header.appendChild(this._iconEl);
 		this._statusIcon = this._register(instantiationService.createInstance(SessionStatusIcon, this._iconEl));
+
+		// Remote-host affordance: a session whose agent executes on a remote host
+		// (WSL/SSH/tunnel/...) says so next to its title, mirroring the remote
+		// grouping icon the sessions list uses for the same fact. The span itself
+		// carries the accessible name; only the decorative glyph hides from
+		// assistive technology, and the hover opens from the keyboard too.
+		this._remoteEl = $('span.chat-composite-bar-session-remote');
+		this._remoteEl.tabIndex = 0;
+		const remoteGlyph = renderIcon(Codicon.remote);
+		remoteGlyph.setAttribute('aria-hidden', 'true');
+		this._remoteEl.appendChild(remoteGlyph);
+		header.appendChild(this._remoteEl);
+		this._register(hoverService.setupDelayedHover(this._remoteEl, () => ({
+			content: this._remoteHoverContent ?? '',
+			style: HoverStyle.Pointer,
+		}), { setupKeyboardEvents: true }));
+		// Renaming a remote host keeps the session object, so the label is only
+		// fresh if the badge re-reads the provider when providers change.
+		this._register(this._sessionsProvidersService.onDidChangeProviders(() => this._updateRemoteBadge(this._session)));
 
 		const main = $('.chat-composite-bar-header-main');
 		header.appendChild(main);
@@ -405,6 +429,7 @@ export class SessionHeaderBar extends Disposable {
 		this._menuActionArgs.splice(0, this._menuActionArgs.length, ...(session ? sessionMenuArgs(session, undefined, this._sessionHost) : []));
 		this._toolbar.context = session;
 		this._statusIcon.reset();
+		this._updateRemoteBadge(session);
 
 		const store = new DisposableStore();
 		this._sessionDisposables.value = store;
@@ -444,6 +469,25 @@ export class SessionHeaderBar extends Disposable {
 
 	private _updateVisibility(): void {
 		this._applyVisibility((this._sessionIsCreated || this._isDraft) && this._requestedVisible);
+	}
+
+	/**
+	 * Shows the remote-host icon when the session's agent executes somewhere
+	 * other than this machine; the icon's hover names the environment.
+	 */
+	private _updateRemoteBadge(session: ISession | undefined): void {
+		const label = session && session.environment !== 'local'
+			? this._sessionsProvidersService.getProvider(session.providerId)?.environment?.label
+			: undefined;
+		this._remoteHoverContent = label
+			? localize('sessionHeaderBar.remoteHover', "This session's agent runs on {0}. Commands and file paths use that machine's operating system and native path syntax.", label)
+			: undefined;
+		if (label) {
+			this._remoteEl.setAttribute('aria-label', localize('sessionHeaderBar.remoteAria', "Runs on {0}", label));
+		} else {
+			this._remoteEl.removeAttribute('aria-label');
+		}
+		this._remoteEl.style.display = label ? '' : 'none';
 	}
 
 	private _updateHeader(

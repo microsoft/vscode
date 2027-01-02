@@ -142,3 +142,20 @@ export const sessionBackgroundShellsPillOptions: IChatDropdownPillOptions = {
 	singleEntry: ChatPillSingleEntry.Summary,
 	openHoverOnSelect: true,
 };
+
+/**
+ * The host pill: names the remote host the session's agent executes on. A
+ * single host is rendered inline (icon + host label) so the fact reads without
+ * opening anything.
+ */
+export const sessionHostPillOptions: IChatDropdownPillOptions = {
+	widgetId: 'sessionHost',
+	icon: Codicon.remote,
+	title: localize('sessionHost.title', "Host"),
+	summaryLabel: count => count === 1
+		? localize('sessionHost.countSingle', "1 Host")
+		: localize('sessionHost.count', "{0} Hosts", count),
+	summaryAriaLabel: count => count === 1
+		? localize('sessionHost.showSingle', "Show 1 host")
+		: localize('sessionHost.show', "Show {0} hosts", count),
+};

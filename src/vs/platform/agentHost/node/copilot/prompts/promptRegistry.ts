@@ -61,6 +61,16 @@ export interface IAgentHostPromptContext {
 	 * from the chat's recorded `workspaceless` decision.
 	 */
 	workspaceless: boolean;
+
+	/**
+	 * One-line description of a Remote-window working directory (a UNC path into
+	 * WSL), or `undefined` while the session runs entirely on the local machine.
+	 * When set, the resolved system message gets a remote-window note appended
+	 * (see `describeRemoteWindowContext`) so the agent does not read the SDK's
+	 * `Operating System` line as describing the working directory's filesystem.
+	 * Set by the launcher from the session's working directory.
+	 */
+	remoteWindowContext?: string;
 }
 
 /**
@@ -159,7 +169,13 @@ export class AgentHostPromptRegistry {
 		const config = this._withUniversalSections(this._resolveModelConfig(model, context), context);
 		const withWorkspacelessScratch = this._withWorkspacelessScratch(config, context);
 		const withProgressUpdates = this._withProgressUpdates(withWorkspacelessScratch, model, context);
-		return appendSystemMessageContent(withProgressUpdates, AGENT_HOST_FILE_LINK_INSTRUCTIONS);
+		// The remote-window note composes on top of whatever the base config
+		// carries — including a `replace` prompt — beside the environment facts
+		// the SDK renders, so it is appended before the universal file-link tail.
+		const withRemoteWindow = context.remoteWindowContext
+			? appendSystemMessageContent(withProgressUpdates, context.remoteWindowContext)
+			: withProgressUpdates;
+		return appendSystemMessageContent(withRemoteWindow, AGENT_HOST_FILE_LINK_INSTRUCTIONS);
 	}
 
 	/**

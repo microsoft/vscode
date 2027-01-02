@@ -32,6 +32,7 @@ import { SessionHeaderBar } from '../../../browser/parts/sessionHeaderBar.js';
 import { AGENTS_CHAT_PART_CLOSE_CHAT_COMMAND_ID, CLOSE_CHAT_COMMAND_ID } from '../../../common/sessionCommands.js';
 import { SessionHeaderTargetsChatContext, SessionToolbarShowsSessionContext } from '../../../common/contextkeys.js';
 import { ISessionsListModelService } from '../../../browser/sessionsListModelService.js';
+import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { ISessionsService } from '../../../browser/sessionsService.js';
 import { ChatOriginKind, IChat, ISession, ISessionCapabilities, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { LegacyFakePaneState, testPaneContentOf } from '../sessionHostTestUtils.js';
@@ -74,6 +75,10 @@ function createHarness(disposables: Pick<DisposableStore, 'add'>, capabilities: 
 				closedSessions.push(session.sessionId);
 			}
 		}
+	}());
+	instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
+		override readonly onDidChangeProviders = Event.None;
+		override getProvider() { return undefined; }
 	}());
 
 	const mainChat = new class extends mock<IChat>() {
