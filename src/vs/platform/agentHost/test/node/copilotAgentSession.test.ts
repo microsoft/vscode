@@ -42870,11 +42870,13 @@ Use the attached image as context.
 			}, { sessionId: 'test-session-1' });
 			await lookupStarted.p;
 			session.cancelMcpServerAuthentication(id);
+			// The request settles without waiting for the lookup; `undefined` when it is still waiting.
+			const result = await raceTimeout(authPromise, 100);
 			lookupGate.complete();
+			await timeout(0);
 
 			assert.deepStrictEqual({
-				// `undefined` when the request is still waiting.
-				result: await raceTimeout(authPromise, 100),
+				result,
 				published: getActions(signals).filter(action => action.type === ActionType.SessionCustomizationUpdated && hasKey(action.customization, { state: true }) && action.customization.state.kind === McpServerStatus.AuthRequired).length,
 			}, {
 				result: { kind: 'cancelled' },

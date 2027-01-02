@@ -7416,9 +7416,9 @@ export class CopilotAgentSession extends Disposable {
 			pending.ownershipResolved = this._classifyPendingMcpAuthRequest(request.requestId, pending);
 		}
 		// Metadata that names another resource is still used for the GitHub MCP server, which takes a lookup to recognize.
-		// The request is registered first, so Stop, disable and abort can settle it during that lookup.
+		// The request is registered first and the lookup races it, so Stop, disable and abort settle it without waiting for the lookup.
 		if (unverified) {
-			await this._adoptGitHubMcpServerMetadata(request, pending, unverified);
+			await Promise.race([this._adoptGitHubMcpServerMetadata(request, pending, unverified), result]);
 			if (this._pendingMcpAuthRequests.getMetadata(request.requestId) !== pending) {
 				return await result;
 			}
