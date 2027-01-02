@@ -12589,6 +12589,47 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+	test('counts Next Action Prediction usage in the session total only, not as the turn\'s usage', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-usage');
+		mockSession.fire('assistant.usage', {
+			model: 'claude-sonnet-4.6',
+			inputTokens: 10,
+			outputTokens: 20,
+			cost: 2,
+			copilotUsage: { totalNanoAiu: 500_000_000, tokenDetails: [] },
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		await timeout(0);
+		mockSession.fire('assistant.usage', {
+			model: 'gpt-6.1-sol',
+			inputTokens: 5000,
+			outputTokens: 30,
+			initiator: 'next-action-prediction',
+			interactionType: 'conversation-background',
+			copilotUsage: { totalNanoAiu: 300_000_000, tokenDetails: [] },
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		await timeout(0);
+
+		const usageActions = signals
+			.filter((s): s is IAgentActionSignal => s.kind === 'action')
+			.map(s => s.action)
+			.filter(a => a.type === ActionType.ChatUsage);
+		assert.deepStrictEqual(withoutModelCallDiagnostics(usageActions.at(-1)?.usage), {
+			inputTokens: 10,
+			outputTokens: 20,
+			model: 'claude-sonnet-4.6',
+			cacheReadTokens: undefined,
+			_meta: {
+				cost: 2,
+				copilotUsage: { totalNanoAiu: 500_000_000, sessionTotalNanoAiu: 800_000_000 },
+				turnTokenTotals: [{ model: 'claude-sonnet-4.6', inputTokens: 10, cachedTokens: 0, outputTokens: 20 }],
+				directTurnTokenTotals: [{ model: 'claude-sonnet-4.6', inputTokens: 10, cachedTokens: 0, outputTokens: 20 }],
+				directCopilotUsage: { totalNanoAiu: 500_000_000 },
+			},
+		});
+	});
+
 	test('restores non-Opus prompt cache expiration from usage metrics on initialize', async () => {
 		const cacheExpiresAt = '2026-07-24T12:00:00.000Z';
 		const { dispatchedActions } = await createAgentSession(disposables, {
