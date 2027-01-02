@@ -88,7 +88,7 @@ export const enum RemoteTerminalChannelRequest {
 	SetTerminalLayoutInfo = '$setTerminalLayoutInfo',
 	SerializeTerminalState = '$serializeTerminalState',
 	ReviveTerminalProcesses = '$reviveTerminalProcesses',
-	GetRevivedPtyNewId = '$getRevivedPtyNewId',
+	ResolveTerminalEditor = '$resolveTerminalEditor',
 	SetUnicodeVersion = '$setUnicodeVersion',
 	SetNextCommandId = '$setNextCommandId',
 	ReduceConnectionGraceTime = '$reduceConnectionGraceTime',

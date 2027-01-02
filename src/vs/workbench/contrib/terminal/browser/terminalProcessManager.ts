@@ -313,10 +313,11 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 
 				const shouldPersist = ((this._configurationService.getValue(TaskSettingId.Reconnection) && shellLaunchConfig.reconnectionProperties) || !shellLaunchConfig.isFeatureTerminal) && this._terminalConfigurationService.config.enablePersistentSessions && !shellLaunchConfig.isTransient;
 				if (shellLaunchConfig.attachPersistentProcess) {
-					const result = await backend.attachToProcess(shellLaunchConfig.attachPersistentProcess.id);
+					const { id, pid, findRevivedId, terminalSessionId } = shellLaunchConfig.attachPersistentProcess;
+					const result = findRevivedId ? await backend.attachToRevivedProcess(id, pid, terminalSessionId) : await backend.attachToProcess(id);
 					if (result) {
 						newProcess = result;
-						isLiveAttachment = !result.isRevived && shellLaunchConfig.attachPersistentProcess.pid > 0;
+						isLiveAttachment = !result.isRevived && pid > 0;
 						if (this._extEnvironmentVariableCollection) {
 							this._onEnvironmentVariableCollectionChange();
 						}
@@ -373,8 +374,8 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 				}
 			} else {
 				if (shellLaunchConfig.attachPersistentProcess) {
-					const { id, pid, findRevivedId } = shellLaunchConfig.attachPersistentProcess;
-					const result = findRevivedId ? await backend.attachToRevivedProcess(id, pid) : await backend.attachToProcess(id);
+					const { id, pid, findRevivedId, terminalSessionId } = shellLaunchConfig.attachPersistentProcess;
+					const result = findRevivedId ? await backend.attachToRevivedProcess(id, pid, terminalSessionId) : await backend.attachToProcess(id);
 					if (result) {
 						newProcess = result;
 						isLiveAttachment = !(result.isRevived ?? findRevivedId) && pid > 0;
@@ -416,7 +417,8 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 		}
 
 		this._process = newProcess;
-		// Don't report the previous shell's pid for the new process before it's ready
+		// Don't report the previous shell's PID or session while the new process starts.
+		this._processTraits = undefined;
 		this.shellProcessId = undefined;
 		this._setProcessState(ProcessState.Launching);
 

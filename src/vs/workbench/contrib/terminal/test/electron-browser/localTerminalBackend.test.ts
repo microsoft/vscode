@@ -54,7 +54,10 @@ suite('LocalTerminalBackend', () => {
 			onPtyHostUnresponsive: Event.None,
 			onPtyHostResponsive: Event.None,
 			onPtyHostRequestResolveVariables: Event.None,
-			getRevivedPtyNewId: async (_workspaceId: string, id: number) => revivedIds.get(id),
+			resolveTerminalEditor: async (_workspaceId: string, id: number) => {
+				const newId = revivedIds.get(id);
+				return newId === undefined ? undefined : { id: newId, isRevived: true };
+			},
 			attachToProcess: async (id: number, pid?: number) => {
 				attachRequests.push([id, pid]);
 				const livePid = livePids.get(id);
@@ -90,6 +93,7 @@ suite('LocalTerminalBackend', () => {
 			originalWithUnknownPid: await attach(() => backend.attachToRevivedProcess(3, 0)),
 			originalWithNegativePid: await attach(() => backend.attachToRevivedProcess(3, -1)),
 			originalMissing: await attach(() => backend.attachToRevivedProcess(4, 404)),
+			expiredSession: await attach(() => backend.attachToRevivedProcess(3, 303, 'expired')),
 			attachById: await attach(() => backend.attachToProcess(3)),
 		}, {
 			revivedWithNewId: { attachedId: 1, isRevived: true, requests: [[1, undefined]] },
@@ -100,6 +104,7 @@ suite('LocalTerminalBackend', () => {
 			originalWithUnknownPid: { attachedId: 3, isRevived: false, requests: [[3, undefined]] },
 			originalWithNegativePid: { attachedId: 3, isRevived: false, requests: [[3, undefined]] },
 			originalMissing: { attachedId: undefined, isRevived: undefined, requests: [[4, 404]] },
+			expiredSession: { attachedId: undefined, isRevived: undefined, requests: [] },
 			attachById: { attachedId: 3, isRevived: false, requests: [[3, undefined]] },
 		});
 	});

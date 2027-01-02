@@ -37,10 +37,11 @@ export class TerminalInputSerializer implements IEditorSerializer {
 	private _toJson(instance: ITerminalInstance): ISerializedTerminalEditorInput {
 		return {
 			id: instance.persistentProcessId!,
+			terminalSessionId: instance.terminalSessionId,
 			pid: instance.processId || 0,
 			title: instance.title,
 			titleSource: instance.titleSource,
-			cwd: '',
+			cwd: instance.cwd ?? '',
 			icon: instance.icon,
 			color: instance.color,
 			hasChildProcesses: instance.hasChildProcesses,

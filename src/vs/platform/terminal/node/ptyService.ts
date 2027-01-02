@@ -10,10 +10,11 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { IProcessEnvironment, isLinux, isWindows, OperatingSystem, OS } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
+import { generateUuid } from '../../../base/common/uuid.js';
 import { getSystemShell } from '../../../base/node/shell.js';
 import { ILogService, LogLevel } from '../../log/common/log.js';
 import { RequestStore } from '../common/requestStore.js';
-import { IProcessDataEvent, IProcessReadyEvent, IPtyService, IRawTerminalInstanceLayoutInfo, IReconnectConstants, IShellLaunchConfig, ITerminalInstanceLayoutInfoById, ITerminalLaunchError, ITerminalsLayoutInfo, ITerminalTabLayoutInfoById, TerminalIcon, IProcessProperty, TitleEventSource, ProcessPropertyType, IProcessPropertyMap, IFixedTerminalDimensions, IPersistentTerminalProcessLaunchConfig, ICrossVersionSerializedTerminalState, ISerializedTerminalState, ITerminalProcessOptions, IPtyHostLatencyMeasurement, type IPtyServiceContribution, PosixShellType, ITerminalLaunchResult } from '../common/terminal.js';
+import { IProcessDataEvent, IProcessReadyEvent, IResolvedTerminalEditor, IPtyService, IRawTerminalInstanceLayoutInfo, IReconnectConstants, IShellLaunchConfig, ITerminalInstanceLayoutInfoById, ITerminalLaunchError, ITerminalsLayoutInfo, ITerminalTabLayoutInfoById, TerminalIcon, IProcessProperty, TitleEventSource, ProcessPropertyType, IProcessPropertyMap, IFixedTerminalDimensions, IPersistentTerminalProcessLaunchConfig, ICrossVersionSerializedTerminalState, ISerializedTerminalState, ITerminalProcessOptions, IPtyHostLatencyMeasurement, type IPtyServiceContribution, PosixShellType, ITerminalLaunchResult } from '../common/terminal.js';
 import { TerminalDataBufferer } from '../common/terminalDataBuffering.js';
 import { escapeNonWindowsPath } from '../common/terminalEnvironment.js';
 import type { ISerializeOptions, SerializeAddon as XtermSerializeAddon } from '@xterm/addon-serialize';
@@ -101,7 +102,7 @@ export class PtyService extends Disposable implements IPtyService {
 	private readonly _ptys: Map<number, PersistentTerminalProcess> = new Map();
 	private readonly _workspaceLayoutInfos = new Map<WorkspaceId, ISetTerminalLayoutInfoArgs>();
 	private readonly _detachInstanceRequestStore: RequestStore<IProcessDetails | undefined, { workspaceId: string; instanceId: number }>;
-	private readonly _revivedPtyIdMap: Map<string, { newId: number; state: ISerializedTerminalState }> = new Map();
+	private readonly _revivedPtyIdMap: Map<string, number> = new Map();
 
 	// #region Pty service contribution RPC calls
 
@@ -236,6 +237,7 @@ export class PtyService extends Disposable implements IPtyService {
 				promises.push(Promises.withAsyncBody<ISerializedTerminalState>(async r => {
 					r({
 						id: persistentProcessId,
+						terminalSessionId: persistentProcess.terminalSessionId,
 						shellLaunchConfig: persistentProcess.shellLaunchConfig,
 						processDetails: await this._buildProcessDetails(persistentProcessId, persistentProcess),
 						processLaunchConfig: persistentProcess.processLaunchOptions,
@@ -282,6 +284,7 @@ export class PtyService extends Disposable implements IPtyService {
 		// TODO: We may at some point want to show date information in a hover via a custom sequence:
 		//   new Date(terminal.timestamp).toLocaleDateString(dateTimeFormatLocale)
 		//   new Date(terminal.timestamp).toLocaleTimeString(dateTimeFormatLocale)
+		const oldId = this._getRevivingProcessId(workspaceId, terminal.id);
 		const newId = await this.createProcess(
 			{
 				...terminal.shellLaunchConfig,
@@ -301,12 +304,10 @@ export class PtyService extends Disposable implements IPtyService {
 			true,
 			terminal.processDetails.workspaceId,
 			terminal.processDetails.workspaceName,
-			true,
-			terminal.replayEvent.events[0].data
+			{ oldId, buffer: terminal.replayEvent.events[0].data, terminalSessionId: terminal.terminalSessionId }
 		);
 		// Don't start the process here as there's no terminal to answer CPR
-		const oldId = this._getRevivingProcessId(workspaceId, terminal.id);
-		this._revivedPtyIdMap.set(oldId, { newId, state: terminal });
+		this._revivedPtyIdMap.set(oldId, newId);
 		this._logService.info(`Revived process, old id ${oldId} -> new id ${newId}`);
 	}
 
@@ -328,31 +329,35 @@ export class PtyService extends Disposable implements IPtyService {
 		shouldPersist: boolean,
 		workspaceId: string,
 		workspaceName: string,
-		isReviving?: boolean,
-		rawReviveBuffer?: string
+		revival?: { oldId: string; buffer: string; terminalSessionId?: string }
 	): Promise<number> {
 		if (shellLaunchConfig.attachPersistentProcess) {
 			throw new Error('Attempt to create a process when attach object was provided');
 		}
 		const id = ++this._lastPtyId;
+		const terminalSessionId = revival?.terminalSessionId ?? generateUuid();
+		const oldId = revival?.oldId;
 		const process = new TerminalProcess(shellLaunchConfig, cwd, cols, rows, env, executableEnv, options, this._logService, this._productService);
 		const processLaunchOptions: IPersistentTerminalProcessLaunchConfig = {
 			env,
 			executableEnv,
 			options
 		};
-		const persistentProcess = new PersistentTerminalProcess(id, process, workspaceId, workspaceName, shouldPersist, cols, rows, processLaunchOptions, unicodeVersion, this._reconnectConstants, this._logService, isReviving && isString(shellLaunchConfig.initialText) ? shellLaunchConfig.initialText : undefined, rawReviveBuffer, shellLaunchConfig.icon, shellLaunchConfig.color, shellLaunchConfig.name, shellLaunchConfig.fixedDimensions);
+		const persistentProcess = new PersistentTerminalProcess(id, terminalSessionId, process, workspaceId, workspaceName, shouldPersist, cols, rows, processLaunchOptions, unicodeVersion, this._reconnectConstants, this._logService, revival && isString(shellLaunchConfig.initialText) ? shellLaunchConfig.initialText : undefined, revival?.buffer, shellLaunchConfig.icon, shellLaunchConfig.color, shellLaunchConfig.name, shellLaunchConfig.fixedDimensions);
 		process.onProcessExit(event => {
 			for (const contrib of this._contributions) {
 				contrib.handleProcessDispose(id);
 			}
 			persistentProcess.dispose();
 			this._ptys.delete(id);
+			if (oldId !== undefined && this._revivedPtyIdMap.get(oldId) === id) {
+				this._revivedPtyIdMap.delete(oldId);
+			}
 			this._onProcessExit.fire({ id, event });
 		});
 		persistentProcess.onProcessData(event => this._onProcessData.fire({ id, event }));
 		persistentProcess.onProcessReplay(event => this._onProcessReplay.fire({ id, event }));
-		persistentProcess.onProcessReady(event => this._onProcessReady.fire({ id, event }));
+		persistentProcess.onProcessReady(event => this._onProcessReady.fire({ id, event: { ...event, terminalSessionId } }));
 		persistentProcess.onProcessOrphanQuestion(() => this._onProcessOrphanQuestion.fire({ id }));
 		persistentProcess.onDidChangeProperty(property => this._onDidChangeProperty.fire({ id, property }));
 		persistentProcess.onPersistentProcessReady(() => {
@@ -582,13 +587,25 @@ export class PtyService extends Disposable implements IPtyService {
 	}
 
 	@traceRpc
-	async getRevivedPtyNewId(workspaceId: string, id: number): Promise<number | undefined> {
-		try {
-			return this._revivedPtyIdMap.get(this._getRevivingProcessId(workspaceId, id))?.newId;
-		} catch (e) {
-			this._logService.warn(`Couldn't find terminal ID ${workspaceId}-${id}`, e.message);
+	async resolveTerminalEditor(workspaceId: string, id: number, terminalSessionId?: string): Promise<IResolvedTerminalEditor | undefined> {
+		// The renderer may have saved either side of a remap, or crashed before saving.
+		// Numeric IDs can overlap across restarts, so never fall back from a known session.
+		if (terminalSessionId !== undefined) {
+			for (const [ptyId, process] of this._ptys) {
+				if (process.workspaceId === workspaceId && process.terminalSessionId === terminalSessionId) {
+					return { id: ptyId, isRevived: process.isPendingRevival };
+				}
+			}
+			return undefined;
 		}
-		return undefined;
+
+		// Editor inputs written before session IDs were introduced only have a numeric ID.
+		const revivedId = this._revivedPtyIdMap.get(this._getRevivingProcessId(workspaceId, id));
+		if (revivedId === undefined) {
+			return undefined;
+		}
+		const process = this._ptys.get(revivedId);
+		return process ? { id: revivedId, isRevived: process.isPendingRevival } : undefined;
 	}
 
 	@traceRpc
@@ -627,7 +644,7 @@ export class PtyService extends Disposable implements IPtyService {
 		const ptyId = hasLayout ? t.terminal : t;
 		try {
 			const oldId = this._getRevivingProcessId(workspaceId, ptyId);
-			const revivedPtyId = this._revivedPtyIdMap.get(oldId)?.newId;
+			const revivedPtyId = this._revivedPtyIdMap.get(oldId);
 			this._logService.info(`Expanding terminal instance, old id ${oldId} -> new id ${revivedPtyId}`);
 			this._revivedPtyIdMap.delete(oldId);
 			const persistentProcessId = revivedPtyId ?? ptyId;
@@ -747,6 +764,7 @@ class PersistentTerminalProcess extends Disposable {
 	private _fixedDimensions: IFixedTerminalDimensions | undefined;
 
 	get pid(): number { return this._pid; }
+	get isPendingRevival(): boolean { return this._wasRevived && !this._isStarted; }
 	get shellLaunchConfig(): IShellLaunchConfig { return this._terminalProcess.shellLaunchConfig; }
 	get hasWrittenData(): boolean { return this._interactionState.value !== InteractionState.None; }
 	get title(): string { return this._title || this._terminalProcess.currentTitle; }
@@ -784,6 +802,7 @@ class PersistentTerminalProcess extends Disposable {
 
 	constructor(
 		private _persistentProcessId: number,
+		readonly terminalSessionId: string,
 		private readonly _terminalProcess: TerminalProcess,
 		readonly workspaceId: string,
 		readonly workspaceName: string,

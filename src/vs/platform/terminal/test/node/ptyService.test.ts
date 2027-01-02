@@ -80,6 +80,44 @@ suite('PtyService', () => {
 		strictEqual(await service.getWslPath(original, 'win-to-unix'), original);
 	});
 
+	function createOverlappingTerminals() {
+		const service = store.add(new PtyService(new NullLogService(), upcastPartial<IProductService>({}), { graceTime: 60000, shortGraceTime: 6000, scrollback: 100 }, 0));
+		// Stand in for terminals 2 and 3 revived as 1 and 2 after a pty host restart.
+		const ptys: Map<number, { workspaceId: string; terminalSessionId: string; isPendingRevival: boolean; attach(): Promise<void>; shutdown(): void }> = Reflect.get(service, '_ptys');
+		const mappings: Map<string, number> = Reflect.get(service, '_revivedPtyIdMap');
+		for (const id of [1, 2]) {
+			ptys.set(id, { workspaceId: 'workspace', terminalSessionId: 'session-' + id, isPendingRevival: true, attach: async () => { }, shutdown: () => { } });
+			mappings.set('workspace-' + (id + 1), id);
+		}
+		return { service, ptys };
+	}
+
+	test('a crash before saving the new editor ID reconnects to the surviving shell', async () => {
+		const { service, ptys } = createOverlappingTerminals();
+		const restore = () => service.resolveTerminalEditor('workspace', 3, 'session-2');
+		deepStrictEqual(await restore(), { id: 2, isRevived: true });
+		await service.attachToProcess(2);
+		ptys.get(2)!.isPendingRevival = false;
+		deepStrictEqual(await restore(), { id: 2, isRevived: false });
+		deepStrictEqual(await service.resolveTerminalEditor('workspace', 3), { id: 2, isRevived: false });
+	});
+
+	test('a partially restored editor keeps its current ID on a second reload', async () => {
+		const { service, ptys } = createOverlappingTerminals();
+		await service.attachToProcess(2);
+		ptys.get(2)!.isPendingRevival = false;
+		// The newly saved editor and the unopened editor both refer to numeric ID 2.
+		deepStrictEqual(await service.resolveTerminalEditor('workspace', 2, 'session-2'), { id: 2, isRevived: false });
+		deepStrictEqual(await service.resolveTerminalEditor('workspace', 2, 'session-1'), { id: 1, isRevived: true });
+		deepStrictEqual(await service.resolveTerminalEditor('workspace', 2), { id: 1, isRevived: true });
+	});
+
+	test('a missing session or another workspace cannot fall back to a reused ID', async () => {
+		const { service } = createOverlappingTerminals();
+		strictEqual(await service.resolveTerminalEditor('workspace', 2, 'expired'), undefined);
+		strictEqual(await service.resolveTerminalEditor('other', 2, 'session-2'), undefined);
+	});
+
 	test('attachToProcess only attaches when the expected pid matches', async () => {
 		const service = store.add(new PtyService(new NullLogService(), upcastPartial<IProductService>({}), { graceTime: 60000, shortGraceTime: 6000, scrollback: 100 }, 0));
 		let attachCount = 0;

@@ -19,14 +19,15 @@ import { IThemeService } from '../../../../../platform/theme/common/themeService
 import { TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { ILifecycleService, ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
 import { TestLifecycleService } from '../../../../test/common/workbenchTestServices.js';
-import { ITerminalInstance, ITerminalInstanceService } from '../../browser/terminal.js';
+import { ITerminalEditorService, ITerminalInstance, ITerminalInstanceService } from '../../browser/terminal.js';
 import { TerminalEditorInput } from '../../browser/terminalEditorInput.js';
+import { TerminalInputSerializer } from '../../browser/terminalEditorSerializer.js';
 
 suite('TerminalEditorInput', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createInput(shouldPersist: boolean, calls: string[]) {
+	function createInput(shouldPersist: boolean, calls: string[], cwd?: string) {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		const lifecycleService = disposables.add(new TestLifecycleService());
 		instantiationService.stub(ILifecycleService, lifecycleService);
@@ -37,6 +38,10 @@ suite('TerminalEditorInput', () => {
 		instantiationService.stub(ITerminalInstanceService, new class extends mock<ITerminalInstanceService>() { }());
 		const instance = new class extends mock<ITerminalInstance>() {
 			override readonly shouldPersist = shouldPersist;
+			override readonly persistentProcessId = 1;
+			override readonly terminalSessionId = 'session';
+			override readonly shellLaunchConfig = {};
+			override readonly cwd = cwd;
 			override readonly onExit = Event.None;
 			override readonly onDisposed = Event.None;
 			override readonly onTitleChanged = Event.None;
@@ -50,6 +55,18 @@ suite('TerminalEditorInput', () => {
 		const input = disposables.add(instantiationService.createInstance(TerminalEditorInput, URI.parse('vscode-terminal:/1/1'), instance));
 		return { input, lifecycleService };
 	}
+
+	test('serializes the terminal working directory and falls back to an empty string when unknown', () => {
+		const serializer = new TerminalInputSerializer(new class extends mock<ITerminalEditorService>() { }());
+		for (const cwd of ['/workspace/second folder', undefined]) {
+			const { input } = createInput(true, [], cwd);
+			const serialized = serializer.serialize(input);
+			assert.ok(serialized);
+			const state = JSON.parse(serialized);
+			assert.strictEqual(state.cwd, cwd ?? '');
+			assert.strictEqual(state.terminalSessionId, 'session');
+		}
+	});
 
 	test('on reload, keeps the process of a terminal that persists to reattach to, and ends one that does not persist, such as of an agent host terminal, as the panel does', () => {
 		const persisting: string[] = [];
