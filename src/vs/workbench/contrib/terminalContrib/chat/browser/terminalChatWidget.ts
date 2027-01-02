@@ -31,7 +31,6 @@ import { ITerminalInstance, type IXtermTerminal } from '../../../terminal/browse
 import { TerminalStickyScrollContribution } from '../../stickyScroll/browser/terminalStickyScrollContribution.js';
 import './media/terminalChatWidget.css';
 import { MENU_TERMINAL_CHAT_WIDGET_INPUT_SIDE_TOOLBAR, MENU_TERMINAL_CHAT_WIDGET_STATUS, TerminalChatCommandId, TerminalChatContextKeys } from './terminalChat.js';
-import { ITextModel } from '../../../../../editor/common/model.js';
 import { isResponseVM } from '../../../chat/common/model/chatViewModel.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
@@ -200,11 +199,11 @@ export class TerminalChatWidget extends Disposable {
 				this._responseContainsMulitpleCodeBlocksContextKey.set(false);
 			} else {
 				Promise.all([
-					this._inlineChatWidget.getCodeBlockInfo(0),
-					this._inlineChatWidget.getCodeBlockInfo(1)
+					this._inlineChatWidget.getCodeBlockText(0),
+					this._inlineChatWidget.getCodeBlockText(1)
 				]).then(([firstCodeBlock, secondCodeBlock]) => {
-					this._responseContainsCodeBlockContextKey.set(!!firstCodeBlock);
-					this._responseContainsMulitpleCodeBlocksContextKey.set(!!secondCodeBlock);
+					this._responseContainsCodeBlockContextKey.set(firstCodeBlock !== undefined);
+					this._responseContainsMulitpleCodeBlocksContextKey.set(secondCodeBlock !== undefined);
 					this._inlineChatWidget.updateToolbar(true);
 				});
 			}
@@ -336,12 +335,11 @@ export class TerminalChatWidget extends Disposable {
 	}
 
 	async acceptCommand(shouldExecute: boolean): Promise<void> {
-		const code = await this.inlineChatWidget.getCodeBlockInfo(0);
-		if (!code) {
+		const code = await this.inlineChatWidget.getCodeBlockText(0);
+		if (code === undefined) {
 			return;
 		}
-		const value = code.getValue();
-		this._instance.runCommand(value, shouldExecute);
+		this._instance.runCommand(code, shouldExecute);
 		this.clear();
 	}
 
@@ -468,10 +466,10 @@ export class TerminalChatWidget extends Disposable {
 					if (response.isComplete) {
 						this._requestActiveContextKey.set(false);
 						this._requestActiveContextKey.set(false);
-						const firstCodeBlock = await this._inlineChatWidget.getCodeBlockInfo(0);
-						const secondCodeBlock = await this._inlineChatWidget.getCodeBlockInfo(1);
-						this._responseContainsCodeBlockContextKey.set(!!firstCodeBlock);
-						this._responseContainsMulitpleCodeBlocksContextKey.set(!!secondCodeBlock);
+						const firstCodeBlock = await this._inlineChatWidget.getCodeBlockText(0);
+						const secondCodeBlock = await this._inlineChatWidget.getCodeBlockText(1);
+						this._responseContainsCodeBlockContextKey.set(firstCodeBlock !== undefined);
+						this._responseContainsMulitpleCodeBlocksContextKey.set(secondCodeBlock !== undefined);
 						this._inlineChatWidget.updateToolbar(true);
 						responsePromise.complete(response);
 					}
@@ -553,7 +551,7 @@ export class TerminalChatWidget extends Disposable {
 }
 
 
-class TerminalInlineChatWidget extends InlineChatWidget {
+export class TerminalInlineChatWidget extends InlineChatWidget {
 
 
 	constructor(
@@ -622,7 +620,7 @@ class TerminalInlineChatWidget extends InlineChatWidget {
 		this.chatWidget.setModel(chatModel);
 	}
 
-	async getCodeBlockInfo(codeBlockIndex: number): Promise<ITextModel | undefined> {
+	async getCodeBlockText(codeBlockIndex: number): Promise<string | undefined> {
 		const { viewModel } = this.chatWidget;
 		if (!viewModel) {
 			return undefined;
@@ -637,12 +635,12 @@ class TerminalInlineChatWidget extends InlineChatWidget {
 		const codeBlocks = this.chatWidget.getCodeBlockInfosForResponse(item);
 		const info = codeBlocks[codeBlockIndex];
 		if (info?.uri) {
-			return this._modelService.getModel(info.uri) ?? undefined;
+			return this._modelService.getModel(info.uri)?.getValue();
 		}
 
 		// Fallback: if the code block hasn't been rendered yet (e.g. due to
 		// timing between response completion and list rendering), parse the
-		// markdown directly and create a transient model.
+		// markdown directly.
 		const markdown = item.response.getMarkdown();
 		let currentCodeBlockIndex = 0;
 		let foundText: string | undefined;
@@ -662,7 +660,7 @@ class TerminalInlineChatWidget extends InlineChatWidget {
 		}
 
 		if (foundText !== undefined && currentCodeBlockIndex === codeBlockIndex) {
-			return this._modelService.createModel(foundText, null, undefined, true);
+			return foundText;
 		}
 
 		return undefined;
