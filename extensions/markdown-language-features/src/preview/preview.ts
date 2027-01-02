@@ -8,6 +8,7 @@ import * as uri from 'vscode-uri';
 import { ILogger } from '../logging';
 import { MarkdownContributionProvider } from '../markdownExtensions';
 import { Disposable } from '../util/dispose';
+import { getDocumentIdentity } from '../util/documentIdentity';
 import { isMarkdownFile } from '../util/file';
 import { getSafeNotificationMessage } from '../util/notification';
 import { MdLinkOpener } from '../util/openDocumentLink';
@@ -22,15 +23,18 @@ import type { DiffScrollSyncData, FromWebviewMessage, MarkdownPreviewLineChanges
 export class PreviewDocumentVersion {
 
 	public readonly resource: vscode.Uri;
+	readonly #identity: number;
 	readonly #version: number;
 
-	public constructor(document: vscode.TextDocument) {
+	public constructor(document: Pick<vscode.TextDocument, 'uri' | 'version'>) {
 		this.resource = document.uri;
+		this.#identity = getDocumentIdentity(document);
 		this.#version = document.version;
 	}
 
 	public equals(other: PreviewDocumentVersion): boolean {
 		return areUrisEqual(this.resource, other.resource)
+			&& this.#identity === other.#identity
 			&& this.#version === other.#version;
 	}
 }
