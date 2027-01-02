@@ -743,7 +743,11 @@ export class SelectBoxList extends Disposable implements ISelectBoxDelegate, ILi
 				// Leave the selectDropDownContainer to size itself according to children (list + details) - #57447
 				this.selectDropDownContainer.style.height = '';
 			} else {
-				this.selectDropDownContainer.style.height = `${listHeight}px`;
+				// The container is border-box with overflow hidden: add its vertical border
+				// so the border doesn't eat into (and clip) the last list row
+				const containerStyle = window.getComputedStyle(this.selectDropDownContainer);
+				const verticalBorder = (parseFloat(containerStyle.borderTopWidth) || 0) + (parseFloat(containerStyle.borderBottomWidth) || 0);
+				this.selectDropDownContainer.style.height = `${listHeight + verticalBorder}px`;
 			}
 
 			if (this._hasDetails) {
