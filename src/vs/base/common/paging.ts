@@ -39,7 +39,8 @@ interface IPage<T> {
 	isResolved: boolean;
 	promise: Promise<void> | null;
 	cts: CancellationTokenSource | null;
-	promiseIndexes: Set<number>;
+	/** Number of callers that still wait for the pending page. */
+	waiting: number;
 	elements: T[];
 }
 
@@ -48,7 +49,7 @@ function createPage<T>(elements?: T[]): IPage<T> {
 		isResolved: !!elements,
 		promise: null,
 		cts: null,
-		promiseIndexes: new Set<number>(),
+		waiting: 0,
 		elements: elements || []
 	};
 }
@@ -123,34 +124,51 @@ export class PagedModel<T> implements IPagedModel<T> {
 		}
 
 		if (!page.promise) {
-			page.cts = new CancellationTokenSource();
-			page.promise = this.pager.getPage(pageIndex, page.cts.token)
+			const cts = new CancellationTokenSource();
+			// A cancelled request can settle after a newer one started, it must not clear the state of the newer one
+			const clearPending = () => {
+				if (page.cts === cts) {
+					page.promise = null;
+					page.cts = null;
+					page.waiting = 0;
+				}
+			};
+
+			page.cts = cts;
+			page.waiting = 0;
+			page.promise = this.pager.getPage(pageIndex, cts.token)
 				.then(elements => {
+					if (page.cts !== cts) {
+						// Cancelled, but the pager answered anyway: a newer request may own the page by now
+						throw new CancellationError();
+					}
+
 					page.elements = elements;
 					page.isResolved = true;
-					page.promise = null;
-					page.cts = null;
+					clearPending();
 				}, err => {
-					page.isResolved = false;
-					page.promise = null;
-					page.cts = null;
+					clearPending();
 					return Promise.reject(err);
 				});
 		}
 
+		const pendingCts = page.cts;
 		const listener = cancellationToken.onCancellationRequested(() => {
-			if (!page.cts) {
+			if (!pendingCts || page.cts !== pendingCts) {
 				return;
 			}
 
-			page.promiseIndexes.delete(index);
+			page.waiting--;
 
-			if (page.promiseIndexes.size === 0) {
-				page.cts.cancel();
+			if (page.waiting === 0) {
+				// Forget the cancelled request, so that later callers start a new one instead of joining it
+				page.promise = null;
+				page.cts = null;
+				pendingCts.cancel();
 			}
 		});
 
-		page.promiseIndexes.add(index);
+		page.waiting++;
 
 		return page.promise.then(() => page.elements[indexInPage])
 			.finally(() => listener.dispose());

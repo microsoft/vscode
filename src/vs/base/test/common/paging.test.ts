@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { disposableTimeout } from '../../common/async.js';
+import { DeferredPromise, disposableTimeout } from '../../common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../common/errors.js';
 import { IPager, PagedModel } from '../../common/paging.js';
@@ -134,6 +134,74 @@ suite('PagedModel', () => {
 		setTimeout(() => tokenSource.cancel(), 10);
 
 		return promise;
+	});
+
+	test('resolving a page again after its request was cancelled starts a new request', async () => {
+		const requests: DeferredPromise<number[]>[] = [];
+		const model = new PagedModel(new TestPager(() => {
+			const request = new DeferredPromise<number[]>();
+			requests.push(request);
+			return request.p;
+		}));
+
+		const tokenSource = store.add(new CancellationTokenSource());
+		const cancelled = model.resolve(5, tokenSource.token);
+		tokenSource.cancel();
+
+		// The cancelled request is still pending at this point
+		const resolved = model.resolve(5, CancellationToken.None);
+		assert.strictEqual(requests.length, 2);
+
+		// Settling the cancelled request must not affect the new one
+		requests[0].error(new CancellationError());
+		await assert.rejects(cancelled, isCancellationError);
+		const joined = model.resolve(6, CancellationToken.None);
+		assert.strictEqual(requests.length, 2);
+
+		requests[1].complete([5, 6, 7, 8, 9]);
+		assert.deepStrictEqual(await Promise.all([resolved, joined]), [5, 6]);
+	});
+
+	test('a cancelled request that still fulfills does not affect the page', async () => {
+		const requests: DeferredPromise<number[]>[] = [];
+		const model = new PagedModel(new TestPager(() => {
+			const request = new DeferredPromise<number[]>();
+			requests.push(request);
+			return request.p;
+		}));
+
+		const tokenSource = store.add(new CancellationTokenSource());
+		const cancelled = model.resolve(5, tokenSource.token);
+		tokenSource.cancel();
+		const resolved = model.resolve(5, CancellationToken.None);
+
+		// The pager ignores the cancellation and answers while the new request is pending
+		const rejected = assert.rejects(cancelled, isCancellationError);
+		requests[0].complete([-5, -6, -7, -8, -9]);
+		await rejected;
+		assert.strictEqual(model.isResolved(5), false);
+
+		requests[1].complete([5, 6, 7, 8, 9]);
+		assert.strictEqual(await resolved, 5);
+		assert.strictEqual(model.get(5), 5);
+	});
+
+	test('cancelling one of two callers of the same index keeps the request alive', async () => {
+		const request = new DeferredPromise<number[]>();
+		let isCancelled = false;
+		const model = new PagedModel(new TestPager((_, token) => {
+			store.add(token.onCancellationRequested(() => isCancelled = true));
+			return request.p;
+		}));
+
+		const tokenSource = store.add(new CancellationTokenSource());
+		const first = model.resolve(5, tokenSource.token);
+		const second = model.resolve(5, CancellationToken.None);
+		tokenSource.cancel();
+		assert.strictEqual(isCancelled, false);
+
+		request.complete([5, 6, 7, 8, 9]);
+		assert.deepStrictEqual(await Promise.all([first, second]), [5, 5]);
 	});
 
 	test('same page cancellation works', function () {
