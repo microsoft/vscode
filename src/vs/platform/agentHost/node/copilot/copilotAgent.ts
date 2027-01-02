@@ -6650,16 +6650,16 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return { agent, name };
 		}
 		// A turn queued before worktree creation can still carry the repository's agent URI.
+		const controller = this._activeClients.get(context.ownerSession)?.pluginController;
 		const folder = entry.workingDirectory;
-		const repository = folder && getRepositoryRootFromWorktree(folder);
-		if (folder && repository) {
-			const translated = rebaseUnder(URI.parse(agent.uri), repository, folder);
+		if (folder && controller) {
+			const translated = controller.rebaseAgentToWorktree(URI.parse(agent.uri), folder);
 			const resolved = translated && this._resolveAgentSelection(entry.appliedSnapshot, { uri: translated.toString() });
 			if (resolved) {
 				return resolved;
 			}
 		}
-		const published = this._activeClients.get(context.ownerSession)?.pluginController.currentAppliedCustomizations();
+		const published = controller?.currentAppliedCustomizations();
 		return { agent, name: published && findRelocatedAgentName(entry.appliedSnapshot.plugins, published.plugins, agent.uri) };
 	}
 
@@ -9308,7 +9308,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const activeClient = this._getOrCreateActiveClient(owner, customizationDirectory);
 		// Re-anchor in case the provisional active client was already bound to the
 		// user-picked folder before the worktree existed.
-		activeClient.pluginController.reanchor(customizationDirectory);
+		activeClient.pluginController.reanchorForMaterialization(provisional.workingDirectory, customizationDirectory);
 		// Multi-root: anchor customization discovery to the additional workspace
 		// roots (index 1..N of the resolved set). Empty when single-root / gated off.
 		const additionalDirectories = this._additionalCustomizationDirectories(resolvedWorkingDirectories);
@@ -13999,6 +13999,7 @@ class SessionPluginController extends Disposable {
 	private readonly _installedPluginsRootWatcher = this._register(new MutableDisposable());
 
 	private readonly _previousDirectories: URI[] = [];
+	private _materializedWorktree: { readonly source: URI; readonly directory: URI } | undefined;
 	private _indexedDesiredCustomizations: readonly Customization[] | undefined;
 	private readonly _desiredCustomizationById = new Map<string, Customization | ChildCustomization>();
 	/** Live MCP server runtime state overlaid onto published customizations across re-syncs. */
@@ -14390,6 +14391,22 @@ class SessionPluginController extends Disposable {
 		if (rebaseEnablement && previous && !this._previousDirectories.some(candidate => isEqual(candidate, previous))) {
 			this._previousDirectories.push(previous);
 		}
+	}
+
+	public reanchorForMaterialization(source: URI, directory: URI): void {
+		// The original checkout can itself be a linked worktree anywhere on disk.
+		if (!isEqual(source, directory) && getRepositoryRootFromWorktree(directory)) {
+			this._materializedWorktree = { source, directory };
+		}
+		this.reanchor(directory);
+	}
+
+	public rebaseAgentToWorktree(uri: URI, worktree: URI): URI | undefined {
+		const origin = this._materializedWorktree;
+		const source = origin && isEqual(origin.directory, worktree) && isEqualOrParent(uri, origin.source)
+			? origin.source
+			: getRepositoryRootFromWorktree(worktree);
+		return source && rebaseUnder(uri, source, worktree);
 	}
 
 	public getCustomizations(): readonly Customization[] {

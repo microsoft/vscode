@@ -37550,10 +37550,13 @@ suite('CopilotAgent', () => {
 			);
 		});
 
-		test('materialization rewrites a repo agent to its worktree copy and persists it (no resolution stubbing)', async () => {
+		for (const source of ['/repo', '/repo.worktrees/other', '/src/feature']) {
+			test(`materialization rewrites a repo agent to its worktree copy and persists it (from ${source})`, () => testWorktreeAgent(URI.file(source)));
+		}
+
+		async function testWorktreeAgent(repoFolder: URI): Promise<void> {
 			const fileService = createInMemoryFileService(disposables, Schemas.file);
 
-			const repoFolder = URI.file('/repo');
 			const worktreeFolder = URI.file('/repo.worktrees/agents-x');
 			const repoAgentFile = URI.joinPath(repoFolder, '.github', 'agents', 'agent.md');
 			const worktreeAgentFile = URI.joinPath(worktreeFolder, '.github', 'agents', 'agent.md');
@@ -37621,7 +37624,7 @@ suite('CopilotAgent', () => {
 				{ storedAgent: { uri: worktreeAgentFile.toString() }, launchAgentName: getSdkCustomAgentName(worktreeAgentFile), selected: worktreeAgentFile.toString() },
 				'the repo agent must be rewritten to its worktree copy, both for the SDK launch and the persisted metadata the restore path reads',
 			);
-		});
+		}
 
 	});
 
