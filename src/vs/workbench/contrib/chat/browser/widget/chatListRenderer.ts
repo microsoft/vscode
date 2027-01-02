@@ -496,7 +496,7 @@ export function getVisibleCompletedResponseItemCount(nodes: ReadonlyArray<Node>)
  * carries a footer label with exact counts but no completion time, since the
  * verbose footer already includes it in its accessible name.
  */
-export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTotal[] | undefined, completedAt?: number): { readonly markdown: MarkdownString; readonly markdownNotSupportedFallback: string; readonly footerAriaLabel: string } | undefined {
+export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTotal[] | undefined, completedAt?: number, directOnly = false): { readonly markdown: MarkdownString; readonly markdownNotSupportedFallback: string; readonly footerAriaLabel: string } | undefined {
 	if (!modelTotals?.length) {
 		return undefined;
 	}
@@ -504,6 +504,9 @@ export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTo
 	const title = localize('chat.responseTokenStats.title', "Response details");
 	const markdown = new MarkdownString();
 	markdown.appendMarkdown(`**${escapeMarkdownSyntaxTokens(title)}**\n\n`);
+	if (directOnly) {
+		markdown.appendMarkdown(`${escapeMarkdownSyntaxTokens(localize('chat.responseTokenStats.directOnly', "Totals cover this response's own calls only; descendant subagent usage is not included."))}\n\n`);
+	}
 
 	const formatInputTokens = (count: number | string) => localize('chat.responseTokenStats.input', "Input tokens: {0}", count);
 	const formatOutputTokens = (count: number | string) => localize('chat.responseTokenStats.output', "Output tokens: {0}", count);
@@ -2250,7 +2253,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			// whose provider reports no totals get no hover rather than an empty one.
 			const tokenStats = isResponseVM(element)
 				&& !rendersInlineSystemNotificationTiming
-				? formatResponseTokenStats(element.model.usage?.modelTotals, element.model.completionTimestamp)
+				? formatResponseTokenStats(element.model.usage?.modelTotals, element.model.completionTimestamp, element.model.usage?.modelTotalsDirectOnly)
 				: undefined;
 			const responseStats = this.configService.getValue<ChatResponseStats>(ChatConfiguration.ResponseStats);
 			const workingTime = isResponseVM(element) && !rendersInlineSystemNotificationTiming && element.isComplete

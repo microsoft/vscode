@@ -154,6 +154,9 @@ export class ChatContextUsageWidget extends Disposable {
 	private _chatWidget: IChatWidget | undefined;
 
 	private readonly _currentData = observableValueOpts<IChatContextUsageData | undefined>({ owner: this, equalsFn: isSameContextUsageData }, undefined);
+	/** The session resource the cached data was rendered from, so a session
+	 * switch never keeps showing another session's context and cost. */
+	private _dataSessionResource: string | undefined;
 
 	private static readonly _OPENED_STORAGE_KEY = 'chat.contextUsage.hasBeenOpened';
 	private static readonly _HOVER_ID = 'chat.contextUsage';
@@ -303,8 +306,17 @@ export class ChatContextUsageWidget extends Disposable {
 		if (!lastRequest) {
 			// New/empty chat session clear everything
 			this._currentData.set(undefined, undefined);
+			this._dataSessionResource = undefined;
 			this.hide();
 			return;
+		}
+
+		// The cached data belongs to the session that produced it; never keep
+		// showing one session's context and cost in another session.
+		const sessionResource = lastRequest.session.sessionResource?.toString();
+		if (this._currentData.get() && sessionResource !== this._dataSessionResource) {
+			this._currentData.set(undefined, undefined);
+			this._dataSessionResource = undefined;
 		}
 
 		if (!lastRequest.response || !lastRequest.modelId) {
@@ -413,8 +425,14 @@ export class ChatContextUsageWidget extends Disposable {
 			&& Number.isFinite(usage.contextUsage.tokenLimit) && usage.contextUsage.tokenLimit > 0
 			? usage.contextUsage : undefined;
 		if (!usage || (!contextWindow && !reportedContext) || (usage.contextUsageKnown === false && !reportedContext)) {
-			if (!this._currentData.get()) {
+			const data = this._currentData.get();
+			if (!data) {
 				this.hide();
+			} else if (data.sessionCost !== response.session.sessionCost && response.session.sessionResource?.toString() === this._dataSessionResource) {
+				// The response may carry only subagent credits and no new context
+				// counters; still refresh the cached cost so the details do not
+				// retain a stale value, keeping the previous context counters.
+				this.render({ ...data, sessionCost: response.session.sessionCost });
 			}
 			return;
 		}
@@ -438,6 +456,7 @@ export class ChatContextUsageWidget extends Disposable {
 			? (Math.max(0, maxOutputTokens - completionTokens) / totalContextWindow) * 100
 			: undefined;
 
+		this._dataSessionResource = response.session.sessionResource?.toString();
 		this.render({
 			usedTokens, completionTokens, totalContextWindow,
 			percentage, outputBufferPercentage,

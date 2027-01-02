@@ -6973,6 +6973,7 @@ suite('stateToProgressAdapter', () => {
 				sessionCopilotCredits: undefined,
 				promptTokenDetails: undefined,
 				modelTotals: directTurnTokenTotals,
+				modelTotalsDirectOnly: true,
 				contextUsageKnown: false,
 			} satisfies IChatUsage);
 		});
@@ -6996,7 +6997,7 @@ suite('stateToProgressAdapter', () => {
 
 			const usage = usageInfoToChatUsage({ inputTokens: 30, outputTokens: 40, _meta: { turnTokenTotals, directTurnTokenTotals } });
 
-			assert.deepStrictEqual({ promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, modelTotals: usage?.modelTotals }, { promptTokens: 30, completionTokens: 40, modelTotals: turnTokenTotals });
+			assert.deepStrictEqual({ promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, modelTotals: usage?.modelTotals, modelTotalsDirectOnly: usage?.modelTotalsDirectOnly }, { promptTokens: 30, completionTokens: 40, modelTotals: turnTokenTotals, modelTotalsDirectOnly: undefined });
 		});
 
 		test('renders compacted context attribution identically to the full provider breakdown', () => {

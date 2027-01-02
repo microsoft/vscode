@@ -1985,7 +1985,8 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			&& equals(currentUsage.contextUsage, usage.contextUsage)
 			&& currentUsage.contextUsageKnown === usage.contextUsageKnown
 			&& equals(currentUsage.latestModelCall, usage.latestModelCall)
-			&& equals(currentUsage.modelTotals, usage.modelTotals);
+			&& equals(currentUsage.modelTotals, usage.modelTotals)
+			&& currentUsage.modelTotalsDirectOnly === usage.modelTotalsDirectOnly;
 	}
 
 	complete(completedAt = Date.now()): void {
@@ -2140,6 +2141,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			...(this.usage?.contextUsageKnown !== undefined ? { contextUsageKnown: this.usage.contextUsageKnown } : {}),
 			copilotCredits: this.usage?.copilotCredits,
 			modelTotals: this.usage?.modelTotals,
+			modelTotalsDirectOnly: this.usage?.modelTotalsDirectOnly,
 			sessionCopilotCredits: this.usage?.sessionCopilotCredits,
 			sessionCopilotCreditsStatus: this.usage?.sessionCopilotCreditsStatus,
 			elapsedMs: this.elapsedMs ?? (this.completionTimestamp ? Math.max(0, this.completionTimestamp - this.confirmationAdjustedTimestamp.get()) : undefined),
@@ -2273,6 +2275,7 @@ interface ISerializableChatResponseData {
 	contextUsageKnown?: IChatUsage['contextUsageKnown'];
 	copilotCredits?: number;
 	modelTotals?: readonly IChatUsageModelTotal[];
+	modelTotalsDirectOnly?: IChatUsage['modelTotalsDirectOnly'];
 	sessionCopilotCredits?: number;
 	sessionCopilotCreditsStatus?: IChatUsage['sessionCopilotCreditsStatus'];
 	elapsedMs?: number;
@@ -3568,6 +3571,7 @@ export class ChatModel extends Disposable implements IChatModel {
 					contextUsageKnown: raw.contextUsageKnown,
 					copilotCredits: raw.copilotCredits,
 					modelTotals: raw.modelTotals,
+					modelTotalsDirectOnly: raw.modelTotalsDirectOnly,
 					sessionCopilotCredits: raw.sessionCopilotCredits,
 					sessionCopilotCreditsStatus: raw.sessionCopilotCreditsStatus,
 				}, raw.completionTokens, raw.lastCallCompletionTokens !== undefined);

@@ -1291,8 +1291,12 @@ export function usageInfoToChatUsage(usage: UsageInfo | undefined, modelDisplayN
 	const metadata = readUsageInfoMeta(usage);
 	// A child (for example a compaction whose model was not reported) can carry its counts only in the totals
 	// for its own turn. Preserve those totals for the cost breakdown, but do not
-	// present them as the current context-window counters.
-	const turnTokenTotals = metadata.turnTokenTotals ?? metadata.directTurnTokenTotals;
+	// present them as the current context-window counters. The direct totals exclude
+	// descendant subagents, so mark them as direct-only rather than complete
+	// whole-turn totals.
+	const turnTokenTotals = metadata.turnTokenTotals;
+	const directOnlyTotals = turnTokenTotals === undefined ? metadata.directTurnTokenTotals : undefined;
+	const modelTotals = turnTokenTotals ?? directOnlyTotals;
 	const latestModelCall = metadata.latestModelCall ?? readTimedModelCall(usage);
 	const hasContextCounters = typeof usage?.inputTokens === 'number' || typeof usage?.outputTokens === 'number';
 	return {
@@ -1304,10 +1308,11 @@ export function usageInfoToChatUsage(usage: UsageInfo | undefined, modelDisplayN
 		sessionCopilotCredits: getSessionCopilotCredits(usage),
 		...(metadata.copilotUsage?.sessionAiCreditsStatus !== undefined ? { sessionCopilotCreditsStatus: metadata.copilotUsage.sessionAiCreditsStatus } : {}),
 		promptTokenDetails: contextAttributionToPromptTokenDetails(usage),
-		modelTotals: turnTokenTotals?.map(total => ({
+		modelTotals: modelTotals?.map(total => ({
 			...total,
 			...(total.model ? { model: modelDisplayNameResolver?.(total.model) ?? total.model } : {}),
 		})),
+		...(directOnlyTotals ? { modelTotalsDirectOnly: true } : {}),
 		...(latestModelCall ? { latestModelCall } : {}),
 		...(contextUsage ? { contextUsage: { currentTokens: contextUsage.currentTokens, tokenLimit: contextUsage.tokenLimit } } : {}),
 	};

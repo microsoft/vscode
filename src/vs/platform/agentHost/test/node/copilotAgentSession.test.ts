@@ -11060,6 +11060,324 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+	test('retires quarantined compaction owners so later id-less completions attribute again', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-before-late-compaction');
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'cancelled-compaction' } as SessionEventPayload<'session.compaction_start'>['data']);
+		session.cancelTurnBeforeSend();
+		session.resetTurnState('replacement-turn');
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'replacement-compaction' } as SessionEventPayload<'session.compaction_start'>['data']);
+		// Both overlapping completions omit the attempt id and are quarantined.
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'replacement-summarizer', inputTokens: 30, outputTokens: 4 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'cancelled-summarizer', inputTokens: 40, outputTokens: 2 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		// Once every pending attempt has completed, the stale owners are retired and a
+		// later usage event plus a credits-only id-less completion attribute again.
+		mockSession.fire('assistant.usage', {
+			model: 'next-summarizer',
+			inputTokens: 5,
+			outputTokens: 1,
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { copilotUsage: { totalNanoAiu: 100_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usageActions = getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[];
+		const meta = usageActions.at(-1)?.usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnId: usageActions.at(-1)?.turnId,
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			turnId: 'replacement-turn',
+			turnTokens: [{ model: 'next-summarizer', inputTokens: 5, cachedTokens: 0, outputTokens: 1 }],
+			directTokens: [{ model: 'next-summarizer', inputTokens: 5, cachedTokens: 0, outputTokens: 1 }],
+			credits: 100_000_000,
+			directCredits: 100_000_000,
+		});
+	});
+
+	test('quarantines an id-less child compaction completion when pending usage spans two root turns', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('root-turn-1');
+		mockSession.fire('assistant.usage', {
+			model: 'child-model',
+			inputTokens: 10,
+			outputTokens: 1,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'unmapped-child-first',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'unmapped-child' });
+		session.resetTurnState('root-turn-2');
+		mockSession.fire('assistant.usage', {
+			model: 'child-model',
+			inputTokens: 20,
+			outputTokens: 2,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'unmapped-child-second',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'unmapped-child' });
+		// The id-less completion cannot be matched to one of the two root turns, so it
+		// must not be charged to the current one.
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'child-summarizer', inputTokens: 30, outputTokens: 3, copilotUsage: { totalNanoAiu: 50_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { agentId: 'unmapped-child' });
+		await timeout(0);
+
+		const rootTurnUsage = getActions(signals).filter(action => action.type === ActionType.ChatUsage && action.turnId === 'root-turn-2') as ChatUsageAction[];
+		assert.deepStrictEqual(rootTurnUsage, []);
+	});
+
+	test('reconciles a cache-only usage event with a completion that repeats the cache counter', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-compaction-cache-only');
+		// A model-less compaction usage event that reports only cache reads.
+		mockSession.fire('assistant.usage', {
+			cacheReadTokens: 7,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-cache-only',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		// The completion names the model and restates the same cache-read count.
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'model-a', cacheReadTokens: 7 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+		}, {
+			turnTokens: [{ model: 'model-a', inputTokens: 0, cachedTokens: 7, outputTokens: 0 }],
+			directTokens: [{ model: 'model-a', inputTokens: 0, cachedTokens: 7, outputTokens: 0 }],
+		});
+	});
+
+	test('keeps child compaction usage in one owner group across a root turn reset', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('root-turn-before-reset');
+		mockSession.fire('subagent.started', {
+			toolCallId: 'tc-child-reset',
+			agentName: 'explore',
+			agentDisplayName: 'Explore',
+			agentDescription: 'Child compaction reset test',
+		} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'agent-child-reset' });
+		mockSession.fire('assistant.usage', {
+			model: 'child-model',
+			inputTokens: 40,
+			outputTokens: 7,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'child-compaction-first',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'agent-child-reset' });
+
+		// The root turn is replaced while the child keeps running.
+		session.resetTurnState('root-turn-after-reset');
+		mockSession.fire('assistant.usage', {
+			model: 'child-model',
+			inputTokens: 10,
+			outputTokens: 1,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'child-compaction-second',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'agent-child-reset' });
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { copilotUsage: { totalNanoAiu: 500_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { agentId: 'agent-child-reset' });
+		await timeout(0);
+
+		const childUsage = signals.filter((signal): signal is IAgentActionSignal =>
+			signal.kind === 'action'
+			&& signal.parentToolCallId === 'tc-child-reset'
+			&& signal.action.type === ActionType.ChatUsage
+		).at(-1);
+		assert.ok(childUsage?.action.type === ActionType.ChatUsage);
+		const meta = childUsage.action.usage._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			directTokens: meta?.directTurnTokenTotals,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			directTokens: [{ model: 'child-model', inputTokens: 50, cachedTokens: 0, outputTokens: 8 }],
+			directCredits: 500_000_000,
+		});
+	});
+
+	test('scopes pending compaction usage to the completing attempt when attempts overlap', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-overlapping-attempts');
+		// Attempt A starts and reports usage before attempt B starts.
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'attempt-a' } as SessionEventPayload<'session.compaction_start'>['data']);
+		mockSession.fire('assistant.usage', {
+			model: 'summarizer-a',
+			inputTokens: 40,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'call-a',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		// Attempt B starts while A is still pending; its own usage is quarantined
+		// while both owners are pending, so its completion carries the counters.
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'attempt-b' } as SessionEventPayload<'session.compaction_start'>['data']);
+		mockSession.fire('assistant.usage', {
+			model: 'summarizer-b',
+			inputTokens: 10,
+			outputTokens: 1,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'call-b',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		// B completes first and must not consume A's pending report.
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionAttemptId: 'attempt-b',
+			compactionTokensUsed: { model: 'summarizer-b', inputTokens: 10, outputTokens: 1, copilotUsage: { totalNanoAiu: 200_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		// A completes later and restates its own reported call exactly once.
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionAttemptId: 'attempt-a',
+			compactionTokensUsed: { model: 'summarizer-a', inputTokens: 40, outputTokens: 5, copilotUsage: { totalNanoAiu: 100_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usageActions = getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[];
+		const meta = usageActions.at(-1)?.usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnId: usageActions.at(-1)?.turnId,
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			turnId: 'turn-overlapping-attempts',
+			turnTokens: [
+				{ model: 'summarizer-b', inputTokens: 10, cachedTokens: 0, outputTokens: 1 },
+				{ model: 'summarizer-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 },
+			],
+			directTokens: [
+				{ model: 'summarizer-b', inputTokens: 10, cachedTokens: 0, outputTokens: 1 },
+				{ model: 'summarizer-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 },
+			],
+			credits: 300_000_000,
+			directCredits: 300_000_000,
+		});
+	});
+
+	test('flushes reported compaction usage into a turn that ends before its completion', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-cancelled-compaction');
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'cancelled-compaction' } as SessionEventPayload<'session.compaction_start'>['data']);
+		// The compaction's usage is reported while the turn runs; it only enters the
+		// pending map until the completion reconciles it.
+		mockSession.fire('assistant.usage', {
+			model: 'summarizer',
+			inputTokens: 40,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-call',
+			copilotUsage: { totalNanoAiu: 250_000_000 },
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		// The turn is cancelled before the compaction completion arrives.
+		session.cancelTurnBeforeSend();
+		await timeout(0);
+
+		// The reported counters are flushed onto the turn before its terminal action.
+		const usageActions = getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[];
+		const meta = usageActions.at(-1)?.usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnId: usageActions.at(-1)?.turnId,
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			turnId: 'turn-cancelled-compaction',
+			turnTokens: [{ model: 'summarizer', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+			directTokens: [{ model: 'summarizer', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+			credits: 250_000_000,
+			directCredits: 250_000_000,
+		});
+
+		// A later completion for the cancelled compaction neither counts the flushed
+		// counters again nor charges them to the replacement turn.
+		session.resetTurnState('replacement-turn');
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'summarizer', inputTokens: 40, outputTokens: 5, copilotUsage: { totalNanoAiu: 250_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const replacementUsage = getActions(signals).filter(action => action.type === ActionType.ChatUsage && action.turnId === 'replacement-turn') as ChatUsageAction[];
+		const replacementMeta = replacementUsage.at(-1)?.usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnTokens: replacementMeta?.turnTokenTotals,
+			directTokens: replacementMeta?.directTurnTokenTotals,
+			turnCredits: replacementMeta?.copilotUsage?.totalNanoAiu,
+			directCredits: replacementMeta?.directCopilotUsage?.totalNanoAiu,
+			sessionCredits: replacementMeta?.copilotUsage?.sessionTotalNanoAiu,
+		}, {
+			turnTokens: undefined,
+			directTokens: undefined,
+			turnCredits: undefined,
+			directCredits: undefined,
+			sessionCredits: 500_000_000,
+		});
+	});
+
+	test('accounts a billed inline /compact after an abort', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		// Abort a turn so the late-event quarantine stays active; /compact runs
+		// inline without a provider turn boundary that would clear it.
+		await session.resume('turn-1');
+		mockSession.fire('assistant.turn_start', { turnId: 'sdk-turn-1' } as SessionEventPayload<'assistant.turn_start'>['data']);
+		await session.abort();
+		mockSession.fire('abort', { reason: 'user_abort' } as SessionEventPayload<'abort'>['data']);
+		mockSession.fire('session.idle', { aborted: true } as SessionEventPayload<'session.idle'>['data']);
+		await timeout(0);
+
+		mockSession.compactResult = { success: true, tokensRemoved: 100, messagesRemoved: 2, contextWindow: { currentTokens: 4500, tokenLimit: 128000, messagesLength: 7 } };
+		mockSession.onCompact = () => mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'summarizer', inputTokens: 9000, outputTokens: 400, copilotUsage: { totalNanoAiu: 250_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await session.send('/compact', undefined, 'turn-compact-after-abort');
+		await timeout(0);
+
+		const usageActions = getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[];
+		const last = usageActions.at(-1);
+		const meta = last?.usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnId: last?.turnId,
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			turnId: 'turn-compact-after-abort',
+			turnTokens: [{ model: 'summarizer', inputTokens: 9000, cachedTokens: 0, outputTokens: 400 }],
+			directTokens: [{ model: 'summarizer', inputTokens: 9000, cachedTokens: 0, outputTokens: 400 }],
+			credits: 250_000_000,
+			directCredits: 250_000_000,
+		});
+	});
+
 	test('compaction billed outside a turn shows in the session total, not on the next turn', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 

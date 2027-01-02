@@ -214,6 +214,12 @@ export interface IChatUsage {
 	 */
 	modelTotals?: readonly IChatUsageModelTotal[];
 	/**
+	 * True when `modelTotals` falls back to the response's direct usage, which
+	 * excludes descendant subagents. Consumers must not present those totals as
+	 * the complete whole-turn consumption.
+	 */
+	modelTotalsDirectOnly?: boolean;
+	/**
 	 * The whole session's Copilot credit cost as reported by the backend, rather
 	 * than summed from the individual turns. Unlike {@link copilotCredits} this
 	 * deliberately describes more than its container: it is authoritative when
