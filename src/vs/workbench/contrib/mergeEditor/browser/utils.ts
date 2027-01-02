@@ -75,6 +75,10 @@ export function* join<TLeft, TRight>(
 		const equals = rightQueue.takeWhile(rightElement => CompareResult.isNeitherLessOrGreaterThan(compare(leftElement, rightElement)));
 		yield { left: leftElement, rights: equals || [] };
 	}
+	const remaining = rightQueue.takeWhile(() => true);
+	if (remaining) {
+		yield { rights: remaining };
+	}
 }
 
 export function elementAtOrUndefined<T>(arr: T[], index: number): T | undefined {
