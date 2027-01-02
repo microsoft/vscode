@@ -718,8 +718,7 @@ export class PasteOperation {
 		}
 		const distributedPaste = this._distributePasteToCursors(config, selections, text, pasteOnNewLine, multicursorText);
 		if (distributedPaste) {
-			selections = selections.sort(Range.compareRangesUsingStarts);
-			return this._distributedPaste(config, model, selections, distributedPaste);
+			return this._distributedPaste(config, selections, distributedPaste);
 		} else {
 			return this._simplePaste(config, model, selections, text, pasteOnNewLine);
 		}
@@ -763,12 +762,14 @@ export class PasteOperation {
 		return null;
 	}
 
-	private static _distributedPaste(config: CursorConfiguration, model: ICursorSimpleModel, selections: Selection[], text: string[]): EditOperationResult {
+	private static _distributedPaste(config: CursorConfiguration, selections: Selection[], text: string[]): EditOperationResult {
+		// Distribute the text in document order, but keep each command at its original cursor index.
+		const indices = selections.map((_, i) => i).sort((a, b) => Range.compareRangesUsingStarts(selections[a], selections[b]));
+		const ChosenReplaceCommand = config.overtypeOnPaste && config.inputMode === 'overtype' ? ReplaceOvertypeCommand : ReplaceCommand;
 		const commands: ICommand[] = [];
-		for (let i = 0, len = selections.length; i < len; i++) {
-			const shouldOvertypeOnPaste = config.overtypeOnPaste && config.inputMode === 'overtype';
-			const ChosenReplaceCommand = shouldOvertypeOnPaste ? ReplaceOvertypeCommand : ReplaceCommand;
-			commands[i] = new ChosenReplaceCommand(selections[i], text[i]);
+		for (let i = 0; i < indices.length; i++) {
+			const index = indices[i];
+			commands[index] = new ChosenReplaceCommand(selections[index], text[i]);
 		}
 		return new EditOperationResult(EditOperationType.Other, commands, {
 			shouldPushStackElementBefore: true,
