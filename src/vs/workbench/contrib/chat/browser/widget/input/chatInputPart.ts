@@ -134,6 +134,7 @@ import { DictationActionViewItem } from '../../speechToText/dictationActionViewI
 import { DictationDownloadActionViewItem } from '../../speechToText/dictationDownloadActionViewItem.js';
 import { ChatSpeechToTextState, IChatSpeechToTextService } from '../../speechToText/chatSpeechToTextService.js';
 import { IDictationOnboardingService } from '../../speechToText/dictationOnboarding.js';
+import { setupDictationHeap } from '../../speechToText/dictationHeap.js';
 import { isDictationActiveForEditor, notifyDictationSubmitted, onDidChangeDictationEditor } from '../../speechToText/dictationSession.js';
 import { VoiceModeActionViewItem } from '../../voiceClient/voiceModeActionViewItem.js';
 import { isVoiceSessionActiveForInput, IVoiceSessionController } from '../../voiceClient/voiceSessionController.js';
@@ -4610,6 +4611,9 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		}));
 		this.executeToolbar.getElement().classList.add('chat-execute-toolbar');
 		this.executeToolbar.context = createChatInputToolbarContext(widget);
+		if (this.options.renderStyle !== 'compact') {
+			this._register(setupDictationHeap(inputContainer, this.executeToolbar.getElement(), this._inputEditor, this.speechToTextService, this.accessibilityService));
+		}
 		// The lone dictation / Voice Mode control drops its circular border and
 		// only regains it when both share the row (see the matching rules in
 		// chat.css). Count the voice-input actions from the toolbar's action

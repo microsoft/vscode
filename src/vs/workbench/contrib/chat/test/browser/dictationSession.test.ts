@@ -10,6 +10,7 @@ import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { EditorOption } from '../../../../../editor/common/config/editorOptions.js';
 import { Position } from '../../../../../editor/common/core/position.js';
@@ -17,8 +18,10 @@ import { Range } from '../../../../../editor/common/core/range.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { createTestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
+import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ChatDictationSurface, ChatSpeechToTextState, IChatDictationTranscript, IChatSpeechToTextService, isDictationActiveOnSurface } from '../../browser/speechToText/chatSpeechToTextService.js';
+import { setupDictationHeap } from '../../browser/speechToText/dictationHeap.js';
 import { isDictating, isDictationActiveForEditor, onDidChangeDictationEditor, startDictation, stopDictation, stopDictationForEditor } from '../../browser/speechToText/dictationSession.js';
 
 suite('DictationSession', () => {
@@ -392,5 +395,90 @@ suite('DictationSession', () => {
 		await stopDictation();
 
 		assert.deepStrictEqual(starts, ['chat', 'terminal']);
+	});
+
+	async function startWithHeap() {
+		const { service, onDidUpdateTranscript } = createService('', true);
+		const onDidChangeReducedMotion = store.add(new Emitter<void>());
+		let motionReduced = false;
+		const accessibilityService = new class extends TestAccessibilityService {
+			override readonly onDidChangeReducedMotion = onDidChangeReducedMotion.event;
+			override isMotionReduced() { return motionReduced; }
+		};
+		const container = dom.$('div'), model = store.add(createTextModel('')), editor = store.add(createTestCodeEditor(model));
+		store.add(setupDictationHeap(container, container, editor, service, accessibilityService));
+		await startDictation(service, editor, mainWindow, new NullLogService());
+		return {
+			editor,
+			say: (text: string) => onDidUpdateTranscript.fire({ text, finalizedText: '' }),
+			reduceMotion: (reduced: boolean) => {
+				motionReduced = reduced;
+				onDidChangeReducedMotion.fire();
+			},
+			isOpen: () => container.classList.contains('dictation-heap-open'),
+			hasCanvas: () => !!container.querySelector('canvas'),
+			/** The hidden text, which only provisional text can be. */
+			flyingText: () => model.getAllDecorations().filter(decoration => decoration.options.inlineClassName === 'dictation-flying' && processingRanges(model).length)
+				.map(decoration => model.getValueInRange(decoration.range)).join(''),
+		};
+	}
+
+	test('heap never hides readable text again', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { say, flyingText, reduceMotion } = await startWithHeap();
+		const flying = [];
+		for (const [readable, next] of [
+			['trans', 'transcript'],
+			['fix the flaky.', 'fix the flaky login.'],
+			['it was very very', 'It was, very very good'],
+			['two hundred and fifty', '250'],
+			['250', '250 files'],
+		]) {
+			say(readable);
+			await timeout(300);
+			say(next);
+			flying.push(flyingText());
+			say('');
+		}
+		say('hello');
+		await timeout(300);
+		reduceMotion(true);
+		reduceMotion(false);
+		for (const next of ['hello world', 'hello world again']) {
+			say(next);
+			flying.push(flyingText());
+		}
+		await stopDictation();
+		assert.deepStrictEqual(flying, ['cript', ' login.', '', '', ' files', '', ' again']);
+	}));
+
+	test('heap text lands and starts over after an edit', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { editor, say, flyingText } = await startWithHeap();
+		const flying: string[] = [];
+		say('fix the');
+		await timeout(200);
+		say('fix the login');
+		flying.push(flyingText());
+		await timeout(150);
+		flying.push(flyingText());
+		await timeout(200);
+		flying.push(flyingText());
+		editor.trigger('test', 'type', { text: '!' });
+		say('fix the login bug');
+		flying.push(flyingText());
+		await stopDictation();
+		flying.push(flyingText());
+		assert.deepStrictEqual(flying, ['fix the login', ' login', '', ' bug', '']);
+	}));
+
+	test('heap shows only while dictating with motion', async () => {
+		const { reduceMotion, isOpen, hasCanvas } = await startWithHeap();
+		const open = [isOpen()];
+		reduceMotion(true);
+		open.push(isOpen() || hasCanvas());
+		reduceMotion(false);
+		open.push(isOpen());
+		await stopDictation();
+		open.push(isOpen());
+		assert.deepStrictEqual(open, [true, false, true, false]);
 	});
 });
