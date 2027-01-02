@@ -10,13 +10,19 @@ import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { AiSettingsSearchResult, AiSettingsSearchResultKind, IAiSettingsSearchProvider, IAiSettingsSearchService } from './aiSettingsSearch.js';
 
+interface IAiSettingsSearch {
+	readonly token: CancellationToken;
+	readonly embeddingsResults: DeferredPromise<string[]>;
+	readonly llmRankedResults: DeferredPromise<string[]>;
+	llmRankedResultsRequested: boolean;
+}
+
 export class AiSettingsSearchService extends Disposable implements IAiSettingsSearchService {
 	readonly _serviceBrand: undefined;
 	private static readonly MAX_PICKS = 5;
 
 	private _providers: IAiSettingsSearchProvider[] = [];
-	private _llmRankedResultsPromises: Map<string, DeferredPromise<string[]>> = new Map();
-	private _embeddingsResultsPromises: Map<string, DeferredPromise<string[]>> = new Map();
+	private readonly _searches = new Map<string, IAiSettingsSearch>();
 
 	private _onProviderRegistered: Emitter<void> = this._register(new Emitter<void>());
 	readonly onProviderRegistered: Event<void> = this._onProviderRegistered.event;
@@ -43,8 +49,14 @@ export class AiSettingsSearchService extends Disposable implements IAiSettingsSe
 			throw new Error('No settings search providers registered');
 		}
 
-		this._embeddingsResultsPromises.delete(query);
-		this._llmRankedResultsPromises.delete(query);
+		// Forget cancelled searches and finished searches. The ranked results are requested
+		// last, so a search is only finished when they were requested.
+		for (const [otherQuery, search] of this._searches) {
+			if (search.token.isCancellationRequested || (search.llmRankedResultsRequested && search.embeddingsResults.isSettled && search.llmRankedResults.isSettled)) {
+				this._searches.delete(otherQuery);
+			}
+		}
+		this._searches.set(query, { token, embeddingsResults: new DeferredPromise(), llmRankedResults: new DeferredPromise(), llmRankedResultsRequested: false });
 
 		this._providers.forEach(provider => provider.searchSettings(query, { limit: AiSettingsSearchService.MAX_PICKS, embeddingsOnly: false }, token));
 	}
@@ -54,15 +66,12 @@ export class AiSettingsSearchService extends Disposable implements IAiSettingsSe
 			throw new Error('No settings search providers registered');
 		}
 
-		const existingPromise = this._embeddingsResultsPromises.get(query);
-		if (existingPromise) {
-			const result = await existingPromise.p;
-			return result ?? null;
+		const search = this._searches.get(query);
+		if (!search) {
+			return null;
 		}
 
-		const promise = new DeferredPromise<string[]>();
-		this._embeddingsResultsPromises.set(query, promise);
-		const result = await raceCancellation(promise.p, token);
+		const result = await raceCancellation(search.embeddingsResults.p, token);
 		return result ?? null;
 	}
 
@@ -71,15 +80,13 @@ export class AiSettingsSearchService extends Disposable implements IAiSettingsSe
 			throw new Error('No settings search providers registered');
 		}
 
-		const existingPromise = this._llmRankedResultsPromises.get(query);
-		if (existingPromise) {
-			const result = await existingPromise.p;
-			return result ?? null;
+		const search = this._searches.get(query);
+		if (!search) {
+			return null;
 		}
 
-		const promise = new DeferredPromise<string[]>();
-		this._llmRankedResultsPromises.set(query, promise);
-		const result = await raceCancellation(promise.p, token);
+		search.llmRankedResultsRequested = true;
+		const result = await raceCancellation(search.llmRankedResults.p, token);
 		return result ?? null;
 	}
 
@@ -88,24 +95,11 @@ export class AiSettingsSearchService extends Disposable implements IAiSettingsSe
 			return;
 		}
 
+		const search = this._searches.get(result.query);
 		if (result.kind === AiSettingsSearchResultKind.EMBEDDED) {
-			const promise = this._embeddingsResultsPromises.get(result.query);
-			if (promise) {
-				promise.complete(result.settings);
-			} else {
-				const parkedPromise = new DeferredPromise<string[]>();
-				parkedPromise.complete(result.settings);
-				this._embeddingsResultsPromises.set(result.query, parkedPromise);
-			}
+			search?.embeddingsResults.complete(result.settings);
 		} else if (result.kind === AiSettingsSearchResultKind.LLM_RANKED) {
-			const promise = this._llmRankedResultsPromises.get(result.query);
-			if (promise) {
-				promise.complete(result.settings);
-			} else {
-				const parkedPromise = new DeferredPromise<string[]>();
-				parkedPromise.complete(result.settings);
-				this._llmRankedResultsPromises.set(result.query, parkedPromise);
-			}
+			search?.llmRankedResults.complete(result.settings);
 		}
 	}
 }

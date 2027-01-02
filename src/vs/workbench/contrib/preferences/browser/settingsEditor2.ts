@@ -647,6 +647,11 @@ export class SettingsEditor2 extends EditorPane {
 		return target === ConfigurationTarget.LAYOUT && !this.configurationService.layoutSettings ? ConfigurationTarget.USER_LOCAL : target;
 	}
 
+	override dispose(): void {
+		this.aiSearchPromise?.cancel();
+		super.dispose();
+	}
+
 	override clearInput(): void {
 		this.inSettingsEditorContextKey.set(false);
 		super.clearInput();

@@ -579,7 +579,7 @@ class AiSearchProvider implements IAiSearchProvider {
 	}
 
 	setFilter(filter: string): void {
-		this._filter = filter;
+		this._filter = cleanFilter(filter);
 		this._embeddingsSearchProvider.setFilter(filter);
 	}
 
