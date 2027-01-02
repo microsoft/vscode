@@ -52,6 +52,8 @@ export class ViewCursors extends ViewPart {
 	private readonly _primaryCursor: ViewCursor;
 	private readonly _secondaryCursors: ViewCursor[];
 	private _renderData: IViewCursorRenderData[];
+	/** The lines in the viewport when the cursors were last rendered. */
+	private _lastRenderedLines: { readonly startLineNumber: number; readonly endLineNumber: number } | null;
 
 	constructor(context: ViewContext) {
 		super(context);
@@ -70,6 +72,7 @@ export class ViewCursors extends ViewPart {
 		this._primaryCursor = new ViewCursor(this._context, CursorPlurality.Single);
 		this._secondaryCursors = [];
 		this._renderData = [];
+		this._lastRenderedLines = null;
 
 		this._domNode = createFastDomNode(document.createElement('div'));
 		this._domNode.setAttribute('role', 'presentation');
@@ -151,9 +154,8 @@ export class ViewCursors extends ViewPart {
 		} else if (this._secondaryCursors.length > secondaryPositions.length) {
 			// Remove some cursors
 			const removeCnt = this._secondaryCursors.length - secondaryPositions.length;
-			for (let i = 0; i < removeCnt; i++) {
-				this._domNode.removeChild(this._secondaryCursors[0].getDomNode());
-				this._secondaryCursors.splice(0, 1);
+			for (const removedCursor of this._secondaryCursors.splice(0, removeCnt)) {
+				this._domNode.removeChild(removedCursor.getDomNode());
 			}
 		}
 
@@ -202,23 +204,22 @@ export class ViewCursors extends ViewPart {
 		return true;
 	}
 	public override onTokensChanged(e: viewEvents.ViewTokensChangedEvent): boolean {
-		const shouldRender = (position: Position) => {
-			for (let i = 0, len = e.ranges.length; i < len; i++) {
-				if (e.ranges[i].fromLineNumber <= position.lineNumber && position.lineNumber <= e.ranges[i].toLineNumber) {
-					return true;
-				}
-			}
-			return false;
-		};
-		if (shouldRender(this._primaryCursor.getPosition())) {
+		const renderedLines = this._lastRenderedLines;
+		if (!renderedLines) {
 			return true;
 		}
-		for (const secondaryCursor of this._secondaryCursors) {
-			if (shouldRender(secondaryCursor.getPosition())) {
-				return true;
-			}
+		// Only cursors on rendered lines can be affected. The rendered lines are up to date,
+		// because everything that changes them also makes the cursors render again.
+		const ranges = e.ranges.filter(range => range.fromLineNumber <= renderedLines.endLineNumber && range.toLineNumber >= renderedLines.startLineNumber);
+		if (ranges.length === 0) {
+			return false;
 		}
-		return false;
+		const shouldRender = ({ lineNumber }: Position) => (
+			renderedLines.startLineNumber <= lineNumber && lineNumber <= renderedLines.endLineNumber
+			&& ranges.some(range => range.fromLineNumber <= lineNumber && lineNumber <= range.toLineNumber)
+		);
+		return shouldRender(this._primaryCursor.getPosition())
+			|| this._secondaryCursors.some(cursor => shouldRender(cursor.getPosition()));
 	}
 	public override onZonesChanged(e: viewEvents.ViewZonesChangedEvent): boolean {
 		return true;
@@ -362,6 +363,9 @@ export class ViewCursors extends ViewPart {
 	// ---- IViewPart implementation
 
 	public prepareRender(ctx: RenderingContext): void {
+		const { startLineNumber, endLineNumber } = ctx.viewportData;
+		this._lastRenderedLines = { startLineNumber, endLineNumber };
+
 		this._primaryCursor.prepareRender(ctx);
 		for (let i = 0, len = this._secondaryCursors.length; i < len; i++) {
 			this._secondaryCursors[i].prepareRender(ctx);
