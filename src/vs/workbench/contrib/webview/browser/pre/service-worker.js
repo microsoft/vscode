@@ -31,8 +31,7 @@ async function canReadBlobResponse() {
 	try {
 		await new Response(new Blob(['x'])).arrayBuffer();
 		return true;
-	} catch (error) {
-		console.warn('Using ArrayBuffers for the webview resource cache because Blob reads failed', error);
+	} catch {
 		return false;
 	}
 }
