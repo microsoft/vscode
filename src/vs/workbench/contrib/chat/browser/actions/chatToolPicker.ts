@@ -8,6 +8,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import Severity from '../../../../../base/common/severity.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
@@ -349,14 +350,18 @@ export async function showToolsPicker(
 						pickable: false,
 						run: () => {
 							treePicker.busy = true;
+							treePicker.validationMessage = undefined;
 							(async () => {
 								const ok = await startServerAndWaitForLiveTools(mcpServer, { promptType: 'all-untrusted' });
-								if (!ok) {
-									mcpServer.showOutput();
-									treePicker.hide();
+								if (store.isDisposed) {
 									return;
 								}
 								treePicker.busy = false;
+								if (!ok) {
+									// Keep the picker open: the server's bucket offers a "Show Output" button for the error.
+									treePicker.validationMessage = localize('mcpUpdateFailed', "Failed to start MCP server '{0}'. Use \"Show Output\" on the server for details.", mcpServer.definition.label);
+									treePicker.severity = Severity.Error;
+								}
 								computeItems(collectResults());
 							})();
 							return false;
