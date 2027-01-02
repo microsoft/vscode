@@ -18,7 +18,7 @@ You are the build champion for the VS Code team. Your task is to triage a {{buil
   - Build URL
   - Failing job URL
   - Raw log URL
-  - GitHub compare view URL in the format: "GitHub Compare View <commit1>...<commit2>"
+  - GitHub compare view URL in the format: "GitHub Compare View \<commit1>...\<commit2>"
   - List of possible root cause PRs. Ensure the PR numbers are linked to the actual PRs.
 7. If no PRs seem to be the cause, suggest rerunning the failed tests and filing an issue on GitHub if the problem persists.
 
