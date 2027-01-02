@@ -1272,7 +1272,7 @@ export class Repository implements Disposable {
 			await this.repository.stage(resource.fsPath, data);
 
 			this._onDidChangeOriginalResource.fire(resource);
-			this.closeDiffEditors([], [...resource.fsPath]);
+			this.closeDiffEditors([], [resource.fsPath]);
 		});
 	}
 
