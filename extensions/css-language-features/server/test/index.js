@@ -9,8 +9,17 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { PassThrough } from 'node:stream';
 
-const testRoot = path.join(import.meta.dirname, '../out/test');
-const files = fs.globSync('**/*.test.js', { cwd: testRoot }).map(file => path.join(testRoot, file));
+const testRoot = import.meta.dirname;
+const serverTests = glob.sync('../out/test/**/*.test.js', { cwd: testRoot, absolute: true });
+const clientTest = path.resolve(testRoot, '../../client/out/test/resourceUrls.test.js');
+if (!serverTests.length) {
+	throw new Error('Compile the CSS server before running its tests.');
+}
+if (!fs.existsSync(clientTest)) {
+	throw new Error('Compile the CSS client before running its tests.');
+}
+
+const files = [...serverTests, clientTest];
 
 const stream = run({
 	files,
