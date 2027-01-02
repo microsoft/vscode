@@ -45,6 +45,8 @@ export const COPILOT_ENABLED_BUILTIN_TOOL_NAMES: readonly string[] = [
 	// Fine-tuned secret detection scope submission. The runtime adds it only to the security-review
 	// subagent, and only when the `SECURITY_REVIEW_FINE_TUNED_MODEL` feature flag is on.
 	'submit_security_review_scope',
+	// Context management and session rollover
+	'session_artifacts', 'get_context_remaining', 'session_history', 'new_context',
 ];
 
 /**
