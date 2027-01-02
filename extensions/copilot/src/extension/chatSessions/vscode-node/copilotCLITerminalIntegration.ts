@@ -121,6 +121,8 @@ export class CopilotCLITerminalIntegration extends Disposable implements ICopilo
 			this._linkProvider = new CopilotCLITerminalLinkProvider(logService, workspaceService);
 			this._register(window.registerTerminalLinkProvider(this._linkProvider));
 		}
+		// A closed terminal needs no cleanup anymore, so don't hold on to it.
+		this._register(this.terminalService.onDidCloseTerminal(terminal => this._store.deleteAndLeak(terminal)));
 		this.initialization = this.initialize();
 	}
 

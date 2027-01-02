@@ -82,6 +82,8 @@ interface MockTerminal extends Pick<Terminal, 'show' | 'sendText' | 'dispose'> {
 }
 
 class TestTerminalService extends NullTerminalService {
+	private readonly closeTerminalEmitter = this._register(new Emitter<Terminal>());
+	override readonly onDidCloseTerminal = this.closeTerminalEmitter.event;
 	public mockTerminal: MockTerminal;
 	public createTerminalSpy: Mock;
 	public contributePathSpy: Mock;
@@ -98,6 +100,10 @@ class TestTerminalService extends NullTerminalService {
 		this.createTerminalSpy = vi.fn().mockReturnValue(this.mockTerminal);
 		this.contributePathSpy = vi.fn();
 		this.removePathContributionSpy = vi.fn();
+	}
+
+	closeTerminal(terminal: MockTerminal): void {
+		this.closeTerminalEmitter.fire(terminal as unknown as Terminal);
 	}
 
 	override createTerminal(): Terminal {
@@ -310,6 +316,19 @@ describe('CopilotCLITerminalIntegration', () => {
 			await integration.openTerminal('Test Terminal');
 
 			expect(terminalService.mockTerminal.show).toHaveBeenCalled();
+		});
+
+		it('should only dispose terminals that are still open', async () => {
+			const closedTerminal = terminalService.mockTerminal;
+			const openTerminal = { ...closedTerminal, dispose: vi.fn() };
+			terminalService.createTerminalSpy.mockReturnValueOnce(closedTerminal).mockReturnValueOnce(openTerminal);
+			await integration.openTerminal('Closed Terminal');
+			await integration.openTerminal('Open Terminal');
+			terminalService.closeTerminal(closedTerminal);
+
+			integration.dispose();
+
+			expect([closedTerminal, openTerminal].map(terminal => terminal.dispose.mock.calls.length)).toEqual([0, 1]);
 		});
 
 		it('should fall back to terminalService when getShellInfo returns undefined', async () => {
