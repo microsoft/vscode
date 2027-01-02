@@ -3,12 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import assert from 'assert';
+import assert, { strictEqual } from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationError, errorHandler, setUnexpectedErrorHandler } from '../../../../../base/common/errors.js';
 import { Emitter, Event, ValueWithChangeEvent } from '../../../../../base/common/event.js';
-import { IReference, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, IReference, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, derived, observableFromValueWithChangeEvent, observableValue, ValueWithChangeEventFromObservable, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
@@ -26,12 +26,100 @@ import { EditorResourceAccessor } from '../../../../common/editor.js';
 import { ITextFileEditorModelManager, ITextFileService, TextFileOperationError, TextFileOperationResult } from '../../../../services/textfile/common/textfiles.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestFileService } from '../../../../test/common/workbenchTestServices.js';
-import { IDocumentDiffItemWithMultiDiffEditorItem, MultiDiffEditorInput, MultiDiffEditorSerializer } from '../../browser/multiDiffEditorInput.js';
+import { IDocumentDiffItemWithMultiDiffEditorItem, MultiDiffEditorInput, MultiDiffEditorSerializer, ResourceConfigurationEventDispatcher } from '../../browser/multiDiffEditorInput.js';
 import { IMultiDiffSourceResolverService, MultiDiffEditorItem, MultiDiffSourceResolverService } from '../../browser/multiDiffSourceResolverService.js';
 
 suite('MultiDiffEditorInput', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('should multiplex resource configuration listeners', () => {
+		let upstreamListeners = 0;
+		const emitter = disposables.add(new Emitter<ITextResourceConfigurationChangeEvent>({
+			onWillAddFirstListener: () => upstreamListeners++,
+			onDidRemoveLastListener: () => upstreamListeners--,
+		}));
+		const dispatcher = new ResourceConfigurationEventDispatcher(emitter.event, resource => resource.toString());
+		const store = disposables.add(new DisposableStore());
+		const resources = Array.from({ length: 200 }, (_, index) => URI.file(`/workspace/file${index}.ts`));
+		const changeCounts = resources.map(() => 0);
+
+		for (let i = 0; i < resources.length; i++) {
+			store.add(dispatcher.filteredEvent(resources[i])(() => changeCounts[i]++));
+		}
+
+		strictEqual(upstreamListeners, 1);
+
+		emitter.fire({
+			affectedKeys: new Set(['editor.fontSize']),
+			affectsConfiguration: (resource, section) => section === 'editor' && resource?.toString() === resources[42].toString(),
+		});
+
+		strictEqual(changeCounts[42], 1);
+		strictEqual(changeCounts.reduce((sum, value) => sum + value, 0), 1);
+
+		emitter.fire({
+			affectedKeys: new Set(['diffEditor.ignoreTrimWhitespace']),
+			affectsConfiguration: (resource, section) => section === 'diffEditor' && resource?.toString() === resources[100].toString(),
+		});
+
+		strictEqual(changeCounts[100], 1);
+		strictEqual(changeCounts.reduce((sum, value) => sum + value, 0), 2);
+
+		store.clear();
+		strictEqual(upstreamListeners, 0);
+	});
+
+	test('should support event disposables, thisArgs, duplicate listeners, and listener errors', () => {
+		const originalErrorHandler = errorHandler.getUnexpectedErrorHandler();
+		let unexpectedErrors = 0;
+		setUnexpectedErrorHandler(() => unexpectedErrors++);
+
+		try {
+			let upstreamListeners = 0;
+			const emitter = disposables.add(new Emitter<ITextResourceConfigurationChangeEvent>({
+				onWillAddFirstListener: () => upstreamListeners++,
+				onDidRemoveLastListener: () => upstreamListeners--,
+			}));
+			const dispatcher = new ResourceConfigurationEventDispatcher(emitter.event, resource => resource.toString());
+			const store = disposables.add(new DisposableStore());
+			const resource = URI.file('/workspace/file.ts');
+			const event = dispatcher.filteredEvent(resource);
+
+			let duplicateCalls = 0;
+			const duplicateListener = () => duplicateCalls++;
+			event(duplicateListener, undefined, store);
+			event(duplicateListener, undefined, store);
+
+			const thisArg = { calls: 0 };
+			event(function (this: typeof thisArg) {
+				this.calls++;
+			}, thisArg, store);
+
+			let listenerAfterErrorCalls = 0;
+			event(() => {
+				throw new Error('expected');
+			}, undefined, store);
+			event(() => listenerAfterErrorCalls++, undefined, store);
+
+			strictEqual(upstreamListeners, 1);
+
+			emitter.fire({
+				affectedKeys: new Set(['editor.fontSize']),
+				affectsConfiguration: (changedResource, section) => section === 'editor' && changedResource?.toString() === resource.toString(),
+			});
+
+			strictEqual(duplicateCalls, 2);
+			strictEqual(thisArg.calls, 1);
+			strictEqual(unexpectedErrors, 1);
+			strictEqual(listenerAfterErrorCalls, 1);
+
+			store.clear();
+			strictEqual(upstreamListeners, 0);
+		} finally {
+			setUnexpectedErrorHandler(originalErrorHandler);
+		}
+	});
 
 	test('document inputs watch the source until disposed and restore from disk', async () => {
 		const resource = URI.file('/repo/review.multiDiff.json');
