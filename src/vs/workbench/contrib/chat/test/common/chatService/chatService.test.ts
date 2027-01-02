@@ -3846,6 +3846,7 @@ suite('ChatService', () => {
 			ChatSendResult.assertSent(r1);
 			await r1.data.responseCompletePromise;
 			assert.ok(service.getSession(realResource), 'real session exists after first send');
+			testDisposables.add(service.acquireExistingSession(realResource)!);
 
 			// Disposing the untitled session (the UI swap in production) must drop
 			// the untitled→real mapping so it cannot grow unbounded or redirect.
@@ -3863,6 +3864,31 @@ suite('ChatService', () => {
 			ChatSendResult.assertSent(r3);
 			await r3.data.responseCompletePromise;
 			assert.strictEqual(createCount, 1, 'no extra materialization occurred');
+		});
+
+		test('the materialized session is disposed once neither it nor its untitled session is used', async () => {
+			const realResource = URI.from({ scheme: remoteScheme, path: '/real-release' });
+			const { service, untitledResource } = setupUntitledRemote({
+				createItem: async () => realItem(realResource),
+			});
+			const untitledRef = (await service.acquireOrLoadSession(untitledResource, ChatAgentLocation.Chat, CancellationToken.None))!;
+			const result = await service.sendRequest(untitledResource, 'hello', { agentId: remoteScheme });
+			ChatSendResult.assertSent(result);
+			await result.data.responseCompletePromise;
+			await service.waitForModelDisposals();
+			const whileUntitledIsUsed = !!service.getSession(realResource);
+
+			// The UI acquires the real session before it releases the untitled one.
+			const realRef = service.acquireExistingSession(realResource);
+			untitledRef.dispose();
+			await service.waitForModelDisposals();
+			const whileRealIsUsed = !!service.getSession(realResource);
+
+			realRef?.dispose();
+			await service.waitForModelDisposals();
+			const afterRelease = !!service.getSession(realResource);
+
+			assert.deepStrictEqual({ whileUntitledIsUsed, whileRealIsUsed, afterRelease }, { whileUntitledIsUsed: true, whileRealIsUsed: true, afterRelease: false });
 		});
 
 		test('a load failure after alias registration does not poison the late-send re-target', async () => {
