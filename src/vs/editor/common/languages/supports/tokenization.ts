@@ -411,11 +411,21 @@ export class ThemeTrieElement {
 	}
 }
 
-export function generateTokensCSSForColorMap(colorMap: readonly Color[]): string {
+export function generateTokensCSSForColorMap(colorMap: readonly Color[], includeBackgrounds = false): string {
 	const rules: string[] = [];
 	for (let i = 1, len = colorMap.length; i < len; i++) {
 		const color = colorMap[i];
 		rules[i] = `.mtk${i} { color: ${color}; }`;
+	}
+	if (includeBackgrounds) {
+		for (let i = 1, len = colorMap.length; i < len; i++) {
+			const color = colorMap[i];
+			rules.push(`.mtkbg${i}::before { background-color: ${color}; }`);
+		}
+		// Paint the background in a box below the decorations, so that it doesn't hide the selection or find matches.
+		// The box is as high as the line, because the token itself is only as high as its font, which leaves gaps between lines.
+		rules.push('.mtkbg { position: relative; }');
+		rules.push('.mtkbg::before { content: ""; position: absolute; top: calc((100% - 1lh) / 2); left: 0; width: 100%; height: 1lh; z-index: -1; }');
 	}
 	rules.push('.mtki { font-style: italic; }');
 	rules.push('.mtkb { font-weight: bold; }');

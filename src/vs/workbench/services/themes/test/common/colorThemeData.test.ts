@@ -9,12 +9,12 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IExtensionResourceLoaderService } from '../../../../../platform/extensionResourceLoader/common/extensionResourceLoader.js';
-import { InMemoryStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { editorBackground, editorHoverLinkForeground, foreground, inputBackground, inputForeground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { ColorThemeData } from '../../common/colorThemeData.js';
 
 suite('ColorThemeData - loading', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('includes the theme location when plist settings are not an array', async () => {
 		const theme = ColorThemeData.createUnloadedTheme('vs-dark');
@@ -33,6 +33,57 @@ suite('ColorThemeData - loading', () => {
 			message = error.message;
 		}
 		assert.strictEqual(message, `Problem parsing tmTheme file: ${theme.location.toString()}. 'settings' is not array.`);
+	});
+
+	test('uses token backgrounds only from customizations and from themes with the flag', async () => {
+		async function loadTokenBackgrounds(tokenBackgrounds: boolean | undefined) {
+			const theme = ColorThemeData.createUnloadedTheme('vs');
+			theme.location = URI.file('/themes/theme.json');
+			await theme.ensureLoaded(new class extends mock<IExtensionResourceLoaderService>() {
+				override async readExtensionResource(): Promise<string> {
+					return JSON.stringify({ tokenBackgrounds, tokenColors: [{ scope: 'string', settings: { background: '#EEEEEE' } }] });
+				}
+			});
+			theme.setCustomTokenColors({ textMateRules: [{ scope: 'comment', settings: { background: '#DDDDDD' } }] });
+			return ['string', 'comment'].map(scope => theme.tokenColors.find(rule => rule.scope === scope)?.settings.background);
+		}
+
+		assert.deepStrictEqual({ withoutFlag: await loadTokenBackgrounds(undefined), withFlag: await loadTokenBackgrounds(true) }, {
+			withoutFlag: [undefined, '#DDDDDD'],
+			withFlag: ['#EEEEEE', '#DDDDDD'],
+		});
+	});
+
+	test('lets a theme turn off the token backgrounds of a theme it includes', async () => {
+		const theme = ColorThemeData.createUnloadedTheme('vs');
+		theme.location = URI.file('/themes/theme.json');
+		await theme.ensureLoaded(new class extends mock<IExtensionResourceLoaderService>() {
+			override async readExtensionResource(resource: URI): Promise<string> {
+				return JSON.stringify(resource.path === '/themes/theme.json'
+					? { include: './included.json', tokenBackgrounds: false }
+					: { tokenBackgrounds: true, tokenColors: [{ scope: 'string', settings: { foreground: '#111111', background: '#EEEEEE' } }] });
+			}
+		});
+
+		const { foreground, background } = theme.tokenColors.find(rule => rule.scope === 'string')!.settings;
+		assert.deepStrictEqual({ foreground, background }, { foreground: '#111111', background: undefined });
+	});
+
+	test('restores token backgrounds only from caches written since the flag exists', () => {
+		const storageService = disposables.add(new InMemoryStorageService());
+		function restoreTokenBackground(cacheMarker: object) {
+			const cachedTheme = { id: 'vs', settingsId: 'theme', themeTokenColors: [{ scope: 'string', settings: { background: '#EEEEEE' } }], ...cacheMarker };
+			storageService.store(ColorThemeData.STORAGE_KEY, JSON.stringify(cachedTheme), StorageScope.PROFILE, StorageTarget.USER);
+			const theme = ColorThemeData.fromStorageData(storageService)!;
+			theme.toStorage(storageService);
+			const restoredAgain = ColorThemeData.fromStorageData(storageService)!;
+			return [theme, restoredAgain].map(({ tokenColors }) => tokenColors.find(rule => rule.scope === 'string')?.settings.background);
+		}
+
+		assert.deepStrictEqual({ oldCache: restoreTokenBackground({}), newCache: restoreTokenBackground({ tokenBackgroundsFiltered: true }) }, {
+			oldCache: [undefined, undefined],
+			newCache: ['#EEEEEE', '#EEEEEE'],
+		});
 	});
 });
 

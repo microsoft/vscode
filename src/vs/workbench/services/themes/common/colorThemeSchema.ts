@@ -144,7 +144,8 @@ const textmateColorSchema: IJSONSchema = {
 				},
 				background: {
 					type: 'string',
-					deprecationMessage: nls.localize('schema.token.background.warning', 'Token background colors are currently not supported.')
+					description: nls.localize('schema.token.background', 'Background color for the token. A color theme also has to set \'tokenBackgrounds\' to true.'),
+					format: 'color-hex'
 				},
 				fontStyle: {
 					type: 'string',
@@ -255,6 +256,10 @@ const colorThemeSchema: IJSONSchema = {
 		semanticHighlighting: {
 			type: 'boolean',
 			description: nls.localize('schema.supportsSemanticHighlighting', 'Whether semantic highlighting should be enabled for this theme.')
+		},
+		tokenBackgrounds: {
+			type: 'boolean',
+			description: nls.localize('schema.tokenBackgrounds', 'Whether the background colors in \'tokenColors\' should be shown for this theme.')
 		},
 		semanticTokenColors: {
 			type: 'object',
