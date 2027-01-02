@@ -10,6 +10,7 @@ import { Action } from '../../../../../../base/common/actions.js';
 import { IMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { MarshalledId } from '../../../../../../base/common/marshallingIds.js';
+import { Schemas } from '../../../../../../base/common/network.js';
 import * as nls from '../../../../../../nls.js';
 import { getActionBarActions } from '../../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { WorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
@@ -772,7 +773,8 @@ export class CellOutputContainer extends CellContentPart {
 		const rendered = disposables.add(renderMarkdown(md, {
 			actionHandler: (content) => {
 				if (content === 'command:workbench.action.openLargeOutput') {
-					this.openerService.open(CellUri.generateCellOutputUriWithId(this.notebookEditor.textModel!.uri));
+					// Open all outputs of this cell as JSON; an output URI without an output id cannot be resolved
+					this.openerService.open(CellUri.generateCellPropertyUri(this.notebookEditor.textModel!.uri, this.viewCell.handle, Schemas.vscodeNotebookCellOutput));
 				}
 			},
 		}));
