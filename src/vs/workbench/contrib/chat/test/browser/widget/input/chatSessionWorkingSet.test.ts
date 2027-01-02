@@ -670,7 +670,28 @@ suite('ChatSessionWorkingSet', () => {
 		});
 	});
 
-	test('View All Edits does not offer entry-only decisions when the working set includes a deleted file', async () => {
+	test('View All Edits keeps live review for a modified file alongside a deletion', async () => {
+		const modified = emptySessionEntryDiff(URI.parse('snapshot:/before/file.ts'), URI.file('/file.ts'));
+		const deleted = { ...emptySessionEntryDiff(URI.parse('snapshot:/before/deleted.ts'), URI.file('/deleted.ts')), isDeleted: true };
+		const files = [deleted, modified];
+		const entry = upcastPartial<IModifiedFileEntry>({ state: constObservable(ModifiedFileEntryState.Modified) });
+		const calls: string[] = [];
+		const session = upcastPartial<IChatEditingSession>({
+			supportsKeepUndo: constObservable(true),
+			additionalReviewFiles: constObservable(files),
+			getEntry: uri => uri.path === modified.modifiedURI.path ? entry : undefined,
+			show: async () => { calls.push('review'); },
+		});
+		const { headerButton, opened } = createWorkingSet(files, true, undefined, undefined, undefined, () => session, undefined, async () => {
+			calls.push('session changes');
+			return true;
+		});
+		headerButton('View All Edits').click();
+		await timeout(0);
+		assert.deepStrictEqual({ calls, opened }, { calls: ['review'], opened: [] });
+	});
+
+	test('View All Edits preserves the fallback when only a deleted file remains', async () => {
 		const snapshot = { ...emptySessionEntryDiff(URI.parse('snapshot:/before/deleted.ts'), URI.file('/deleted.ts')), isDeleted: true };
 		let liveOpened = false;
 		const session = upcastPartial<IChatEditingSession>({

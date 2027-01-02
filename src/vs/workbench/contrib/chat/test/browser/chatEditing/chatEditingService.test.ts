@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, constObservable, IReader, observableValue, waitForState } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, IReader, observableValue, waitForState } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { assertType } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -39,11 +39,12 @@ import { IMultiDiffSourceResolver, IMultiDiffSourceResolverService } from '../..
 import { NotebookTextModel } from '../../../../notebook/common/model/notebookTextModel.js';
 import { INotebookService } from '../../../../notebook/common/notebookService.js';
 import { ChatEditingModifiedDocumentEntry } from '../../../browser/chatEditing/chatEditingModifiedDocumentEntry.js';
+import { canReviewAllEdits } from '../../../browser/chatEditing/chatEditingEditorContextKeys.js';
 import { ChatEditingMultiDiffSourceResolver, ChatEditingService } from '../../../browser/chatEditing/chatEditingServiceImpl.js';
 import { ChatSessionsService } from '../../../browser/chatSessions/chatSessions.contribution.js';
 import { awaitStatsForSession, getStatsForSession } from '../../../common/chat.js';
 import { ChatAgentService, IChatAgentData, IChatAgentImplementation, IChatAgentService } from '../../../common/participants/chatAgents.js';
-import { ChatEditingSessionState, emptySessionEntryDiff, getMultiDiffSourceUri, IChatEditReviewSession, IChatEditingService, IChatEditingSession, IEditSessionEntryDiff, IModifiedFileEntry, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
+import { chatEditingResourceContextKey, ChatEditingSessionState, emptySessionEntryDiff, getMultiDiffSourceUri, IChatEditReviewSession, IChatEditingService, IChatEditingSession, IEditSessionEntryDiff, IModifiedFileEntry, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
 import { ChatModel, IChatResponseModel } from '../../../common/model/chatModel.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { ChatService } from '../../../common/chatService/chatServiceImpl.js';
@@ -564,6 +565,8 @@ suite('ChatEditingMultiDiffSourceResolver', () => {
 			override readonly entryId = 'live';
 			override readonly originalURI = URI.parse('chat-editing:/original/file.ts');
 			override readonly modifiedURI = URI.file('/file.ts');
+			override readonly state = constObservable(ModifiedFileEntryState.Modified);
+			override readonly isCurrentlyBeingModifiedBy = constObservable(undefined);
 		}();
 		const entries = observableValue<readonly IModifiedFileEntry[]>('entries', [entry]);
 		const deleted = { ...emptySessionEntryDiff(URI.parse('snapshot:/deleted.bin'), URI.file('/deleted.bin')), isDeleted: true };
@@ -580,12 +583,21 @@ suite('ChatEditingMultiDiffSourceResolver', () => {
 		const source = await resolver.resolveDiffSource(getMultiDiffSourceUri(session));
 		const resources = () => source.resources.value.map(item => [item.originalUri?.toString(), item.modifiedUri?.toString()]);
 		const initial = resources();
+		const rowEntries = source.resources.value.map(item => item.contextKeys?.[chatEditingResourceContextKey.key]);
+		const bulk: boolean[] = [];
+		const canReviewAll = derived(reader => canReviewAllEdits(session, reader));
+		store.add(autorun(reader => bulk.push(canReviewAll.read(reader))));
+		const [modified] = extra.get();
+		extra.set([modified], undefined);
+		extra.set([modified, deleted], undefined);
 		entries.set([], undefined);
 		extra.set([deleted], undefined);
 		const kept = resources();
 		extra.set([], undefined);
-		assert.deepStrictEqual({ initial, kept, empty: resources() }, {
+		assert.deepStrictEqual({ initial, rowEntries, bulk, kept, empty: resources() }, {
 			initial: [['chat-editing:/original/file.ts', 'file:///file.ts'], ['snapshot:/deleted.bin', undefined]],
+			rowEntries: ['live', undefined],
+			bulk: [false, true, false],
 			kept: [['snapshot:/deleted.bin', undefined]],
 			empty: [],
 		});

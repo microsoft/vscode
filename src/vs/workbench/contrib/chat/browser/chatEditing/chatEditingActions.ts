@@ -169,6 +169,12 @@ registerAction2(class OpenFileInDiffAction extends WorkingSetAction {
 	}
 });
 
+const canReviewMultiDiffFile = ContextKeyExpr.and(
+	ContextKeyExpr.equals('resourceScheme', CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME),
+	chatEditingResourceContextKey,
+	ContextKeyExpr.notIn(chatEditingResourceContextKey.key, decidedChatEditingResourceContextKey.key),
+);
+
 registerAction2(class AcceptAction extends WorkingSetAction {
 	constructor() {
 		super({
@@ -177,7 +183,7 @@ registerAction2(class AcceptAction extends WorkingSetAction {
 			icon: Codicon.check,
 			precondition: ContextKeyExpr.or(ChatContextKeys.inChatSessionWorkingSet.negate(), ChatContextKeys.sessionWorkingSetKeepEnabled),
 			menu: [{
-				when: ContextKeyExpr.and(ContextKeyExpr.equals('resourceScheme', CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME), ContextKeyExpr.notIn(chatEditingResourceContextKey.key, decidedChatEditingResourceContextKey.key)),
+				when: canReviewMultiDiffFile,
 				id: MenuId.MultiDiffEditorFileToolbar,
 				order: 0,
 				group: 'navigation',
@@ -210,7 +216,7 @@ registerAction2(class DiscardAction extends WorkingSetAction {
 			icon: Codicon.discard,
 			precondition: ContextKeyExpr.or(ChatContextKeys.inChatSessionWorkingSet.negate(), ChatContextKeys.sessionWorkingSetUndoEnabled),
 			menu: [{
-				when: ContextKeyExpr.and(ContextKeyExpr.equals('resourceScheme', CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME), ContextKeyExpr.notIn(chatEditingResourceContextKey.key, decidedChatEditingResourceContextKey.key)),
+				when: canReviewMultiDiffFile,
 				id: MenuId.MultiDiffEditorFileToolbar,
 				order: 2,
 				group: 'navigation',
