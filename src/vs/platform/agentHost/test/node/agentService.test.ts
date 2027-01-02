@@ -83,7 +83,7 @@ import { ActionType, ActionEnvelope, isChatAction, NotificationType, type ChatAc
 import { chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_CREATED_BY_SESSION_DB_KEY, AH_META_DEFAULT_CHAT_IS_READ_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, readSessionEhcliAdopted, AH_META_IS_ARCHIVED_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, ChangesetStatus, CustomizationType, MessageAttachmentKind, MessageKind, SessionActiveClient, ResponsePartKind, ROOT_STATE_URI, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_FOLDER_PICKER_KEY, SESSION_META_MULTI_ROOT_KEY, SessionLifecycle, SessionSourceControlOutcome, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, buildSubagentSessionUri, createErrorResponsePart, customizationId, isMessageRequestHiddenFromTranscript, getAgentHostChatId, isSessionStatusArchived, isSessionStatusRead, isSubagentSession, parseChatUri, parseSubagentSessionUri, readSessionCreationReference, readSessionEhcliAdoptable, readSessionExternal, readSessionGitHubData, readSessionGitHubState, readSessionGitState, readWorkingDirectoryKeys, readWorkingDirectoryScopeIds, SESSION_META_GITHUB_DATA_KEY, SESSION_META_GITHUB_KEY, readSessionMultiRootMetadata, readSessionFolderPickerDecision, readSessionSourceControlState, readSessionWorkspaceless, withSessionEhcliAdoptable, withSessionExternal, withSessionGitHubState, withSessionGitState, withSessionMultiRootMetadata, withSessionWorkspaceless, withWorkingDirectoryKey, withWorkingDirectoryScopeId, ChatOriginKind, type ChangesetState, type ISessionFolderPickerDecision, type ISessionGitHubState, type ISessionWithDefaultChat, type MarkdownResponsePart, type SessionState, type SessionSummary, type SessionSummaryMeta, type ChatState, type ToolCallCompletedState, type ToolCallResponsePart, type Turn, readSessionScratchFolders, withSessionScratchFolders, withFolderScopeGitState } from '../../common/state/sessionState.js';
 import { VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY } from '../../common/meta/vscode/agentWorkingDirectoryKeyPolicyMeta.js';
-import { BackgroundWorkKind, ChatInteractivity, McpServerStatus, PendingMessageKind, SessionOriginKind, type BackgroundWork, type Message, type MessageAttachment, TerminalClaimKind, type TerminalClaim, type SystemNotificationResponsePart } from '../../common/state/protocol/state.js';
+import { BackgroundWorkKind, ChatInteractivity, CustomizationLoadStatus, McpServerStatus, PendingMessageKind, SessionOriginKind, type BackgroundWork, type Message, type MessageAttachment, TerminalClaimKind, type TerminalClaim, type SystemNotificationResponsePart } from '../../common/state/protocol/state.js';
 import { isHostSnapshotAttachment, toHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
 import { readAgentMessageDelegationMeta } from '../../common/meta/agentMessageDelegationMeta.js';
 import { readRemoteSessionDepth, readRemoteSessionOrigin, REMOTE_SESSION_ORIGIN_METADATA_KEY, withRemoteSessionOrigin } from '../../common/meta/agentRemoteSessionMeta.js';
@@ -11300,6 +11300,45 @@ suite('AgentService (node dispatcher)', () => {
 			const session = await service.createSession({ legacyChatUris: true, provider: agent.id });
 
 			assert.deepStrictEqual(getStateManager(service).getSessionState(session.toString())?.customizations, [customization]);
+		});
+
+		test('a late folder-picker decision does not overwrite newer plugin state with the initial snapshot', async () => {
+			const plugin = { type: CustomizationType.Plugin, id: customizationId('file:///plugin'), uri: 'file:///plugin', name: 'Plugin' } as const;
+			const loaded = { ...plugin, load: { kind: CustomizationLoadStatus.Loaded } } as const;
+			const updated = { ...loaded, name: 'Updated' };
+			const other = { ...plugin, id: customizationId('file:///other'), uri: 'file:///other', name: 'Other' };
+			const captured = new DeferredPromise<URI>();
+			class MultiRootAgent extends MockAgent {
+				private supersedeRefresh = true;
+				override readonly chats: IAgentChats = withChatOverrides(getChatSurface(this), base => ({
+					createChat: (chat, context, options) => createProvisionalChat(base, chat, context, options),
+				}));
+				override getDescriptor() {
+					const base = super.getDescriptor();
+					return { ...base, capabilities: { ...base.capabilities, multipleWorkingDirectories: { immutablePrimary: true } } };
+				}
+				override getSessionCustomizations = async (session: URI) => {
+					if (captured.isSettled) {
+						if (this.supersedeRefresh) {
+							this.supersedeRefresh = false;
+							this.fireProgress({ kind: 'action', resource: session, action: { type: ActionType.SessionCustomizationUpdated, customization: updated } });
+							return [loaded, other];
+						}
+						return [updated, other];
+					}
+					captured.complete(session);
+					return [{ ...plugin, load: { kind: CustomizationLoadStatus.Loading } } as const, other];
+				};
+				async computeFolderPickerDecision(): Promise<ISessionFolderPickerDecision> {
+					const session = await captured.p;
+					this.fireProgress({ kind: 'action', resource: session, action: { type: ActionType.SessionCustomizationUpdated, customization: loaded } });
+					return { hidden: false };
+				}
+			}
+			const agent = disposables.add(new MultiRootAgent('copilot'));
+			registerTestAgentProvider(service, agent);
+			const session = await service.createSession({ legacyChatUris: false, provider: agent.id, workingDirectories: [URI.file('/one'), URI.file('/two')] });
+			assert.deepStrictEqual(getStateManager(service).getSessionState(session.toString())?.customizations, [updated, other]);
 		});
 
 		test('publishes initial customizations to a client subscribed during discovery', async () => {

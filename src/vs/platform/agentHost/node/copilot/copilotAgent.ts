@@ -847,6 +847,7 @@ interface IWorkingDirectoryChangeTransactionOptions {
 /** Stable empty host-customization snapshot used before the host publishes one. */
 const NO_HOST_CUSTOMIZATIONS: readonly Customization[] = Object.freeze([]);
 const CHAT_QUEUE_STALL_WARNING_MS = 60_000;
+const CLIENT_PLUGIN_SYNC_WAIT_MS = 30_000;
 const EXTENSION_RECONCILIATION_LIFECYCLE_FAILED = 'extension_reconciliation_lifecycle_failed';
 
 class IncompleteCopilotSessionMarkerError extends Error { }
@@ -6630,8 +6631,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	/** Resolves a selection's SDK-facing name from the built-in registry or applied customizations. */
-	private _resolveAgentName(snapshot: IActiveClientSnapshot, agent: AgentSelection): string | undefined {
-		return this._resolveAgentSelection(snapshot, agent)?.name;
+	private _resolveAgentName(snapshot: IActiveClientSnapshot, agent: AgentSelection, restoreLegacyFlatSelection = false): string | undefined {
+		return this._resolveAgentSelection(snapshot, agent, restoreLegacyFlatSelection)?.name;
 	}
 
 	private _resolveAgentSelection(snapshot: IActiveClientSnapshot, agent: AgentSelection, restoreLegacyFlatSelection = false): { agent: AgentSelection; name: string } | undefined {
@@ -6641,6 +6642,39 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 		const resolved = getCopilotAgentSelection(snapshot, agent.uri, restoreLegacyFlatSelection);
 		return resolved ? { agent: { uri: resolved.uri }, name: resolved.name } : undefined;
+	}
+
+	private _resolveRuntimeAgent(context: IResolvedCopilotChatContext, entry: CopilotAgentSession, agent: AgentSelection): { agent: AgentSelection; name: string | undefined } {
+		const name = this._resolveAgentName(entry.appliedSnapshot, agent, true);
+		if (name) {
+			return { agent, name };
+		}
+		// A turn queued before worktree creation can still carry the repository's agent URI.
+		const controller = this._activeClients.get(context.ownerSession)?.pluginController;
+		const folder = entry.workingDirectory;
+		if (folder && controller) {
+			const translated = controller.rebaseAgentToWorktree(URI.parse(agent.uri), folder);
+			const resolved = translated && this._resolveAgentSelection(entry.appliedSnapshot, { uri: translated.toString() });
+			if (resolved) {
+				return resolved;
+			}
+		}
+		const published = controller?.currentAppliedCustomizations();
+		return { agent, name: published && findRelocatedAgentName(entry.appliedSnapshot.plugins, published.plugins, agent.uri) };
+	}
+
+	private async _ensureTurnAgentReady(context: IResolvedCopilotChatContext, entry: CopilotAgentSession): Promise<void> {
+		const backing = this._chatBackings.get(context.chatKey);
+		if (!backing || !Object.hasOwn(backing, 'agent')) {
+			return;
+		}
+
+		// A sync may have finished since launch, and a history-only resume may have dropped the selection.
+		const name = backing.agent && this._resolveRuntimeAgent(context, entry, backing.agent).name;
+		if (backing.agent && !name) {
+			throw new Error(localize('copilotAgent.selectedAgentUnavailable', "The selected agent is unavailable. Try again after plugins finish syncing or choose another agent."));
+		}
+		await entry.setAgent(name);
 	}
 
 	private _updateRestoredAgentBacking(chat: URI, sdkSessionId: string, previous: AgentSelection, agent: AgentSelection): void {
@@ -8284,7 +8318,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				project,
 				workspaceless: isWorkspaceless,
 			});
-			this._chatBackings.set(chat.toString(), { sdkSessionId, ...(options.model ? { model: options.model } : {}) });
+			this._chatBackings.set(chat.toString(), { sdkSessionId, ...(options.model ? { model: options.model } : {}), ...(options.agent ? { agent: options.agent } : {}) });
 		}
 
 		this._logService.info(`[Copilot] Chat created; its backing stays deferred until the first send: ${session.toString()}`);
@@ -8335,8 +8369,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (credential) {
 				entry.assertScopedCredential(credential);
 			}
+			await this._ensureTurnAgentReady(current, entry);
 			// A turn that ended because its model source was unavailable resumes on the same model, once it's available again.
 			await this._reselectUnavailableModelSource(current, entry, token);
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
 			await entry.resume(turnId, this._resolveSdkMode(current.ownerSession, current.chat), senderClientId, clientType, clientTelemetryContext, !URI.isUri(operationContext) && operationContext.agentMergeTurn === true, stageRecorder);
 			if (!token.isCancellationRequested) {
 				this._deliverPendingSteering(chat, entry);
@@ -9270,7 +9308,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const activeClient = this._getOrCreateActiveClient(owner, customizationDirectory);
 		// Re-anchor in case the provisional active client was already bound to the
 		// user-picked folder before the worktree existed.
-		activeClient.pluginController.reanchor(customizationDirectory);
+		activeClient.pluginController.reanchorForMaterialization(provisional.workingDirectory, customizationDirectory);
 		// Multi-root: anchor customization discovery to the additional workspace
 		// roots (index 1..N of the resolved set). Empty when single-root / gated off.
 		const additionalDirectories = this._additionalCustomizationDirectories(resolvedWorkingDirectories);
@@ -9282,8 +9320,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 		try {
 			// Advertise exactly the clients Agent Host fanned this chat out to.
 			const snapshot = await activeClient.snapshot(chat.toString(), anchor?.object, selection.agent?.uri);
-			const shellManager = workingDirectory.scheme === Schemas.file ? this._instantiationService.createInstance(ShellManager, owner, chat, storage, workingDirectory) : undefined;
 			const resolvedAgent = provisional.isEphemeral ? undefined : await this._resolveAgentWhenMaterializing({ ...provisional, agent: selection.agent }, snapshot, workingDirectory);
+			const shellManager = workingDirectory.scheme === Schemas.file ? this._instantiationService.createInstance(ShellManager, owner, chat, storage, workingDirectory) : undefined;
 			const launchPlan: CopilotSessionLaunchPlan = {
 				kind: 'create',
 				client,
@@ -9353,11 +9391,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (agent !== undefined) {
 			await this._storeSessionAgentMetadata(storage, agent);
 		}
-		if (provisional.agent) {
-			const restored = getCopilotAgentSelection(agentSession.appliedSnapshot, provisional.agent.uri, true);
-			if (restored) {
-				this._updateRestoredAgentBacking(chat, sdkSessionId, provisional.agent, { uri: restored.uri });
-			}
+		if (provisional.agent && agent) {
+			this._updateRestoredAgentBacking(chat, sdkSessionId, provisional.agent, agent);
 		}
 
 		// Capture the per-session baseline (turn/0) git checkpoint so
@@ -10510,8 +10545,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 				entry.assertScopedCredential(credential);
 			}
 
+			await this._ensureTurnAgentReady(current, entry);
 			await this._applyPendingModelSelection(current, entry, token);
 			await this._reselectUnavailableModelSource(current, entry, token);
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
 			if (turnId) {
 				entry.resetTurnState(turnId, senderClientId, clientType, clientTelemetryContext);
 				let claimed: CopilotAgentSession | undefined;
@@ -10603,11 +10642,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 			throw new Error(`[Copilot] Couldn't reload session ${sdkSessionId} to take it over`);
 		}
 		const resumed = await this._afterGitHubReconcile(current, reloaded, token, turn.workingDirectories, turn.stageRecorder, turn.operationContext);
+		await this._ensureTurnAgentReady(current, resumed);
 		if (selection) {
 			await this._applyModelSelection(current, resumed, selection, token);
 		}
 		// Read before this turn runs: the host keeps the running turn, which the reloaded turns would list under another id.
 		this._onDidChangeChatHistory.fire({ chat: current.chat, turns: await resumed.getMessages(), replace: true });
+		if (token.isCancellationRequested) {
+			throw new CancellationError();
+		}
 		resumed.resetTurnState(turn.turnId, turn.senderClientId, turn.clientType, turn.clientTelemetryContext);
 		return resumed;
 	}
@@ -12187,11 +12230,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 				current = this._resolveChatContext(chat, operationContext);
 				const entry = current.target ?? await this._ensureResolvedChatSession(current, undefined, undefined, token);
 				if (entry) {
-					const published = this._activeClients.get(current.ownerSession)?.pluginController.currentAppliedCustomizations();
-					const resolvedAgentName = agent
-						? this._resolveAgentName(entry.appliedSnapshot, agent) ?? (published && findRelocatedAgentName(entry.appliedSnapshot.plugins, published.plugins, agent.uri))
-						: undefined;
-					await entry.setAgent(resolvedAgentName);
+					const resolved = agent && this._resolveRuntimeAgent(current, entry, agent);
+					agent = resolved?.agent;
+					// A timed-out RPC requires a replacement runtime. Apply the choice there, not on the stuck one.
+					if (!entry.requiresControlPlaneResync) {
+						await entry.setAgent(resolved?.name);
+					}
 				}
 			}
 			const backing = this._chatBackings.get(current.chatKey);
@@ -12984,15 +13028,17 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const anchor = await this._acquireChatCustomizationAnchor(activeClient, customizationDirectory, additionalDirectories, storedMetadata.workspaceless === true);
 		try {
 			// Prefer chat-scoped membership when this SDK session is already bound to a chat.
-			const snapshot = await activeClient.snapshot(this._findBoundSessionChatUri(sessionId)?.toString(), anchor?.object, storedMetadata.agent?.uri);
-
+			const backing = this._chatBackings.get(chatChannelUri.toString());
+			// A live changeAgent, including an explicit deselection, supersedes the saved session metadata.
+			const selection = backing && Object.hasOwn(backing, 'agent') ? backing.agent : storedMetadata.agent;
+			const snapshot = await activeClient.snapshot(this._findBoundSessionChatUri(sessionId)?.toString(), anchor?.object, selection?.uri);
+			const resolvedAgent = selection ? this._resolveAgentSelection(snapshot, selection, true) : undefined;
 			const disabledRootMcpServers = await this._disabledRootMcpServers(owner.get(), snapshot);
-			const shellManager = resolvedWorkingDirectory.scheme === Schemas.file ? this._instantiationService.createInstance(ShellManager, owner.get(), this._findBoundSessionChatUri(sessionId) ?? sessionUri, sessionUri, resolvedWorkingDirectory) : undefined;
-			const resolvedAgent = storedMetadata.agent ? this._resolveAgentSelection(snapshot, storedMetadata.agent, true) : undefined;
 			const resolvedAgentName = resolvedAgent?.name;
-			if (storedMetadata.agent && !resolvedAgentName) {
+			if (selection && !resolvedAgentName) {
 				this._logService.info(`[Copilot:${sessionId}] Stored custom agent is not available in the current plugin snapshot; resuming without a custom agent`);
 			}
+			const shellManager = resolvedWorkingDirectory.scheme === Schemas.file ? this._instantiationService.createInstance(ShellManager, owner.get(), this._findBoundSessionChatUri(sessionId) ?? sessionUri, sessionUri, resolvedWorkingDirectory) : undefined;
 			const launchPlan: CopilotSessionLaunchPlan = {
 				kind: 'resume',
 				client,
@@ -13024,7 +13070,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 				}, async () => {
 					stageRecorder?.mark('persist');
 					await this._storeSessionMetadata({ storage: sessionUri, owner: owner.get() }, undefined, undefined, launchWorkingDirectories, undefined, undefined);
-					if (resolvedAgent && storedMetadata.agent && !isEqual(URI.parse(resolvedAgent.agent.uri), URI.parse(storedMetadata.agent.uri))) {
+					const current = this._chatBackings.get(chatChannelUri.toString());
+					if (selection && current && !Object.hasOwn(current, 'agent')) {
+						this._chatBackings.set(chatChannelUri.toString(), { ...current, agent: resolvedAgent?.agent ?? selection });
+					}
+					if (resolvedAgent && storedMetadata.agent && selection === storedMetadata.agent && !isEqual(URI.parse(resolvedAgent.agent.uri), URI.parse(storedMetadata.agent.uri))) {
 						await this._storeSessionAgentMetadata(sessionUri, resolvedAgent.agent);
 					}
 				}, token);
@@ -13846,8 +13896,10 @@ interface IClientCustomizationState {
 	revision: number;
 	/** This client's resolved customizations (Loading/Loaded/Error per item). */
 	customizations: readonly IResolvedCustomization[];
-	/** This client's in-flight (or settled) sync promise. */
-	sync: Promise<readonly IResolvedCustomization[]>;
+	/** Serializes revisions, including transfers that outlive the chat's wait. */
+	transfer: Promise<void>;
+	/** Bounded wait shared by session creation, chat preparation and SDK snapshots. */
+	sync: Promise<void>;
 	/** The raw inputs last passed to {@link SessionPluginController.sync} for this client. */
 	inputs: readonly ClientPluginCustomization[];
 }
@@ -13947,6 +13999,7 @@ class SessionPluginController extends Disposable {
 	private readonly _installedPluginsRootWatcher = this._register(new MutableDisposable());
 
 	private readonly _previousDirectories: URI[] = [];
+	private _materializedWorktree: { readonly source: URI; readonly directory: URI } | undefined;
 	private _indexedDesiredCustomizations: readonly Customization[] | undefined;
 	private readonly _desiredCustomizationById = new Map<string, Customization | ChildCustomization>();
 	/** Live MCP server runtime state overlaid onto published customizations across re-syncs. */
@@ -14340,6 +14393,22 @@ class SessionPluginController extends Disposable {
 		}
 	}
 
+	public reanchorForMaterialization(source: URI, directory: URI): void {
+		// The original checkout can itself be a linked worktree anywhere on disk.
+		if (!isEqual(source, directory) && getRepositoryRootFromWorktree(directory)) {
+			this._materializedWorktree = { source, directory };
+		}
+		this.reanchor(directory);
+	}
+
+	public rebaseAgentToWorktree(uri: URI, worktree: URI): URI | undefined {
+		const origin = this._materializedWorktree;
+		const source = origin && isEqual(origin.directory, worktree) && isEqualOrParent(uri, origin.source)
+			? origin.source
+			: getRepositoryRootFromWorktree(worktree);
+		return source && rebaseUnder(uri, source, worktree);
+	}
+
 	public getCustomizations(): readonly Customization[] {
 		return this._resolveCustomizationEnablement(this._publishedAnchor()).customizations;
 	}
@@ -14509,7 +14578,7 @@ class SessionPluginController extends Disposable {
 
 	/**
 	 * Settled variant of {@link getCustomizations}: awaits the in-flight
-	 * host sync, every in-flight client sync, and the discovered entry's
+	 * host sync, the bounded client sync waits, and the discovered entry's
 	 * initial scan + parse before snapshotting the list. Callers that
 	 * publish customizations into session state at session creation time
 	 * MUST use this — the synchronous variant can return an empty list
@@ -14543,10 +14612,7 @@ class SessionPluginController extends Disposable {
 				this._logService.warn('[Copilot:SessionPluginController] Host customization update failed', err);
 				return this._parent.hostCustomizations();
 			}),
-			...[...this._clients.values()].map(client => client.sync.catch(err => {
-				this._logService.warn('[Copilot:SessionPluginController] Client customization sync failed', err);
-				return client.customizations;
-			})),
+			...[...this._clients.values()].map(client => client.sync.catch(err => this._logService.warn('[Copilot:SessionPluginController] Client customization sync failed', err))),
 			anchor?.discoveredEntry()?.whenSettled(),
 			anchor?.mcpDiscoveryEntry()?.refresh(),
 			this._refreshRuntimePlugins(),
@@ -14600,17 +14666,18 @@ class SessionPluginController extends Disposable {
 		} : customizations;
 	}
 
+	public hasLoadingClientPlugins(): boolean {
+		return [...this._clients.values()].some(client => client.customizations.some(item => item.customization.load?.kind === CustomizationLoadStatus.Loading));
+	}
+
 	/**
 	 * Whether no customization sync or discovery refresh is in flight, so
-	 * {@link currentAppliedCustomizations} reflects settled state. A sync marks its
-	 * customizations `Loading` as soon as it starts and those are filtered out
-	 * of the applied plugins until it completes.
+	 * {@link currentAppliedCustomizations} reflects settled state.
 	 */
 	public isSettled(anchor: CustomizationAnchor | undefined = this._publishedAnchor()): boolean {
-		const isLoading = (items: readonly IResolvedCustomization[]) => items.some(item => item.customization.load?.kind === CustomizationLoadStatus.Loading);
 		return this._isEnablementReady
-			&& !isLoading(this._parent.hostCustomizations())
-			&& ![...this._clients.values()].some(client => isLoading(client.customizations))
+			&& !this._parent.hostCustomizations().some(item => item.customization.load?.kind === CustomizationLoadStatus.Loading)
+			&& !this.hasLoadingClientPlugins()
 			&& (anchor?.isSettled ?? true);
 	}
 
@@ -14715,38 +14782,44 @@ class SessionPluginController extends Disposable {
 	 *   session listener yet; the session-state snapshot picks up the
 	 *   final view directly when the session materializes.
 	 */
-	public async sync(clientId: string, customizations: ClientPluginCustomization[], options?: { quiet?: boolean; force?: boolean }) {
+	public async sync(clientId: string, customizations: ClientPluginCustomization[], options?: { quiet?: boolean; force?: boolean }): Promise<void> {
 		if (!this._isEnablementReady) {
 			await this._enablementReady;
 		}
-		const quiet = options?.quiet === true;
+		let quiet = options?.quiet === true;
 		let client = this._clients.get(clientId);
 		if (!client) {
-			client = { revision: 0, customizations: [], sync: Promise.resolve([]), inputs: [] };
+			client = { revision: 0, customizations: [], transfer: Promise.resolve(), sync: Promise.resolve(), inputs: [] };
 			this._clients.set(clientId, client);
 		} else if (!options?.force && equals(client.inputs, customizations)) {
-			// No-op re-sync: a window re-subscribing (e.g. navigating away from
-			// and back to a session) re-publishes customizations. Skip
-			// the revision bump, the `SessionCustomizationsChanged` emit, and the
-			// redundant plugin-manager re-sync (which otherwise re-parses plugins
-			// from disk on every navigation). Failed inputs are retried explicitly
-			// before an operation; genuine changes still publish, and `_projectForPublish`
-			// keeps live MCP state intact across those.
-			return client.sync.then(results => results.map(item => ({
-				customization: this._resolveCustomizationForPublish(item.customization),
-				...(item.pluginDir ? { pluginDir: item.pluginDir } : {}),
-			})));
+			// Re-subscribing republishes identical inputs. Only an explicit retry should re-sync them.
+			return client.sync;
 		}
+
 		const revision = ++client.revision;
+		const previousByUri = new Map(client.customizations.map(item => [item.customization.uri, item]));
 		client.inputs = customizations;
-		client.customizations = customizations.map(customization => ({
-			customization: {
-				...customization,
-				clientId,
-				load: { kind: CustomizationLoadStatus.Loading },
-			},
-			input: customization,
-		}));
+		const loading = (input: ClientPluginCustomization): IResolvedCustomization => ({
+			customization: { ...input, clientId, load: { kind: CustomizationLoadStatus.Loading } },
+			input,
+		});
+		const current = client.customizations = customizations.map((customization): IResolvedCustomization => {
+			const previous = previousByUri.get(customization.uri);
+			if (!previous?.plugin || !previous.input?.nonce || !customization.nonce) {
+				return loading(customization);
+			}
+			if (equals(previous.input, customization)) {
+				// A newer request can switch back to the revision still in use.
+				return previous.customization.load?.kind === CustomizationLoadStatus.Loading
+					? { ...previous, customization: { ...previous.customization, load: { kind: CustomizationLoadStatus.Loaded } } }
+					: previous;
+			}
+			// Nonces have separate directories. Never carry over a changed enablement decision.
+			if (equals({ ...previous.input, nonce: customization.nonce }, customization)) {
+				return { ...previous, customization: { ...previous.customization, load: { kind: CustomizationLoadStatus.Loading } } };
+			}
+			return loading(customization);
+		});
 		if (!quiet) {
 			this._publish(() => ({
 				type: ActionType.SessionCustomizationsChanged,
@@ -14759,25 +14832,39 @@ class SessionPluginController extends Disposable {
 			published.set(enabled.uri, enabled);
 		}
 		const publishUpdate = (item: IResolvedCustomization) => {
+			if (quiet) {
+				return;
+			}
 			const customization = this._resolveCustomizationForPublish(item.customization);
 			if (equals(published.get(customization.uri), customization)) {
 				return;
 			}
 			published.set(customization.uri, customization);
-			if (!quiet) {
-				this._publish(() => ({
-					type: ActionType.SessionCustomizationUpdated,
-					customization,
-				}));
-			}
+			this._publish(() => ({
+				type: ActionType.SessionCustomizationUpdated,
+				customization,
+			}));
 		};
 
-		const prev = client.sync;
-		const promise = client.sync = prev.catch(err => {
+		client.transfer = client.transfer.catch(err => {
 			this._logService.warn('[Copilot:SessionPluginController] Previous customization sync failed', err);
 		}).then(async () => {
-			const inputByUri = new Map(customizations.map(c => [c.uri, c]));
-			const result = await this._parent.pluginManager.syncCustomizations(clientId, customizations, status => {
+			const retained = current.flatMap(item => item.plugin && item.input ? [item.input] : []);
+			const missing = retained.length ? await this._parent.pluginManager.refreshPluginCache?.(retained) : undefined;
+			const pending: ClientPluginCustomization[] = [];
+			for (const [index, input] of customizations.entries()) {
+				if (missing?.has(input.uri)) {
+					current[index] = loading(input);
+					if (revision === client.revision) {
+						publishUpdate(current[index]);
+					}
+				}
+				if (!current[index].plugin || current[index].input?.nonce !== input.nonce) {
+					pending.push(input);
+				}
+			}
+			const inputByUri = new Map(pending.map(c => [c.uri, c]));
+			const result = await this._parent.pluginManager.syncCustomizations(clientId, pending, status => {
 				if (revision !== client.revision) {
 					return;
 				}
@@ -14788,20 +14875,25 @@ class SessionPluginController extends Disposable {
 				});
 			});
 
-			const resolved = await Promise.all(result.map(item => this._parent.resolveSyncedCustomization(item, clientId, inputByUri.get(item.customization.uri))));
+			const synced = await Promise.all(result.map(item => this._parent.resolveSyncedCustomization(item, clientId, inputByUri.get(item.customization.uri))));
+			const syncedByUri = new Map(synced.map(item => [item.customization.uri, item]));
+			const resolved = current.map(item => syncedByUri.get(item.customization.uri) ?? (item.plugin ? item : undefined)).filter(isDefined);
 			if (revision === client.revision) {
 				client.customizations = resolved;
 				for (const item of resolved) {
 					publishUpdate(item);
 				}
 			}
-			return resolved;
 		});
 
-		return promise.then(results => results.map(item => ({
-			customization: this._resolveCustomizationForPublish(item.customization),
-			...(item.pluginDir ? { pluginDir: item.pluginDir } : {}),
-		})));
+		client.sync = raceTimeout(client.transfer, CLIENT_PLUGIN_SYNC_WAIT_MS, () => {
+			if (!this._store.isDisposed && revision === client.revision) {
+				// Eager creation can now publish its initial snapshot before the transfer finishes.
+				quiet = false;
+				this._logService.warn(`[Copilot:SessionPluginController] Continuing without pending plugins from ${clientId} after ${CLIENT_PLUGIN_SYNC_WAIT_MS}ms`);
+			}
+		});
+		return client.sync;
 	}
 
 	/**
@@ -14832,28 +14924,30 @@ class SessionPluginController extends Disposable {
 	}
 
 	/**
-	 * Retries each failed client's full customization sync without dropping its healthy plugins.
+	 * Retries failed client customizations without recopying healthy plugins.
 	 * Cancellation releases the caller's wait, not the sync shared by other chats.
 	 */
 	public async retryFailedClientSyncIfNeeded(token: CancellationToken = CancellationToken.None): Promise<void> {
-		await raceCancellationError(Promise.all([...this._clients.values()].map(client => client.sync.catch(() => { }))), token);
-		for (const [clientId, client] of [...this._clients]) {
+		await raceCancellationError(Promise.all([...this._clients].map(async ([clientId, client]) => {
+			await client.sync.catch(err => this._logService.warn('[Copilot:SessionPluginController] Client customization sync failed', err));
 			if (token.isCancellationRequested) {
 				throw new CancellationError();
+			}
+			if (this._clients.get(clientId) !== client) {
+				return;
 			}
 			const errored = client.customizations.filter(item =>
 				item.customization.load?.kind === CustomizationLoadStatus.Error
 				&& item.input !== undefined
 			);
 			if (errored.length === 0) {
-				continue;
+				return;
 			}
-			const inputs = [...client.inputs];
 			this._logService.info(`[Copilot:SessionPluginController] Retrying ${errored.length} previously-failed client customization(s) for ${clientId}`);
-			await raceCancellationError(this.sync(clientId, inputs, { force: true }).catch(err => {
+			await this.sync(clientId, [...client.inputs], { force: true }).catch(err => {
 				this._logService.warn('[Copilot:SessionPluginController] Retried client customization sync failed', err);
-			}), token);
-		}
+			});
+		})), token);
 	}
 
 	private _publish(action: () => SessionAction): void {

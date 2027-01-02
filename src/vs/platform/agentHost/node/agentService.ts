@@ -7313,8 +7313,9 @@ export class AgentService extends Disposable implements IAgentService {
 		// actions published by `PluginController`.
 		const defaultChat = created.defaultChat;
 		const workingDirectories = config?.workingDirectories;
+		const customizationsBeforeFetch = this._hostCustomizations(session);
 		const [initialCustomizations, folderPickerDecision] = await Promise.all([
-			provider.getChatCustomizations(defaultChat, this._chatContext(session, defaultChat, this._newDefaultChatStorageResource(session, defaultChat)), this._hostCustomizations(session)).catch(err => {
+			provider.getChatCustomizations(defaultChat, this._chatContext(session, defaultChat, this._newDefaultChatStorageResource(session, defaultChat)), customizationsBeforeFetch).catch(err => {
 				this._logService.error('[AgentService] createSession: failed to resolve initial customizations', err);
 				return undefined;
 			}),
@@ -7374,7 +7375,12 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 		// Discovery is asynchronous, so publish the result for clients that subscribed while it was in flight.
 		if (initialCustomizations && initialCustomizations.length > 0) {
-			this._stateManager.dispatchServerAction(session.toString(), { type: ActionType.SessionCustomizationsChanged, customizations: [...initialCustomizations] });
+			if (this._hostCustomizations(session) !== customizationsBeforeFetch) {
+				// A late plugin update can supersede the snapshot while the folder picker is still resolving.
+				await this._sideEffects.republishSessionCustomizations(session.toString());
+			} else {
+				this._stateManager.dispatchServerAction(session.toString(), { type: ActionType.SessionCustomizationsChanged, customizations: [...initialCustomizations] });
+			}
 		}
 		// Seed the harness-owned Folder-picker decision into the session's `_meta`.
 		// Read the current `_meta` and merge synchronously (full-object replacement
@@ -9454,7 +9460,7 @@ export class AgentService extends Disposable implements IAgentService {
 			// session loaded for a move only has no runtime: it computes its customizations when it is opened (C15).
 			for (const key of [sourceKey, targetKey]) {
 				if (!this._stateManager.isDataOnlySession(key)) {
-					this._sideEffects.republishSessionCustomizations(key);
+					void this._sideEffects.republishSessionCustomizations(key);
 				}
 			}
 			this._invalidateSessionList();
@@ -10023,7 +10029,7 @@ export class AgentService extends Disposable implements IAgentService {
 			// session loaded for a move only has no runtime: it computes its customizations when it is opened (C15).
 			for (const key of [sourceKey, targetKey]) {
 				if (!this._stateManager.isDataOnlySession(key)) {
-					this._sideEffects.republishSessionCustomizations(key);
+					void this._sideEffects.republishSessionCustomizations(key);
 				}
 			}
 			this._invalidateSessionList();
