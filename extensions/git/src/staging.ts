@@ -223,6 +223,11 @@ export function getWorkingTreeAndIndexDiffInformation(textEditor: TextEditor): T
 	return getDiffInformation(textEditor, 'HEAD');
 }
 
+export function getQuickDiffInformation(textEditor: TextEditor): TextEditorDiffInformation | undefined {
+	// Text Editor (Working Tree)
+	return getDiffInformation(textEditor, '');
+}
+
 function getDiffInformation(textEditor: TextEditor, ref: string): TextEditorDiffInformation | undefined {
 	return textEditor.diffInformation?.find(diff => diff.original && isGitUri(diff.original) && fromGitUri(diff.original).ref === ref);
 }

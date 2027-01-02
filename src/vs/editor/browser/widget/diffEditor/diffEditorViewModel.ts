@@ -291,6 +291,7 @@ export class DiffEditorViewModel extends Disposable implements IDiffEditorViewMo
 				modifiedTextEditInfos = combineTextEditInfos(modifiedTextEditInfos, edits);
 			}));
 
+			const originalVersionId = model.original.getVersionId();
 			let result = await documentDiffProvider.diffProvider.computeDiff(model.original, model.modified, {
 				ignoreTrimWhitespace: this._options.ignoreTrimWhitespace.read(reader),
 				maxComputationTimeMs: this._options.maxComputationTimeMs.read(reader),
@@ -313,7 +314,7 @@ export class DiffEditorViewModel extends Disposable implements IDiffEditorViewMo
 				updateUnchangedRegions(result, tx);
 
 				this._lastDiff = result;
-				const state = DiffState.fromDiffResult(result);
+				const state = DiffState.fromDiffResult(result, originalVersionId);
 				this._diff.set(state, tx);
 				this._isDiffUpToDate.set(true, tx);
 				const currentSyncedMovedText = this.movedTextToCompare.read(undefined);
@@ -413,12 +414,13 @@ interface SerializedState {
 }
 
 export class DiffState {
-	public static fromDiffResult(result: IDocumentDiff): DiffState {
+	public static fromDiffResult(result: IDocumentDiff, originalVersionId?: number): DiffState {
 		return new DiffState(
 			result.changes.map(c => new DiffMapping(c)),
 			result.moves || [],
 			result.identical,
 			result.quitEarly,
+			originalVersionId,
 		);
 	}
 
@@ -427,6 +429,11 @@ export class DiffState {
 		public readonly movedTexts: readonly MovedText[],
 		public readonly identical: boolean,
 		public readonly quitEarly: boolean,
+		/**
+		 * The version of the original model that the diff was computed against.
+		 * The diff can be shown while a newer version is being diffed.
+		 */
+		public readonly originalVersionId?: number,
 	) { }
 }
 
