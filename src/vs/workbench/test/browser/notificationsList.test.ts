@@ -542,6 +542,32 @@ suite('NotificationRenderer', () => {
 		});
 	}
 
+	test('removes the listeners of previous links when the message changes', () => {
+		const container = document.createElement('div');
+		const opened: string[] = [];
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(IOpenerService, new class extends mock<IOpenerService>() {
+			override async open(resource: URI | string) {
+				opened.push(resource.toString());
+				return true;
+			}
+		});
+		const renderer = instantiationService.createInstance(NotificationRenderer, store.add(new ActionRunner()), undefined);
+		const template = renderer.renderTemplate(container);
+		store.add(toDisposable(() => renderer.disposeTemplate(template)));
+		const notification = NotificationViewItem.create({ severity: Severity.Info, message: NotificationText.link('First', 'command:first') }, { global: NotificationsFilter.OFF, sources: new Map() })!;
+		store.add(toDisposable(() => notification.close()));
+		renderer.renderElement(notification, 0, template);
+		const previousLink = template.message.querySelector('a')!;
+		previousLink.removeAttribute('href'); // without its listeners, the link would be opened by the browser
+
+		notification.updateMessage(NotificationText.link('Second', 'command:second'));
+		previousLink.click();
+		template.message.querySelector('a')!.click();
+
+		assert.deepStrictEqual(opened, ['command:second']);
+	});
+
 	test('releases replaced notification action view items', () => {
 		const container = document.createElement('div');
 		document.body.appendChild(container);
