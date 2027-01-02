@@ -306,6 +306,25 @@ suite('Map', () => {
 		assert.deepStrictEqual([...cache.values()], values);
 	});
 
+	test('LinkedMap - MRU Cache ratio rounding to zero', () => {
+		const cache = new MRUCache<number, number>(2, 0.2);
+		cache.set(1, 1);
+		cache.set(2, 2);
+		cache.set(3, 3);
+		assert.deepStrictEqual([...cache.entries()], [[3, 3]]);
+
+		const zeroRatio = new MRUCache<number, number>(5, 0);
+		for (let i = 1; i <= 6; i++) {
+			zeroRatio.set(i, i);
+		}
+		assert.deepStrictEqual([...zeroRatio.entries()], [[6, 6]]);
+
+		const zeroLimit = new MRUCache<number, number>(0);
+		zeroLimit.set(1, 1);
+		zeroLimit.set(2, 2);
+		assert.deepStrictEqual([...zeroLimit.entries()], [[2, 2]]);
+	});
+
 	test('LinkedMap - toJSON / fromJSON', () => {
 		let map = new LinkedMap<string, string>();
 		map.set('ak', 'av');
