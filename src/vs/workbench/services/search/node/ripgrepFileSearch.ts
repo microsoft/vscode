@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import * as cp from 'child_process';
 import * as path from '../../../../base/common/path.js';
 import * as glob from '../../../../base/common/glob.js';
 import { normalizeNFD } from '../../../../base/common/normalization.js';
@@ -11,7 +10,7 @@ import * as extpath from '../../../../base/common/extpath.js';
 import { isMacintosh as isMac } from '../../../../base/common/platform.js';
 import * as strings from '../../../../base/common/strings.js';
 import { IFileQuery, IFolderQuery } from '../common/search.js';
-import { anchorGlob } from './ripgrepSearchUtils.js';
+import { anchorGlob, spawnRipgrep } from './ripgrepSearchUtils.js';
 import { getExcludeExceptionGlobs } from './ripgrepTextSearchEngine.js';
 import { rgDiskPath } from '../../../../base/node/ripgrep.js';
 
@@ -20,7 +19,7 @@ export async function spawnRipgrepCmd(config: IFileQuery, folderQuery: IFolderQu
 	const cwd = folderQuery.folder.fsPath;
 	const resolvedRgDiskPath = await rgDiskPath();
 	return {
-		cmd: cp.spawn(resolvedRgDiskPath, rgArgs.args, { cwd }),
+		cmd: await spawnRipgrep(resolvedRgDiskPath, rgArgs.args, cwd),
 		rgDiskPath: resolvedRgDiskPath,
 		siblingClauses: rgArgs.siblingClauses,
 		rgArgs,

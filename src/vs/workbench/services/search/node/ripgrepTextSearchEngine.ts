@@ -19,7 +19,7 @@ import { Progress } from '../../../../platform/progress/common/progress.js';
 import { DEFAULT_MAX_SEARCH_RESULTS, ITextSearchPreviewOptions, SearchError, SearchErrorCode, serializeSearchError, TextSearchMatch } from '../common/search.js';
 import { Range, TextSearchComplete2, TextSearchCompleteMessageType, TextSearchContext2, TextSearchMatch2, TextSearchProviderOptions, TextSearchQuery2, TextSearchResult2 } from '../common/searchExtTypes.js';
 import { AST as ReAST, RegExpParser, RegExpVisitor } from 'vscode-regexpp';
-import { anchorGlob, IOutputChannel, MAX_RIPGREP_SYMLINK_LOOPS, Maybe, rangeToSearchRange, RipgrepSymlinkLoopDetector, searchRangeToRange } from './ripgrepSearchUtils.js';
+import { anchorGlob, IOutputChannel, MAX_RIPGREP_SYMLINK_LOOPS, Maybe, rangeToSearchRange, RipgrepSymlinkLoopDetector, searchRangeToRange, spawnRipgrep } from './ripgrepSearchUtils.js';
 import type { RipgrepTextSearchOptions } from '../common/searchExtTypesInternal.js';
 import { newToOldPreviewOptions } from '../common/searchExtConversionTypes.js';
 import { rgDiskPath } from '../../../../base/node/ripgrep.js';
@@ -104,23 +104,25 @@ export class RipgrepTextSearchEngine {
 
 		const resolvedRgDiskPath = await rgDiskPath();
 
+		const extendedOptions: RipgrepTextSearchOptions = {
+			...options,
+			numThreads: this._numThreads
+		};
+		const rgArgs = getRgArgs(query, extendedOptions, excludeExceptions);
+
+		const cwd = options.folderOptions.folder.fsPath;
+
+		const escapedArgs = rgArgs
+			.map(arg => arg.match(/^-/) ? arg : `'${arg}'`)
+			.join(' ');
+		this.outputChannel.appendLine(`${resolvedRgDiskPath} ${escapedArgs}\n - cwd: ${cwd}`);
+
+		const child = await spawnRipgrep(resolvedRgDiskPath, rgArgs, cwd);
+
 		return new Promise((resolve, reject) => {
 			token.onCancellationRequested(() => cancel());
 
-			const extendedOptions: RipgrepTextSearchOptions = {
-				...options,
-				numThreads: this._numThreads
-			};
-			const rgArgs = getRgArgs(query, extendedOptions, excludeExceptions);
-
-			const cwd = options.folderOptions.folder.fsPath;
-
-			const escapedArgs = rgArgs
-				.map(arg => arg.match(/^-/) ? arg : `'${arg}'`)
-				.join(' ');
-			this.outputChannel.appendLine(`${resolvedRgDiskPath} ${escapedArgs}\n - cwd: ${cwd}`);
-
-			let rgProc: Maybe<cp.ChildProcess> = cp.spawn(resolvedRgDiskPath, rgArgs, { cwd });
+			let rgProc: Maybe<cp.ChildProcess> = child;
 			rgProc.on('error', e => {
 				console.error(e);
 				this.outputChannel.appendLine('Error: ' + (e && e.message));
