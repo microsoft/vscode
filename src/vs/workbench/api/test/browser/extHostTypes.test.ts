@@ -789,6 +789,17 @@ suite('ExtHostTypes', function () {
 		assert.deepStrictEqual(m.content, [new types.LanguageModelTextPart('Hello')]);
 	});
 
+	test('LanguageModelDataPart.json defaults to application/json and preserves explicit MIME types', () => {
+		const value = { answer: 42 };
+		const part = types.LanguageModelDataPart.json(value);
+		const custom = types.LanguageModelDataPart.json(value, 'application/vnd.example+json');
+
+		assert.strictEqual(part.mimeType, 'application/json');
+		assert.strictEqual(custom.mimeType, 'application/vnd.example+json');
+		assert.strictEqual(new TextDecoder().decode(part.data), JSON.stringify(value, undefined, '\t'));
+		assert.deepStrictEqual(custom.data, part.data);
+	});
+
 	test('LanguageModelError.RateLimited keeps retryAfter across serialization', function () {
 		const error = types.LanguageModelError.tryDeserialize(types.serializeLanguageModelError(types.LanguageModelError.RateLimited('Too many requests', 1500)));
 		assert.deepStrictEqual({ name: error?.name, code: error?.code, retryAfter: error?.retryAfter }, { name: 'LanguageModelError', code: 'RateLimited', retryAfter: 1500 });
