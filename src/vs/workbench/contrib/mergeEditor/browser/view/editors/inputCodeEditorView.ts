@@ -382,12 +382,12 @@ export class MergeConflictGutterItemView extends Disposable implements IGutterIt
 
 		this.item = observableValue(this, item);
 
-		const checkBox = new Toggle({
+		const checkBox = this._register(new Toggle({
 			isChecked: false,
 			title: '',
 			icon: Codicon.check,
 			...defaultToggleStyles
-		});
+		}));
 		checkBox.domNode.classList.add('accept-conflict-group');
 
 		this._register(

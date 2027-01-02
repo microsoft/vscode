@@ -45,6 +45,7 @@ import { ModelService } from '../../../editor/common/services/modelService.js';
 import { ITextModelService } from '../../../editor/common/services/resolverService.js';
 import { ITextResourceConfigurationService, ITextResourcePropertiesService } from '../../../editor/common/services/textResourceConfiguration.js';
 import { ITreeSitterLibraryService } from '../../../editor/common/services/treeSitter/treeSitterLibraryService.js';
+import { ICodeLensCache } from '../../../editor/contrib/codelens/browser/codeLensCache.js';
 import { TestCodeEditor } from '../../../editor/test/browser/testCodeEditor.js';
 import { TestLanguageConfigurationService } from '../../../editor/test/common/modes/testLanguageConfigurationService.js';
 import { TestEditorWorkerService } from '../../../editor/test/common/services/testEditorWorkerService.js';
@@ -340,6 +341,7 @@ export function workbenchInstantiationService(
 	instantiationService.stub(ILanguageService, disposables.add(instantiationService.createInstance(LanguageService)));
 	instantiationService.stub(ILanguageFeaturesService, new LanguageFeaturesService());
 	instantiationService.stub(ILanguageFeatureDebounceService, instantiationService.createInstance(LanguageFeatureDebounceService));
+	instantiationService.stub(ICodeLensCache, { put: () => { }, get: () => undefined, delete: () => { } });
 	instantiationService.stub(IHistoryService, new TestHistoryService());
 	instantiationService.stub(IActivityService, new TestActivityService());
 	instantiationService.stub(ITextResourcePropertiesService, new TestTextResourcePropertiesService(configService));
