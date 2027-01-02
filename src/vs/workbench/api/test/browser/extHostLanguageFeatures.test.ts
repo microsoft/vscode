@@ -181,6 +181,27 @@ suite('ExtHostLanguageFeatures', function () {
 		assert.strictEqual(setLanguageConfiguration.callCount, 2);
 	});
 
+	test('unregisters the change events of disposed providers', async () => {
+		const unregister = sinon.spy(mainThread, '$unregister');
+		store.add(toDisposable(() => unregister.restore()));
+		const onDidChange = () => toDisposable(() => { });
+		const legend = new types.SemanticTokensLegend(['class']);
+		const providers = [
+			extHost.registerCodeLensProvider(defaultExtension, defaultSelector, { onDidChangeCodeLenses: onDidChange, provideCodeLenses: () => [] }),
+			extHost.registerInlineValuesProvider(defaultExtension, defaultSelector, { onDidChangeInlineValues: onDidChange, provideInlineValues: () => [] }),
+			extHost.registerInlayHintsProvider(defaultExtension, defaultSelector, { onDidChangeInlayHints: onDidChange, provideInlayHints: () => [] }),
+			extHost.registerFoldingRangeProvider(defaultExtension, defaultSelector, { onDidChangeFoldingRanges: onDidChange, provideFoldingRanges: () => [] }),
+			extHost.registerDocumentSemanticTokensProvider(defaultExtension, defaultSelector, { onDidChangeSemanticTokens: onDidChange, provideDocumentSemanticTokens: () => undefined }, legend),
+			extHost.registerDocumentRangeSemanticTokensProvider(defaultExtension, defaultSelector, { onDidChangeSemanticTokens: onDidChange, provideDocumentRangeSemanticTokens: () => undefined }, legend),
+		];
+
+		providers.forEach(provider => provider.dispose());
+		await rpcProtocol.sync();
+
+		// One handle for the feature and one for its change event
+		assert.strictEqual(new Set(unregister.args.map(([handle]) => handle)).size, 2 * providers.length);
+	});
+
 	test('DocumentDropEdits does not cache an empty edit array without release IDs', async () => {
 		disposables.add(extHost.registerDocumentOnDropEditProvider(defaultExtension, defaultSelector, {
 			provideDocumentDropEdits: () => []
