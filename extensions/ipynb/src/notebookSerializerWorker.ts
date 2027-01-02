@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { parentPort } from 'worker_threads';
-import { serializeNotebookToString } from './serializers';
+import { serializeNotebookToBytes } from './serializers';
 import { hasKey, toSerializedError, type NotebookSerializerWorkerResponse } from './common';
 import type { NotebookData } from 'vscode';
 
@@ -14,8 +14,8 @@ if (parentPort) {
 		if (parentPort) {
 			let response: NotebookSerializerWorkerResponse;
 			try {
-				const json = serializeNotebookToString(data);
-				response = { id, data: new TextEncoder().encode(json) };
+				const bytes = serializeNotebookToBytes(data);
+				response = { id, data: bytes };
 			} catch (error) {
 				response = { id, error: toSerializedError(error) };
 			}

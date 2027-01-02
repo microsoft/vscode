@@ -8,7 +8,7 @@ import detectIndent from 'detect-indent';
 import * as vscode from 'vscode';
 import { getPreferredLanguage, jupyterNotebookModelToNotebookData } from './deserializers';
 import * as fnv from '@enonic/fnv-plus';
-import { serializeNotebookToString } from './serializers';
+import { serializeNotebookToBytes } from './serializers';
 import { InvalidErrorOutput } from './common';
 import { invalidOutputError, SerializationWorkerRequests, workerFailure } from './serializationWorkerRequests';
 
@@ -125,7 +125,7 @@ export abstract class NotebookSerializerBase extends vscode.Disposable implement
 		}
 
 		try {
-			return new TextEncoder().encode(serializeNotebookToString(data));
+			return serializeNotebookToBytes(data);
 		} catch (error) {
 			if (error instanceof InvalidErrorOutput) {
 				throw invalidOutputError(error.cellIndex);
