@@ -625,8 +625,10 @@ class DOMFocusController<T> implements IDisposable {
 		);
 
 		const onTab = Event.chain(onKeyDown, $ => $.filter(e => e.keyCode === KeyCode.Tab && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey));
+		const onShiftTab = Event.chain(onKeyDown, $ => $.filter(e => e.keyCode === KeyCode.Tab && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey));
 
 		onTab(this.onTab, this, this.disposables);
+		onShiftTab(this.onShiftTab, this, this.disposables);
 	}
 
 	private onTab(e: StandardKeyboardEvent): void {
@@ -646,25 +648,7 @@ class DOMFocusController<T> implements IDisposable {
 			return;
 		}
 
-		const findTabbableElement = (element: HTMLElement): HTMLElement | undefined => {
-			for (const child of element.children) {
-				if (!isHTMLElement(child)) {
-					continue;
-				}
-				if (child.hasAttribute('tabIndex') && child.tabIndex !== -1 && !child.matches(':disabled')) {
-					const style = getWindow(child).getComputedStyle(child);
-					if (style.visibility !== 'hidden' && style.display !== 'none' && child.getClientRects().length > 0) {
-						return child;
-					}
-				}
-				const descendant = findTabbableElement(child);
-				if (descendant) {
-					return descendant;
-				}
-			}
-			return undefined;
-		};
-		const tabIndexElement = findTabbableElement(focusedDomElement);
+		const tabIndexElement = this.findTabbableElement(focusedDomElement);
 
 		if (!tabIndexElement) {
 			return;
@@ -673,6 +657,52 @@ class DOMFocusController<T> implements IDisposable {
 		e.preventDefault();
 		e.stopPropagation();
 		tabIndexElement.focus();
+	}
+
+	/**
+	 * The counterpart of `onTab`: Shift+Tab on the element that Tab moved
+	 * focus to brings focus back to the list, instead of to whatever
+	 * focusable element happens to precede it in the DOM.
+	 */
+	private onShiftTab(e: StandardKeyboardEvent): void {
+		if (e.target === this.view.domNode) {
+			return;
+		}
+
+		const focus = this.list.getFocus();
+
+		if (focus.length === 0) {
+			return;
+		}
+
+		const focusedDomElement = this.view.domElement(focus[0]);
+
+		if (!focusedDomElement || this.findTabbableElement(focusedDomElement) !== e.target) {
+			return;
+		}
+
+		e.preventDefault();
+		e.stopPropagation();
+		this.list.domFocus();
+	}
+
+	private findTabbableElement(element: HTMLElement): HTMLElement | undefined {
+		for (const child of element.children) {
+			if (!isHTMLElement(child)) {
+				continue;
+			}
+			if (child.hasAttribute('tabIndex') && child.tabIndex !== -1 && !child.matches(':disabled')) {
+				const style = getWindow(child).getComputedStyle(child);
+				if (style.visibility !== 'hidden' && style.display !== 'none' && child.getClientRects().length > 0) {
+					return child;
+				}
+			}
+			const descendant = this.findTabbableElement(child);
+			if (descendant) {
+				return descendant;
+			}
+		}
+		return undefined;
 	}
 
 	dispose() {
