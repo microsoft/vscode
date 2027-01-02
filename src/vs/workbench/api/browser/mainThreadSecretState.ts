@@ -10,6 +10,7 @@ import { ILogService } from '../../../platform/log/common/log.js';
 import { SequencerByKey } from '../../../base/common/async.js';
 import { ISecretStorageService } from '../../../platform/secrets/common/secrets.js';
 import { IBrowserWorkbenchEnvironmentService } from '../../services/environment/browser/environmentService.js';
+import { ExtensionIdentifier } from '../../../platform/extensions/common/extensions.js';
 
 @extHostNamedCustomer(MainContext.MainThreadSecretState)
 export class MainThreadSecretState extends Disposable implements MainThreadSecretStateShape {
@@ -18,7 +19,7 @@ export class MainThreadSecretState extends Disposable implements MainThreadSecre
 	private readonly _sequencer = new SequencerByKey<string>();
 
 	constructor(
-		extHostContext: IExtHostContext,
+		private readonly extHostContext: IExtHostContext,
 		@ISecretStorageService private readonly secretStorageService: ISecretStorageService,
 		@ILogService private readonly logService: ILogService,
 		@IBrowserWorkbenchEnvironmentService environmentService: IBrowserWorkbenchEnvironmentService
@@ -35,12 +36,21 @@ export class MainThreadSecretState extends Disposable implements MainThreadSecre
 		}));
 	}
 
+	/** Ensures that an extension host only reaches the secrets of the extensions it runs. */
+	private assertContainsExtension(extensionId: string): void {
+		if (!this.extHostContext.containsExtension(new ExtensionIdentifier(extensionId))) {
+			this.logService.warn(`[mainThreadSecretState] Refusing secret access for '${extensionId}': it does not run in the calling extension host.`);
+			throw new Error(`Extension '${extensionId}' does not run in the calling extension host.`);
+		}
+	}
+
 	$getPassword(extensionId: string, key: string): Promise<string | undefined> {
 		this.logService.trace(`[mainThreadSecretState] Getting password for ${extensionId} extension: `, key);
 		return this._sequencer.queue(extensionId, () => this.doGetPassword(extensionId, key));
 	}
 
 	private async doGetPassword(extensionId: string, key: string): Promise<string | undefined> {
+		this.assertContainsExtension(extensionId);
 		const fullKey = this.getKey(extensionId, key);
 		const password = await this.secretStorageService.get(fullKey);
 		this.logService.trace(`[mainThreadSecretState] ${password ? 'P' : 'No p'}assword found for: `, extensionId, key);
@@ -53,6 +63,7 @@ export class MainThreadSecretState extends Disposable implements MainThreadSecre
 	}
 
 	private async doSetPassword(extensionId: string, key: string, value: string): Promise<void> {
+		this.assertContainsExtension(extensionId);
 		const fullKey = this.getKey(extensionId, key);
 		await this.secretStorageService.set(fullKey, value);
 		this.logService.trace('[mainThreadSecretState] Password set for: ', extensionId, key);
@@ -64,6 +75,7 @@ export class MainThreadSecretState extends Disposable implements MainThreadSecre
 	}
 
 	private async doDeletePassword(extensionId: string, key: string): Promise<void> {
+		this.assertContainsExtension(extensionId);
 		const fullKey = this.getKey(extensionId, key);
 		await this.secretStorageService.delete(fullKey);
 		this.logService.trace('[mainThreadSecretState] Password deleted for: ', extensionId, key);
@@ -75,6 +87,7 @@ export class MainThreadSecretState extends Disposable implements MainThreadSecre
 	}
 
 	private async doGetKeys(extensionId: string): Promise<string[]> {
+		this.assertContainsExtension(extensionId);
 		if (!this.secretStorageService.keys) {
 			throw new Error('Secret storage service does not support keys() method');
 		}

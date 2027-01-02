@@ -6,6 +6,7 @@
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable } from '../../../../base/common/observable.js';
 import { OperatingSystem } from '../../../../base/common/platform.js';
+import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { BrandedService, IConstructorSignature } from '../../../../platform/instantiation/common/instantiation.js';
 import { ExtensionHostKind } from './extensionHostKind.js';
 import { IExtensionHostProxy } from './extensionHostProxy.js';
@@ -16,6 +17,10 @@ export interface IExtHostContext extends IRPCProtocol {
 	readonly remoteAuthority: string | null;
 	readonly remoteOS?: OperatingSystem;
 	readonly extensionHostKind: ExtensionHostKind;
+	/**
+	 * Whether this extension host runs the given extension, as known on this side of the connection.
+	 */
+	containsExtension(extensionId: ExtensionIdentifier): boolean;
 }
 
 export interface IInternalExtHostContext extends IExtHostContext {
