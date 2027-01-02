@@ -8,6 +8,7 @@ import { DeferredPromise } from '../../common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../common/cancellation.js';
 import { CancellationError } from '../../common/errors.js';
 import { IJsonRpcNotification, IJsonRpcProtocolHandlers, IJsonRpcRequest, JsonRpcError, JsonRpcMessage, JsonRpcProtocol } from '../../common/jsonRpcProtocol.js';
+import { DisposableStore, IDisposable } from '../../common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from './utils.js';
 
 suite('JsonRpcProtocol', () => {
@@ -36,6 +37,28 @@ suite('JsonRpcProtocol', () => {
 		const result = await requestPromise;
 		assert.strictEqual(result, 'done');
 		assert.deepStrictEqual(replies, []);
+	});
+
+	test('does not retain disposables of handled requests', async () => {
+		const tokens: CancellationToken[] = [];
+		const { protocol } = createProtocol({
+			handleRequest: (request, token) => {
+				tokens.push(token);
+				if (request.method === 'fail') {
+					throw new Error('failed');
+				}
+				return {};
+			}
+		});
+		const store = Reflect.get(protocol, '_store') as DisposableStore;
+		const retained = () => (Reflect.get(store, '_toDispose') as Set<IDisposable>).size;
+
+		const before = retained();
+		for (let id = 0; id < 10; id++) {
+			await protocol.handleMessage({ jsonrpc: '2.0', id, method: id % 2 ? 'ping' : 'fail' });
+		}
+
+		assert.deepStrictEqual({ handled: tokens.length, retained: retained() - before }, { handled: 10, retained: 0 });
 	});
 
 	test('sendRequest rejects on error response', async () => {
