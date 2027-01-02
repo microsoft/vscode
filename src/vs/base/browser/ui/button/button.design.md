@@ -37,6 +37,7 @@ Runs actions through labeled, icon-only, descriptive, or split buttons.
 - Register the button and its event subscriptions with the owning disposable store. Subscribe through `onDidClick` rather than adding a second DOM click path.
 - Use ButtonWithDropdown for a primary action with a separate alternatives menu. Use [Button bar](button-bar.design.md) to group related actions with directional keyboard navigation.
 - Use `disabled` for the initial construction state and change `enabled` on an existing button.
+- When an action becomes pending, follow [Status: Indicate an action in progress](../../../../../../.github/skills/design-system/patterns/status.design.md#indicate-an-action-in-progress). Keep its target stable while updating the icon, label, and accessible name.
 - For working source examples, see the [Button fixtures](../../../../workbench/test/browser/componentFixtures/baseUI.fixture.ts).
 
 ## Accessibility
