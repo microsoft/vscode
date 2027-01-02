@@ -1309,19 +1309,32 @@ suite('ExtHostMcpService', () => {
 		]);
 	});
 
-	test('reports the end of a connection that failed with an HTTP status', async () => {
-		let ended = 0;
-		const handle = store.add(new class extends McpHTTPHandle {
-			protected override async _fetchInternal(): Promise<CommonResponse> {
-				return createMockResponse({ status: 500 });
-			}
-		}(1, { type: McpServerTransportType.HTTP, uri: URI.parse(TEST_MCP_URL), headers: [] }, new class extends mock<MainThreadMcpShape>() {
-			override $onDidChangeState() { }
-			override async $checkMcpServerAllowed() { return undefined; }
-		}, new NullLogService(), undefined, () => ended++));
+	for (const { name, responses } of [
+		{ name: 'an HTTP status', responses: [500] },
+		{ name: 'a legacy SSE status', responses: [404, 500] },
+	]) {
+		test(`reports the end of a connection that failed with ${name}`, async () => {
+			const statuses = [...responses];
+			const handle = store.add(new class extends McpHTTPHandle {
+				protected override async _fetchInternal(): Promise<CommonResponse> {
+					return createMockResponse({ status: statuses.shift() });
+				}
+			}(1, { type: McpServerTransportType.HTTP, uri: URI.parse(TEST_MCP_URL), headers: [] }, new class extends mock<MainThreadMcpShape>() {
+				override $onDidChangeState() { }
+				override $onDidPublishLog() { }
+				override async $checkMcpServerAllowed() { return undefined; }
+			}, new NullLogService()));
+			let ended = 0;
+			const didEnd = new DeferredPromise<void>();
+			store.add(handle.onDidEnd(() => {
+				ended++;
+				didEnd.complete();
+			}));
 
-		await handle.send('test-message');
+			await handle.send('test-message');
+			await didEnd.p;
 
-		assert.strictEqual(ended, 1);
-	});
+			assert.deepStrictEqual({ ended, statuses }, { ended: 1, statuses: [] });
+		});
+	}
 });

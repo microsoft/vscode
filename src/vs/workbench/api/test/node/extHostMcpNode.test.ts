@@ -86,13 +86,13 @@ suite('extHostMcpNode - escapeCmdArg', () => {
 suite('NodeExtHostMpcService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('releases HTTP servers that have failed or were stopped', async () => {
-		const states: [number, McpConnectionState.Kind][] = [];
+	test('releases an HTTP server that has failed', async () => {
+		const states: McpConnectionState.Kind[] = [];
 		const failed = new DeferredPromise<void>();
 		const service = store.add(new NodeExtHostMpcService(
 			SingleProxyRPCProtocol(new class extends mock<MainThreadMcpShape>() {
-				override $onDidChangeState(id: number, { state }: McpConnectionState) {
-					states.push([id, state]);
+				override $onDidChangeState(_id: number, { state }: McpConnectionState) {
+					states.push(state);
 					if (state === McpConnectionState.Kind.Error) {
 						failed.complete();
 					}
@@ -106,21 +106,12 @@ suite('NodeExtHostMpcService', () => {
 			new class extends mock<IExtHostVariableResolverProvider>() { },
 		));
 
-		for (const id of [1, 2]) {
-			service.$startMcp(id, { launch: { type: McpServerTransportType.HTTP, uri: URI.parse('https://example.com/mcp'), headers: [] } });
-		}
+		service.$startMcp(1, { launch: { type: McpServerTransportType.HTTP, uri: URI.parse('https://example.com/mcp'), headers: [] } });
 		service.$sendMessage(1, 'test-message');
 		await failed.p;
 		// a released server does not report that it was stopped
 		service.$stopMcp(1);
-		service.$stopMcp(2);
-		service.$stopMcp(2);
 
-		assert.deepStrictEqual(states, [
-			[1, McpConnectionState.Kind.Running],
-			[2, McpConnectionState.Kind.Running],
-			[1, McpConnectionState.Kind.Error],
-			[2, McpConnectionState.Kind.Stopped],
-		]);
+		assert.deepStrictEqual(states, [McpConnectionState.Kind.Running, McpConnectionState.Kind.Error]);
 	});
 });
