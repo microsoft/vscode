@@ -6,13 +6,15 @@
 import { ActiveLineMarker } from './activeLineMarker';
 import { onceDocumentLoaded } from './events';
 import { createPosterForVsCode } from './messaging';
-import { getEditorLineNumberForPageOffset, getElementsForSourceLine, getElementsForSourceLineRange, getLineElementForFragment, scrollToRevealSourceLine } from './scroll-sync';
+import { getEditorLineNumberForPageOffset, getElementsForSourceLine, getElementsForSourceLineRange, getLineElementForFragment, revealSourceLine, scrollToRevealSourceLine } from './scroll-sync';
 import { SettingsManager, getData, getRawData } from './settings';
 import throttle = require('lodash.throttle');
 import morphdom from 'morphdom';
 import type { MarkdownPreviewChangeIndicator, MarkdownPreviewInnerChange, MarkdownPreviewLineChanges, ToWebviewMessage } from '../types/previewMessaging';
 import { isOfScheme, Schemes } from '../src/util/schemes';
+import { notifyDiffScrollLine } from '../src/util/diffScrollState';
 import { DiffScrollSyncManager } from './diffScrollSync';
+import { DiffOverviewRuler } from './diffOverviewRuler';
 import { areNodesEqual } from '../src/util/previewNodeEquality';
 import { updateSourceLineAttributes } from '../src/util/sourceLineMap';
 
@@ -33,6 +35,8 @@ const settings = new SettingsManager();
 let documentVersion = 0;
 let documentResource = settings.settings.source;
 let lineChanges = settings.settings.lineChanges;
+let currentDiffChangeElement: HTMLElement | undefined;
+let currentDiffChangeTimer: number | undefined;
 
 const vscode = acquireVsCodeApi();
 
@@ -42,11 +46,21 @@ const onDiffScroll = (mappedLine: number) => {
 		clearTimeout(scrollDisabledTimer);
 	}
 	scrollDisabledTimer = window.setTimeout(() => { scrollDisabledCount = 0; }, 100);
+	notifyDiffScrollLine(
+		mappedLine,
+		state,
+		nextState => vscode.setState(nextState),
+		line => messaging.postMessage('revealLine', { line }),
+	);
 	doAfterImagesLoaded(() => scrollToRevealSourceLine(mappedLine, documentVersion, settings));
 };
 const diffScrollSyncManager = settings.settings.diffScrollSync
 	? new DiffScrollSyncManager(settings.settings.diffScrollSync, onDiffScroll)
 	: undefined;
+const diffOverviewRuler = settings.settings.diffScrollSync ? new DiffOverviewRuler() : undefined;
+if (diffOverviewRuler) {
+	window.addEventListener('pagehide', () => diffOverviewRuler.dispose(), { once: true });
+}
 
 interface State {
 	scrollProgress?: number;
@@ -146,6 +160,7 @@ onceDocumentLoaded(() => {
 	addImageContexts();
 	addCodeBlockCopyButtons();
 	applyLineChanges(lineChanges);
+	diffOverviewRuler?.update();
 	if (typeof scrollProgress === 'number' && !settings.settings.fragment) {
 		doAfterImagesLoaded(() => {
 			scrollDisabledCount = 1;
@@ -357,6 +372,12 @@ async function copyImage(image: HTMLImageElement, retries = 5) {
 window.addEventListener('message', async event => {
 	const data = event.data as ToWebviewMessage.Type;
 	switch (data.type) {
+		case 'revealDiffChange':
+			if (data.source === documentResource) {
+				revealDiffChange(data.line, data.lineCount);
+			}
+			return;
+
 		case 'copyImage': {
 			const img = document.getElementById(data.id);
 			if (img instanceof HTMLImageElement) {
@@ -445,6 +466,7 @@ window.addEventListener('message', async event => {
 			addImageContexts();
 			addCodeBlockCopyButtons();
 			applyLineChanges(lineChanges);
+			diffOverviewRuler?.update();
 			break;
 		}
 	}
@@ -538,6 +560,58 @@ function getDeletionChangeElements(modifiedLine: number): readonly HTMLElement[]
 		? (previous.codeElement || previous.element)
 		: (next?.codeElement || next?.element || previous.codeElement || previous.element);
 	return targetElement ? [targetElement] : [];
+}
+
+/** Scrolls to a diff change independently of automatic scroll-sync settings, then outlines it. */
+function revealDiffChange(line: number, lineCount: number): void {
+	state.line = line;
+	vscode.setState(state);
+	doAfterImagesLoaded(() => {
+		scrollDisabledCount = 1;
+		if (scrollDisabledTimer) {
+			clearTimeout(scrollDisabledTimer);
+		}
+		scrollDisabledTimer = window.setTimeout(() => { scrollDisabledCount = 0; }, 100);
+		const targetElement = getDiffChangeElement(line, lineCount);
+		if (targetElement) {
+			const margin = Math.round(window.innerHeight / 4);
+			const scrollTop = Math.max(0, window.scrollY + targetElement.getBoundingClientRect().top - margin);
+			window.scroll(window.scrollX, scrollTop);
+		} else {
+			revealSourceLine(line, documentVersion);
+		}
+		highlightDiffChange(line, lineCount);
+	});
+}
+
+/** Briefly outlines the rendered element for a changed source range. */
+function highlightDiffChange(line: number, lineCount: number): void {
+	if (currentDiffChangeTimer !== undefined) {
+		window.clearTimeout(currentDiffChangeTimer);
+		currentDiffChangeTimer = undefined;
+	}
+	currentDiffChangeElement?.classList.remove('code-line-diff-current');
+	currentDiffChangeElement = undefined;
+
+	const targetElement = getDiffChangeElement(line, lineCount);
+	if (!targetElement) {
+		return;
+	}
+
+	targetElement.classList.add('code-line-diff-current');
+	currentDiffChangeElement = targetElement;
+	currentDiffChangeTimer = window.setTimeout(() => {
+		currentDiffChangeElement?.classList.remove('code-line-diff-current');
+		currentDiffChangeElement = undefined;
+		currentDiffChangeTimer = undefined;
+	}, 1500);
+}
+
+function getDiffChangeElement(line: number, lineCount: number): HTMLElement | undefined {
+	const [targetElement] = lineCount > 0
+		? getModificationChangeElements(line, lineCount)
+		: getDeletionChangeElements(line);
+	return targetElement;
 }
 
 function getModificationChangeElements(modifiedLine: number, modifiedLineCount: number): readonly HTMLElement[] {

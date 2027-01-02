@@ -12,7 +12,7 @@ import {
 	EditorPartMultipleEditorGroupsContext, ActiveEditorDirtyContext, ActiveEditorGroupLockedContext, EditorGroupLockActionsHiddenContext, ActiveEditorCanSplitInGroupContext, SideBySideEditorActiveContext,
 	EditorTabsVisibleContext, ActiveEditorLastInGroupContext, EditorPartMaximizedEditorGroupContext, MultipleEditorGroupsContext, InEditorZenModeContext,
 	IsAuxiliaryWindowContext, LayoutModeContext, ActiveCompareEditorCanSwapContext, MultipleEditorsSelectedInGroupContext, SplitEditorsVertically, ActiveEditorCannotCloseContext,
-	IsSessionsWindowContext, ActiveCustomEditorDiffCanToggleLayoutContext, ActiveCustomEditorTextDiffContext, EditorPartModalContext
+	IsSessionsWindowContext, ActiveCustomEditorDiffCanNavigateContext, ActiveCustomEditorDiffCanToggleLayoutContext, ActiveCustomEditorTextDiffContext, EditorPartModalContext
 } from '../../../common/contextkeys.js';
 import { SideBySideEditorInput, SideBySideEditorInputSerializer } from '../../../common/editor/sideBySideEditorInput.js';
 import { TextResourceEditor } from './textResourceEditor.js';
@@ -724,6 +724,19 @@ appendEditorToolItem(
 	true,
 	true
 );
+appendEditorToolItem(
+	{
+		id: GOTO_PREVIOUS_CHANGE,
+		title: localize('navigate.prev.label', "Previous Change"),
+		icon: previousChangeIcon
+	},
+	ContextKeyExpr.and(ActiveCustomEditorDiffCanNavigateContext, TextCompareEditorActiveContext.negate()),
+	10,
+	undefined,
+	undefined,
+	true,
+	true
+);
 
 // Diff Editor Title Menu: Next Change
 const nextChangeIcon = registerIcon('diff-editor-next-change', Codicon.arrowDown, localize('nextChangeIcon', 'Icon for the next change action in the diff editor.'));
@@ -737,6 +750,19 @@ appendEditorToolItem(
 	11,
 	undefined,
 	EditorContextKeys.hasChanges,
+	true,
+	true
+);
+appendEditorToolItem(
+	{
+		id: GOTO_NEXT_CHANGE,
+		title: localize('navigate.next.label', "Next Change"),
+		icon: nextChangeIcon
+	},
+	ContextKeyExpr.and(ActiveCustomEditorDiffCanNavigateContext, TextCompareEditorActiveContext.negate()),
+	11,
+	undefined,
+	undefined,
 	true,
 	true
 );

@@ -11,6 +11,7 @@ import { isMarkdownFile } from '../util/file';
 import { MdLinkOpener } from '../util/openDocumentLink';
 import { generateUuid } from '../util/uuid';
 import { MdDocumentRenderer } from './documentRenderer';
+import { findDiffNavigationTarget } from './diffNavigation';
 import { MarkdownPreviewLineDiffProvider } from './lineDiff';
 import { DynamicMarkdownPreview, IManagedMarkdownPreview, StaticMarkdownPreview } from './preview';
 import { MarkdownPreviewConfigurationManager } from './previewConfig';
@@ -18,6 +19,40 @@ import { RenderedDiffWarningManager } from './renderedDiffWarning';
 import { scrollEditorToLine, StartingScrollFragment, StartingScrollLine, StartingScrollLocation } from './scrolling';
 import { getVisibleLine, TopmostLineMonitor } from './topmostLineMonitor';
 import type { DiffScrollSyncData, MarkdownPreviewLineChanges } from '../../types/previewMessaging';
+
+/** Tracks the paired previews and current stop for a side-by-side Markdown diff. */
+interface DiffNavigationSession {
+	readonly lineDiffProvider: Pick<MarkdownPreviewLineDiffProvider, 'getNavigationStops'>;
+	readonly originalPreview: Pick<StaticMarkdownPreview, 'revealDiffChange'>;
+	readonly modifiedPreview: Pick<StaticMarkdownPreview, 'topLine' | 'revealDiffChange'>;
+	lastIndex: number | undefined;
+}
+
+/** Reveals the selected diff stop in both previews of a navigation session. */
+export async function navigateDiffSession(
+	session: DiffNavigationSession | undefined,
+	direction: 'next' | 'previous',
+	token: vscode.CancellationToken,
+): Promise<void> {
+	if (!session || token.isCancellationRequested) {
+		return;
+	}
+
+	const stops = await session.lineDiffProvider.getNavigationStops();
+	if (token.isCancellationRequested) {
+		return;
+	}
+
+	const index = findDiffNavigationTarget(stops, session.modifiedPreview.topLine ?? 0, direction, session.lastIndex);
+	const stop = index === undefined ? undefined : stops[index];
+	if (!stop || index === undefined) {
+		return;
+	}
+
+	session.lastIndex = index;
+	session.modifiedPreview.revealDiffChange(stop.modifiedLine, stop.modifiedLineCount);
+	session.originalPreview.revealDiffChange(stop.originalLine, stop.originalLineCount);
+}
 
 
 export interface DynamicPreviewSettings {
@@ -80,6 +115,7 @@ export class MarkdownPreviewManager extends Disposable implements vscode.Webview
 
 	readonly #dynamicPreviews = this._register(new PreviewStore<DynamicMarkdownPreview>());
 	readonly #staticPreviews = this._register(new PreviewStore<StaticMarkdownPreview>());
+	readonly #diffSessions = new Map<vscode.WebviewPanel, DiffNavigationSession>();
 
 	#activePreview: IManagedMarkdownPreview | undefined = undefined;
 
@@ -291,6 +327,29 @@ export class MarkdownPreviewManager extends Disposable implements vscode.Webview
 			}));
 		this.#refreshPreviewWhenDocumentChanges(originalPreview, documents.modified);
 		this.#refreshPreviewWhenDocumentChanges(modifiedPreview, documents.original);
+
+		const session: DiffNavigationSession = {
+			lineDiffProvider,
+			originalPreview,
+			modifiedPreview,
+			lastIndex: undefined,
+		};
+		this.#diffSessions.set(webviewPanels.modified, session);
+		modifiedPreview.onDispose(() => {
+			if (this.#diffSessions.get(webviewPanels.modified) === session) {
+				this.#diffSessions.delete(webviewPanels.modified);
+			}
+		});
+	}
+
+	/** Navigates to the next or previous change in a side-by-side Markdown diff. */
+	public navigateCustomTextEditorDiffChange(
+		webviewPanel: vscode.WebviewPanel,
+		direction: vscode.CustomEditorDiffChangeDirection,
+		token: vscode.CancellationToken,
+	): Promise<void> {
+		const navigationDirection = direction === vscode.CustomEditorDiffChangeDirection.Next ? 'next' : 'previous';
+		return navigateDiffSession(this.#diffSessions.get(webviewPanel), navigationDirection, token);
 	}
 
 	#resolveCustomTextEditor(

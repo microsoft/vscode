@@ -62,6 +62,24 @@ body.showEditorSelection .code-line {
 	box-shadow: -4px 0 0 transparent;
 }
 
+.code-line-diff-current {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+	animation: md-diff-current-fade 1.5s ease-out forwards;
+}
+
+@keyframes md-diff-current-fade {
+	to {
+		outline-color: transparent;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.code-line-diff-current {
+		animation: none;
+	}
+}
+
 .code-line-diff-added {
 	background-color: var(--vscode-diffEditor-insertedTextBackground);
 	box-shadow: -4px 0 0 var(--vscode-diffEditorGutter-insertedLineBackground);
@@ -78,6 +96,34 @@ body.showEditorSelection .code-line {
 
 .vscode-high-contrast .code-line-diff-deleted {
 	outline: 1px solid var(--vscode-diffEditor-removedTextBorder);
+}
+
+.diff-overview-ruler {
+	position: fixed;
+	top: 0;
+	bottom: 0;
+	right: 0;
+	width: 8px;
+	z-index: 10;
+	pointer-events: auto;
+}
+
+.diff-overview-ruler-marker {
+	position: absolute;
+	left: 0;
+	right: 0;
+}
+
+.diff-overview-ruler-marker--added {
+	background-color: var(--vscode-diffEditorOverview-insertedForeground, var(--vscode-editorOverviewRuler-addedForeground));
+}
+
+.diff-overview-ruler-marker--removed {
+	background-color: var(--vscode-diffEditorOverview-removedForeground, var(--vscode-editorOverviewRuler-deletedForeground));
+}
+
+.diff-overview-ruler-marker--modified {
+	background-color: var(--vscode-editorGutter-modifiedBackground, var(--vscode-editorOverviewRuler-modifiedForeground));
 }
 
 ::highlight(diff-inner-added) {

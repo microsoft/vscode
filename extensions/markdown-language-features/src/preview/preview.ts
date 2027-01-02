@@ -251,6 +251,11 @@ class MarkdownPreview extends Disposable implements WebviewResourceProvider {
 		return this.#resource;
 	}
 
+	/** The source line at the top of the preview, if one has been set. */
+	public get topLine(): number | undefined {
+		return this.#line;
+	}
+
 	public get isDiffView(): boolean {
 		return this.#isDiffView;
 	}
@@ -312,6 +317,20 @@ class MarkdownPreview extends Disposable implements WebviewResourceProvider {
 			type: 'updateView',
 			line: topLine,
 			source: this.#resource.toString()
+		});
+	}
+
+	public revealDiffChange(line: number, lineCount: number): void {
+		if (this.#disposed) {
+			return;
+		}
+
+		this.#line = line;
+		this.postMessage({
+			type: 'revealDiffChange',
+			source: this.#resource.toString(),
+			line,
+			lineCount,
 		});
 	}
 
@@ -681,6 +700,16 @@ export class StaticMarkdownPreview extends Disposable implements IManagedMarkdow
 
 	public scrollTo(line: number): void {
 		this.#preview.scrollTo(line);
+	}
+
+	/** The source line at the top of the preview, if one has been set. */
+	public get topLine(): number | undefined {
+		return this.#preview.topLine;
+	}
+
+	/** Reveals a diff change without passing through automatic preview/editor scroll synchronization. */
+	public revealDiffChange(line: number, lineCount: number): void {
+		this.#preview.revealDiffChange(line, lineCount);
 	}
 
 	public get onScroll(): vscode.Event<LastScrollLocation> {

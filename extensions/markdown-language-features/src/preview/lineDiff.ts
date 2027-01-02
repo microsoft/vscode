@@ -5,11 +5,13 @@
 
 import * as vscode from 'vscode';
 import type { MarkdownPreviewChangeIndicator, MarkdownPreviewInnerChange, MarkdownPreviewLineChanges } from '../../types/previewMessaging';
+import type { DiffNavigationStop } from './diffNavigation';
 
 interface LineChanges {
 	readonly added: readonly number[];
 	readonly deleted: readonly number[];
 	readonly changedLineRanges: readonly ChangedLineRange[];
+	readonly navigationStops: readonly DiffNavigationStop[];
 	readonly originalToModified: readonly number[];
 	readonly modifiedToOriginal: readonly number[];
 	readonly originalInnerChanges: readonly MarkdownPreviewInnerChange[];
@@ -58,6 +60,11 @@ export class MarkdownPreviewLineDiffProvider {
 
 	public async getChangedLineRanges(): Promise<readonly ChangedLineRange[]> {
 		return (await this.#getLineChanges()).changedLineRanges;
+	}
+
+	/** Returns the cached navigation stops for the current document versions. */
+	public async getNavigationStops(): Promise<readonly DiffNavigationStop[]> {
+		return (await this.#getLineChanges()).navigationStops;
 	}
 
 	public async translateOriginalLineToModified(line: number): Promise<number> {
@@ -141,11 +148,17 @@ async function computeLineChanges(originalDocument: vscode.TextDocument, modifie
 	// Map unchanged lines after the last change
 	fillUnchangedLineMappings(mappings, lastOriginalEnd, originalLineCount, lastModifiedEnd, modifiedLineCount);
 	fillMissingLineMappings(mappings);
+	const navigationStops = splitChangedLineRangesByMarkdownBlocks(changedLineRanges, originalDocument, modifiedDocument).map(range => ({
+		originalLine: range.originalRange.start.line,
+		originalLineCount: range.originalRange.end.line - range.originalRange.start.line,
+		modifiedLine: range.modifiedRange.start.line,
+		modifiedLineCount: range.modifiedRange.end.line - range.modifiedRange.start.line,
+	}));
 	const indicatorRanges = changedLineRanges.filter(range => range.originalRange.end.line > range.originalRange.start.line);
 	const splitChangedLineRanges = splitChangedLineRangesByMarkdownBlocks(indicatorRanges, originalDocument, modifiedDocument);
 	const changeIndicators = createChangeIndicators(splitChangedLineRanges, originalDocument, modifiedDocument, originalInnerChanges, modifiedInnerChanges);
 
-	return { added, deleted, changedLineRanges, originalInnerChanges, modifiedInnerChanges, changeIndicators, ...mappings };
+	return { added, deleted, changedLineRanges, navigationStops, originalInnerChanges, modifiedInnerChanges, changeIndicators, ...mappings };
 }
 
 function createChangeIndicators(ranges: readonly ChangedLineRange[], originalDocument: vscode.TextDocument, modifiedDocument: vscode.TextDocument, originalInnerChanges: readonly MarkdownPreviewInnerChange[], modifiedInnerChanges: readonly MarkdownPreviewInnerChange[]): MarkdownPreviewChangeIndicator[] {

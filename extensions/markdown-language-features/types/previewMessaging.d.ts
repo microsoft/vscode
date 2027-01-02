@@ -123,11 +123,18 @@ export namespace ToWebviewMessage {
 		readonly imageSource: string;
 	}
 
+	export interface RevealDiffChange extends BaseMessage {
+		readonly type: 'revealDiffChange';
+		readonly line: number;
+		readonly lineCount: number;
+	}
+
 	export type Type =
 		| OnDidChangeTextEditorSelection
 		| UpdateView
 		| UpdateContent
 		| CopyImageContent
 		| OpenImageContent
+		| RevealDiffChange
 		;
 }
