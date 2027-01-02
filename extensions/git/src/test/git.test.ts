@@ -106,6 +106,73 @@ suite('git', () => {
 			}
 		});
 
+		test('remote commands do not treat remote or ref arguments as git options', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-remote-opts-'));
+			try {
+				const remoteDir = path.join(directory, 'remote.git');
+				const repoDir = path.join(directory, 'repo');
+				await git.exec(directory, ['init', '--bare', remoteDir]);
+				await git.exec(directory, ['init', repoDir]);
+				await git.exec(repoDir, ['config', 'user.email', 'test@example.com']);
+				await git.exec(repoDir, ['config', 'user.name', 'Test User']);
+				await fs.promises.writeFile(path.join(repoDir, 'file.txt'), 'hello');
+				await git.exec(repoDir, ['add', 'file.txt']);
+				await git.exec(repoDir, ['commit', '-m', 'init']);
+				await git.exec(repoDir, ['remote', 'add', 'origin', remoteDir]);
+
+				const dotGit = await git.getRepositoryDotGit(repoDir);
+				const repository = git.open(repoDir, undefined, dotGit, logger);
+				const recorded: string[][] = [];
+				const originalExec = repository.exec.bind(repository);
+				repository.exec = (args: string[]) => {
+					recorded.push(args);
+					return Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+				};
+
+				await repository.getRemoteRefs('origin', { heads: true, tags: true });
+				await repository.fetch({ remote: 'origin', ref: 'main', prune: true, depth: 1 });
+				await repository.fetchTags({ remote: 'origin', tags: ['v1.0.0'], force: true });
+				await repository.push('origin', 'main');
+				await repository.push(undefined, '--receive-pack=evil');
+				assert.deepStrictEqual(recorded, [
+					['ls-remote', '--heads', '--tags', '--', 'origin'],
+					['fetch', '--prune', '--depth=1', '--', 'origin', 'main'],
+					['fetch', '--force', '--', 'origin', 'refs/tags/v1.0.0:refs/tags/v1.0.0'],
+					['push', '--', 'origin', 'main'],
+					['push', '--', '--receive-pack=evil'],
+				]);
+
+				repository.exec = originalExec;
+				await assert.rejects(repository.pull(false, '--upload-pack=echo', 'main'), /cannot start with '-'/);
+				await assert.rejects(repository.pull(false, 'origin', '--upload-pack=echo'), /cannot start with '-'/);
+				const sentinel = path.join(directory, 'sentinel');
+				const sentinelHex = Buffer.from(sentinel, 'utf8').toString('hex');
+				const sentinelScript = `node -e 'require("fs").writeFileSync(Buffer.from("${sentinelHex}","hex").toString(),"hit")'`;
+				const uploadPack = `--upload-pack=${sentinelScript}`;
+				const receivePack = `--receive-pack=${sentinelScript}`;
+
+				// Set a valid upstream so an unguarded `git push --receive-pack=...` reaches receive-pack.
+				await git.exec(repoDir, ['push', '-u', 'origin', 'HEAD']);
+
+				// Positive controls prove both payloads execute and create the sentinel without `--`.
+				await assert.rejects(git.exec(repoDir, ['ls-remote', uploadPack, 'origin']));
+				assert.strictEqual(fs.existsSync(sentinel), true);
+				await fs.promises.unlink(sentinel);
+
+				await assert.rejects(git.exec(repoDir, ['push', receivePack]));
+				assert.strictEqual(fs.existsSync(sentinel), true);
+				await fs.promises.unlink(sentinel);
+
+				await assert.rejects(repository.getRemoteRefs(uploadPack));
+				await assert.rejects(repository.fetch({ remote: uploadPack }));
+				await assert.rejects(repository.fetchTags({ remote: uploadPack, tags: ['v1'] }));
+				await assert.rejects(repository.push(receivePack));
+				assert.strictEqual(fs.existsSync(sentinel), false);
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
 		test('does not raise an uncaught error when git exits before reading its input', async () => {
 			// The input exceeds the pipe buffer, so the write fails with EPIPE once git exits.
 			const result = await git.exec2(['--version'], { input: 'x'.repeat(8 * 1024 * 1024) });

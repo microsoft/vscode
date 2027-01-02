@@ -87,8 +87,8 @@ suite('git stack operations', () => {
 
 		assert.deepStrictEqual(calls, [
 			['check-ref-format', '--branch', 'stack/child'],
-			['push', `--force-with-lease=refs/heads/stack/child:${previous}`, '--no-follow-tags', 'origin', `${next}:refs/heads/stack/child`],
-			['push', '--force-with-lease', 'origin', 'main']
+			['push', `--force-with-lease=refs/heads/stack/child:${previous}`, '--no-follow-tags', '--', 'origin', `${next}:refs/heads/stack/child`],
+			['push', '--force-with-lease', '--', 'origin', 'main']
 		]);
 	});
 
@@ -143,7 +143,7 @@ suite('git stack operations', () => {
 		assert.deepStrictEqual(await repository.getRemoteRefs('origin', { heads: true }), [
 			{ name: 'main', commit: sha, type: RefType.Head }
 		]);
-		assert.deepStrictEqual(calls, [['ls-remote', '--heads', 'origin']]);
+		assert.deepStrictEqual(calls, [['ls-remote', '--heads', '--', 'origin']]);
 	});
 
 	suite('public API', () => {
