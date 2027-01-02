@@ -159,7 +159,7 @@ export interface IRemoteAuthorityResolverService {
 	_clearResolvedAuthority(authority: string): void;
 	_setResolvedAuthority(resolvedAuthority: ResolvedAuthority, resolvedOptions?: ResolvedOptions): void;
 	_setResolvedAuthorityError(authority: string, err: any): void;
-	_setAuthorityConnectionToken(authority: string, connectionToken: string): void;
+	_setAuthorityConnectionToken(authority: string, connectionToken: string): Promise<void>;
 	_setCanonicalURIProvider(provider: (uri: URI) => Promise<URI>): void;
 }
 

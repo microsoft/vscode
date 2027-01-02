@@ -88,7 +88,14 @@ suite('ProtocolMainService', () => {
 
 	test('loads vscode-remote-resource with workbench CORS headers', async function () {
 		this.timeout(15_000);
-		const response = await ipcRenderer.invoke('vscode:test-remote-resource');
+		const resource = await ipcRenderer.invoke('vscode:test-remote-resource-url');
+		await ipcRenderer.invoke('vscode:test-register-remote-resource', 'cors-test', resource);
+		let response;
+		try {
+			response = await ipcRenderer.invoke('vscode:test-remote-resource');
+		} finally {
+			await ipcRenderer.invoke('vscode:test-register-remote-resource', 'cors-test', undefined);
+		}
 
 		assert.deepStrictEqual(response, {
 			loaded: true,
@@ -97,6 +104,108 @@ suite('ProtocolMainService', () => {
 				secFetchMode: 'cors',
 			},
 		});
+	});
+
+	test('only fetches registered remote resource endpoints and tokens', async () => {
+		const resource: string = await ipcRenderer.invoke('vscode:test-remote-resource-url');
+		const otherResource: string = await ipcRenderer.invoke('vscode:test-remote-resource-url', true);
+		const results: { loaded: boolean; requests: string[] }[] = [];
+		const fetch = async (url: string, method?: string) => {
+			results.push(await ipcRenderer.invoke('vscode:test-remote-resource-fetch', url, method));
+		};
+		await fetch(`${resource}?path=%2Fimage.svg`);
+		await ipcRenderer.invoke('vscode:test-register-remote-resource', 'endpoint-test', `${resource}?tkn=secret`);
+		try {
+			for (const url of [
+				`${resource}?path=%2Fimage.svg`,
+				`${resource}?path=%2Fimage.svg&tkn=wrong`,
+				`${resource}/other?path=%2Fimage.svg&tkn=secret`,
+				`${resource.replace('/vscode-remote-resource', '/other')}?path=%2Fimage.svg&tkn=secret`,
+				`${resource.replace('127.0.0.1:', 'localhost:')}?path=%2Fimage.svg&tkn=secret`,
+				`${otherResource}?path=%2Fimage.svg&tkn=secret`,
+				`${resource.replace('://', '://user:password@')}?path=%2Fimage.svg&tkn=secret`,
+				`${resource}?path=%2Fimage.svg&tkn=secret&tkn=wrong`,
+				`${resource}?tkn=secret`,
+				`${resource}?path=a&path=b&tkn=secret`,
+			]) {
+				await fetch(url);
+			}
+			await fetch(`${resource}?path=%2Fimage.svg&tkn=secret`, 'POST');
+			await fetch(`${resource}?path=%2Fimage.svg&tkn=secret`);
+		} finally {
+			await ipcRenderer.invoke('vscode:test-register-remote-resource', 'endpoint-test', undefined);
+		}
+		await fetch(`${resource}?path=%2Fimage.svg&tkn=secret`);
+		assert.deepStrictEqual(results, [
+			...Array.from({ length: 12 }, () => ({ loaded: false, requests: [] })),
+			{ loaded: true, requests: ['/vscode-remote-resource?path=%2Fimage.svg&tkn=secret'] },
+			{ loaded: false, requests: [] },
+		]);
+	});
+
+	test('does not follow remote resource redirects', async () => {
+		const resource: string = await ipcRenderer.invoke('vscode:test-remote-resource-url');
+		await ipcRenderer.invoke('vscode:test-register-remote-resource', 'redirect-test', resource);
+		const results: { loaded: boolean; requests: string[] }[] = [];
+		try {
+			for (const status of [301, 302, 303, 307, 308]) {
+				results.push(await ipcRenderer.invoke('vscode:test-remote-resource-fetch', `${resource}?path=%2Fimage.svg&redirect=${status}`));
+			}
+		} finally {
+			await ipcRenderer.invoke('vscode:test-register-remote-resource', 'redirect-test', undefined);
+		}
+		assert.deepStrictEqual(results, [301, 302, 303, 307, 308].map(status => ({
+			loaded: false,
+			requests: [`/vscode-remote-resource?path=%2Fimage.svg&redirect=${status}`],
+		})));
+	});
+
+	test('replaces remote resource tokens and preserves product paths, encoded paths, and HEAD requests', async () => {
+		const resource: string = await ipcRenderer.invoke('vscode:test-remote-resource-url');
+		const endpoint = resource.replace('/vscode-remote-resource', '/oss-test/vscode-remote-resource');
+		const results: { loaded: boolean; requests: string[] }[] = [];
+		try {
+			await ipcRenderer.invoke('vscode:test-register-remote-resource', 'replacement-test', `${endpoint}?tkn=old`);
+			await ipcRenderer.invoke('vscode:test-register-remote-resource', 'replacement-test', `${endpoint}?tkn=new%26token`);
+			for (const token of ['old', 'new%26token']) {
+				results.push(await ipcRenderer.invoke('vscode:test-remote-resource-fetch', `${endpoint}?path=%2Fa%20b.svg&tkn=${token}`, 'HEAD'));
+			}
+			assert.deepStrictEqual(results, [
+				{ loaded: false, requests: [] },
+				{ loaded: true, requests: ['/oss-test/vscode-remote-resource?path=%2Fa%20b.svg&tkn=new%26token'] },
+			]);
+		} finally {
+			await ipcRenderer.invoke('vscode:test-register-remote-resource', 'replacement-test', undefined);
+		}
+	});
+
+	test('revokes remote resource registrations on reload and destruction without affecting other owners', async () => {
+		const resource: string = await ipcRenderer.invoke('vscode:test-remote-resource-url');
+		const results: { loaded: boolean; requests: string[] }[] = [];
+		const fetch = async () => {
+			results.push(await ipcRenderer.invoke('vscode:test-remote-resource-fetch', `${resource}?path=%2Fimage.svg`));
+		};
+		try {
+			await ipcRenderer.invoke('vscode:test-register-remote-resource', 'lifecycle-test', resource, 'first');
+			await fetch();
+			await ipcRenderer.invoke('vscode:test-remote-resource-owner', 'first', 'reload');
+			await fetch();
+			await ipcRenderer.invoke('vscode:test-register-remote-resource', 'lifecycle-test', resource, 'first');
+			await ipcRenderer.invoke('vscode:test-register-remote-resource', 'lifecycle-test', resource, 'second');
+			await ipcRenderer.invoke('vscode:test-remote-resource-owner', 'first', 'destroy');
+			await fetch();
+			await ipcRenderer.invoke('vscode:test-remote-resource-owner', 'second', 'destroy');
+			await fetch();
+			assert.deepStrictEqual(results, [
+				{ loaded: true, requests: ['/vscode-remote-resource?path=%2Fimage.svg'] },
+				{ loaded: false, requests: [] },
+				{ loaded: true, requests: ['/vscode-remote-resource?path=%2Fimage.svg'] },
+				{ loaded: false, requests: [] },
+			]);
+		} finally {
+			await ipcRenderer.invoke('vscode:test-register-remote-resource', 'lifecycle-test', undefined, 'first');
+			await ipcRenderer.invoke('vscode:test-register-remote-resource', 'lifecycle-test', undefined, 'second');
+		}
 	});
 
 	test('opts trusted editor and Agents shell documents into JavaScript stack sampling', async () => {
