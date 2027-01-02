@@ -748,7 +748,8 @@ export async function realcase(path: string, token?: CancellationToken): Promise
 		return path;
 	}
 
-	const name = (basename(path) /* can be '' for windows drive letters */ || path).toLowerCase();
+	const originalName = basename(path) /* can be '' for windows drive letters */ || path;
+	const name = originalName.toLowerCase();
 	try {
 		if (token?.isCancellationRequested) {
 			return null;
@@ -764,7 +765,7 @@ export async function realcase(path: string, token?: CancellationToken): Promise
 			}
 		} else if (found.length > 1) {
 			// must be a case sensitive $filesystem
-			const ix = found.indexOf(name);
+			const ix = found.indexOf(originalName);
 			if (ix >= 0) {	// case sensitive
 				const prefix = await realcase(dir, token);   // recurse
 				if (prefix) {
