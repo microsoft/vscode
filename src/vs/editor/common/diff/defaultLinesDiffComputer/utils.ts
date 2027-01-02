@@ -7,22 +7,6 @@ import { CharCode } from '../../../../base/common/charCode.js';
 import { LineRange } from '../../core/ranges/lineRange.js';
 import { DetailedLineRangeMapping } from '../rangeMapping.js';
 
-export class Array2D<T> {
-	private readonly array: T[] = [];
-
-	constructor(public readonly width: number, public readonly height: number) {
-		this.array = new Array<T>(width * height);
-	}
-
-	get(x: number, y: number): T {
-		return this.array[x + y * this.width];
-	}
-
-	set(x: number, y: number, value: T): void {
-		this.array[x + y * this.width] = value;
-	}
-}
-
 export function isSpace(charCode: number): boolean {
 	return charCode === CharCode.Space || charCode === CharCode.Tab;
 }

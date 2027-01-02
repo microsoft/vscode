@@ -5,7 +5,6 @@
 
 import { OffsetRange } from '../../../core/ranges/offsetRange.js';
 import { IDiffAlgorithm, SequenceDiff, ISequence, ITimeout, InfiniteTimeout, DiffAlgorithmResult } from './diffAlgorithm.js';
-import { Array2D } from '../utils.js';
 
 /**
  * A O(MN) diffing algorithm that supports a score function.
@@ -18,11 +17,13 @@ export class DynamicProgrammingDiffing implements IDiffAlgorithm {
 		}
 
 		/**
-		 * lcsLengths.get(i, j): Length of the longest common subsequence of sequence1.substring(0, i + 1) and sequence2.substring(0, j + 1).
+		 * lcsLengths[i + j * width]: Length of the longest common subsequence of sequence1.substring(0, i + 1) and sequence2.substring(0, j + 1).
 		 */
-		const lcsLengths = new Array2D<number>(sequence1.length, sequence2.length);
-		const directions = new Array2D<number>(sequence1.length, sequence2.length);
-		const lengths = new Array2D<number>(sequence1.length, sequence2.length);
+		const width = sequence1.length;
+		const size = width * sequence2.length;
+		const lcsLengths = new Float64Array(size);
+		const directions = new Uint8Array(size);
+		const lengths = new Int32Array(size);
 
 		// ==== Initializing lcsLengths ====
 		for (let s1 = 0; s1 < sequence1.length; s1++) {
@@ -31,19 +32,19 @@ export class DynamicProgrammingDiffing implements IDiffAlgorithm {
 					return DiffAlgorithmResult.trivialTimedOut(sequence1, sequence2);
 				}
 
-				const horizontalLen = s1 === 0 ? 0 : lcsLengths.get(s1 - 1, s2);
-				const verticalLen = s2 === 0 ? 0 : lcsLengths.get(s1, s2 - 1);
+				const horizontalLen = s1 === 0 ? 0 : lcsLengths[s1 - 1 + s2 * width];
+				const verticalLen = s2 === 0 ? 0 : lcsLengths[s1 + (s2 - 1) * width];
 
 				let extendedSeqScore: number;
 				if (sequence1.getElement(s1) === sequence2.getElement(s2)) {
 					if (s1 === 0 || s2 === 0) {
 						extendedSeqScore = 0;
 					} else {
-						extendedSeqScore = lcsLengths.get(s1 - 1, s2 - 1);
+						extendedSeqScore = lcsLengths[s1 - 1 + (s2 - 1) * width];
 					}
-					if (s1 > 0 && s2 > 0 && directions.get(s1 - 1, s2 - 1) === 3) {
+					if (s1 > 0 && s2 > 0 && directions[s1 - 1 + (s2 - 1) * width] === 3) {
 						// Prefer consecutive diagonals
-						extendedSeqScore += lengths.get(s1 - 1, s2 - 1);
+						extendedSeqScore += lengths[s1 - 1 + (s2 - 1) * width];
 					}
 					extendedSeqScore += (equalityScore ? equalityScore(s1, s2) : 1);
 				} else {
@@ -54,18 +55,18 @@ export class DynamicProgrammingDiffing implements IDiffAlgorithm {
 
 				if (newValue === extendedSeqScore) {
 					// Prefer diagonals
-					const prevLen = s1 > 0 && s2 > 0 ? lengths.get(s1 - 1, s2 - 1) : 0;
-					lengths.set(s1, s2, prevLen + 1);
-					directions.set(s1, s2, 3);
+					const prevLen = s1 > 0 && s2 > 0 ? lengths[s1 - 1 + (s2 - 1) * width] : 0;
+					lengths[s1 + s2 * width] = prevLen + 1;
+					directions[s1 + s2 * width] = 3;
 				} else if (newValue === horizontalLen) {
-					lengths.set(s1, s2, 0);
-					directions.set(s1, s2, 1);
+					lengths[s1 + s2 * width] = 0;
+					directions[s1 + s2 * width] = 1;
 				} else if (newValue === verticalLen) {
-					lengths.set(s1, s2, 0);
-					directions.set(s1, s2, 2);
+					lengths[s1 + s2 * width] = 0;
+					directions[s1 + s2 * width] = 2;
 				}
 
-				lcsLengths.set(s1, s2, newValue);
+				lcsLengths[s1 + s2 * width] = newValue;
 			}
 		}
 
@@ -88,12 +89,12 @@ export class DynamicProgrammingDiffing implements IDiffAlgorithm {
 		let s1 = sequence1.length - 1;
 		let s2 = sequence2.length - 1;
 		while (s1 >= 0 && s2 >= 0) {
-			if (directions.get(s1, s2) === 3) {
+			if (directions[s1 + s2 * width] === 3) {
 				reportDecreasingAligningPositions(s1, s2);
 				s1--;
 				s2--;
 			} else {
-				if (directions.get(s1, s2) === 1) {
+				if (directions[s1 + s2 * width] === 1) {
 					s1--;
 				} else {
 					s2--;
