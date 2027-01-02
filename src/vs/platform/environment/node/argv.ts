@@ -476,8 +476,8 @@ function wrapText(text: string, columns: number): string[] {
 	const lines: string[] = [];
 	while (text.length) {
 		let index = text.length < columns ? text.length : text.lastIndexOf(' ', columns);
-		if (index === 0) {
-			index = columns;
+		if (index <= 0) {
+			index = columns; // no space to wrap at, so break the word
 		}
 		const line = text.slice(0, index).trim();
 		text = text.slice(index).trimStart();

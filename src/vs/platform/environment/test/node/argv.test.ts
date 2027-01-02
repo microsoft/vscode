@@ -53,6 +53,18 @@ suite('formatOptions', () => {
 			]);
 	});
 
+	test('Text should wrap words that are longer than a line', () => {
+		assert.deepStrictEqual(
+			formatOptions({
+				'add': o('bar foobarfoobarfoobarfoobarfoo bar.')
+			}, 40),
+			[
+				'  --add        bar',
+				'               foobarfoobarfoobarfoobar',
+				'               foo bar.'
+			]);
+	});
+
 	test('Text should revert to the condensed view when the terminal is too narrow', () => {
 		assert.deepStrictEqual(
 			formatOptions({
