@@ -32,6 +32,16 @@ suite('Tests for Increment/Decrement Emmet Commands', () => {
 		});
 	});
 
+	test('increments adjacent SVG coordinates independently on either side of the minus sign', () => {
+		const path = '<path d="M10-20"/>';
+		const minus = path.indexOf('-');
+		return withRandomFileEditor([path, path].join('\n'), 'html', async (editor, doc) => {
+			editor.selections = [new Selection(0, minus, 0, minus), new Selection(1, minus + 1, 1, minus + 1)];
+			await incrementDecrement(1);
+			assert.strictEqual(doc.getText(), '<path d="M11-20"/>\n<path d="M10-19"/>');
+		});
+	});
+
 	test('incrementNumberByTen', function (): any {
 		return withRandomFileEditor(contents, 'txt', async (editor, doc) => {
 			editor.selections = [new Selection(1, 7, 1, 10), new Selection(2, 7, 2, 10)];
