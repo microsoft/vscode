@@ -11,6 +11,7 @@ import { IMarkdownString, MarkdownString } from '../../../base/common/htmlConten
 import { Disposable, DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../base/common/map.js';
 import { equals } from '../../../base/common/objects.js';
+import { isEqual } from '../../../base/common/resources.js';
 import { isString } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
@@ -404,6 +405,9 @@ export abstract class AbstractMcpResourceManagementService extends AbstractCommo
 	}
 
 	private startWatching(): void {
+		if (this._store.isDisposed) {
+			return;
+		}
 		this._register(this.fileService.watch(this.mcpResource));
 		this._register(this.fileService.onDidFilesChange(e => {
 			if (e.affects(this.mcpResource)) {
@@ -706,6 +710,15 @@ export class McpManagementService extends AbstractMcpManagementService implement
 		@IInstantiationService protected readonly instantiationService: IInstantiationService,
 	) {
 		super(allowedMcpServersService, logService);
+		this._register(this.userDataProfilesService.onDidChangeProfiles(({ all }) => {
+			for (const [mcpResource, service] of this.mcpResourceManagementServices) {
+				// Several profiles can use the MCP servers of the default profile
+				if (!all.some(profile => isEqual(profile.mcpResource, mcpResource))) {
+					service.dispose();
+					this.mcpResourceManagementServices.delete(mcpResource);
+				}
+			}
+		}));
 	}
 
 	private getMcpResourceManagementService(mcpResource: URI): McpUserResourceManagementService {

@@ -98,7 +98,7 @@ suite('WorkbenchMcpManagementService - workspace configurations', () => {
 			[IEnvironmentService, upcastPartial<IEnvironmentService>({ userRoamingDataHome: URI.joinPath(userResource, '..') })],
 			[IMcpGalleryService, upcastPartial<IMcpGalleryService>({ getMcpServersFromGallery: async () => [] })],
 			[IUserDataProfileService, profileService],
-			[IUserDataProfilesService, upcastPartial<IUserDataProfilesService>({ profiles: options.nonDefaultProfile ? [defaultProfile, profileService.currentProfile] : [defaultProfile], defaultProfile })],
+			[IUserDataProfilesService, upcastPartial<IUserDataProfilesService>({ profiles: options.nonDefaultProfile ? [defaultProfile, profileService.currentProfile] : [defaultProfile], defaultProfile, onDidChangeProfiles: Event.None })],
 			[IRemoteUserDataProfilesService, upcastPartial<IRemoteUserDataProfilesService>({ getRemoteProfile: async profile => ({ ...profile, mcpResource: profile.isDefault ? remoteUserResource : remoteProfileResource }) })],
 			[IRemoteAgentService, upcastPartial<IRemoteAgentService>({ getConnection: () => remoteConnection })],
 			[IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
@@ -123,7 +123,7 @@ suite('WorkbenchMcpManagementService - workspace configurations', () => {
 		const userManagementClient = store.add(instantiationService.createInstance(McpManagementChannelClient, createChannel(userManagement)));
 		if (options.remoteUserContent !== undefined) {
 			const remoteInstantiationService = store.add(instantiationService.createChild(new ServiceCollection(
-				[IUserDataProfilesService, upcastPartial<IUserDataProfilesService>({ defaultProfile: { ...defaultProfile, mcpResource: remoteUserResource } })],
+				[IUserDataProfilesService, upcastPartial<IUserDataProfilesService>({ defaultProfile: { ...defaultProfile, mcpResource: remoteUserResource }, onDidChangeProfiles: Event.None })],
 			)));
 			const remoteManagement = store.add(remoteInstantiationService.createInstance(McpManagementService));
 			const remoteChannel = createChannel(remoteManagement);
