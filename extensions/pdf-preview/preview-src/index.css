@@ -51,6 +51,7 @@ body:not(.vscode-high-contrast) .textLayer {
 	display: none;
 }
 
+/* Match the find widget's control size so page/zoom targets stay easy to hit */
 #toolbar {
 	position: absolute;
 	inset: auto 8px 16px;
@@ -58,11 +59,13 @@ body:not(.vscode-high-contrast) .textLayer {
 	margin: auto;
 	display: flex;
 	align-items: center;
-	gap: 4px;
-	padding: 4px;
+	gap: 2px;
+	height: 34px;
+	box-sizing: border-box;
+	padding: 0 4px 0 6px;
 	white-space: nowrap;
-	border: 1px solid var(--vscode-editorWidget-border);
-	border-radius: var(--vscode-cornerRadius-medium);
+	border: var(--vscode-strokeThickness) solid var(--vscode-editorWidget-border, transparent);
+	border-radius: var(--vscode-cornerRadius-large);
 	color: var(--vscode-editorWidget-foreground);
 	background-color: var(--vscode-editorWidget-background);
 	box-shadow: 0 2px 8px var(--vscode-widget-shadow);
@@ -76,22 +79,38 @@ body:not(.vscode-high-contrast) .textLayer {
 
 #toolbar :is(input, select) {
 	min-width: 2ch;
+	height: 24px;
+	box-sizing: border-box;
+	padding: 0 6px;
 	font: inherit;
 	color: var(--vscode-input-foreground);
 	background-color: var(--vscode-input-background);
-	border: 1px solid var(--vscode-input-border, transparent);
+	border: var(--vscode-strokeThickness) solid var(--vscode-input-border, transparent);
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+#pageCount {
+	padding: 0 4px 0 2px;
+	user-select: none;
 }
 
 #toolbar button {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 22px;
+	height: 22px;
+	padding: 0;
 	color: var(--vscode-icon-foreground);
 	background: none;
-	border: var(--vscode-strokeThickness) dashed transparent;
+	border: none;
 	border-radius: var(--vscode-cornerRadius-small);
+	cursor: pointer;
 }
 
 #toolbar button:hover {
 	background-color: var(--vscode-toolbar-hoverBackground);
-	border-color: var(--vscode-contrastActiveBorder, transparent);
+	outline: 1px dashed var(--vscode-toolbar-hoverOutline, transparent);
 }
 
 /* Like the find widget of the editor, and hidden by the hidden attribute otherwise */
@@ -164,7 +183,7 @@ body:not(.vscode-high-contrast) .textLayer {
 }
 
 /* After the hover rules, which they override */
-#toolbar :focus-visible,
+#toolbar :is(input, select, button):focus-visible,
 #findWidget :is(input, button):focus-visible {
 	outline: 1px solid var(--vscode-focusBorder);
 	outline-offset: -1px;
