@@ -60,14 +60,14 @@
       {
         "category": "%command.category%",
         "title": "%command.accept.current%",
-        "original": "Accept Current",
+        "original": "Accept Current Change",
         "command": "merge-conflict.accept.current",
         "enablement": "!isMergeEditor"
       },
       {
         "category": "%command.category%",
         "title": "%command.accept.incoming%",
-        "original": "Accept Incoming",
+        "original": "Accept Incoming Change",
         "command": "merge-conflict.accept.incoming",
         "enablement": "!isMergeEditor"
       },
@@ -81,7 +81,7 @@
       {
         "category": "%command.category%",
         "title": "%command.accept.both%",
-        "original": "Accept Both",
+        "original": "Accept Both Changes",
         "command": "merge-conflict.accept.both",
         "enablement": "!isMergeEditor"
       },
