@@ -891,7 +891,16 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			.getConfiguration('git', Uri.file(repository.root))
 			.get<number>('detectWorktreesLimit') as number;
 
+		// Once a limit is exceeded, warn once and stop opening. The status listener has to keep running as it also
+		// updates the context keys.
+		let submodulesLimitExceeded = false;
+		let worktreesLimitExceeded = false;
+
 		const checkForSubmodules = () => {
+			if (submodulesLimitExceeded) {
+				return;
+			}
+
 			if (!shouldDetectSubmodules) {
 				this.logger.trace('[Model][open] Automatic detection of git submodules is not enabled.');
 				return;
@@ -899,7 +908,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 			if (repository.submodules.length > submodulesLimit) {
 				window.showWarningMessage(l10n.t('The "{0}" repository has {1} submodules which won\'t be opened automatically. You can still open each one individually by opening a file within.', path.basename(repository.root), repository.submodules.length), { notificationId: 'git.submoduleLimit' });
-				statusListener.dispose();
+				submodulesLimitExceeded = true;
 			}
 
 			repository.submodules
@@ -912,6 +921,10 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		};
 
 		const checkForWorktrees = () => {
+			if (worktreesLimitExceeded) {
+				return;
+			}
+
 			if (!shouldDetectWorktrees) {
 				this.logger.trace('[Model][open] Automatic detection of git worktrees is not enabled.');
 				return;
@@ -924,7 +937,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 			if (repository.worktrees.length > worktreesLimit) {
 				window.showWarningMessage(l10n.t('The "{0}" repository has {1} worktrees which won\'t be opened automatically. You can still open each one individually by opening a file within.', path.basename(repository.root), repository.worktrees.length), { notificationId: 'git.worktreeLimit' });
-				statusListener.dispose();
+				worktreesLimitExceeded = true;
 			}
 
 			repository.worktrees
