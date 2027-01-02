@@ -138,6 +138,7 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 			const cancellation = new CancellationTokenSource();
 			this._openIntent.value = toDisposable(() => cancellation.dispose(true));
 			const workspaceUri = args[0] ? URI.revive(args[0] as UriComponents) : undefined;
+			const promptForTrust = args[2] === AgentsWindowOpenSource.Dock;
 			const showNewSession = args[1] === 'new';
 			const sessionResource = args[1] && !showNewSession ? URI.revive(args[1] as UriComponents) : undefined;
 			const source = isAgentsWindowOpenSource(args[2]) ? args[2] : AgentsWindowOpenSource.Unknown;
@@ -164,7 +165,7 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 			// A remote window's session has another resource once this window opens it from its remote agent host.
 			let openedRemoteSession: URI | undefined;
 			const handoff = async () => {
-				openedRemoteSession = await this._handleOpenIntentAndCaptureInitialState(workspaceUri, sessionResource, workspaceArgumentIsDefault, cancellation.token, telemetry, draft, noWorkspace, showNewSession, revealRemoteAuthority, workspace);
+				openedRemoteSession = await this._handleOpenIntentAndCaptureInitialState(workspaceUri, sessionResource, workspaceArgumentIsDefault, cancellation.token, telemetry, draft, noWorkspace, showNewSession, revealRemoteAuthority, workspace, promptForTrust);
 			};
 			const opening = onboardingSessionResource && (!sessionResource || isEqual(onboardingSessionResource, sessionResource))
 				? this._invitationOnboarding.runWithHandoff(handoff, async () => {
@@ -224,9 +225,9 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 		return { ...(file ? { file: URI.revive(file) } : {}), folders: folders.map(folder => URI.revive(folder)) };
 	}
 
-	private async _handleOpenIntentAndCaptureInitialState(workspaceUri: URI | undefined, sessionResource: URI | undefined, isDefault: boolean, token: CancellationToken, telemetry: SessionsWindowOpenTelemetry | undefined, draft?: IAgentsWindowDraft, noWorkspace = false, showNewSession = false, revealRemoteAuthority?: string, workspace?: IAgentsWindowWorkspaceFolders): Promise<URI | undefined> {
+	private async _handleOpenIntentAndCaptureInitialState(workspaceUri: URI | undefined, sessionResource: URI | undefined, isDefault: boolean, token: CancellationToken, telemetry: SessionsWindowOpenTelemetry | undefined, draft?: IAgentsWindowDraft, noWorkspace = false, showNewSession = false, revealRemoteAuthority?: string, workspace?: IAgentsWindowWorkspaceFolders, promptForTrust = false): Promise<URI | undefined> {
 		try {
-			return await this.handleOpenIntent(workspaceUri, sessionResource, isDefault, token, telemetry, draft, noWorkspace, showNewSession, revealRemoteAuthority, workspace);
+			return await this.handleOpenIntent(workspaceUri, sessionResource, isDefault, token, telemetry, draft, noWorkspace, showNewSession, revealRemoteAuthority, workspace, promptForTrust);
 		} catch (error) {
 			telemetry?.recordWorkspaceHandoffState('error');
 			throw error;
@@ -259,7 +260,7 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 	}
 
 	/** Returns the resource of a remote window's session once this window opened it. */
-	private async handleOpenIntent(workspaceUri: URI | undefined, sessionResource: URI | undefined, isDefault: boolean, token: CancellationToken, telemetry: SessionsWindowOpenTelemetry | undefined, draft?: IAgentsWindowDraft, noWorkspace = false, showNewSession = false, revealRemoteAuthority?: string, workspace?: IAgentsWindowWorkspaceFolders): Promise<URI | undefined> {
+	private async handleOpenIntent(workspaceUri: URI | undefined, sessionResource: URI | undefined, isDefault: boolean, token: CancellationToken, telemetry: SessionsWindowOpenTelemetry | undefined, draft?: IAgentsWindowDraft, noWorkspace = false, showNewSession = false, revealRemoteAuthority?: string, workspace?: IAgentsWindowWorkspaceFolders, promptForTrust = false): Promise<URI | undefined> {
 		const resolved = resolveAgentsWindowFolderIntent(workspaceUri, this.configurationService);
 		// Opening an existing session establishes its own workspace context, so
 		// the folder selection is only needed for the folder-only handoff (no
@@ -287,7 +288,7 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 				this.newSessionComposerService.notifyUserNavigation();
 			}
 			await this._workspaceHandoff.selectWorkspace({
-				folderUri, ...(resolved.remote ? { remote: resolved.remote } : {}), ...(workspace && folderUri ? { workspace } : {}), preferDevContainer: resolved.preferDevContainer, isDefault, draft, noWorkspace, revealNewSession: showNewSession,
+				folderUri, ...(resolved.remote ? { remote: resolved.remote } : {}), ...(workspace && folderUri ? { workspace } : {}), preferDevContainer: resolved.preferDevContainer, isDefault, draft, noWorkspace, revealNewSession: showNewSession, ...(promptForTrust ? { promptForTrust } : {}),
 			}, state => telemetry?.recordWorkspaceHandoffState(state));
 		}
 		return undefined;

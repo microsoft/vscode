@@ -60,7 +60,7 @@ import { IAuxiliaryWindow } from '../../auxiliaryWindow/electron-main/auxiliaryW
 import { ICSSDevelopmentService } from '../../cssDev/node/cssDevService.js';
 import { ResourceSet } from '../../../base/common/map.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { resolveAgentsWindowFolder, sendAgentsWindowOpenIntent } from './agentsWindow.js';
+import { resolveAgentsWindowFolder, sendAgentsWindowOpenIntent, tryOpenDockFolderInAgentsWindow } from './agentsWindow.js';
 
 //#region Helper Interfaces
 
@@ -584,6 +584,13 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 		foldersToAdd: ISingleFolderWorkspacePathToOpen[],
 		foldersToRemove: ISingleFolderWorkspacePathToOpen[]
 	): Promise<{ windows: ICodeWindow[]; filesOpenedInWindow: ICodeWindow | undefined }> {
+
+		if (openConfig.context === OpenContext.DOCK && foldersToOpen.length === 1) {
+			const lastActive = this.getLastActiveWindow();
+			if (lastActive && tryOpenDockFolderInAgentsWindow(lastActive, openConfig, foldersToOpen[0].workspace)) {
+				return { windows: [lastActive], filesOpenedInWindow: undefined };
+			}
+		}
 
 		// Keep track of used windows and remember
 		// if files have been opened in one of them
