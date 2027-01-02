@@ -9,6 +9,7 @@ import { IDisposable } from './disposable';
 const minScale = 0.5;
 const maxScale = 10;
 const zoomFactor = 0.002;
+const maxPinchDelta = 0.3;
 
 interface Dimensions {
 	readonly width: number;
@@ -424,7 +425,9 @@ export class DiagramElement {
 			// Pinch gestures report smaller deltaY values than scroll wheel,
 			// so we apply a multiplier to make them feel equally sensitive
 			const pinchMultiplier = isPinchZoom ? 10 : 1;
-			const delta = -e.deltaY * zoomFactor * pinchMultiplier;
+			const wheelDelta = -e.deltaY * zoomFactor * pinchMultiplier;
+			// Ctrl + mouse wheel looks like a pinch but has a far larger deltaY, so limit how far one event can zoom
+			const delta = isPinchZoom ? Math.max(-maxPinchDelta, Math.min(maxPinchDelta, wheelDelta)) : wheelDelta;
 			const newScale = Math.min(maxScale, Math.max(minScale, this.scale * (1 + delta)));
 
 			const scaleFactor = newScale / this.scale;

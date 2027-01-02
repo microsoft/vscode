@@ -40,6 +40,7 @@ export class PanZoomHandler {
 	private readonly minScale = 0.1;
 	private readonly maxScale = 5;
 	private readonly zoomFactor = 0.002;
+	private readonly maxPinchDelta = 0.3;
 	private readonly fitPadding = 16;
 
 	constructor(
@@ -161,7 +162,9 @@ export class PanZoomHandler {
 			// Calculate zoom (scroll up = zoom in, scroll down = zoom out)
 			// Pinch gestures have smaller deltaY values, so use a higher factor
 			const effectiveZoomFactor = isPinchZoom ? this.zoomFactor * 5 : this.zoomFactor;
-			const delta = -e.deltaY * effectiveZoomFactor;
+			const wheelDelta = -e.deltaY * effectiveZoomFactor;
+			// Ctrl + mouse wheel looks like a pinch but has a far larger deltaY, so limit how far one event can zoom
+			const delta = isPinchZoom ? Math.max(-this.maxPinchDelta, Math.min(this.maxPinchDelta, wheelDelta)) : wheelDelta;
 			const newScale = Math.min(this.maxScale, Math.max(this.minScale, this.scale * (1 + delta)));
 
 			// Zoom toward mouse position
