@@ -314,7 +314,7 @@ export class MergeEditorViewModel extends Disposable {
 			for (const range of this.model.modifiedBaseRanges.get()) {
 				this.setState(
 					range,
-					this.model.getState(range).get().withInputValue(inputNumber, true),
+					range.getStateWithAcceptedInput(this.model.getState(range).get(), inputNumber),
 					tx,
 					inputNumber
 				);
