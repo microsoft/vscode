@@ -92,8 +92,8 @@ export class RangeUtil {
 	 * Reads the horizontal range occupied by a single child element. Unlike a collapsed text
 	 * range, this reports the edges of the element's box rather than the edges of its glyphs.
 	 */
-	public static readHorizontalRangeForElement(domNode: HTMLElement, childIndex: number, context: DomReadingContext): FloatHorizontalRange | null {
-		const child = domNode.children[childIndex];
+	public static readHorizontalRangeForElement(domNode: HTMLElement | null, childIndex: number, context: DomReadingContext): FloatHorizontalRange | null {
+		const child = domNode?.children[childIndex];
 		if (!child) {
 			return null;
 		}
@@ -103,8 +103,11 @@ export class RangeUtil {
 		return ranges && ranges.length > 0 ? ranges[0] : null;
 	}
 
-	public static readHorizontalRanges(domNode: HTMLElement, startChildIndex: number, startOffset: number, endChildIndex: number, endOffset: number, context: DomReadingContext): FloatHorizontalRange[] | null {
+	public static readHorizontalRanges(domNode: HTMLElement | null, startChildIndex: number, startOffset: number, endChildIndex: number, endOffset: number, context: DomReadingContext): FloatHorizontalRange[] | null {
 		// Panic check
+		if (!domNode) {
+			return null;
+		}
 		const min = 0;
 		const max = domNode.children.length - 1;
 		if (min > max) {

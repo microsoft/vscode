@@ -49,6 +49,11 @@ const canUseFastRenderedViewLine = (function () {
 
 let monospaceAssumptionsAreValid = true;
 
+function getReadingTarget(domNode: FastDomNode<HTMLElement>): HTMLElement | null {
+	// Page translation can remove the rendered span or replace it with text.
+	return domNode.domNode.firstElementChild as HTMLElement | null;
+}
+
 export class ViewLine implements IVisibleLine {
 
 	public static readonly CLASS_NAME = 'view-line';
@@ -389,7 +394,11 @@ class FastRenderedViewLine implements IRenderedViewLine {
 			return Math.round(this._charWidth * horizontalOffset);
 		}
 		if (this._cachedWidth === -1) {
-			this._cachedWidth = this._getReadingTarget(this.domNode).offsetWidth;
+			const target = getReadingTarget(this.domNode);
+			if (!target) {
+				return 0;
+			}
+			this._cachedWidth = target.offsetWidth;
 			context?.markDidDomLayout();
 		}
 		return this._cachedWidth;
@@ -408,8 +417,12 @@ class FastRenderedViewLine implements IRenderedViewLine {
 			return monospaceAssumptionsAreValid;
 		}
 		if (this.input.lineContent.length < Constants.MaxMonospaceDistance) {
+			const target = getReadingTarget(this.domNode);
+			if (!target) {
+				return monospaceAssumptionsAreValid;
+			}
 			const expectedWidth = this.getWidth(null);
-			const actualWidth = (<HTMLSpanElement>this.domNode.domNode.firstChild).offsetWidth;
+			const actualWidth = target.offsetWidth;
 			if (Math.abs(expectedWidth - actualWidth) >= 2) {
 				// more than 2px off
 				console.warn(`monospace assumptions have been violated, therefore disabling monospace optimizations!`);
@@ -457,16 +470,12 @@ class FastRenderedViewLine implements IRenderedViewLine {
 		return keyColumnPixelOffset + this._charWidth * (horizontalOffset - keyColumnHorizontalOffset);
 	}
 
-	private _getReadingTarget(myDomNode: FastDomNode<HTMLElement>): HTMLElement {
-		return <HTMLSpanElement>myDomNode.domNode.firstChild;
-	}
-
 	private _actualReadPixelOffset(lineNumber: number, column: number, context: DomReadingContext): number {
 		if (!this.domNode) {
 			return -1;
 		}
 		const domPosition = this._characterMapping.getDomPosition(column);
-		const r = RangeUtil.readHorizontalRanges(this._getReadingTarget(this.domNode), domPosition.partIndex, domPosition.charIndex, domPosition.partIndex, domPosition.charIndex, context);
+		const r = RangeUtil.readHorizontalRanges(getReadingTarget(this.domNode), domPosition.partIndex, domPosition.charIndex, domPosition.partIndex, domPosition.charIndex, context);
 		if (!r || r.length === 0) {
 			return -1;
 		}
@@ -515,10 +524,6 @@ class RenderedViewLine implements IRenderedViewLine {
 
 	// --- Reading from the DOM methods
 
-	protected _getReadingTarget(myDomNode: FastDomNode<HTMLElement>): HTMLElement {
-		return <HTMLSpanElement>myDomNode.domNode.firstChild;
-	}
-
 	/**
 	 * Width of the line in pixels
 	 */
@@ -527,7 +532,11 @@ class RenderedViewLine implements IRenderedViewLine {
 			return 0;
 		}
 		if (this._cachedWidth === -1) {
-			this._cachedWidth = this._getReadingTarget(this.domNode).offsetWidth;
+			const target = getReadingTarget(this.domNode);
+			if (!target) {
+				return 0;
+			}
+			this._cachedWidth = target.offsetWidth;
 			context?.markDidDomLayout();
 		}
 		return this._cachedWidth;
@@ -605,7 +614,7 @@ class RenderedViewLine implements IRenderedViewLine {
 			// We have foreign elements before & after the (empty) line.
 			// The cursor sits at the left edge of the first after decoration.
 			const firstAfterIndex = this._characterMapping.getDomPosition(column).partIndex;
-			const r = RangeUtil.readHorizontalRangeForElement(this._getReadingTarget(domNode), firstAfterIndex, context);
+			const r = RangeUtil.readHorizontalRangeForElement(getReadingTarget(domNode), firstAfterIndex, context);
 			return r ? r.left : 0;
 		}
 
@@ -626,9 +635,14 @@ class RenderedViewLine implements IRenderedViewLine {
 	}
 
 	private _actualReadPixelOffset(domNode: FastDomNode<HTMLElement>, lineNumber: number, column: number, context: DomReadingContext): number {
+		const target = getReadingTarget(domNode);
+		if (!target) {
+			return -1;
+		}
+
 		if (this._characterMapping.length === 0) {
 			// This line has no content
-			const r = RangeUtil.readHorizontalRanges(this._getReadingTarget(domNode), 0, 0, 0, 0, context);
+			const r = RangeUtil.readHorizontalRanges(target, 0, 0, 0, 0, context);
 			if (!r || r.length === 0) {
 				return -1;
 			}
@@ -643,7 +657,6 @@ class RenderedViewLine implements IRenderedViewLine {
 		const domPosition = this._characterMapping.getDomPosition(column);
 
 		if (this.input.useTwoCellFullwidthCharacters) {
-			const target = this._getReadingTarget(domNode);
 			// The first branch needs the left edge of the character to the right
 			if (strings.isFullWidthCharacter(this.input.lineContent.charCodeAt(column - 1))) {
 				const r = RangeUtil.readHorizontalRangeForElement(target, domPosition.partIndex, context);
@@ -661,7 +674,7 @@ class RenderedViewLine implements IRenderedViewLine {
 			}
 		}
 
-		const r = RangeUtil.readHorizontalRanges(this._getReadingTarget(domNode), domPosition.partIndex, domPosition.charIndex, domPosition.partIndex, domPosition.charIndex, context);
+		const r = RangeUtil.readHorizontalRanges(target, domPosition.partIndex, domPosition.charIndex, domPosition.partIndex, domPosition.charIndex, context);
 		if (!r || r.length === 0) {
 			return -1;
 		}
@@ -687,7 +700,7 @@ class RenderedViewLine implements IRenderedViewLine {
 		const startDomPosition = this._characterMapping.getDomPosition(startColumn);
 		const endDomPosition = this._characterMapping.getDomPosition(endColumn);
 
-		return RangeUtil.readHorizontalRanges(this._getReadingTarget(domNode), startDomPosition.partIndex, startDomPosition.charIndex, endDomPosition.partIndex, endDomPosition.charIndex, context);
+		return RangeUtil.readHorizontalRanges(getReadingTarget(domNode), startDomPosition.partIndex, startDomPosition.charIndex, endDomPosition.partIndex, endDomPosition.charIndex, context);
 	}
 
 	/**
