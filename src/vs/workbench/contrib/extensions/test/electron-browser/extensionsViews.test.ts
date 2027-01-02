@@ -7,7 +7,7 @@ import assert from 'assert';
 import { timeout } from '../../../../../base/common/async.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
-import { ExtensionsListView } from '../../browser/extensionsViews.js';
+import { ExtensionsListView, ServerInstalledExtensionsView } from '../../browser/extensionsViews.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IExtensionsWorkbenchService, IExtension as IWorkbenchExtension } from '../../common/extensions.js';
 import { Extension, ExtensionsWorkbenchService } from '../../browser/extensionsWorkbenchService.js';
@@ -18,10 +18,10 @@ import {
 import { IWorkbenchExtensionEnablementService, EnablementState, IExtensionManagementServerService, IExtensionManagementServer, IProfileAwareExtensionManagementService, IWorkbenchExtensionManagementService } from '../../../../services/extensionManagement/common/extensionManagement.js';
 import { IExtensionRecommendationsService, ExtensionRecommendationReason } from '../../../../services/extensionRecommendations/common/extensionRecommendations.js';
 import { getGalleryExtensionId } from '../../../../../platform/extensionManagement/common/extensionManagementUtil.js';
-import { TestExtensionEnablementService } from '../../../../services/extensionManagement/test/browser/extensionEnablementService.test.js';
+import { anExtensionManagementServerService, TestExtensionEnablementService } from '../../../../services/extensionManagement/test/browser/extensionEnablementService.test.js';
 import { ExtensionGalleryService } from '../../../../../platform/extensionManagement/common/extensionGalleryService.js';
 import { IURLService } from '../../../../../platform/url/common/url.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { IPager } from '../../../../../base/common/paging.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
@@ -37,7 +37,7 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { SinonStub } from 'sinon';
 import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
 import { RemoteAgentService } from '../../../../services/remote/electron-browser/remoteAgentService.js';
-import { ExtensionType, IExtension } from '../../../../../platform/extensions/common/extensions.js';
+import { ExtensionType, IExtension, IExtensionDescription } from '../../../../../platform/extensions/common/extensions.js';
 import { ISharedProcessService } from '../../../../../platform/ipc/electron-browser/services.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -214,6 +214,7 @@ suite('ExtensionsViews Tests', () => {
 		});
 
 		instantiationService.stub(IExtensionService, {
+			onDidRegisterExtensions: Event.None,
 			onDidChangeExtensions: Event.None,
 			extensions: [
 				toExtensionDescription(localEnabledTheme),
@@ -314,6 +315,83 @@ suite('ExtensionsViews Tests', () => {
 		}
 	});
 
+	function attachList(view: ExtensionsListView): WorkbenchPagedList<IWorkbenchExtension> {
+		const list = disposableStore.add(instantiationService.createInstance(WorkbenchPagedList<IWorkbenchExtension>, view.id, document.createElement('div'),
+			{ getHeight: () => 20, getTemplateId: () => 'extension' },
+			[{
+				templateId: 'extension',
+				renderTemplate: container => container,
+				renderElement: (extension, _index, container) => { container.textContent = extension.displayName; },
+				renderPlaceholder: (_index, container) => { container.textContent = ''; },
+				disposeTemplate: () => { }
+			}],
+			{ multipleSelectionSupport: false }));
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers
+		view['list'] = list;
+		return list;
+	}
+
+	test('Installed views preserve focus and selection when sorting by running location on registration', () => runWithFakedTimers({}, async () => {
+		const local = instantiationService.get(IExtensionManagementServerService).localExtensionManagementServer!;
+		const remote = { ...local, id: 'remote', label: 'Remote' };
+		instantiationService.stub(IExtensionManagementServerService, anExtensionManagementServerService(local, remote, null));
+		const registered = disposableStore.add(new Emitter<void>());
+		const changed = disposableStore.add(new Emitter<{ added: IExtensionDescription[]; removed: IExtensionDescription[] }>());
+		// During remote startup only the resolver may be registered at first.
+		const running = [toExtensionDescription(localRandom)];
+		instantiationService.stub(IExtensionService, {
+			extensions: running,
+			onDidRegisterExtensions: registered.event,
+			onDidChangeExtensions: changed.event
+		});
+
+		instantiationService.stub(IListService, disposableStore.add(new ListService()));
+		const show = async (query: string) => {
+			const view = disposableStore.add(instantiationService.createInstance(ServerInstalledExtensionsView, { server: local }, { id: 'installed', title: 'Installed' }));
+			const list = attachList(view);
+			await view.show(query);
+			return list;
+		};
+		const list = await show('');
+		const sortedList = await show('@sort:name');
+		const sortedModel = sortedList.model;
+		const names = () => Array.from({ length: list.model.length }, (_, i) => list.model.get(i).name);
+		const initial = names();
+		list.setFocus([0]); // localRandom moves to index 1
+		list.setSelection([2]); // localEnabledTheme moves to index 0
+
+		// The disabled theme is registered on the remote host, not the local one.
+		running.push(
+			toExtensionDescription(localEnabledTheme),
+			{ ...toExtensionDescription(localDisabledTheme), extensionLocation: URI.from({ scheme: Schemas.vscodeRemote, path: '/theme' }) }
+		);
+		registered.fire();
+		// A change in the same debounce period must not mask initial registration.
+		const language = toExtensionDescription(localEnabledLanguage);
+		running.push(language);
+		changed.fire({ added: [language], removed: [] });
+		await timeout(200);
+		const afterRegistration = list.model;
+
+		changed.fire({ added: [], removed: running.splice(0, 1) });
+		await timeout(200);
+		assert.deepStrictEqual({
+			initial,
+			current: names(),
+			focus: list.getFocus(),
+			selection: list.getSelection(),
+			stableAfterRemoval: list.model === afterRegistration,
+			explicitSortUnchanged: sortedList.model === sortedModel
+		}, {
+			initial: [localRandom, localDisabledTheme, localEnabledTheme, localDisabledLanguage, localEnabledLanguage].map(e => e.manifest.name),
+			current: [localEnabledTheme, localRandom, localEnabledLanguage, localDisabledTheme, localDisabledLanguage].map(e => e.manifest.name),
+			focus: [1],
+			selection: [0],
+			stableAfterRemoval: true,
+			explicitSortUnchanged: true,
+		});
+	}));
+
 	test('Test installed query results', async () => {
 		await testableView.show('@installed').then(result => {
 			assert.strictEqual(result.length, 5, 'Unexpected number of results for @installed query');
@@ -387,18 +465,7 @@ suite('ExtensionsViews Tests', () => {
 		const extension = workbenchService.local.find(e => e.name === localEnabledTheme.manifest.name) as Extension;
 		extension.setMarketplaceDeprecationInfo({ source: 'marketplace', additionalInfo: 'First advice' });
 		instantiationService.stub(IListService, disposableStore.add(new ListService()));
-		const list = disposableStore.add(instantiationService.createInstance(WorkbenchPagedList<IWorkbenchExtension>, 'deprecated', document.createElement('div'),
-			{ getHeight: () => 20, getTemplateId: () => 'extension' },
-			[{
-				templateId: 'extension',
-				renderTemplate: container => container,
-				renderElement: (extension, _index, container) => { container.textContent = extension.displayName; },
-				renderPlaceholder: (_index, container) => { container.textContent = ''; },
-				disposeTemplate: () => { }
-			}],
-			{}));
-		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers
-		testableView['list'] = list;
+		const list = attachList(testableView);
 		await testableView.show('@deprecated');
 		const model = list.model;
 		list.setFocus([0]);
