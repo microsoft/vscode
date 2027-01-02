@@ -92,7 +92,9 @@ class RenameOperation implements IFileOperation {
 			}
 		}
 
-		return new RenameOperation(undoes.slice(0, completed), { isUndoing: true }, this._workingCopyFileService, this._fileService);
+		// A move can depend on an earlier one, as when a file moves out of a folder that is renamed after it,
+		// so the moves are undone in reverse order
+		return new RenameOperation(undoes.slice(0, completed).reverse(), { isUndoing: true }, this._workingCopyFileService, this._fileService);
 	}
 
 	toString(): string {
@@ -344,11 +346,14 @@ class FileUndoRedoElement implements IWorkspaceUndoRedoElement {
 	}
 
 	private async _reverse() {
-		for (let i = 0; i < this.operations.length; i++) {
+		// An operation can depend on an earlier one, so the operations are undone in reverse order, and their
+		// inverses, reversed again, are redone in the original order
+		for (let i = this.operations.length - 1; i >= 0; i--) {
 			const op = this.operations[i];
 			const undo = await op.perform(CancellationToken.None);
 			this.operations[i] = undo;
 		}
+		this.operations.reverse();
 	}
 
 	toString(): string {

@@ -21,7 +21,7 @@ import { Progress } from '../../../../../platform/progress/common/progress.js';
 import { IUndoRedoElement, IUndoRedoService, UndoRedoGroup } from '../../../../../platform/undoRedo/common/undoRedo.js';
 import { mock } from '../../../../test/common/workbenchTestServices.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
-import { ICopyOperation, ICreateFileOperation, ICreateOperation, IDeleteOperation, IWorkingCopyFileService, WorkingCopyFileOperationCancellationError } from '../../../../services/workingCopy/common/workingCopyFileService.js';
+import { ICopyOperation, ICreateFileOperation, ICreateOperation, IDeleteOperation, IMoveOperation, IWorkingCopyFileService, WorkingCopyFileOperationCancellationError } from '../../../../services/workingCopy/common/workingCopyFileService.js';
 import { BulkFileEdits } from '../../browser/bulkFileEdits.js';
 
 suite('BulkFileEdits', function () {
@@ -46,7 +46,8 @@ suite('BulkFileEdits', function () {
 		};
 	}
 
-	async function applyAndUndo(edits: ResourceFileEdit[], fileService: IFileService, workingCopyFileService: IWorkingCopyFileService, token = CancellationToken.None): Promise<void> {
+	/** Applies the edits and returns the element that undoes them. */
+	async function apply(edits: ResourceFileEdit[], fileService: IFileService, workingCopyFileService: IWorkingCopyFileService, token = CancellationToken.None): Promise<IUndoRedoElement> {
 		let undoElement: IUndoRedoElement | undefined;
 		const undoRedoService = new class extends mock<IUndoRedoService>() {
 			override pushElement(element: IUndoRedoElement): void {
@@ -81,7 +82,58 @@ suite('BulkFileEdits', function () {
 
 		await bulkFileEdits.apply();
 		assert.ok(undoElement);
+		return undoElement;
+	}
+
+	async function applyAndUndo(edits: ResourceFileEdit[], fileService: IFileService, workingCopyFileService: IWorkingCopyFileService, token?: CancellationToken): Promise<void> {
+		const undoElement = await apply(edits, fileService, workingCopyFileService, token);
 		await undoElement.undo();
+	}
+
+	/** Applies the edits, undoes them and redoes them, and returns the file operations, in order. */
+	async function applyUndoRedo(edits: ResourceFileEdit[], completedMoves = edits.length): Promise<string[]> {
+		const operations: string[] = [];
+		const fileService = new class extends mock<IFileService>() {
+			override async resolve(resource: URI): Promise<IFileStatWithMetadata> {
+				return fileContent(resource, FileType.Directory, VSBuffer.fromString(''));
+			}
+
+			override hasCapability(): boolean {
+				return false;
+			}
+		};
+
+		const workingCopyFileService = new class extends mock<IWorkingCopyFileService>() {
+			override async move(moves: IMoveOperation[]): Promise<readonly IFileStatWithMetadata[]> {
+				const completed = moves.slice(0, completedMoves);
+				operations.push(...completed.map(({ file }) => `move ${file.source.path} ${file.target.path}`));
+				if (completed.length < moves.length) {
+					throw new WorkingCopyFileOperationCancellationError(completed.map(({ file }) => fileContent(file.target, FileType.File, VSBuffer.fromString(''))));
+				}
+				return [];
+			}
+
+			override async createFolder(creates: ICreateOperation[]): Promise<readonly IFileStatWithMetadata[]> {
+				operations.push(...creates.map(({ resource }) => `createFolder ${resource.path}`));
+				return [];
+			}
+
+			override async create(): Promise<readonly IFileStatWithMetadata[]> {
+				return [];
+			}
+
+			override async delete(deletes: IDeleteOperation[]): Promise<void> {
+				operations.push(...deletes.map(({ resource }) => `delete ${resource.path}`));
+			}
+		};
+
+		const undoElement = await apply(edits, fileService, workingCopyFileService);
+		operations.push('undo');
+		await undoElement.undo();
+		operations.push('redo');
+		await undoElement.redo();
+
+		return operations;
 	}
 
 	async function applyDelete(types: readonly FileType[], options?: WorkspaceFileEditOptions) {
@@ -219,6 +271,55 @@ suite('BulkFileEdits', function () {
 		assert.deepStrictEqual(operations, [
 			'copy /workspace/target-0',
 			'delete /workspace/target-0'
+		]);
+	});
+
+	test('undo moves a file back into its folder after renaming the folder back', async () => {
+		assert.deepStrictEqual(await applyUndoRedo([
+			new ResourceFileEdit(URI.file('/workspace/a/b.txt'), URI.file('/workspace/b.txt')),
+			new ResourceFileEdit(URI.file('/workspace/a'), URI.file('/workspace/c'))
+		]), [
+			'move /workspace/a/b.txt /workspace/b.txt',
+			'move /workspace/a /workspace/c',
+			'undo',
+			'move /workspace/c /workspace/a',
+			'move /workspace/b.txt /workspace/a/b.txt',
+			'redo',
+			'move /workspace/a/b.txt /workspace/b.txt',
+			'move /workspace/a /workspace/c'
+		]);
+	});
+
+	test('undo of a cancelled move only undoes the moves that completed, in reverse order', async () => {
+		assert.deepStrictEqual(await applyUndoRedo([
+			new ResourceFileEdit(URI.file('/workspace/a/b.txt'), URI.file('/workspace/b.txt')),
+			new ResourceFileEdit(URI.file('/workspace/a'), URI.file('/workspace/c')),
+			new ResourceFileEdit(URI.file('/workspace/d'), URI.file('/workspace/e'))
+		], 2), [
+			'move /workspace/a/b.txt /workspace/b.txt',
+			'move /workspace/a /workspace/c',
+			'undo',
+			'move /workspace/c /workspace/a',
+			'move /workspace/b.txt /workspace/a/b.txt',
+			'redo',
+			'move /workspace/a/b.txt /workspace/b.txt',
+			'move /workspace/a /workspace/c'
+		]);
+	});
+
+	test('undo moves a folder out of a created folder before deleting the created folder', async () => {
+		assert.deepStrictEqual(await applyUndoRedo([
+			new ResourceFileEdit(undefined, URI.file('/workspace/d'), { folder: true }),
+			new ResourceFileEdit(URI.file('/workspace/a'), URI.file('/workspace/d/a'))
+		]), [
+			'createFolder /workspace/d',
+			'move /workspace/a /workspace/d/a',
+			'undo',
+			'move /workspace/d/a /workspace/a',
+			'delete /workspace/d',
+			'redo',
+			'createFolder /workspace/d',
+			'move /workspace/a /workspace/d/a'
 		]);
 	});
 });
