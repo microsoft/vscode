@@ -32,6 +32,9 @@ import { ILanguageStatusService } from '../../../services/languageStatus/common/
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { isEqual } from '../../../../base/common/resources.js';
+import { URI } from '../../../../base/common/uri.js';
+import { IModelService } from '../../../../editor/common/services/model.js';
 
 type FormattingEditProvider = DocumentFormattingEditProvider | DocumentRangeFormattingEditProvider;
 
@@ -270,6 +273,47 @@ export class DefaultFormatter extends Disposable implements IWorkbenchContributi
 }
 
 registerWorkbenchContribution2(DefaultFormatter.ID, DefaultFormatter, WorkbenchPhase.AfterRestored);
+
+CommandsRegistry.registerCommand('_workbench.formatActiveDocument', async (accessor, resource: URI) => {
+	const editorService = accessor.get(IEditorService);
+	const editor = editorService.activeEditor;
+	const model = accessor.get(IModelService).getModel(resource);
+	if (!model || !editor || editor.isReadonly() || !isEqual(editor.resource, resource)) {
+		return;
+	}
+
+	const instantiationService = accessor.get(IInstantiationService);
+	const features = accessor.get(ILanguageFeaturesService);
+	const providers = getRealAndSyntheticDocumentFormattersOrdered(features.documentFormattingEditProvider, features.documentRangeFormattingEditProvider, model);
+	if (!providers.length) {
+		accessor.get(INotificationService).info(nls.localize('noDocumentFormatter', "There is no formatter for '{0}' files installed.", model.getLanguageId()));
+		return;
+	}
+
+	const provider = await FormattingConflicts.select(providers, model, FormattingMode.Explicit, FormattingKind.File);
+	if (!provider || model.isDisposed() || editorService.activeEditor !== editor || editor.isReadonly()) {
+		return;
+	}
+
+	const store = new DisposableStore();
+	const cts = store.add(new CancellationTokenSource());
+	store.add(model.onWillDispose(() => cts.cancel()));
+	store.add(editor.onDidChangeCapabilities(() => {
+		if (editor.isReadonly()) {
+			cts.cancel();
+		}
+	}));
+
+	try {
+		model.pushStackElement();
+		await instantiationService.invokeFunction(formatDocumentWithProvider, provider, model, FormattingMode.Explicit, cts.token, true);
+	} finally {
+		store.dispose();
+		if (!model.isDisposed()) {
+			model.pushStackElement();
+		}
+	}
+});
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	...editorConfigurationBaseNode,

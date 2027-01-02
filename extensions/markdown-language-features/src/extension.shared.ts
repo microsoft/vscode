@@ -117,7 +117,7 @@ function registerMarkdownEditorCommands(
 			}
 			return vscode.commands.registerCommand(commandId, () => provider.executeCommand(commandId));
 		});
-	for (const id of ['markdown.editor.rename', 'markdown.editor.triggerSuggest', 'markdown.editor.zoomIn', 'markdown.editor.zoomOut', 'markdown.editor.resetZoom']) {
+	for (const id of ['markdown.editor.formatDocument', 'markdown.editor.rename', 'markdown.editor.triggerSuggest', 'markdown.editor.zoomIn', 'markdown.editor.zoomOut', 'markdown.editor.resetZoom']) {
 		registrations.push(vscode.commands.registerCommand(id, () => provider.executeCommand(id)));
 	}
 	return vscode.Disposable.from(...registrations);

@@ -149,6 +149,12 @@
     ],
     "commands": [
       {
+        "command": "markdown.editor.formatDocument",
+        "title": "%markdown.editor.formatDocument%",
+        "category": "Markdown Editor",
+        "enablement": "activeCustomEditorId == 'vscode.markdown.editor' && markdownEditorEditable"
+      },
+      {
         "command": "markdown.editor.triggerSuggest",
         "title": "%markdown.editor.triggerSuggest%",
         "category": "Markdown Editor",
@@ -800,6 +806,10 @@
       ],
       "commandPalette": [
         {
+          "command": "markdown.editor.formatDocument",
+          "when": "activeCustomEditorId == 'vscode.markdown.editor' && markdownEditorEditable"
+        },
+        {
           "command": "markdown.editor.triggerSuggest",
           "when": "activeCustomEditorId == 'vscode.markdown.editor'"
         },
@@ -1198,6 +1208,12 @@
       ]
     },
     "keybindings": [
+      {
+        "command": "markdown.editor.formatDocument",
+        "key": "shift+alt+f",
+        "linux": "ctrl+shift+i",
+        "when": "activeCustomEditorId == 'vscode.markdown.editor' && markdownEditorFocus && markdownEditorEditable"
+      },
       {
         "command": "markdown.editor.triggerSuggest",
         "key": "ctrl+space",
