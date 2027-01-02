@@ -116,7 +116,11 @@ class MarkerStats implements MarkerStatistics {
 			}
 			const newStats = this._resourceStats(resource);
 			this._add(newStats);
-			this._data.set(resource, newStats);
+			if (newStats.errors || newStats.warnings || newStats.infos || newStats.unknowns) {
+				this._data.set(resource, newStats);
+			} else {
+				this._data.delete(resource);
+			}
 		}
 	}
 

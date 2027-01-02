@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IMarkerData, MarkerSeverity } from '../../common/markers.js';
@@ -146,6 +147,32 @@ suite('Marker Service', () => {
 			});
 		});
 	}
+
+	test('statistics only keep resources that have markers', async () => {
+		service = new markerService.MarkerService();
+		const change = async (...severities: MarkerSeverity[]) => {
+			const changed = Event.toPromise(service.onMarkerChanged);
+			service.changeAll('owner', severities.map(severity => ({
+				resource: URI.parse(`file:///path/${severity}.cs`),
+				marker: randomMarkerData(severity)
+			})));
+			await changed;
+			const { errors, warnings, infos, unknowns } = service.getStatistics();
+			// The totals hide resources that are kept without markers.
+			// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers
+			return { errors, warnings, infos, unknowns, resources: service['_stats']['_data'].size };
+		};
+
+		assert.deepStrictEqual([
+			await change(MarkerSeverity.Error, MarkerSeverity.Warning, MarkerSeverity.Info, MarkerSeverity.Hint),
+			await change(MarkerSeverity.Hint),
+			await change(),
+		], [
+			{ errors: 1, warnings: 1, infos: 1, unknowns: 1, resources: 4 },
+			{ errors: 0, warnings: 0, infos: 0, unknowns: 1, resources: 1 },
+			{ errors: 0, warnings: 0, infos: 0, unknowns: 0, resources: 0 },
+		]);
+	});
 
 	test('changeAll sends event for cleared', () => {
 
