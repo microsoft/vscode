@@ -1835,6 +1835,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	) {
 		super();
 		this._sessionSync = new CopilotSessionSync(this._configurationService, this._sessionDataService, this._gitService, this._logService, this._fileService, this._telemetryService, requireSessionSyncWorkspace);
+		this._register(byokLmProxyService.registerClientResolver(sessionId => this._findSessionBySdkId(sessionId)?.currentTurnClientId));
 		this._managedSettingsResolver = this._register(new CopilotManagedSettingsResolver(this._logService));
 		this._register(this._managedSettingsService.setSource(() => this._resolveHarnessPolicy()));
 		this._pluginMutations = this._register(new CopilotPluginMutationQueue(this._logService));
