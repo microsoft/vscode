@@ -30,6 +30,8 @@ export class VscodeDevShareProvider implements vscode.ShareProvider, vscode.Disp
 
 	dispose() {
 		this.disposables.forEach(d => d.dispose());
+		this.shareProviderRegistration?.dispose();
+		this.shareProviderRegistration = undefined;
 	}
 
 	private initializeGitHubRepoContext() {
@@ -54,9 +56,7 @@ export class VscodeDevShareProvider implements vscode.ShareProvider, vscode.Disp
 
 	private ensureShareProviderRegistration() {
 		if (vscode.env.appHost !== 'codespaces' && !this.shareProviderRegistration && this._hasGitHubRepositories) {
-			const shareProviderRegistration = vscode.window.registerShareProvider({ scheme: 'file' }, this);
-			this.shareProviderRegistration = shareProviderRegistration;
-			this.disposables.push(shareProviderRegistration);
+			this.shareProviderRegistration = vscode.window.registerShareProvider({ scheme: 'file' }, this);
 		} else if (this.shareProviderRegistration && !this._hasGitHubRepositories) {
 			this.shareProviderRegistration.dispose();
 			this.shareProviderRegistration = undefined;
