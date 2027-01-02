@@ -305,6 +305,26 @@ suite('PromptFileParser', () => {
 		assert.deepEqual(result.body.variableReferences.map(r => r.name), ['visible']);
 	});
 
+	test('resolveFilePath ignores the fragment of a link', async () => {
+		const uri = URI.parse('file:///test/prompts/review.prompt.md');
+		const content = [
+			'---',
+			'description: "test"',
+			'---',
+			'See [setup](../docs.md#setup), [here](#usage), [docs](../docs.md) and [web](https://example.com/page#top).',
+		].join('\n');
+
+		const result = new PromptFileParser().parse(uri, content);
+		assert.ok(result.body);
+		const body = result.body;
+		assert.deepEqual(body.fileReferences.map(r => body.resolveFilePath(r.content)?.toString()), [
+			'file:///test/docs.md',
+			'file:///test/prompts/review.prompt.md',
+			'file:///test/docs.md',
+			'https://example.com/page#top',
+		]);
+	});
+
 	test('handles fenced code block without language specifier', async () => {
 		const uri = URI.parse('file:///test/prompt-fence.md');
 		const content = [
