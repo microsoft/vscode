@@ -13,17 +13,18 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { AgentChatMigrationDeferred, AgentSession, CODEX_AGENT_PROVIDER_ID, type AgentProvider, type AuthenticateParams, type IAgentChatContext, type IAgentDiscoveredChat, type IAgentChatOwnerRef, fixedChatOwnerRef } from '../../../common/agent.js';
 import { AgentSystemNotificationKind, toAgentSystemNotificationMeta } from '../../../common/meta/agentSystemNotificationMeta.js';
-import { ActionType, type ChatAction } from '../../../common/state/sessionActions.js';
+import { ActionType, isChatAction, type ChatAction } from '../../../common/state/sessionActions.js';
 import { CustomizationEnablementKind, CustomizationType, McpServerStatus, type McpServerCustomization } from '../../../common/state/protocol/channels-session/state.js';
-import { buildDefaultChatUri, ResponsePartKind, MessageAttachmentKind, MessageKind, type MessageAttachment, type PendingMessage } from '../../../common/state/sessionState.js';
+import { chatReducer } from '../../../common/state/protocol/reducers.js';
+import { buildDefaultChatUri, ChatOriginKind, createActiveTurn, ResponsePartKind, MessageAttachmentKind, MessageKind, SessionStatus, ToolCallStatus, type ChatState, type MessageAttachment, type PendingMessage } from '../../../common/state/sessionState.js';
 import { AuthenticateTargetKind } from '../../../common/state/sessionProtocol.js';
 import { AgentHostStateManager } from '../../../node/agentHostStateManager.js';
 import { getCustomizationEnablementKey, type CustomizationEnablementResolution, type ICustomizationEnablementTarget } from '../../../node/agentHostCustomizationEnablementService.js';
 import { CodexAgent } from '../../../node/codex/codexAgent.js';
-import { createCodexSessionMapState, extractUserInputText } from '../../../node/codex/codexMapAppServerEvents.js';
+import { createCodexSessionMapState, extractUserInputText, mapItemCompleted, mapItemStarted } from '../../../node/codex/codexMapAppServerEvents.js';
 import { CodexClientCustomizationStore, type ICodexClientPlugin } from '../../../node/codex/codexClientCustomizations.js';
 import type { ICodexMcpServerConfigJson, ICodexMcpServerEntry } from '../../../node/codex/codexMcpServers.js';
-import type { CommandExecutionApprovalDecision, CommandExecutionRequestApprovalParams, CommandExecutionRequestApprovalResponse, FileChangeRequestApprovalParams, GuardianWarningNotification, ItemGuardianApprovalReviewCompletedNotification, PermissionsRequestApprovalParams, ToolRequestUserInputQuestion, UserInput } from '../../../node/codex/protocol/generated/codexProtocol.js';
+import type { CommandExecutionApprovalDecision, CommandExecutionRequestApprovalParams, CommandExecutionRequestApprovalResponse, FileChangeRequestApprovalParams, GuardianWarningNotification, ItemGuardianApprovalReviewCompletedNotification, PermissionsRequestApprovalParams, ThreadItem, ToolRequestUserInputQuestion, UserInput } from '../../../node/codex/protocol/generated/codexProtocol.js';
 import { PendingRequestRegistry } from '../../../common/pendingRequestRegistry.js';
 import { toToolCallMeta } from '../../../common/meta/agentToolCallMeta.js';
 import { targetForMcpServer } from '../../../node/shared/customizationEnablementGate.js';
@@ -460,6 +461,59 @@ suite('CodexAgent', () => {
 				pendingConfirmation('remote', { toolKind: 'terminal', 'vscode.terminalWorkingDirectory': '/srv/app', 'vscode.terminalEnvironment': 'remote' }),
 			],
 		});
+	});
+
+	test('command approval preserves PowerShell highlighting after a coalesced pre-flight', async () => {
+		const { agent, actions, session } = createCommandApprovalHarness();
+		const { mapState } = session;
+		const event = { threadId: 'thread', turnId: 'turn' };
+		const preflight: Extract<ThreadItem, { type: 'commandExecution' }> = {
+			type: 'commandExecution', id: 'preflight', command: 'pwsh -NoProfile -Command "Set-Content file.txt hello"',
+			cwd: '/work', processId: null, source: 'agent', status: 'inProgress', pluginId: null, scriptPath: null,
+			commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null,
+		};
+		const startedAt = new Date(0).toISOString();
+		const chat: ChatState = {
+			resource: buildDefaultChatUri(session.sessionUri.toString()),
+			title: 'Test',
+			status: SessionStatus.InProgress,
+			modifiedAt: startedAt,
+			origin: { kind: ChatOriginKind.User },
+			turns: [],
+			activeTurn: createActiveTurn(event.turnId, { text: 'Write a file', origin: { kind: MessageKind.User } }, startedAt),
+		};
+		const startActions = mapItemStarted(mapState, { ...event, item: preflight, startedAtMs: 0 });
+		const running = startActions.filter(isChatAction).reduce((state, action) => chatReducer(state, action), chat);
+		const runningPart = running.activeTurn?.responseParts[0];
+		assert.ok(runningPart?.kind === ResponsePartKind.ToolCall);
+		assert.strictEqual(runningPart.toolCall._meta?.language, 'powershell');
+		assert.deepStrictEqual(mapItemCompleted(mapState, {
+			...event, completedAtMs: 1,
+			item: { ...preflight, status: 'completed', aggregatedOutput: '', exitCode: 0 },
+		}), []);
+		const rerun = { ...preflight, id: 'rerun' };
+		assert.deepStrictEqual(mapItemStarted(mapState, { ...event, item: rerun, startedAtMs: 1 }), []);
+
+		const pending = agent._handleCommandApprovalRequestRpc({
+			kind: 'command', ...event, itemId: rerun.id, startedAtMs: 1, environmentId: 'local',
+			command: rerun.command, cwd: rerun.cwd, reason: 'Write outside the sandbox',
+		});
+		agent.respondToPermissionRequest(preflight.id, true);
+		assert.deepStrictEqual(await pending, { result: { decision: 'accept' } });
+		const awaitingApproval = actions.reduce((state, action) => chatReducer(state, action), running);
+		const approvalPart = awaitingApproval.activeTurn?.responseParts[0];
+		assert.ok(approvalPart?.kind === ResponsePartKind.ToolCall);
+		assert.strictEqual(approvalPart.toolCall.status, ToolCallStatus.PendingConfirmation);
+		assert.strictEqual(approvalPart.toolCall._meta?.language, 'powershell');
+		assert.deepStrictEqual(actions, [{
+			type: ActionType.ChatToolCallReady,
+			turnId: event.turnId,
+			toolCallId: preflight.id,
+			invocationMessage: 'Reason: Write outside the sandbox',
+			toolInput: 'Set-Content file.txt hello',
+			confirmationTitle: 'Run in terminal?',
+			_meta: { toolKind: 'terminal', language: 'powershell', 'vscode.terminalWorkingDirectory': '/work' },
+		}]);
 	});
 
 	test('approval prompts keep a short title and carry the whole reason in the message', async () => {

@@ -199,6 +199,26 @@ suite('stateToProgressAdapter', () => {
 		});
 	});
 
+	test('uses the PowerShell language when streamed output creates terminal data', () => {
+		const invocation = toolCallStateToInvocation(createToolCallState());
+		const call = createToolCallState({ _meta: { toolKind: 'terminal', language: 'powershell' } });
+
+		appendToolOutput(invocation, call, { output: 'first', isPty: true });
+
+		assert.strictEqual(getSerializedTerminalData(invocation.toJSON()).language, 'powershell');
+	});
+
+	test('uses the PowerShell language for legacy terminal output from PowerShell helper tools', () => {
+		for (const toolName of ['read_powershell', 'write_powershell']) {
+			const call = createToolCallState({ toolName });
+			const invocation = toolCallStateToInvocation(call);
+
+			appendToolOutput(invocation, call, { output: 'first', isPty: true });
+
+			assert.strictEqual(getSerializedTerminalData(invocation.toJSON()).language, 'powershell');
+		}
+	});
+
 	test('Copilot metadata preserves internal requests, attachments, and latest-call usage', () => {
 		const detail = { type: 'github_reference', number: 7, title: 'Fix', url: 'https://github.com/o/r/issues/7', future: true };
 		const turn = createTurn({
@@ -4681,6 +4701,28 @@ suite('stateToProgressAdapter', () => {
 
 	suite('finalizeToolInvocation', () => {
 
+		test('uses PowerShell metadata when completing and restoring a terminal tool', () => {
+			const running = createToolCallState({
+				toolName: 'shell',
+				toolInput: 'Get-ChildItem',
+				_meta: { toolKind: 'terminal' },
+			});
+			const invocation = toolCallStateToInvocation(running);
+			const completed = createCompletedToolCall({
+				...running,
+				status: ToolCallStatus.Completed,
+				_meta: { toolKind: 'terminal', language: 'powershell' },
+			});
+
+			finalizeToolInvocation(invocation, completed);
+			const restored = completedToolCallToSerialized(completed, undefined, URI.file('/'), 'local');
+
+			assert.deepStrictEqual([
+				getSerializedTerminalData(invocation.toJSON()).language,
+				getSerializedTerminalData(restored).language,
+			], ['powershell', 'powershell']);
+		});
+
 		for (const toolName of ['bash', 'powershell', 'local_shell']) {
 			for (const success of [true, false]) {
 				test(`omits duplicate terminal completion text for ${toolName} (${success ? 'success' : 'failure'}) in live and replayed tools`, () => {
@@ -6565,6 +6607,23 @@ suite('stateToProgressAdapter', () => {
 			const termData = invocation.toolSpecificData as { kind: 'terminal'; terminalCommandOutput?: { text: string } };
 			assert.strictEqual(termData.kind, 'terminal');
 			assert.strictEqual(termData.terminalCommandOutput?.text, 'hi\r\n');
+		});
+
+		test('refreshes the terminal language when metadata arrives without a command or output change', () => {
+			const call = createToolCallState({
+				toolName: 'shell',
+				toolInput: 'Get-ChildItem',
+				_meta: { toolKind: 'terminal' },
+			});
+			const invocation = toolCallStateToInvocation(call);
+			assert.strictEqual(getSerializedTerminalData(invocation.toJSON()).language, 'shellscript');
+
+			updateRunningToolSpecificData(invocation, {
+				...call,
+				_meta: { toolKind: 'terminal', language: 'powershell' },
+			});
+
+			assert.strictEqual(getSerializedTerminalData(invocation.toJSON()).language, 'powershell');
 		});
 
 		test('preserves AHP terminal fields (terminalToolSessionId, terminalCommandUri) when refreshing output', () => {

@@ -16,7 +16,7 @@ import { getServerToolDisplay } from '../shared/serverToolGroups.js';
 import { ActiveClientToolSet } from '../activeClientState.js';
 import { toAgentMessageDelegationMeta } from '../../common/meta/agentMessageDelegationMeta.js';
 import { parseCodexDelegation } from './codexDelegation.js';
-import { unwrapShellInvocation } from './codexShellCommand.js';
+import { getShellCommandPresentation, unwrapShellInvocation } from './codexShellCommand.js';
 import { codexInlineCommandOutput, codexRetainedCommandOutputContent } from './codexTerminalOutput.js';
 import { CodexItemToolName, codexCollabAgentToolName } from './codexToolNames.js';
 import type {
@@ -619,6 +619,7 @@ export function mapItemStarted(
 				turnId: params.turnId,
 				toolName: CodexItemToolName.Shell,
 				output: '',
+				meta: toToolCallMeta({ toolKind: 'terminal', language: getShellCommandPresentation(params.item.command ?? '').language }),
 			});
 			return [];
 		}
@@ -662,7 +663,8 @@ function mapItemStartedBody(
 		// stable across live delivery and thread replay, so it also identifies
 		// the command's retained output after a reload.
 		const toolCallId = params.item.id;
-		const meta = toToolCallMeta({ toolKind: 'terminal' });
+		const { command, language } = getShellCommandPresentation(params.item.command ?? '');
+		const meta = toToolCallMeta({ toolKind: 'terminal', language });
 		state.itemToToolCall.set(params.item.id, {
 			toolCallId,
 			turnId: params.turnId,
@@ -670,7 +672,6 @@ function mapItemStartedBody(
 			output: '',
 			meta,
 		});
-		const command = unwrapShellInvocation(params.item.command ?? '');
 		return [
 			{
 				type: ActionType.ChatToolCallStart,
