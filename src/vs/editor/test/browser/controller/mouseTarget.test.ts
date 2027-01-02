@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { TestColorTheme } from '../../../../platform/theme/test/common/testThemeService.js';
 import { IPointerHandlerHelper } from '../../../browser/controller/mouseHandler.js';
@@ -11,15 +12,57 @@ import { MouseTargetFactory, PointerHandlerLastRenderData } from '../../../brows
 import { MouseTargetType } from '../../../browser/editorBrowser.js';
 import { CoordinatesRelativeToEditor, EditorPagePosition, PageCoordinates } from '../../../browser/editorDom.js';
 import { PartFingerprint, PartFingerprints } from '../../../browser/view/viewPart.js';
+import { CodeEditorWidget } from '../../../browser/widget/codeEditor/codeEditorWidget.js';
 import { EditorOption } from '../../../common/config/editorOptions.js';
 import { Position } from '../../../common/core/position.js';
 import { Range } from '../../../common/core/range.js';
 import { ViewContext } from '../../../common/viewModel/viewContext.js';
+import { instantiateTextModel } from '../../common/testTextModel.js';
+import { createCodeEditorServices } from '../testCodeEditor.js';
 import { testViewModel } from '../viewModel/testViewModel.js';
 
 suite('MouseTargetFactory', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('the DOM hit test snaps to the same document position at both edges of decoration text', () => {
+		const container = document.body.appendChild(document.createElement('div'));
+		store.add(toDisposable(() => container.remove()));
+		const style = container.appendChild(document.createElement('style'));
+		style.textContent = '.test-injected-text::before { content: "____________"; }';
+		const instantiationService = createCodeEditorServices(store);
+		const editor = store.add(instantiationService.createInstance(CodeEditorWidget, container, {
+			dimension: { width: 800, height: 100 },
+			fontFamily: 'monospace',
+		}, { contributions: [] }));
+		const model = store.add(instantiateTextModel(instantiationService, 'abc=def'));
+		editor.setModel(model);
+		model.deltaDecorations([], [{
+			range: new Range(1, 4, 1, 4),
+			options: { description: 'injected text', beforeContentClassName: 'test-injected-text', showIfCollapsed: true }
+		}]);
+		editor.render(true);
+
+		const span = container.querySelector('.test-injected-text');
+		assert.ok(span);
+		const { left, right, top, height, width } = span.getBoundingClientRect();
+		assert.ok(width > 0);
+		const y = top + height / 2;
+		const charWidth = width / 12;
+		const hits = [
+			{ x: left - charWidth * 0.75, column: 3 },
+			{ x: left - charWidth * 0.25, column: 4 },
+			{ x: left + charWidth * 0.25, column: 4 },
+			{ x: right - charWidth * 0.25, column: 4 },
+			{ x: right + charWidth * 0.25, column: 4 },
+			{ x: right + charWidth * 0.75, column: 5 },
+		];
+		for (const { x, column } of hits) {
+			const target = editor.getTargetAtClientPoint(x, y);
+			assert.strictEqual(target?.type, MouseTargetType.CONTENT_TEXT);
+			assert.deepStrictEqual(target.position, new Position(1, column));
+		}
+	});
 
 	test('a renderer hit test on injected text reports it, like the DOM hit test', () => {
 		testViewModel(['let y = 1;'], {}, (viewModel, model, configuration) => {

@@ -925,9 +925,46 @@ export class MouseTargetFactory {
 			}
 		}
 
+		const mouseCoordinates = request.pos.toClientCoordinates(dom.getWindow(ctx.viewDomNode));
+		// CSS before/after decorations render as empty spans between text spans. Both visual edges
+		// belong to the same column, so the width of a decoration must not affect character snapping.
+		const addDecorationEdges = (span: Element | null) => {
+			if (!span || span.firstChild) {
+				return;
+			}
+			let first = span;
+			while (first.previousElementSibling && !first.previousElementSibling.firstChild) {
+				first = first.previousElementSibling;
+			}
+			let next = span.nextElementSibling;
+			while (next && !next.firstChild) {
+				next = next.nextElementSibling;
+			}
+			const decorationColumn = dom.isHTMLElement(next)
+				? ctx.getPositionFromDOMInfo(next, 0)?.column
+				: lineMaxColumn;
+			if (decorationColumn === undefined) {
+				return;
+			}
+			const scale = request.editorPos.width / ctx.viewDomNode.offsetWidth;
+			for (let decoration: Element | null = first; decoration && decoration !== next; decoration = decoration.nextElementSibling) {
+				const { left, right } = decoration.getBoundingClientRect();
+				if (left < right) {
+					points.push(
+						{ offset: request.mouseContentHorizontalOffset + (left - mouseCoordinates.clientX) / scale, column: decorationColumn },
+						{ offset: request.mouseContentHorizontalOffset + (right - mouseCoordinates.clientX) / scale, column: decorationColumn },
+					);
+				}
+			}
+		};
+		if (spanNode.firstChild) {
+			addDecorationEdges(spanNode.previousElementSibling);
+			addDecorationEdges(spanNode.nextElementSibling);
+		} else {
+			addDecorationEdges(spanNode);
+		}
 		points.sort((a, b) => a.offset - b.offset);
 
-		const mouseCoordinates = request.pos.toClientCoordinates(dom.getWindow(ctx.viewDomNode));
 		const spanNodeClientRect = spanNode.getBoundingClientRect();
 		const mouseIsOverSpanNode = (spanNodeClientRect.left <= mouseCoordinates.clientX && mouseCoordinates.clientX <= spanNodeClientRect.right);
 
