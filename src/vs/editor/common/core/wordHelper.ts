@@ -6,6 +6,7 @@
 import { Iterable } from '../../../base/common/iterator.js';
 import { toDisposable } from '../../../base/common/lifecycle.js';
 import { LinkedList } from '../../../base/common/linkedList.js';
+import { isHighSurrogate, isLowSurrogate } from '../../../base/common/strings.js';
 
 export const USUAL_WORD_SEPARATORS = '`~!@#$%^&*()-=+[{]}\\|;:\'",.<>/?';
 
@@ -116,7 +117,16 @@ export function getWordAtText(column: number, wordDefinition: RegExp, text: stri
 		} else {
 			textOffset += start;
 		}
-		text = text.substring(start, column + config.maxLen / 2);
+		let end = column + config.maxLen / 2;
+		// don't cut through a surrogate pair, a lone surrogate would become part of the word
+		if (start > 0 && isLowSurrogate(text.charCodeAt(start)) && isHighSurrogate(text.charCodeAt(start - 1))) {
+			start++;
+			textOffset++;
+		}
+		if (end < text.length && isLowSurrogate(text.charCodeAt(end)) && isHighSurrogate(text.charCodeAt(end - 1))) {
+			end--;
+		}
+		text = text.substring(start, end);
 		return getWordAtText(column, wordDefinition, text, textOffset, config);
 	}
 

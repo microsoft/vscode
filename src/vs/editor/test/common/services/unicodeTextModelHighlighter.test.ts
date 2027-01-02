@@ -92,4 +92,44 @@ suite('UnicodeTextModelHighlighter', () => {
 			}
 		);
 	});
+
+	suite('invisible supplementary characters on a long line (#355170)', () => {
+		const options: UnicodeHighlighterOptions = {
+			allowedCodePoints: [],
+			allowedLocales: [],
+			ambiguousCharacters: true,
+			invisibleCharacters: true,
+			includeComments: false,
+			includeStrings: true,
+			nonBasicASCII: false
+		};
+
+		function counts(text: string) {
+			const m = createTextModel(text);
+			const r = UnicodeTextModelHighlighter.computeUnicodeHighlights(m, options);
+			m.dispose();
+			return { ranges: r.ranges.length, hasMore: r.hasMore, invisible: r.invisibleCharacterCount };
+		}
+
+		test('highlights every character', () => {
+			assert.deepStrictEqual(
+				counts(`const s = "${'\u{E0151}'.repeat(600)}";`),
+				{ ranges: 600, hasMore: false, invisible: 600 }
+			);
+		});
+
+		test('highlights characters of mixed UTF-16 length', () => {
+			assert.deepStrictEqual(
+				counts(`const s = "${('\u{E0151}'.repeat(56) + '\uFE0A').repeat(12)}";`),
+				{ ranges: 684, hasMore: false, invisible: 684 }
+			);
+		});
+
+		test('reports when there are more characters than the limit', () => {
+			assert.deepStrictEqual(
+				counts(`const s = "${'\u{E0151}'.repeat(3000)}";`),
+				{ ranges: 1000, hasMore: true, invisible: 1001 }
+			);
+		});
+	});
 });
