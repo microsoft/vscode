@@ -29,7 +29,7 @@ import { IChatMarkdownAnchorService } from '../../../../contrib/chat/browser/wid
 import { IChatProgressMessage } from '../../../../contrib/chat/common/chatService/chatService.js';
 import { ChatConfiguration, ChatResponseStats, ChatResponseStatsTokens } from '../../../../contrib/chat/common/constants.js';
 import { IChatResponseViewModel } from '../../../../contrib/chat/common/model/chatViewModel.js';
-import { IChatResponseModel } from '../../../../contrib/chat/common/model/chatModel.js';
+import { IChatResponseModel, IResponse } from '../../../../contrib/chat/common/model/chatModel.js';
 import { ISessionChatPillVisibilityService } from '../../../../contrib/chat/common/sessionChatPills.js';
 import { createSessionSubagentsPillData } from '../../../../contrib/chat/browser/sessionSubagentsPill.js';
 import { registerChatFixtureServices } from './chatFixtureUtils.js';
@@ -173,6 +173,7 @@ async function renderWorkingBackgroundActivity(context: ComponentFixtureContext,
 		override readonly id = 'running-subagents';
 		override readonly sessionResource = URI.parse('chat-fixture:/running-subagents');
 		override readonly isComplete = false;
+		override readonly response = upcastPartial<IResponse>({ value: [] });
 		override readonly model = upcastPartial<IChatResponseModel>({
 			isIncomplete: observableValue('isIncomplete', true),
 			onDidChange: Event.None,
