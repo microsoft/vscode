@@ -201,7 +201,7 @@ export class SearchView extends ViewPane {
 
 	private _refreshResultsScheduler: RunOnceScheduler;
 
-	private _onSearchResultChangedDisposable: IDisposable | undefined;
+	private readonly _onSearchResultChangedDisposable = this._register(new MutableDisposable());
 	private _onAIResultChangedDisposable: IDisposable | undefined;
 
 	private searchDataSource: SearchViewDataSource | undefined;
@@ -501,8 +501,7 @@ export class SearchView extends ViewPane {
 		searchModel.location = SearchModelLocation.PANEL;
 		searchModel.replaceActive = this.viewModel.isReplaceActive();
 		searchModel.replaceString = this.searchWidget.getReplaceValue();
-		this._onSearchResultChangedDisposable?.dispose();
-		this._onSearchResultChangedDisposable = this._register(searchModel.onSearchResultChanged(async (event) => this.onSearchResultsChanged(event)));
+		this._onSearchResultChangedDisposable.value = searchModel.onSearchResultChanged(async (event) => this.onSearchResultsChanged(event));
 
 		// this call will also dispose of the old model
 		this.searchViewModelWorkbenchService.searchModel = searchModel;
@@ -643,7 +642,7 @@ export class SearchView extends ViewPane {
 			this.toggleQueryDetails(true, true, true);
 		}
 
-		this._onSearchResultChangedDisposable = this._register(this.viewModel.onSearchResultChanged(async (event) => await this.onSearchResultsChanged(event)));
+		this._onSearchResultChangedDisposable.value = this.viewModel.onSearchResultChanged(async (event) => await this.onSearchResultsChanged(event));
 
 		// Subscribe to AI search result changes and update the tree when new AI results are reported
 		this._onAIResultChangedDisposable?.dispose();
