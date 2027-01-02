@@ -31,6 +31,22 @@ suite('ViewModelDecorations', () => {
 		sinon.restore();
 	});
 
+	test('wrapped lines do not expose decorations from hidden lines', () => {
+		const text = ['hello world, this line wraps several times', 'fold start', 'folded', 'visible'];
+		testViewModel(text, { wordWrap: 'wordWrapColumn', wordWrapColumn: 13 }, (viewModel, model) => {
+			model.deltaDecorations([], [
+				{ range: new Range(1, 1, 1, 1), options: { description: 'wrapped', glyphMarginClassName: 'wrapped' } },
+				{ range: new Range(3, 1, 3, 1), options: { description: 'folded', glyphMarginClassName: 'folded' } },
+				{ range: new Range(4, 1, 4, 1), options: { description: 'visible', glyphMarginClassName: 'visible' } },
+			]);
+			viewModel.setHiddenAreas([new Range(3, 1, 3, 1)]);
+			const lastLine = viewModel.getLineCount();
+			const viewport = new Range(2, viewModel.getLineMinColumn(2), lastLine, viewModel.getLineMaxColumn(lastLine));
+			const decorations = viewModel.getDecorationsInViewport(viewport);
+			assert.deepStrictEqual(decorations.map(decoration => decoration.options.glyphMarginClassName).filter(Boolean), ['wrapped', 'visible']);
+		});
+	});
+
 	test('getDecorationsViewportData', () => {
 		const text = [
 			'hello world, this is a buffer that will be wrapped'
