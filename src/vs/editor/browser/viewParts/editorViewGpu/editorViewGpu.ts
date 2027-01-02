@@ -43,7 +43,7 @@ import { EditorViewBracketGuideColors, toEditorViewBracketGuide } from './editor
 import { EditorViewLineState } from './editorViewLineState.js';
 import { EditorViewMinimapPainter } from './editorViewMinimap.js';
 import { EditorViewOverviewRulerPainter } from './editorViewOverviewRuler.js';
-import type { IEditorViewSurfaceHost } from './editorViewSurfaces.js';
+import { releaseCanvas, type IEditorViewSurfaceHost } from './editorViewSurfaces.js';
 import type { IMinimapPainter } from '../minimap/minimap.js';
 import type { IOverviewRulerPainter } from '../overviewRuler/decorationsOverviewRuler.js';
 import { localize } from '../../../../nls.js';
@@ -191,6 +191,21 @@ function editorViewGroup(mod: EditorViewModule, targetWindow: Window, fontSmooth
 		}));
 	}
 	return group ?? undefined;
+}
+
+/**
+ * Forwards a renderer's loss until disposed. The package keeps the callback of
+ * a disposed renderer reachable while its device lives, and a closure of the
+ * adapter's would keep the adapter, its view and the document with it.
+ */
+export class RendererLossListener implements IDisposable {
+	constructor(private _handler: (() => void) | undefined) { }
+
+	public readonly onRendererLost = (): void => this._handler?.();
+
+	public dispose(): void {
+		this._handler = undefined;
+	}
 }
 
 /**
@@ -396,6 +411,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _ready = false;
 	/** Counts renderer losses, so only the latest recovery commits. */
 	private _rendererLosses = 0;
+	private readonly _rendererLossListener = this._register(new RendererLossListener(() => this._onRendererLost()));
 	private readonly _onDidChangeReady = this._register(new Emitter<void>());
 	/**
 	 * Fires when the renderer starts or stops painting, which changes
@@ -565,7 +581,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				width: Math.max(1, Math.round(width * dpr)),
 				height: Math.max(1, Math.round(height * dpr)),
 				config: this._buildConfig(),
-				onRendererLost: () => this._onRendererLost(),
+				onRendererLost: this._rendererLossListener.onRendererLost,
 			};
 			const targetWindow = getWindow(this._editorRoot);
 			const fontSmoothing = editorViewFontSmoothing(this._editorRoot);
@@ -592,6 +608,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			if (this._disposed) {
 				this._editorView.dispose();
 				this._editorView = undefined;
+				this._releaseCanvases();
 				return;
 			}
 			this._decorationResolver.inlineBoxes = this._editorView.supportsInlineBoxes === true;
@@ -604,6 +621,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			// backgrounds, so loading never shows an unpainted editor.
 			this._setReady(!!this._editorView);
 		} catch (err) {
+			if (!this._editorView) {
+				this._releaseCanvases();
+			}
 			if (this._disposed) {
 				return;
 			}
@@ -645,6 +665,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				return;
 			}
 			this._disableEditorView(err);
+		} finally {
+			// The recovery may have configured the canvas after it was released.
+			if (this._editorView !== editorView) {
+				this._releaseCanvases();
+			}
 		}
 	}
 
@@ -1901,6 +1926,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			failure.stack = failure.errors.map(e => e instanceof Error && e.stack ? e.stack : getErrorMessage(e)).join('\nDuring editor view disposal:\n');
 			error = failure;
 		}
+		this._releaseCanvases();
 
 		// Switch renderers outside the current render pass.
 		queueMicrotask(() => {
@@ -1908,6 +1934,16 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				this._disableEditorView(error);
 			}
 		});
+	}
+
+	/**
+	 * Free the GPU memory of the canvases. Only once the renderer is disposed
+	 * for good and no `create` is pending, as either may still use them.
+	 */
+	private _releaseCanvases(): void {
+		releaseCanvas(this.canvas.domNode);
+		this._minimapPainter.releaseCanvas();
+		this._overviewRulerPainter.releaseCanvas();
 	}
 
 	/**
@@ -2339,8 +2375,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	public override dispose(): void {
 		this._disposed = true;
 		this._blinkTimer.dispose();
-		this._editorView?.dispose();
-		this._editorView = undefined;
+		if (this._editorView) {
+			this._editorView.dispose();
+			this._editorView = undefined;
+			this._releaseCanvases();
+		}
 		this._ready = false;
 		this.canvas.domNode.remove();
 		// The view lines stay, for the DOM renderer or the next one.
