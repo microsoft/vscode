@@ -11,13 +11,14 @@ import { unthemedInboxStyles } from '../../../../base/browser/ui/inputbox/inputB
 import { unthemedButtonStyles } from '../../../../base/browser/ui/button/button.js';
 import { unthemedListStyles } from '../../../../base/browser/ui/list/listWidget.js';
 import { unthemedToggleStyles } from '../../../../base/browser/ui/toggle/toggle.js';
-import { Event } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { isMacintosh, isWeb } from '../../../../base/common/platform.js';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
 import { unthemedCountStyles } from '../../../../base/browser/ui/countBadge/countBadge.js';
 import { unthemedKeybindingLabelOptions } from '../../../../base/browser/ui/keybindingLabel/keybindingLabel.js';
 import { unthemedProgressBarOptions } from '../../../../base/browser/ui/progressbar/progressbar.js';
+import { QUICK_INPUT_ITEM_HEIGHT, QUICK_INPUT_ITEM_WITH_DETAIL_HEIGHT, QUICK_INPUT_LIST_SCROLL_INDICATOR_HEIGHT, QUICK_INPUT_RESIZE_WIDTH_INCREMENT } from '../../browser/quickInputConstants.js';
 import { QuickInputController } from '../../browser/quickInputController.js';
 import { QuickInputService } from '../../browser/quickInputService.js';
 import { TestThemeService } from '../../../theme/test/common/testThemeService.js';
@@ -25,7 +26,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureCodeWindow, mainWindow } from '../../../../base/browser/window.js';
 import { backButton, IQuickInputStyles, QuickPick } from '../../browser/quickInput.js';
-import { IQuickPick, IQuickPickItem, ItemActivation, isKeyModified, NO_KEY_MODS, QuickInputType, QuickPickFocus } from '../../common/quickInput.js';
+import { IQuickPick, IQuickPickItem, ItemActivation, isKeyModified, NO_KEY_MODS, QuickInputType, QuickPickFocus, QuickPickInput } from '../../common/quickInput.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { IThemeService } from '../../../theme/common/themeService.js';
 import { IConfigurationService } from '../../../configuration/common/configuration.js';
@@ -2168,16 +2169,18 @@ suite('QuickInput resizing', () => {
 	let storageService: InMemoryStorageService;
 	let fixture: HTMLElement;
 	let controller: QuickInputController;
+	let onDidLayoutContainer: Emitter<{ readonly container: HTMLElement; readonly dimension: { readonly width: number; readonly height: number } }>;
 
 	setup(() => {
 		storageService = store.add(new InMemoryStorageService());
+		onDidLayoutContainer = store.add(new Emitter());
 	});
 
 	/**
 	 * Shows a picker in a window of the given width. A second call stands for a restart, since it shares the storage.
 	 * With `customWindowControls`, the picker is over a title bar that has the window controls of Windows and Linux.
 	 */
-	function showPicker(windowWidth: number, { anchored = false, customWindowControls = false } = {}): HTMLElement {
+	function showPicker(windowWidth: number, { anchored = false, customWindowControls = false, dockToBottom = false } = {}): HTMLElement {
 		const container = document.createElement('div');
 		Object.assign(container.style, { position: 'fixed', top: '0', left: '0', width: `${windowWidth}px`, height: '600px' });
 		mainWindow.document.body.appendChild(container);
@@ -2196,7 +2199,7 @@ suite('QuickInput resizing', () => {
 			mainContainer: fixture,
 			activeContainerDimension: { width: windowWidth, height: 600 },
 			activeContainerOffset: { top: customWindowControls ? 35 : 0, quickPickTop: 0 },
-			onDidLayoutContainer: Event.None,
+			onDidLayoutContainer: onDidLayoutContainer.event,
 			getContainer: () => fixture,
 		});
 		instantiationService.stub(IContextViewService, store.add(instantiationService.createInstance(ContextViewService)));
@@ -2209,6 +2212,7 @@ suite('QuickInput resizing', () => {
 		controller = store.add(instantiationService.createInstance(QuickInputController, {
 			container: fixture,
 			idPrefix: 'testQuickInputResize',
+			dockToBottom,
 			ignoreFocusOut() { return true; },
 			returnFocus() { },
 			backKeybindingLabel() { return undefined; },
@@ -2228,13 +2232,30 @@ suite('QuickInput resizing', () => {
 		return widget;
 	}
 
-	/** Gives the window of the picker that was shown last another width. */
-	function resizeWindow(windowWidth: number): void {
+	/** Gives the window of the picker that was shown last another size. */
+	function resizeWindow(windowWidth: number, windowHeight = 600): void {
 		fixture.style.width = `${windowWidth}px`;
-		controller.layout({ height: 600, width: windowWidth }, 0);
+		fixture.style.height = `${windowHeight}px`;
+		const dimension = { height: windowHeight, width: windowWidth };
+		controller.layout(dimension, 0);
+		onDidLayoutContainer.fire({ container: fixture, dimension });
 	}
 
-	function sash(edge: 'left' | 'right'): HTMLElement {
+	/** Shows a picker with the given items in the widget of the picker that was shown last. */
+	function showItems(items: QuickPickInput[] = createItems(50)): { picker: IQuickPick<IQuickPickItem, { useSeparators: true }>; list: HTMLElement } {
+		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
+		picker.items = items;
+		picker.show();
+		const list = fixture.querySelector<HTMLElement>('.quick-input-list .monaco-list');
+		assert.ok(list);
+		return { picker, list };
+	}
+
+	function createItems(length: number, detail?: string): IQuickPickItem[] {
+		return Array.from({ length }, (_, index) => ({ label: `item ${index}`, detail }));
+	}
+
+	function sash(edge: 'left' | 'right' | 'bottom'): HTMLElement {
 		const element = fixture.querySelector<HTMLElement>(`.quick-input-resize-edge.${edge} .monaco-sash`);
 		assert.ok(element);
 		return element;
@@ -2245,6 +2266,20 @@ suite('QuickInput resizing', () => {
 		sash(edge).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 500, clientY: 10 }));
 		mainWindow.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 500 + deltaX, clientY: 10 }));
 		mainWindow.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 500 + deltaX, clientY: 10 }));
+	}
+
+	/** Drags the bottom edge of the widget, or its bottom right corner, and releases it. */
+	function dragBottom(deltaY: number, cornerDeltaX?: number): void {
+		const target = cornerDeltaX === undefined ? sash('bottom') : sash('bottom').querySelector('.orthogonal-drag-handle.end');
+		assert.ok(target);
+		target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 500, clientY: 100 }));
+		const end = { bubbles: true, clientX: 500 + (cornerDeltaX ?? 0), clientY: 100 + deltaY };
+		mainWindow.dispatchEvent(new MouseEvent('mousemove', end));
+		mainWindow.dispatchEvent(new MouseEvent('mouseup', end));
+	}
+
+	function stored(): { top?: number; left?: number; width?: number; height?: number } {
+		return JSON.parse(storageService.get(viewStateKey, StorageScope.APPLICATION, '{}'));
 	}
 
 	/** The widget's horizontal bounds in its window, with what is stored for the next start. */
@@ -2311,7 +2346,7 @@ suite('QuickInput resizing', () => {
 		const positionReset = state(widget);
 		sash('right').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
 		assert.deepStrictEqual({ initially, positionReset, widthReset: state(widget) }, {
-			initially: { left: '49px', width: '700px', stored: '{"top":0.2,"left":0.4,"width":700}' }, // a moved quick input is shown a border to the left of its position
+			initially: { left: '50px', width: '700px', stored: '{"top":0.2,"left":0.4,"width":700}' },
 			positionReset: { left: '150px', width: '700px', stored: '{"width":700}' },
 			widthReset: { left: '200px', width: '600px', stored: null },
 		});
@@ -2340,7 +2375,7 @@ suite('QuickInput resizing', () => {
 		const movedToTheRight = bounds(widget);
 		drag('right', 400);
 		assert.deepStrictEqual({ movedToTheRight, widened: bounds(widget) }, {
-			movedToTheRight: { left: `${400 - controlsWidth}px`, width: '600px' },
+			movedToTheRight: { left: `${398 - controlsWidth}px`, width: '600px' },
 			widened: { left: '0px', width: `${998 - controlsWidth}px` },
 		});
 	});
@@ -2363,10 +2398,191 @@ suite('QuickInput resizing', () => {
 		const anchoredNext = look(widget);
 		showInSameWidget(false);
 		assert.deepStrictEqual({ anchoredFirst, resized, anchoredNext, resizedAgain: look(widget) }, {
-			anchoredFirst: { left: '0px', width: '380px', stored: null, edges: ['none', 'none'] },
-			resized: { left: '100px', width: '800px', stored: '{"width":800}', edges: ['block', 'block'] },
-			anchoredNext: { left: '0px', width: '380px', stored: '{"width":800}', edges: ['none', 'none'] },
-			resizedAgain: { left: '100px', width: '800px', stored: '{"width":800}', edges: ['block', 'block'] },
+			anchoredFirst: { left: '0px', width: '380px', stored: null, edges: ['none', 'none', 'none'] },
+			resized: { left: '100px', width: '800px', stored: '{"width":800}', edges: ['block', 'block', 'block'] },
+			anchoredNext: { left: '0px', width: '380px', stored: '{"width":800}', edges: ['none', 'none', 'none'] },
+			resizedAgain: { left: '100px', width: '800px', stored: '{"width":800}', edges: ['block', 'block', 'block'] },
 		});
 	});
+
+	for (const [name, items, itemHeight] of [
+		['items', createItems(50), QUICK_INPUT_ITEM_HEIGHT],
+		['items with detail', createItems(50, 'detail'), QUICK_INPUT_ITEM_WITH_DETAIL_HEIGHT],
+		['separators', [{ label: 'first' }, { type: 'separator', label: 'section' }, ...createItems(50)], QUICK_INPUT_ITEM_HEIGHT],
+	] as [string, QuickPickInput[], number][]) {
+		test(`dragging the bottom edge shows one standard row at a time (${name})`, () => {
+			showPicker(1000);
+			const { list } = showItems(items);
+			const row = list.querySelector<HTMLElement>('.monaco-list-row');
+			const initially = parseFloat(list.style.maxHeight);
+			dragBottom(QUICK_INPUT_ITEM_HEIGHT);
+			assert.deepStrictEqual({ rowHeight: row?.clientHeight, grownBy: parseFloat(list.style.maxHeight) - initially }, { rowHeight: itemHeight, grownBy: QUICK_INPUT_ITEM_HEIGHT });
+		});
+	}
+
+	test('a quick tree is resized by rows and stays limited in a window without room for it', () => {
+		showPicker(1000);
+		const quickTree = store.add(controller.createQuickTree());
+		quickTree.setItemTree(createItems(50));
+		quickTree.show();
+		const tree = fixture.querySelector<HTMLElement>('.quick-input-tree .monaco-list');
+		assert.ok(tree);
+		const initially = parseFloat(tree.style.maxHeight);
+		dragBottom(QUICK_INPUT_ITEM_HEIGHT);
+		const grownBy = parseFloat(tree.style.maxHeight) - initially;
+		resizeWindow(1000, 30);
+		assert.deepStrictEqual({ grownBy, withoutRoom: tree.style.maxHeight }, { grownBy: QUICK_INPUT_ITEM_HEIGHT, withoutRoom: `${QUICK_INPUT_LIST_SCROLL_INDICATOR_HEIGHT}px` });
+	});
+
+	test('dragging the bottom edge adds up over several drags, and double-clicking it restores the default height only', () => {
+		showPicker(1000);
+		showItems();
+		drag('right', 50);
+		dragBottom(10);
+		dragBottom(10);
+		const dragged = stored();
+		sash('bottom').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		assert.deepStrictEqual({ dragged, reset: stored() }, { dragged: { width: 700, height: 260 }, reset: { width: 700 } });
+	});
+
+	test('dragging a bottom corner resizes both ways, and the size survives a restart and resetting the position', () => {
+		const widget = showPicker(1000);
+		showItems();
+		dragBottom(60, 40);
+		const dragged = { width: widget.style.width, stored: stored() };
+		widget.querySelector('.quick-input-header')?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, detail: 2 }));
+		const positionReset = stored();
+		const restarted = showPicker(1000);
+		const { list } = showItems();
+		assert.deepStrictEqual({ dragged, positionReset, restarted: { width: restarted.style.width, listHeight: list.style.maxHeight } }, {
+			dragged: { width: '680px', stored: { width: 680, height: 300 } },
+			positionReset: { width: 680, height: 300 },
+			restarted: { width: '680px', listHeight: `${13 * QUICK_INPUT_ITEM_HEIGHT + QUICK_INPUT_LIST_SCROLL_INDICATOR_HEIGHT}px` },
+		});
+	});
+
+	test('filtering limits the height to the content without forgetting the height asked for', () => {
+		showPicker(1000);
+		const { picker, list } = showItems();
+		dragBottom(80);
+		const look = () => ({ maxHeight: parseFloat(list.style.maxHeight), disabled: sash('bottom').classList.contains('disabled'), height: stored().height });
+		const initially = look();
+		picker.value = 'item 49';
+		const filtered = look();
+		picker.value = '';
+		assert.deepStrictEqual({ initially, filtered, unfiltered: look() }, {
+			initially: { maxHeight: 314, disabled: false, height: 320 },
+			filtered: { maxHeight: QUICK_INPUT_ITEM_HEIGHT + QUICK_INPUT_LIST_SCROLL_INDICATOR_HEIGHT, disabled: true, height: 320 },
+			unfiltered: { maxHeight: 314, disabled: false, height: 320 },
+		});
+	});
+
+	test('a list that fits is shown in full, also with rows of another height', () => {
+		showPicker(1000);
+		const { list } = showItems([{ label: 'first' }, { type: 'separator', label: 'section' }, ...createItems(3)]);
+		const rows = list.querySelector<HTMLElement>('.monaco-list-rows');
+		assert.ok(rows);
+		assert.ok(list.clientHeight >= rows.offsetHeight, `${list.clientHeight} < ${rows.offsetHeight}`);
+	});
+
+	test('laying out a small list again keeps its scroll position', () => {
+		storageService.store(viewStateKey, JSON.stringify({ height: 66 }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		showPicker(1000);
+		const { picker, list } = showItems();
+		picker.focus(QuickPickFocus.Last);
+		const lastRow = () => list.querySelector<HTMLElement>('.monaco-list-row.focused')!.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
+		const initially = lastRow();
+		resizeWindow(900);
+		assert.deepStrictEqual({ visible: initially <= 0, moved: lastRow() - initially }, { visible: true, moved: 0 });
+	});
+
+	test('a resized quick input stays inside a smaller window and gets its size back', () => {
+		storageService.store(viewStateKey, JSON.stringify({ top: 0.7, left: 0.5, width: 700, height: 400 }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const widget = showPicker(1000);
+		const { list } = showItems();
+		const size = { width: widget.clientWidth, listHeight: list.clientHeight };
+		const inside = (width: number, height: number) => widget.offsetLeft >= 0 && widget.offsetTop >= 0 && widget.offsetLeft + widget.clientWidth <= width && widget.offsetTop + widget.clientHeight <= height;
+		const initially = inside(1000, 600);
+		resizeWindow(500, 300);
+		const smaller = inside(500, 300);
+		resizeWindow(1000, 600);
+		assert.deepStrictEqual({ initially, smaller, size: { width: widget.clientWidth, listHeight: list.clientHeight } }, { initially: true, smaller: true, size });
+	});
+
+	test('a moved quick input is shown again exactly where it was put', () => {
+		const widget = showPicker(1000);
+		const { picker } = showItems();
+		const header = widget.querySelector('.quick-input-header');
+		assert.ok(header);
+		header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 400, clientY: 5 }));
+		mainWindow.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 477, clientY: 88 }));
+		mainWindow.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 477, clientY: 88 }));
+		const position = () => ({ left: widget.offsetLeft, top: widget.offsetTop });
+		const moved = position();
+		picker.hide();
+		picker.show();
+		const shownAgain = position();
+		const restarted = showPicker(1000);
+		assert.deepStrictEqual({ moved, shownAgain, restarted: { left: restarted.offsetLeft, top: restarted.offsetTop } }, {
+			moved: { left: 277, top: 83 },
+			shownAgain: { left: 277, top: 83 },
+			restarted: { left: 277, top: 83 },
+		});
+	});
+
+	for (const stored of [{ top: 0.8, left: 0.95 }, { top: 0.8, left: 0.05, width: 700, height: 300 }, { top: 4, left: -3 }]) {
+		test(`a quick input is moved into a window without room for its position, and returns when there is room (${JSON.stringify(stored)})`, () => {
+			storageService.store(viewStateKey, JSON.stringify(stored), StorageScope.APPLICATION, StorageTarget.MACHINE);
+			const widget = showPicker(1000);
+			const { picker } = showItems();
+			const bounds = () => ({ left: widget.offsetLeft, top: widget.offsetTop, right: widget.offsetLeft + widget.offsetWidth, bottom: widget.offsetTop + widget.offsetHeight });
+			const initially = bounds();
+			const outside: object[] = [];
+			for (const [width, height] of [[1000, 600], [400, 600], [1000, 200], [300, 150], [1600, 300]]) {
+				resizeWindow(width, height);
+				for (const reopen of [false, true]) {
+					if (reopen) {
+						picker.hide();
+						picker.items = createItems(50);
+						picker.show();
+					}
+					const { left, top, right, bottom } = bounds();
+					if (left < 0 || top < 0 || right > width || bottom > height) {
+						outside.push({ width, height, reopen, left, top, right, bottom });
+					}
+				}
+			}
+			resizeWindow(1000, 600);
+			assert.deepStrictEqual({ outside, finally: bounds(), stored: storageService.get(viewStateKey, StorageScope.APPLICATION) }, { outside: [], finally: initially, stored: JSON.stringify(stored) });
+		});
+	}
+
+	test('the commands resize within the limits and reset the size, and keep the position', () => {
+		storageService.store(viewStateKey, JSON.stringify({ top: 0.1, left: 0.5 }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		showPicker(1000);
+		showItems();
+		controller.resize(QUICK_INPUT_RESIZE_WIDTH_INCREMENT, QUICK_INPUT_ITEM_HEIGHT);
+		const grown = stored();
+		controller.resize(-10000, -10000);
+		const smallest = stored();
+		controller.resize(-QUICK_INPUT_RESIZE_WIDTH_INCREMENT, -QUICK_INPUT_ITEM_HEIGHT);
+		const smallestAgain = stored();
+		controller.resetSize();
+		assert.deepStrictEqual({ grown, smallest, smallestAgain, reset: stored() }, {
+			grown: { top: 0.1, left: 0.5, width: 660, height: 262 },
+			smallest: { top: 0.1, left: 0.5, width: 300, height: 22 },
+			smallestAgain: { top: 0.1, left: 0.5, width: 300, height: 22 },
+			reset: { top: 0.1, left: 0.5 },
+		});
+	});
+
+	for (const options of [{ anchored: true }, { dockToBottom: true }]) {
+		test(`the commands leave a quick input with a size of its own alone (${Object.keys(options)[0]})`, () => {
+			const widget = showPicker(1000, options);
+			const initially = state(widget);
+			controller.resize(QUICK_INPUT_RESIZE_WIDTH_INCREMENT, QUICK_INPUT_ITEM_HEIGHT);
+			controller.resetSize();
+			assert.deepStrictEqual(state(widget), initially);
+		});
+	}
 });

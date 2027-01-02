@@ -35,6 +35,35 @@
 	right: calc(3px - (var(--vscode-sash-size) / 2));
 }
 
+/* The bottom edge is a zero-height strip. Its ends are the bottom corners, which resize both ways. */
+.quick-input-widget > .quick-input-resize-edge.bottom {
+	top: auto;
+	left: 0;
+	right: 0;
+	bottom: calc(3px - (var(--vscode-sash-size) / 2));
+	width: auto;
+	height: 0;
+}
+
+/*
+ * The widget clips what is outside its rounded corners, which would leave only a few pixels of each corner to grab it by.
+ * So the handles of the corners reach further into the widget.
+ */
+.quick-input-widget > .quick-input-resize-edge.bottom > .monaco-sash > .orthogonal-drag-handle {
+	top: auto;
+	bottom: 0;
+	width: 12px;
+	height: 12px;
+}
+
+.quick-input-widget > .quick-input-resize-edge.bottom > .monaco-sash > .orthogonal-drag-handle.start {
+	left: 0;
+}
+
+.quick-input-widget > .quick-input-resize-edge.bottom > .monaco-sash > .orthogonal-drag-handle.end {
+	right: 0;
+}
+
 /* A quick input that cannot be moved, such as an anchored one, has a size of its own */
 .quick-input-widget.no-drag > .quick-input-resize-edge {
 	display: none;

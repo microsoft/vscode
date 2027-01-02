@@ -5,6 +5,7 @@
 
 import { IListVirtualDelegate } from '../../../../base/browser/ui/list/list.js';
 import { IQuickTreeItem } from '../../common/quickInput.js';
+import { QUICK_INPUT_ITEM_HEIGHT } from '../quickInputConstants.js';
 import { QuickInputTreeRenderer } from './quickInputTreeRenderer.js';
 
 /**
@@ -14,7 +15,7 @@ export class QuickInputTreeDelegate<T extends IQuickTreeItem> implements IListVi
 	constructor(private readonly minimumItemHeight = 0) { }
 
 	getHeight(_element: T): number {
-		return Math.max(22, this.minimumItemHeight);
+		return Math.max(QUICK_INPUT_ITEM_HEIGHT, this.minimumItemHeight);
 	}
 
 	getTemplateId(_element: T): string {
