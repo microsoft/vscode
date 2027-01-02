@@ -189,16 +189,17 @@ end
 if test -n "$__vscode_shell_env_reporting"
 	function __vsc_update_env --on-event fish_prompt
 		if test (count $envVarsToReport) -gt 0
-			__vsc_esc EnvSingleStart 1
+			__vsc_esc EnvSingleStart 1 $__vsc_nonce
 
 			for key in $envVarsToReport
 				if set -q $key
-					set -l value $$key
-					__vsc_esc EnvSingleEntry $key (__vsc_escape_value "$value")
+					# Quoted directly, a path variable like PATH is joined with colons,
+					# the same as when it's exported
+					__vsc_esc EnvSingleEntry $key (__vsc_escape_value "$$key") $__vsc_nonce
 				end
 			end
 
-			__vsc_esc EnvSingleEnd
+			__vsc_esc EnvSingleEnd $__vsc_nonce
 		end
 	end
 end
