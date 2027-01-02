@@ -123,6 +123,22 @@ export interface CDPWindowBounds {
 	windowState: string;
 }
 
+export interface CDPCookie {
+	name: string;
+	value: string;
+	domain: string;
+	path: string;
+	expires: number;
+	size: number;
+	httpOnly: boolean;
+	secure: boolean;
+	session: boolean;
+	sameSite?: 'Strict' | 'Lax' | 'None';
+	priority: 'Low' | 'Medium' | 'High';
+	sourceScheme: 'Unset' | 'NonSecure' | 'Secure';
+	sourcePort: number;
+}
+
 /** A session created on a {@link ICDPTarget}. */
 export interface ICDPSessionCreatedEvent {
 	readonly session: ICDPConnection;
@@ -186,6 +202,8 @@ export interface ICDPBrowserTarget extends ICDPTarget {
 	createBrowserContext(): Promise<string>;
 	/** Dispose a browser context and all its targets */
 	disposeBrowserContext(browserContextId: string): Promise<void>;
+	/** Get all cookies for the given browser context, or the default context when omitted */
+	getCookies(browserContextId?: string): Promise<CDPCookie[]>;
 }
 
 /**

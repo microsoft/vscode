@@ -89,6 +89,8 @@ export class CDPBrowserProxy extends Disposable implements ICDPConnection {
 		['Target.setDiscoverTargets', (p, s) => this.handleTargetSetDiscoverTargets(p as { discover?: boolean }, s)],
 		['Target.attachToBrowserTarget', (_p, s) => this.handleTargetAttachToBrowserTarget(s)],
 		['Target.getTargetInfo', (p, s) => this.handleTargetGetTargetInfo(p as { targetId?: string } | undefined, s)],
+		// Storage.* methods (https://chromedevtools.github.io/devtools-protocol/tot/Storage/)
+		['Storage.getCookies', p => this.handleStorageGetCookies(p as { browserContextId?: string } | undefined)],
 	]);
 
 	constructor(
@@ -336,6 +338,10 @@ export class CDPBrowserProxy extends Disposable implements ICDPConnection {
 	private async handleTargetDisposeBrowserContext({ browserContextId }: { browserContextId: string }) {
 		await this.browserTarget.disposeBrowserContext(browserContextId);
 		return {};
+	}
+
+	private async handleStorageGetCookies(params?: { browserContextId?: string }) {
+		return { cookies: await this.browserTarget.getCookies(params?.browserContextId) };
 	}
 
 	private handleTargetAttachToBrowserTarget(sessionId?: string) {
