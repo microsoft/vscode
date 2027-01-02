@@ -256,10 +256,9 @@ export abstract class AbstractSortLinesAction extends EditorAction {
 			selections = [new Selection(1, 1, model.getLineCount(), model.getLineMaxColumn(model.getLineCount()))];
 		}
 
-		for (const selection of selections) {
-			if (!SortLinesCommand.canRun(editor.getModel(), selection, this.descending)) {
-				return;
-			}
+		// Sort every selection that is not sorted yet, unless there is nothing to sort at all
+		if (!selections.some(selection => SortLinesCommand.canRun(model, selection, this.descending))) {
+			return;
 		}
 
 		const commands: ICommand[] = [];
