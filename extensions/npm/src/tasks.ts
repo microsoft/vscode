@@ -315,9 +315,10 @@ function escapeCommandLine(cmd: string[]): (string | ShellQuotedString)[] {
 	});
 }
 
-function getRelativePath(rootUri: Uri, packageJsonUri: Uri): string {
+export function getRelativePath(rootUri: Uri, packageJsonUri: Uri): string {
 	const absolutePath = packageJsonUri.path.substring(0, packageJsonUri.path.length - 'package.json'.length);
-	return absolutePath.substring(rootUri.path.length + 1);
+	const rootPathLength = rootUri.path.endsWith('/') ? rootUri.path.length : rootUri.path.length + 1;
+	return absolutePath.substring(rootPathLength);
 }
 
 export async function getRunScriptCommand(script: string, folder: Uri, context?: ExtensionContext, showWarning = true): Promise<string[]> {
