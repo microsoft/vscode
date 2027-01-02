@@ -40,6 +40,12 @@ export class CodeBlockTrackingChatResponseStream implements ChatResponseStream {
 		@IPromptPathRepresentationService _promptPathRepresentationService: IPromptPathRepresentationService,
 	) {
 		let uriReportedForIndex = -1;
+		const reportCodeblockUri = (codeBlockInfo: CodeBlockInfo | undefined) => {
+			if (codeBlockInfo && codeBlockInfo.resource && codeBlockInfo.index !== uriReportedForIndex) {
+				this._wrapped.codeblockUri(codeBlockInfo.resource, codeblocksRepresentEdits);
+				uriReportedForIndex = codeBlockInfo.index;
+			}
+		};
 		this._codeBlockProcessor = new CodeBlockProcessor(
 			path => {
 				return _promptPathRepresentationService.resolveFilePath(path);
@@ -50,14 +56,13 @@ export class CodeBlockTrackingChatResponseStream implements ChatResponseStream {
 				} else {
 					this._wrapped.markdown(text);
 				}
-				if (codeBlockInfo && codeBlockInfo.resource && codeBlockInfo.index !== uriReportedForIndex) {
-					this._wrapped.codeblockUri(codeBlockInfo.resource, codeblocksRepresentEdits);
-					uriReportedForIndex = codeBlockInfo.index;
-				}
+				reportCodeblockUri(codeBlockInfo);
 			},
 			codeblock => {
 				this._codeBlocks.push(codeblock);
-			}
+			},
+			undefined,
+			reportCodeblockUri
 		);
 	}
 
@@ -182,6 +187,8 @@ export class CodeBlockProcessor {
 		readonly fence: string;
 		readonly vulnerabilities?: ChatVulnerability[];
 		readonly firstLine: MarkdownString;
+		/** Set once the opening fence line has been emitted, so it is never emitted twice. */
+		firstLineEmitted?: boolean;
 	} | undefined;
 	private readonly _code: string[] = [];
 	private readonly _markdownBeforeBlock: string[] = [];
@@ -194,6 +201,11 @@ export class CodeBlockProcessor {
 		private readonly _emitMarkdown: (markdown: MarkdownString, codeBlockInfo: CodeBlockInfo | undefined, vulnerabilities?: ChatVulnerability[]) => void,
 		private readonly _emitCodeblock: (codeblock: CodeBlock) => void,
 		private readonly _lineProcessor?: LineProcessor,
+		/**
+		 * Called when a code block's file path is resolved after its opening fence was already emitted,
+		 * so the resource can be reported without emitting the fence again.
+		 */
+		private readonly _emitCodeblockResource?: (codeBlockInfo: CodeBlockInfo) => void,
 	) {
 	}
 
@@ -273,11 +285,18 @@ export class CodeBlockProcessor {
 					codeBlock.info.resource = this._resolveCodeblockPath(filePath);
 				}
 				this._state = State.LineAfterFilePath;
-				this._emitMarkdown(codeBlock.firstLine, codeBlock.info, codeBlock.vulnerabilities);
+				if (codeBlock.firstLineEmitted) {
+					// The fence was flushed before the file path was known: report the resource on its own
+					if (codeBlock.info.resource) {
+						this._emitCodeblockResource?.(codeBlock.info);
+					}
+				} else {
+					this._emitFirstLine(codeBlock);
+				}
 				return;
 			} else {
 				this._state = State.InCodeBlock;
-				this._emitMarkdown(codeBlock.firstLine, codeBlock.info, codeBlock.vulnerabilities);
+				this._emitFirstLine(codeBlock);
 				// this was a normal line, not a file path. Continue handling the line
 			}
 		} else if (this._state === State.LineAfterFilePath) {
@@ -347,8 +366,16 @@ export class CodeBlockProcessor {
 			this._lastIncompleteLine = undefined;
 		}
 		if (this._state === State.LineAfterFence && this._currentBlock) {
-			this._emitMarkdown(this._currentBlock.firstLine, this._currentBlock.info, this._currentBlock.vulnerabilities);
+			this._emitFirstLine(this._currentBlock);
 		}
+	}
+
+	private _emitFirstLine(codeBlock: NonNullable<typeof this._currentBlock>): void {
+		if (codeBlock.firstLineEmitted) {
+			return;
+		}
+		codeBlock.firstLineEmitted = true;
+		this._emitMarkdown(codeBlock.firstLine, codeBlock.info, codeBlock.vulnerabilities);
 	}
 }
 
