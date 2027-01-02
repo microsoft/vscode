@@ -48,6 +48,7 @@ import { URI } from '../../../base/common/uri.js';
 import { ArtifactIntegrationServer, isArtifactIntegrationRequest } from '../../artifactIntegrations/common/artifactIntegrationProtocol.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
+import { createFileSystemProviderError, FileSystemProviderErrorCode } from '../../files/common/files.js';
 import { ILogService } from '../../log/common/log.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AHPFileSystemProvider } from '../common/agentHostFileSystemProvider.js';
@@ -179,6 +180,7 @@ const CLIENT_PING_INTERVAL = 10_000;
 const CLIENT_LIVENESS_TIMEOUT = 20_000;
 
 const CLIENT_ACTION_ACKNOWLEDGEMENT_TIMEOUT = 30_000;
+const CLIENT_RESOURCE_RESOLVE_TIMEOUT = 30_000;
 /** The longest a client's decisions request runs, and how long past its own timeout the host waits for the runtime. */
 const MAX_DECISIONS_TIMEOUT_MS = 30_000;
 const DECISIONS_TIMEOUT_GRACE_MS = 5_000;
@@ -3292,22 +3294,25 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	 * Sends a JSON-RPC request over one connection and waits for its response.
 	 * Rejects without sending once the connection has ended, and rejects a
 	 * pending request when the connection ends or the server is disposed.
-	 * With a `timeout`, it also stops waiting after that many milliseconds
-	 * and forgets the request.
+	 * A deadline also forgets unanswered requests. Client metadata lookups
+	 * have a default deadline because plugin sync waits for every client.
 	 */
-	private _sendReverseRequestToConnection<T>(client: IConnectedClient, method: string, params: unknown, timeout?: number): Promise<T> {
+	private _sendReverseRequestToConnection<T>(client: IConnectedClient, method: string, params: unknown, timeoutMs?: number): Promise<T> {
 		const record = this._clients.get(client.clientId);
 		if (record?.state !== 'active' || !record.connections.includes(client)) {
 			return Promise.reject(new Error(`Client ${client.clientId} disconnected`));
 		}
 		const checkAuthorization = this._captureRelayAuthorization(client);
 		const id = ++this._reverseRequestId;
+		const isResourceResolve = method === 'resourceResolve';
+		const timeout = timeoutMs ?? (isResourceResolve ? CLIENT_RESOURCE_RESOLVE_TIMEOUT : undefined);
 		return new Promise<T>((resolve, reject) => {
 			const deadline = timeout === undefined ? undefined : disposableTimeout(() => {
 				if (this._pendingReverseRequests.delete(id)) {
-					reject(new Error(`Client ${client.clientId} did not respond to '${method}' within ${timeout}ms`));
+					const message = `Client ${client.clientId} did not respond to '${method}' within ${timeout}ms`;
+					reject(isResourceResolve ? createFileSystemProviderError(message, FileSystemProviderErrorCode.Unavailable) : new Error(message));
 				}
-			}, timeout);
+			}, timeout, this._store);
 			this._pendingReverseRequests.set(id, {
 				client,
 				resolve: value => {

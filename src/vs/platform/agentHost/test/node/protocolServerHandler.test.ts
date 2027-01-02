@@ -13780,6 +13780,31 @@ suite('ProtocolServerHandler', () => {
 		});
 	});
 
+	test('an unanswered client resourceResolve times out without disconnecting the client or expiring a permission prompt', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const transport = connectClient('remote-client', undefined, undefined, {
+			'vscode.clientConnectionKind': AgentHostClientConnectionKind.RemoteExtensionHost,
+		}, AgentHostTransportKind.WebSocket);
+		const plugin = agentHostUri('remote-client', '/opt/plugin');
+		const permission = fileSystemProvider.requestResourceAccess(plugin, { read: true });
+		const lookup = fileSystemProvider.stat(plugin);
+		await assert.rejects(raceTimeout(lookup, 31_000), { code: FileSystemProviderErrorCode.Unavailable, message: /resourceResolve/ });
+
+		const first = findRequest(transport.sent, 'resourceResolve');
+		const prompt = findRequest(transport.sent, 'resourceRequest');
+		assert.ok(first && prompt);
+		transport.simulateMessage({ jsonrpc: '2.0', id: prompt.id, result: {} });
+		await permission;
+
+		const nextRequest = Event.toPromise(Event.filter(transport.onDidSend, msg => isJsonRpcRequest(msg) && msg.method === 'resourceResolve'));
+		const retry = fileSystemProvider.stat(plugin);
+		const next = await nextRequest;
+		assert.ok(isJsonRpcRequest(next));
+		transport.simulateMessage({ jsonrpc: '2.0', id: first.id, result: { uri: 'file:///opt/plugin', type: ResourceType.File } });
+		await timeout(29_999);
+		transport.simulateMessage({ jsonrpc: '2.0', id: next.id, result: { uri: 'file:///opt/plugin', type: ResourceType.Directory } });
+		assert.strictEqual((await retry).type, FileType.Directory);
+	}));
+
 	test('reconnect re-registers the reverse-RPC filesystem authority', async () => {
 		// The server-side filesystem provider talks back to the client via
 		// reverse-RPC (e.g. `resourceList`). If the authority is not
