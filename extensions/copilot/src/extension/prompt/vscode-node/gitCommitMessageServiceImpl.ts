@@ -32,7 +32,8 @@ export class GitCommitMessageServiceImpl implements IGitCommitMessageService {
 	private readonly _commitMessages = new Map<string, Map<string, CommitMessage>>();
 
 	private readonly _disposables = new DisposableStore();
-	private readonly _repositoryDisposables = new DisposableMap<Repository>();
+	// The Git extension hands out a new object for each event, so the root of the repository is the key.
+	private readonly _repositoryDisposables = new DisposableMap<string>();
 
 	constructor(
 		@IGitExtensionService private readonly _gitExtensionService: IGitExtensionService,
@@ -194,12 +195,12 @@ export class GitCommitMessageServiceImpl implements IGitCommitMessageService {
 
 	private _onDidOpenRepository(repository: Repository): void {
 		if (typeof repository.onDidCommit !== undefined) {
-			this._repositoryDisposables.set(repository, repository.onDidCommit(() => this._onDidCommit(repository), this));
+			this._repositoryDisposables.set(repository.rootUri.toString(), repository.onDidCommit(() => this._onDidCommit(repository), this));
 		}
 	}
 
 	private _onDidCloseRepository(repository: Repository): void {
-		this._repositoryDisposables.deleteAndDispose(repository);
+		this._repositoryDisposables.deleteAndDispose(repository.rootUri.toString());
 		this._commitMessages.delete(repository.rootUri.toString());
 	}
 
