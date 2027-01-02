@@ -2462,7 +2462,7 @@ export interface IAbstractTreeOptionsUpdate<T> extends ITreeRendererOptions<T> {
 	readonly scrollByPage?: boolean;
 	readonly mouseWheelScrollSensitivity?: number;
 	readonly fastScrollSensitivity?: number;
-	readonly expandOnDoubleClick?: boolean;
+	readonly expandOnDoubleClick?: boolean | ((e: T) => boolean);
 	readonly expandOnlyOnTwistieClick?: boolean | ((e: T) => boolean);
 	readonly collapseRecursive?: boolean;
 	readonly enableStickyScroll?: boolean;
@@ -2685,7 +2685,7 @@ class TreeNodeListMouseController<T, TFilterData, TRef> extends MouseController<
 				return super.onViewPointer(e);
 			}
 
-			if (!this.tree.expandOnDoubleClick && e.browserEvent.detail === 2) {
+			if (!this.shouldExpandOnDoubleClick(node.element) && e.browserEvent.detail === 2) {
 				return super.onViewPointer(e);
 			}
 		} else {
@@ -2731,8 +2731,9 @@ class TreeNodeListMouseController<T, TFilterData, TRef> extends MouseController<
 
 	protected override onDoubleClick(e: IListMouseEvent<ITreeNode<T, TFilterData>>): void {
 		const onTwistie = (e.browserEvent.target as HTMLElement).classList.contains('monaco-tl-twistie');
+		const element = e.element?.element;
 
-		if (onTwistie || !this.tree.expandOnDoubleClick) {
+		if (onTwistie || !element || !this.shouldExpandOnDoubleClick(element)) {
 			return;
 		}
 
@@ -2741,6 +2742,11 @@ class TreeNodeListMouseController<T, TFilterData, TRef> extends MouseController<
 		}
 
 		super.onDoubleClick(e);
+	}
+
+	private shouldExpandOnDoubleClick(element: T): boolean {
+		const expandOnDoubleClick = this.tree.expandOnDoubleClick;
+		return typeof expandOnDoubleClick === 'function' ? expandOnDoubleClick(element) : expandOnDoubleClick;
 	}
 
 	// to make sure dom focus is not stolen (for example with context menu)
@@ -2928,7 +2934,7 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 	get onDidChangeFindPattern(): Event<string> { return this.findController ? this.findController.onDidChangePattern : Event.None; }
 
-	get expandOnDoubleClick(): boolean { return typeof this._options.expandOnDoubleClick === 'undefined' ? true : this._options.expandOnDoubleClick; }
+	get expandOnDoubleClick(): boolean | ((e: T) => boolean) { return typeof this._options.expandOnDoubleClick === 'undefined' ? true : this._options.expandOnDoubleClick; }
 	get expandOnlyOnTwistieClick(): boolean | ((e: T) => boolean) { return typeof this._options.expandOnlyOnTwistieClick === 'undefined' ? true : this._options.expandOnlyOnTwistieClick; }
 
 	private readonly _onDidUpdateOptions = new Emitter<IAbstractTreeOptions<T, TFilterData>>();

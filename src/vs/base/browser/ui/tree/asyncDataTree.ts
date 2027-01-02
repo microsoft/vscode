@@ -477,6 +477,11 @@ function asObjectTreeOptions<TInput, T, TFilterData>(options?: IAsyncDataTreeOpt
 		},
 		stickyScrollNodeSourceRangeProvider: options.stickyScrollNodeSourceRangeProvider && ((e, defaultRange) => options.stickyScrollNodeSourceRangeProvider!(e.element as T, defaultRange)),
 		sorter: undefined,
+		expandOnDoubleClick: typeof options.expandOnDoubleClick === 'undefined' ? undefined : (
+			typeof options.expandOnDoubleClick !== 'function' ? options.expandOnDoubleClick : (
+				((e: IAsyncDataTreeNode<TInput, T>) => (options.expandOnDoubleClick as ((e: T) => boolean))(e.element as T)) as ((e: unknown) => boolean)
+			)
+		),
 		expandOnlyOnTwistieClick: typeof options.expandOnlyOnTwistieClick === 'undefined' ? undefined : (
 			typeof options.expandOnlyOnTwistieClick !== 'function' ? options.expandOnlyOnTwistieClick : (
 				((e: IAsyncDataTreeNode<TInput, T>) => (options.expandOnlyOnTwistieClick as ((e: T) => boolean))(e.element as T)) as ((e: unknown) => boolean)
