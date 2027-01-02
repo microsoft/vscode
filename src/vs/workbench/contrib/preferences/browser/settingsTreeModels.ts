@@ -36,6 +36,7 @@ export interface ISettingsEditorViewState {
 	tagFilters?: Set<string>;
 	extensionFilters?: Set<string>;
 	featureFilters?: Set<string>;
+	excludedFeatureFilters?: Set<string>;
 	idFilters?: Set<string>;
 	languageFilter?: string;
 	categoryFilter?: SettingsTreeGroupElement;
@@ -532,25 +533,25 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 		return Array.from(extensionFilters).some(extensionId => extensionId.toLowerCase() === this.setting.extensionInfo!.id.toLowerCase());
 	}
 
-	matchesAnyFeature(featureFilters?: Set<string>): boolean {
-		if (!featureFilters || !featureFilters.size) {
+	matchesAnyFeature(featureFilters?: Set<string>, excludedFeatureFilters?: Set<string>): boolean {
+		if (excludedFeatureFilters) {
+			for (const filter of excludedFeatureFilters) {
+				if (this.matchesFeature(filter)) {
+					return false;
+				}
+			}
+		}
+
+		if (!featureFilters?.size) {
 			return true;
 		}
 
-		// Positive filters are alternatives. Any matching exclusion takes precedence.
-		let hasIncludes = false;
-		let included = false;
 		for (const filter of featureFilters) {
-			if (filter.startsWith('-')) {
-				if (this.matchesFeature(filter.slice(1))) {
-					return false;
-				}
-			} else {
-				hasIncludes = true;
-				included ||= this.matchesFeature(filter);
+			if (this.matchesFeature(filter)) {
+				return true;
 			}
 		}
-		return !hasIncludes || included;
+		return false;
 	}
 
 	private matchesFeature(filter: string): boolean {
@@ -1226,7 +1227,7 @@ export class SearchResultModel extends SettingsTreeModel {
 				&& child.matchesScope(this._viewState.settingsTarget, isRemote)
 				&& child.matchesAnyExtension(this._viewState.extensionFilters)
 				&& child.matchesAnyId(this._viewState.idFilters)
-				&& child.matchesAnyFeature(this._viewState.featureFilters)
+				&& child.matchesAnyFeature(this._viewState.featureFilters, this._viewState.excludedFeatureFilters)
 				&& child.matchesAllLanguages(this._viewState.languageFilter)) {
 				newChildren.push(child);
 			} else {
@@ -1282,12 +1283,13 @@ export interface IParsedQuery {
 	extensionFilters: string[];
 	idFilters: string[];
 	featureFilters: string[];
+	excludedFeatureFilters?: string[];
 	languageFilter: string | undefined;
 }
 
-const tagRegex = /(^|\s)@tag:("([^"]*)"|[^"]\S*)/g;
-const extensionRegex = /(^|\s)@ext:("([^"]*)"|[^"]\S*)?/g;
-const featureRegex = /(^|\s)@feature:("([^"]*)"|[^"]\S*)?/g;
+const tagRegex = /(^|\s)@tag:("([^"]*)"|(?!\s-@feature:)[^"]\S*)/g;
+const extensionRegex = /(^|\s)@ext:("([^"]*)"|(?!\s-@feature:)[^"]\S*)?/g;
+const featureRegex = /(^|\s)@feature:("([^"]*)"|(?!\s-@feature:)[^"]\S*)?/g;
 const excludedFeatureRegex = /(^|\s)-@feature:("([^"]*)"|[^"\s]\S*)?/g;
 const idRegex = /(^|\s)@id:("([^"]*)"|[^"]\S*)?/g;
 const languageRegex = /(^|\s)@lang:("([^"]*)"|[^"]\S*)?/g;
@@ -1346,7 +1348,6 @@ export function parseQuery(query: string): IParsedQuery {
 	query = getTagsForType(query, extensionRegex, extensions);
 	query = getTagsForType(query, featureRegex, features);
 	query = getTagsForType(query, excludedFeatureRegex, excludedFeatures);
-	features.push(...excludedFeatures.map(feature => '-' + feature));
 	query = getTagsForType(query, idRegex, ids);
 
 	if (ENABLE_LANGUAGE_FILTER) {
@@ -1360,6 +1361,7 @@ export function parseQuery(query: string): IParsedQuery {
 		tags,
 		extensionFilters: extensions,
 		featureFilters: features,
+		...(excludedFeatures.length ? { excludedFeatureFilters: excludedFeatures } : {}),
 		idFilters: ids,
 		languageFilter: langs.length ? langs[0] : undefined,
 		query,
