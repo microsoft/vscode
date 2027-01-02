@@ -12,7 +12,7 @@ import { ForcePushMode, GitErrorCodes, RefType, Status } from './api/git.constan
 import { Git, GitError, Repository as GitRepository, Stash, Worktree } from './git';
 import { Model } from './model';
 import { GitResourceGroup, Repository, Resource, ResourceGroupType } from './repository';
-import { DiffEditorSelectionHunkToolbarContext, LineChange, applyLineChanges, getIndexDiffInformation, getModifiedRange, getWorkingTreeDiffInformation, intersectDiffWithRange, invertLineChange, toLineChanges, toLineRanges, compareLineChanges } from './staging';
+import { DiffEditorSelectionHunkToolbarContext, LineChange, applyLineChanges, getChangesToRevert, getIndexDiffInformation, getModifiedRange, getWorkingTreeDiffInformation, intersectDiffWithRange, invertLineChange, toLineChanges, toLineRanges, compareLineChanges } from './staging';
 import { fromGitUri, toGitUri, isGitUri, toMergeUris, toMultiFileDiffEditorUris } from './uri';
 import { coalesce, DiagnosticSeverityConfig, dispose, fromNow, getHistoryItemDisplayName, getStashDescription, grep, isDefined, isDescendant, isLinuxSnap, isRemote, isWindows, pathEquals, relativePath, subject, toDiagnosticSeverity, truncate } from './util';
 import { GitTimelineItem } from './timelineProvider';
@@ -2006,7 +2006,7 @@ export class CommandCenter {
 			return;
 		}
 
-		await this._revertChanges(textEditor, [...changes.slice(0, index), ...changes.slice(index + 1)]);
+		await this._revertChanges(textEditor, [changes[index]]);
 
 		const firstStagedLine = changes[index].modifiedStartLineNumber;
 		textEditor.selections = [new Selection(firstStagedLine, 0, firstStagedLine, 0)];
@@ -2025,31 +2025,35 @@ export class CommandCenter {
 			return;
 		}
 
+		if (workingTreeDiffInformation.isStale) {
+			window.showInformationMessage(l10n.t('The file has changed. Wait for the diff to update and try again.'));
+			return;
+		}
+
 		const workingTreeLineChanges = toLineChanges(workingTreeDiffInformation);
 
 		this.logger.trace(`[CommandCenter][revertSelectedRanges] diffInformation: ${JSON.stringify(workingTreeDiffInformation)}`);
 		this.logger.trace(`[CommandCenter][revertSelectedRanges] diffInformation changes: ${JSON.stringify(workingTreeLineChanges)}`);
 
-		const modifiedDocument = textEditor.document;
 		const selections = textEditor.selections;
-		const selectedChanges = workingTreeLineChanges.filter(change => {
-			const modifiedRange = getModifiedRange(modifiedDocument, change);
-			return selections.every(selection => !selection.intersection(modifiedRange));
-		});
+		const selectedChanges = getChangesToRevert(textEditor.document, workingTreeLineChanges, selections);
+		if (!selectedChanges) {
+			window.showInformationMessage(l10n.t('Select the entire change to revert a replacement with different numbers of lines.'));
+			return;
+		}
 
-		if (selectedChanges.length === workingTreeLineChanges.length) {
+		if (!selectedChanges.length) {
 			window.showInformationMessage(l10n.t('The selection range does not contain any changes.'));
 			return;
 		}
 
 		this.logger.trace(`[CommandCenter][revertSelectedRanges] selectedChanges: ${JSON.stringify(selectedChanges)}`);
 
-		const selectionsBeforeRevert = textEditor.selections;
-		await this._revertChanges(textEditor, selectedChanges);
-		textEditor.selections = selectionsBeforeRevert;
+		await this._revertChanges(textEditor, selectedChanges, workingTreeDiffInformation.original);
+		textEditor.selections = selections;
 	}
 
-	private async _revertChanges(textEditor: TextEditor, changes: LineChange[]): Promise<void> {
+	private async _revertChanges(textEditor: TextEditor, changes: LineChange[], originalUri?: Uri): Promise<void> {
 		const modifiedDocument = textEditor.document;
 		const modifiedUri = modifiedDocument.uri;
 
@@ -2057,18 +2061,27 @@ export class CommandCenter {
 			return;
 		}
 
-		const originalUri = toGitUri(modifiedUri, '~');
-		const originalDocument = await workspace.openTextDocument(originalUri);
+		const version = modifiedDocument.version;
+		const originalDocument = await workspace.openTextDocument(originalUri ?? toGitUri(modifiedUri, '~'));
+		if (modifiedDocument.version !== version) {
+			window.showInformationMessage(l10n.t('The file has changed. Wait for the diff to update and try again.'));
+			return;
+		}
+
 		const visibleRangesBeforeRevert = textEditor.visibleRanges;
-		const result = applyLineChanges(originalDocument, modifiedDocument, changes);
+		const result = applyLineChanges(modifiedDocument, originalDocument, changes.map(invertLineChange));
 
 		const edit = new WorkspaceEdit();
 		edit.replace(modifiedUri, new Range(new Position(0, 0), modifiedDocument.lineAt(modifiedDocument.lineCount - 1).range.end), result);
-		workspace.applyEdit(edit);
+		if (!await workspace.applyEdit(edit)) {
+			window.showErrorMessage(l10n.t('Could not revert the selected changes.'));
+			return;
+		}
 
 		await modifiedDocument.save();
-
-		textEditor.revealRange(visibleRangesBeforeRevert[0]);
+		if (visibleRangesBeforeRevert.length) {
+			textEditor.revealRange(visibleRangesBeforeRevert[0]);
+		}
 	}
 
 	@command('git.unstage')

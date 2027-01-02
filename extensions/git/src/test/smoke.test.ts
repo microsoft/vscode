@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, env, EventEmitter, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
+import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, Selection, TextDocument, extensions, env, EventEmitter, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
 import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -13,7 +13,8 @@ import * as sinon from 'sinon';
 import type { GitExtension, API, Repository } from '../api/git';
 import { Status } from '../api/git.constants';
 import { AutoFetcher } from '../autofetch';
-import { eventToPromise, pathEquals } from '../util';
+import { eventToPromise, filterEvent, pathEquals } from '../util';
+import { getWorkingTreeDiffInformation } from '../staging';
 import { Git, findGit } from '../git';
 import { GitIgnoreDecorationProvider } from '../decorationProvider';
 import type { GitExtensionImpl } from '../api/extension';
@@ -186,6 +187,92 @@ suite('git smoke test', function () {
 			}
 			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 		}
+	});
+
+	suite('Revert Selected Ranges', () => {
+		async function revert(name: string, staged: string, modified: string, selections: Selection[]) {
+			const target = file(name);
+			try {
+				fs.writeFileSync(target, staged);
+				await repository.add([target]);
+				fs.writeFileSync(target, modified);
+				await repository.status();
+
+				const editor = await window.showTextDocument(uri(name));
+				const hasChanges = () => !!getWorkingTreeDiffInformation(editor)?.changes.length;
+				if (!hasChanges()) {
+					await eventToPromise(filterEvent(window.onDidChangeTextEditorDiffInformation, e => e.textEditor === editor && hasChanges()));
+				}
+				editor.selections = selections;
+				await commands.executeCommand('git.revertSelectedRanges');
+				return {
+					text: editor.document.getText(),
+					saved: !editor.document.isDirty && fs.readFileSync(target, 'utf8') === editor.document.getText(),
+					index: cp.execFileSync('git', ['show', `:${name}`], { cwd, encoding: 'utf8' })
+				};
+			} finally {
+				await commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+				cp.execFileSync('git', ['reset', '-q', 'HEAD', '--', name], { cwd });
+				await fs.promises.rm(target, { force: true });
+				await repository.status();
+			}
+		}
+
+		test('reverts only the selected line of adjacent replacements', async () => {
+			const index = 'start\nred\ngreen\nblue\nend\n';
+			const result = await revert('adjacent.txt', index, 'start\nRED\nGREEN\nBLUE\nend\n', [new Selection(2, 0, 3, 0)]);
+			assert.deepStrictEqual(result, { text: 'start\nRED\ngreen\nBLUE\nend\n', saved: true, index });
+		});
+
+		test('combines selections that overlap when expanded to lines', async () => {
+			const index = 'start\nred\ngreen\nblue\ngold\nend\n';
+			const result = await revert('overlap.txt', index, 'start\nRED\nGREEN\nBLUE\nGOLD\nend\n', [new Selection(1, 1, 2, 1), new Selection(2, 3, 3, 1)]);
+			assert.deepStrictEqual(result, { text: 'start\nred\ngreen\nblue\nGOLD\nend\n', saved: true, index });
+		});
+
+		test('reverts disjoint cursors in one insertion without losing the other lines', async () => {
+			const index = 'start\nend';
+			const result = await revert('inserted.txt', index, 'start\none\ntwo\nthree\nend', [new Selection(3, 1, 3, 1), new Selection(1, 1, 1, 1)]);
+			assert.deepStrictEqual(result, { text: 'start\ntwo\nend', saved: true, index });
+		});
+
+		test('rejects a partial unequal replacement without reverting other selected lines', async () => {
+			const index = 'start\nold\nkeep\none\nend\n';
+			const text = 'start\nnew\nkeep\nfirst\nsecond\nend\n';
+			const message = sinon.stub(window, 'showInformationMessage').resolves(undefined);
+			try {
+				const result = await revert('partial.txt', index, text, [new Selection(1, 1, 1, 1), new Selection(3, 0, 4, 0)]);
+				assert.deepStrictEqual({ ...result, message: message.firstCall?.args[0] }, {
+					text, saved: true, index, message: 'Select the entire change to revert a replacement with different numbers of lines.'
+				});
+			} finally {
+				message.restore();
+			}
+		});
+
+		test('reverts a fully selected unequal replacement and leaves unrelated changes alone', async () => {
+			const index = 'start\nold\nkeep\none\nend\n';
+			const result = await revert('full.txt', index, 'start\nnew\nkeep\nfirst\nsecond\nend\n', [new Selection(3, 0, 5, 0)]);
+			assert.deepStrictEqual(result, { text: 'start\nnew\nkeep\none\nend\n', saved: true, index });
+		});
+
+		test('Select All reverts appended lines including the final newline', async () => {
+			const index = 'a';
+			const result = await revert('append.txt', index, 'a\nb\n', [new Selection(0, 0, 2, 0)]);
+			assert.deepStrictEqual(result, { text: index, saved: true, index });
+		});
+
+		test('Select All covers a replacement ending with a new final newline', async () => {
+			const index = 'keep\nold';
+			const result = await revert('replace.txt', index, 'keep\nnew\n', [new Selection(0, 0, 2, 0)]);
+			assert.deepStrictEqual(result, { text: index, saved: true, index });
+		});
+
+		test('restores a deletion at the end of the file without reverting an earlier edit', async () => {
+			const index = 'old\nkeep\nlast';
+			const result = await revert('deleted.txt', index, 'new\nkeep', [new Selection(1, 4, 1, 4)]);
+			assert.deepStrictEqual(result, { text: 'new\nkeep\nlast', saved: true, index });
+		});
 	});
 
 	test('reflects working tree changes', async function () {
