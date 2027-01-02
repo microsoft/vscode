@@ -16,6 +16,7 @@ import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -255,5 +256,28 @@ suite('Find Provider - ExplorerView', () => {
 		assert.strictEqual(find(root, 'bb')?.isMarkedAsFiltered(), false);
 
 		disposables.dispose();
+	});
+
+	test('does not keep the highlighted folders of a previous search', async () => {
+		const rerendered: string[] = [];
+		const tree = upcastPartial<WorkbenchCompressibleAsyncDataTree<ExplorerItem | ExplorerItem[], ExplorerItem, FuzzyScore>>({
+			hasNode: () => true,
+			// Read the matches of each rendered folder like the explorer renderer
+			rerender: item => rerendered.push(`${item!.name}: ${findProvider.highlightTree.get(item!)}`),
+		});
+		const findProvider: ExplorerFindProvider = instantiationService.createInstance(ExplorerFindProvider, upcastPartial<FilesFilter>({ isIgnored: () => false }), () => tree);
+		const search = (pattern: string) => findProvider.find(pattern, { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Highlight }, CancellationToken.None);
+
+		await search('bb');
+		const highlighted = rerendered.splice(0);
+		await search('other');
+		const cleared = rerendered.splice(0);
+		await findProvider.endSession();
+
+		assert.deepStrictEqual({ highlighted, cleared, rerendered }, {
+			highlighted: ['b: 3', 'root: 4', 'ab: 1', 'a: 1'],
+			cleared: ['b: 0', 'root: 0', 'ab: 0', 'a: 0'],
+			rerendered: [],
+		});
 	});
 });
