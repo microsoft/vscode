@@ -208,7 +208,7 @@ const mcpSandboxSchema = (allowGrants: boolean): IJSONSchema => ({
 			}
 		},
 		filesystem: {
-			description: localize('app.mcp.json.sandbox.filesystem', "Filesystem access settings for the sandboxed server. Glob patterns are supported for Mac OS only."),
+			description: localize('app.mcp.json.sandbox.filesystem', "Filesystem access settings for the sandboxed server. Glob patterns are supported for macOS only."),
 			type: 'object',
 			additionalProperties: false,
 			properties: {
