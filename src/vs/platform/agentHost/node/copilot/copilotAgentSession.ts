@@ -7419,7 +7419,10 @@ export class CopilotAgentSession extends Disposable {
 		// The request is registered first and the lookup races it, so Stop, disable and abort settle it without waiting for the lookup.
 		if (unverified) {
 			await Promise.race([this._adoptGitHubMcpServerMetadata(request, pending, unverified), result]);
-			if (this._pendingMcpAuthRequests.getMetadata(request.requestId) !== pending) {
+			// Publish only the newest pending request for the server: this one may have been settled during the lookup,
+			// or a request that arrived meanwhile has already published its requirement.
+			const newest = [...this._pendingMcpAuthRequests.entries()].findLast(([, candidate]) => candidate.serverName === request.serverName)?.[1];
+			if (newest !== pending) {
 				return await result;
 			}
 		}

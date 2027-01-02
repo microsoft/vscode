@@ -42884,6 +42884,46 @@ Use the attached image as context.
 			});
 		});
 
+		test('an MCP authentication request that waited for its metadata check does not replace a newer request\'s requirement', async () => {
+			const serverName = 'other';
+			const serverUrl = 'https://other.example/mcp';
+			const { session, runtime, signals, copilotApiService } = await createAgentSession(disposables, { githubToken: 'existing-token' });
+			const lookupStarted = new DeferredPromise<void>();
+			const lookupGate = new DeferredPromise<void>();
+			copilotApiService.resolveApiEndpoint = async () => {
+				lookupStarted.complete();
+				await lookupGate.p;
+				return undefined;
+			};
+
+			// The older request names another resource, so it waits for the lookup. The newer one does not.
+			const older = runtime.handleMcpAuthRequest({
+				requestId: 'auth-older', serverName, serverUrl, reason: 'upscope',
+				resourceMetadata: JSON.stringify({ resource: 'https://api.githubcopilot.com/mcp' }),
+				wwwAuthenticateParams: { scope: 'repo' },
+			}, { sessionId: 'test-session-1' });
+			await lookupStarted.p;
+			const newer = runtime.handleMcpAuthRequest({
+				requestId: 'auth-newer', serverName, serverUrl, reason: 'upscope',
+				wwwAuthenticateParams: { scope: 'repo admin' },
+			}, { sessionId: 'test-session-1' });
+			lookupGate.complete();
+			await timeout(0);
+
+			const published = getActions(signals).flatMap(action => action.type === ActionType.SessionCustomizationUpdated && hasKey(action.customization, { state: true }) && action.customization.state.kind === McpServerStatus.AuthRequired
+				? [action.customization.state.requiredScopes]
+				: []);
+			assert.deepStrictEqual({
+				requiredScopes: published.at(-1),
+				settled: await session.resolveMcpAuthentication({ resource: serverUrl, scopes: ['repo', 'admin'], token: 'token-1' }),
+				results: await Promise.all([older, newer]),
+			}, {
+				requiredScopes: ['repo', 'admin'],
+				settled: true,
+				results: [{ kind: 'token', accessToken: 'token-1' }, { kind: 'token', accessToken: 'token-1' }],
+			});
+		});
+
 		test('the GitHub MCP server keeps its metadata on the account\'s Copilot API endpoint', async () => {
 			const { session, runtime, waitForSignal } = await createAgentSession(disposables, {
 				githubToken: 'existing-token',
