@@ -7,6 +7,7 @@ import assert from 'assert';
 import { spy } from 'sinon';
 import { $, addDisposableListener, append, Dimension, getActiveElement, isHTMLElement, isShadowRoot } from '../../../../../base/browser/dom.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
+import { ActionViewItem } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { Pane, PaneView } from '../../../../../base/browser/ui/splitview/paneview.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Action, toAction } from '../../../../../base/common/actions.js';
@@ -21,7 +22,7 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { DropdownWithPrimaryActionViewItem } from '../../../../../platform/actions/browser/dropdownWithPrimaryActionViewItem.js';
 import { MenuEntryActionViewItem } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { IMenu, IMenuChangeEvent, IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -31,7 +32,9 @@ import { SyncDescriptor } from '../../../../../platform/instantiation/common/des
 import { KeybindingResolver, ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/common/resolvedKeybindingItem.js';
 import { USLayoutResolvedKeybinding } from '../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
-import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneContainer.js';
+import { FilterWidget } from '../../../../browser/parts/views/viewFilter.js';
+import { ViewContainerMenuActions } from '../../../../browser/parts/views/viewMenuActions.js';
+import { ViewPaneContainer, ViewsSubMenu } from '../../../../browser/parts/views/viewPaneContainer.js';
 import { FilterViewPaneContainer } from '../../../../browser/parts/views/viewsViewlet.js';
 import { IViewPaneOptions, ViewPane, ViewPaneShowActions } from '../../../../browser/parts/views/viewPane.js';
 import { IAddedViewDescriptorRef, IViewContainerModel, IViewContainersRegistry, IViewDescriptor, IViewDescriptorService, IViewsRegistry, Extensions as ViewExtensions, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
@@ -97,6 +100,8 @@ suite('ViewPaneContainer', () => {
 		const otherPane = store.add(instantiationService.createInstance(TestViewPane as IConstructorSignature<TestViewPane, [IViewPaneOptions]>, { id: 'test.otherView', title: 'Other' }));
 		pane.render();
 		otherPane.render();
+		pane.setVisible(true);
+		otherPane.setVisible(true);
 		const paneView = store.add(new PaneView(clippedPane));
 		paneView.addPane(pane, 120);
 		paneView.addPane(otherPane, 120);
@@ -311,8 +316,11 @@ suite('ViewPaneContainer', () => {
 		]);
 	});
 
-	function createViewPane() {
+	function createViewPane(menuService?: IMenuService) {
 		const instantiationService = workbenchInstantiationService(undefined, store);
+		if (menuService) {
+			instantiationService.stub(IMenuService, menuService);
+		}
 		const viewContainer: ViewContainer = {
 			id: 'test.viewPaneContainer',
 			title: { value: 'Test', original: 'Test' },
@@ -328,6 +336,8 @@ suite('ViewPaneContainer', () => {
 			override getViewDescriptorById() { return null; }
 			override getViewContainerModel() { return model; }
 			override getViewLocationById() { return ViewContainerLocation.Sidebar; }
+			override getViewContainerLocation() { return ViewContainerLocation.Sidebar; }
+			override readonly onDidChangeContainerLocation = Event.None;
 			override readonly onDidChangeLocation = Event.None;
 		}());
 		const activityService = store.add(instantiationService.createInstance(ActivityService));
@@ -339,8 +349,107 @@ suite('ViewPaneContainer', () => {
 		const pane = store.add(instantiationService.createInstance(TestViewPane as IConstructorSignature<TestViewPane, [IViewPaneOptions]>, { id: 'test.view', title: 'vscode' }));
 		pane.render();
 		instantiationService.stub(IViewsService, new TestViewsService(), 'getActiveViewWithId', (id: string) => id === pane.id ? pane : null);
-		return { instantiationService, pane, activityService };
+		return { instantiationService, pane, activityService, viewContainer };
 	}
+
+	function createTitleMenu(id: MenuId) {
+		const changed = store.add(new Emitter<IMenuChangeEvent>());
+		let actions: (MenuItemAction | SubmenuItemAction)[] = [];
+		const menu: IMenu = {
+			onDidChange: changed.event,
+			getActions: () => [[id === MenuId.ViewTitle ? 'navigation' : '', actions]],
+			dispose: () => { }
+		};
+		const service = new class extends TestMenuService {
+			override createMenu(menuId: MenuId, context: IContextKeyService) {
+				return menuId === id ? menu : super.createMenu(menuId, context);
+			}
+		}();
+		return {
+			service,
+			set(...items: (MenuItemAction | SubmenuItemAction)[]) {
+				actions = items;
+				changed.fire({ menu, isStructuralChange: true, isEnablementChange: false, isToggleChange: false });
+			}
+		};
+	}
+
+	test('only renders the latest view actions when its own header shows, while still notifying the merged title', () => {
+		const menu = createTitleMenu(MenuId.ViewTitle);
+		const { instantiationService, pane } = createViewPane(menu.service);
+		const rendered: string[] = [];
+		const disposed: string[] = [];
+		const titles: string[] = [];
+		const action = (title: string) => instantiationService.createInstance(MenuItemAction, { id: 'test.action', title }, undefined, undefined, undefined, undefined);
+		pane.createActionViewItem = action => {
+			rendered.push(action.label);
+			return new class extends ActionViewItem {
+				constructor() {
+					super(undefined, action, { label: true });
+					this._register(toDisposable(() => disposed.push(action.label)));
+				}
+			}();
+		};
+		store.add(pane.onDidChangeTitleArea(() => {
+			if (!pane.headerVisible) {
+				titles.push(pane.menuActions.getPrimaryActions()[0].label);
+			}
+		}));
+
+		menu.set(action('Before showing'));
+		pane.headerVisible = false;
+		pane.setVisible(true);
+		menu.set(action('Merged'));
+		menu.set(action('Unmerged'));
+		pane.headerVisible = true;
+		pane.headerVisible = true;
+		menu.set(action('Live'));
+		pane.setVisible(false);
+		menu.set(action('Hidden'));
+		const disposedWhileHidden = disposed.slice();
+		menu.set(action('Shown'));
+		pane.setVisible(true);
+		pane.setVisible(true);
+
+		assert.deepStrictEqual({ titles, rendered, disposedWhileHidden }, {
+			titles: ['Merged', 'Unmerged'],
+			rendered: ['Unmerged', 'Live', 'Shown'],
+			disposedWhileHidden: ['Unmerged', 'Live']
+		});
+	});
+
+	test('unmerging reclaims the filter from the container even without a menu change', () => {
+		const { instantiationService, pane } = createViewPane();
+		const filter = store.add(instantiationService.createInstance(FilterWidget, {}));
+		pane.shouldShowFilterInHeader = () => true;
+		pane.getFilterWidget = () => filter;
+		pane.setVisible(true);
+		const header = pane.element.querySelector('.pane-header')!;
+		assert.ok(header.contains(filter.element));
+
+		pane.headerVisible = false;
+		append($('.title-actions'), filter.element);
+		pane.headerVisible = true;
+
+		assert.ok(header.contains(filter.element));
+	});
+
+	test('a container menu that still contributes no actions does not invalidate the merged toolbar', () => {
+		const menu = createTitleMenu(MenuId.ViewContainerTitle);
+		const { instantiationService, pane, viewContainer } = createViewPane(menu.service);
+		const actions = store.add(instantiationService.createInstance(ViewContainerMenuActions, pane.element, viewContainer, undefined));
+		const views = (enabled: boolean) => new SubmenuItemAction({ title: 'Views', submenu: ViewsSubMenu }, undefined, [store.add(new Action('toggle', 'Toggle', '', enabled))]);
+		const updates: string[][] = [];
+		const read = () => [...actions.getPrimaryActions(), ...actions.getSecondaryActions()].map(action => action.label);
+		store.add(actions.onDidChange(() => updates.push(read())));
+		const initial = read();
+		menu.set(views(false));
+		menu.set(views(true));
+		menu.set(views(true));
+		menu.set(views(false));
+		menu.set();
+		assert.deepStrictEqual({ initial, updates }, { initial: [], updates: [['Views'], ['Views'], []] });
+	});
 
 	test('view expansion commands keep the header and only change body visibility on transitions', () => {
 		const { instantiationService, pane } = createViewPane();

@@ -6,24 +6,21 @@
 import assert from 'assert';
 import { Dimension } from '../../../../base/browser/dom.js';
 import { IBoundarySashes } from '../../../../base/browser/ui/sash/sash.js';
+import { IAction, toAction } from '../../../../base/common/actions.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IConstructorSignature, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
-import { TestInstantiationService } from '../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MockKeybindingService } from '../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { TestNotificationService } from '../../../../platform/notification/test/common/testNotificationService.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
-import { NullTelemetryService } from '../../../../platform/telemetry/common/telemetryUtils.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { TestThemeService } from '../../../../platform/theme/test/common/testThemeService.js';
 import { Composite, CompositeDescriptor, CompositeRegistry } from '../../../browser/composite.js';
 import { CompositePart } from '../../../browser/parts/compositePart.js';
 import { NullHoverService } from '../../../../platform/hover/test/browser/nullHoverService.js';
-import { TestLayoutService } from '../workbenchTestServices.js';
-import { TestStorageService } from '../../common/workbenchTestServices.js';
+import { TestLayoutService, workbenchInstantiationService } from '../workbenchTestServices.js';
 
 class TestComposite extends Composite {
 
@@ -38,6 +35,7 @@ class TestComposite extends Composite {
 	}
 
 	readonly actionReads: string[] = [];
+	readonly actions: IAction[] = [];
 	private title = 'Creating';
 
 	override create(parent: HTMLElement): void {
@@ -50,7 +48,7 @@ class TestComposite extends Composite {
 
 	override getActions() {
 		this.actionReads.push(this.title);
-		return [];
+		return this.actions;
 	}
 
 	rename(title: string): void {
@@ -107,7 +105,7 @@ class TestCompositePart extends CompositePart<TestComposite> {
 			undefined,
 			undefined,
 			'testCompositePart',
-			{ hasTitle: false },
+			{ hasTitle: true },
 		);
 	}
 
@@ -119,6 +117,10 @@ class TestCompositePart extends CompositePart<TestComposite> {
 
 	showTestComposite(composite: TestComposite): void {
 		this.showComposite(composite);
+	}
+
+	hideTestComposite(): void {
+		this.hideActiveComposite();
 	}
 
 	removeTestComposite(): boolean {
@@ -152,20 +154,14 @@ suite('CompositePart', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createPart(): TestCompositePart {
-		const storageService = disposables.add(new TestStorageService());
-		const themeService = new TestThemeService();
-		const instantiationService = disposables.add(new TestInstantiationService(new ServiceCollection(
-			[ITelemetryService, NullTelemetryService],
-			[IThemeService, themeService],
-			[IStorageService, storageService],
-		)));
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		const registry = disposables.add(new TestCompositeRegistry());
 		registry.register(new TestCompositeDescriptor());
 		const part = disposables.add(new TestCompositePart(
 			instantiationService,
 			registry,
-			storageService,
-			themeService,
+			instantiationService.get(IStorageService),
+			instantiationService.get(IThemeService),
 			new TestLayoutService(),
 		));
 		part.create(fixture);
@@ -178,6 +174,23 @@ suite('CompositePart', () => {
 		part.showTestComposite(composite);
 		composite.rename('Renamed');
 		assert.deepStrictEqual(composite.actionReads, ['Ready', 'Renamed']);
+	});
+
+	test('restores the title action context when reusing cached actions', () => {
+		const part = createPart();
+		const composite = part.createTestComposite();
+		const resource = URI.file('/pinned.txt');
+		const received: URI[] = [];
+		composite.getActionsContext = () => resource;
+		composite.actions.push(toAction({ id: 'test.action', label: 'Test', run: (uri: URI) => received.push(uri) }));
+
+		part.showTestComposite(composite);
+		fixture.querySelector<HTMLElement>('.title-actions .action-label')!.click();
+		part.hideTestComposite();
+		part.showTestComposite(composite);
+		fixture.querySelector<HTMLElement>('.title-actions .action-label')!.click();
+
+		assert.deepStrictEqual({ received, reads: composite.actionReads }, { received: [resource, resource], reads: ['Ready'] });
 	});
 
 	test('removing a composite disposes its progress scope listeners', () => {

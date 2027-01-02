@@ -388,6 +388,7 @@ export abstract class ViewPane extends Pane implements IView {
 	private progressIndicator?: IProgressIndicator;
 
 	private toolbar?: WorkbenchToolBar;
+	private headerActionsPending = false;
 	private readonly showActions: ViewPaneShowActions;
 	private headerContainer?: HTMLElement;
 	private titleContainer?: HTMLElement;
@@ -456,13 +457,22 @@ export abstract class ViewPane extends Pane implements IView {
 	}
 
 	override set headerVisible(visible: boolean) {
+		const changed = visible !== super.headerVisible;
 		super.headerVisible = visible;
 		this.element.classList.toggle('merged-header', !visible);
+		if (changed && visible) {
+			// The container may have taken the view's filter widget while the header was merged.
+			this.updateActions();
+		}
 	}
 
 	setVisible(visible: boolean): void {
 		if (this._isVisible !== visible) {
 			this._isVisible = visible;
+
+			if (visible && this.headerVisible && this.headerActionsPending) {
+				this.setActions();
+			}
 
 			if (this.isExpanded()) {
 				this._onDidChangeBodyVisibility.fire(visible);
@@ -742,14 +752,25 @@ export abstract class ViewPane extends Pane implements IView {
 	}
 
 	private setActions(): void {
-		if (this.toolbar) {
-			const primaryActions = [...this.menuActions.getPrimaryActions()];
-			if (this.shouldShowFilterInHeader()) {
-				primaryActions.unshift(VIEWPANE_FILTER_ACTION);
-			}
-			this.toolbar.setActions(prepareActions(primaryActions), prepareActions(this.menuActions.getSecondaryActions()));
-			this.toolbar.context = this.getActionsContext();
+		if (!this.toolbar) {
+			return;
 		}
+		if (!this.headerVisible || !this.isVisible()) {
+			// Release stale items once, but leave rendering to the container while merged.
+			if (!this.headerActionsPending && !this.toolbar.isEmpty()) {
+				this.toolbar.setActions([]);
+			}
+			this.headerActionsPending = true;
+			return;
+		}
+
+		this.headerActionsPending = false;
+		const primaryActions = [...this.menuActions.getPrimaryActions()];
+		if (this.shouldShowFilterInHeader()) {
+			primaryActions.unshift(VIEWPANE_FILTER_ACTION);
+		}
+		this.toolbar.setActions(prepareActions(primaryActions), prepareActions(this.menuActions.getSecondaryActions()));
+		this.toolbar.context = this.getActionsContext();
 	}
 
 	private updateActionsVisibility(): void {

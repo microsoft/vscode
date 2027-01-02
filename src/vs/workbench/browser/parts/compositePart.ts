@@ -355,14 +355,12 @@ export abstract class CompositePart<T extends Composite, MementoType extends obj
 		const primaryActions: IAction[] = composite?.getActions().slice(0) || [];
 		const secondaryActions: IAction[] = composite?.getSecondaryActions().slice(0) || [];
 
-		// Update context
-		if (this.toolBar) {
-			this.toolBar.context = this.actionsContextProvider();
-		}
-
-		// Return fn to set into toolbar
 		return () => {
-			this.toolBar?.setActions(prepareActions(primaryActions), prepareActions(secondaryActions), menuIds);
+			if (this.toolBar) {
+				// Hiding the composite clears the context even when its actions remain cached.
+				this.toolBar.context = this.actionsContextProvider();
+				this.toolBar.setActions(prepareActions(primaryActions), prepareActions(secondaryActions), menuIds);
+			}
 			this.titleArea?.classList.toggle('has-actions', primaryActions.length > 0 || secondaryActions.length > 0);
 		};
 	}

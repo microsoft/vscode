@@ -130,15 +130,10 @@ export abstract class PaneComposite<MementoType extends object = object> extends
 		const viewsSubmenuActionIndex = menuActions.findIndex(action => action instanceof SubmenuItemAction && action.item.submenu === ViewsSubMenu);
 		if (viewsSubmenuActionIndex !== -1) {
 			const viewsSubmenuAction = <SubmenuItemAction>menuActions[viewsSubmenuActionIndex];
-			if (viewsSubmenuAction.actions.some(({ enabled }) => enabled)) {
-				if (menuActions.length === 1 && viewPaneActions.length === 0) {
-					menuActions = viewsSubmenuAction.actions.slice();
-				} else if (viewsSubmenuActionIndex !== 0) {
-					menuActions = [viewsSubmenuAction, ...menuActions.slice(0, viewsSubmenuActionIndex), ...menuActions.slice(viewsSubmenuActionIndex + 1)];
-				}
-			} else {
-				// Remove views submenu if none of the actions are enabled
-				menuActions.splice(viewsSubmenuActionIndex, 1);
+			if (menuActions.length === 1 && viewPaneActions.length === 0) {
+				menuActions = viewsSubmenuAction.actions.slice();
+			} else if (viewsSubmenuActionIndex !== 0) {
+				menuActions = [viewsSubmenuAction, ...menuActions.slice(0, viewsSubmenuActionIndex), ...menuActions.slice(viewsSubmenuActionIndex + 1)];
 			}
 		}
 
