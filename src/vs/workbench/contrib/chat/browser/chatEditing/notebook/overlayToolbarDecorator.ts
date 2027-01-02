@@ -65,6 +65,9 @@ export class OverlayToolbarDecorator extends Disposable {
 			});
 
 			const removeOverlay = () => {
+				if (editor.isDisposed) {
+					return;
+				}
 				editor.changeCellOverlays(accessor => {
 					if (overlayId) {
 						accessor.removeOverlay(overlayId);
