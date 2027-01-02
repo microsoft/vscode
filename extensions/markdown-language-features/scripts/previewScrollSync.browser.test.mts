@@ -129,7 +129,6 @@ it('does not scroll the editor or the preview when content with a Mermaid diagra
 		</head>
 		<body class="vscode-body scrollBeyondLastLine">
 			<script>${escapeScript(await bundlePreviewScript('index.ts'))}</script>
-			<script async type="module" src="/mermaid/index.js"></script>
 		</body>
 		</html>`;
 
@@ -144,6 +143,10 @@ it('does not scroll the editor or the preview when content with a Mermaid diagra
 					: route.fulfill({ status: 404 });
 		});
 		await page.goto('https://preview.test/');
+		// Check the first paint before loading the Mermaid renderer.
+		assert.match(await page.locator('.mermaid').textContent() ?? '', /graph LR/);
+		assert.doesNotMatch(await page.locator('body').innerText(), /graph LR/);
+		await page.addScriptTag({ type: 'module', url: '/mermaid/index.js' });
 		await page.locator('.mermaid svg').waitFor();
 		// Scroll reporting resumes 200ms after the content settles, and scroll events are throttled by 50ms.
 		const settle = () => page.waitForTimeout(400);
