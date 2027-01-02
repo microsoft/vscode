@@ -9,7 +9,14 @@ import { promises } from 'fs';
 import { FileAccess } from '../../../base/common/network.js';
 import { htmlAttributeEncodeValue } from '../../../base/common/strings.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
-import { createNlsUrl, createScriptNonce, createWorkbenchContentSecurityPolicy, isSafeBasePath, renderWorkbenchTemplate } from '../../node/webClientServer.js';
+import type * as http from 'http';
+import { VSBuffer, newWriteableBufferStream } from '../../../base/common/buffer.js';
+import { URI } from '../../../base/common/uri.js';
+import { IRequestContext, IRequestOptions } from '../../../base/parts/request/common/request.js';
+import { IProductService } from '../../../platform/product/common/productService.js';
+import { IRequestService } from '../../../platform/request/common/request.js';
+import { ServerConnectionToken, ServerConnectionTokenType } from '../../node/serverConnectionToken.js';
+import { WebClientServer, createNlsUrl, createScriptNonce, createWorkbenchContentSecurityPolicy, isSafeBasePath, renderWorkbenchTemplate } from '../../node/webClientServer.js';
 
 /**
  * Decodes the five entities produced by `htmlAttributeEncodeValue`, the same way a browser
@@ -178,5 +185,50 @@ suite('WebClientServer', () => {
 			false,
 			false
 		]);
+	});
+
+	suite('web extension resource', () => {
+
+		async function request(resourcePath: string): Promise<{ status: number; upstreamUrls: string[] }> {
+			const upstreamUrls: string[] = [];
+			const requestService = {
+				request: async (options: IRequestOptions): Promise<IRequestContext> => {
+					upstreamUrls.push(options.url!);
+					const stream = newWriteableBufferStream();
+					stream.end(VSBuffer.fromString('{}'));
+					return { res: { headers: {}, statusCode: 200 }, stream };
+				}
+			} as Partial<IRequestService> as IRequestService;
+			const productService = { extensionsGallery: { resourceUrlTemplate: 'https://{publisher}.vscode-unpkg.net/{publisher}/{name}/{version}/{path}' } } as Partial<IProductService> as IProductService;
+			const server = new WebClientServer(
+				new ServerConnectionToken(ServerConnectionTokenType.None), '/', '/',
+				undefined!, { error() { } } as never, requestService, productService, undefined!);
+
+			let status = 0;
+			const res = { writeHead: (code: number) => { status = code; }, end: () => { } } as Partial<http.ServerResponse> as http.ServerResponse;
+			await server.handle({ headers: {} } as http.IncomingMessage, res, new URL('http://localhost/'), `/web-extension-resource/${resourcePath}`);
+			return { status, upstreamUrls };
+		}
+
+		test('proxies resources whose authority matches the template', async () => {
+			assert.deepStrictEqual(await request('vscodevim.vscode-unpkg.net/vscodevim/vim/1.33.1/extension/package.json'), {
+				status: 200,
+				upstreamUrls: [URI.parse('https://vscodevim.vscode-unpkg.net/vscodevim/vim/1.33.1/extension/package.json').toString(true)]
+			});
+		});
+
+		test('rejects mismatched authorities and traversal attempts', async () => {
+			const results = [];
+			for (const resourcePath of [
+				'vscodevim.evil.com/vscodevim/vim/1.0.0/package.json',
+				'evil.com/a/b/c/d',
+				'../vscode-unpkg.net/a/b',
+				'..%2Fevil.com/a/b',
+				'%2Fvscodevim.vscode-unpkg.net/a/b/c/d',
+			]) {
+				results.push(await request(resourcePath));
+			}
+			assert.deepStrictEqual(results, results.map(() => ({ status: 403, upstreamUrls: [] })));
+		});
 	});
 });
