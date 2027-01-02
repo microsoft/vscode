@@ -141,7 +141,18 @@ export default class CommandHandler implements vscode.Disposable {
 		};
 
 		if (openToTheSide === 'Below') {
-			await vscode.commands.executeCommand('workbench.action.newGroupBelow');
+			const existingDiffGroup = vscode.window.tabGroups.all.find(group =>
+				group.viewColumn !== editor.viewColumn &&
+				group.tabs.some(tab =>
+					tab.input instanceof vscode.TabInputTextDiff &&
+					tab.input.original.scheme === ContentProvider.scheme
+				)
+			);
+			if (existingDiffGroup) {
+				opts.viewColumn = existingDiffGroup.viewColumn;
+			} else {
+				await vscode.commands.executeCommand('workbench.action.newGroupBelow');
+			}
 		}
 
 		await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, title, opts);
