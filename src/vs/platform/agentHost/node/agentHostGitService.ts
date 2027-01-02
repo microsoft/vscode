@@ -56,6 +56,13 @@ const GIT_COMMAND_TIMEOUT_MS = 30_000;
 const MAX_FINGERPRINTED_CHANGED_PATHS = 2000;
 
 /**
+ * Beyond this many untracked paths, staging them all into a temporary index
+ * with `git add -A` is slow and timeout-prone. Fall back to diffing tracked
+ * changes directly and emitting untracked entries from `git status`.
+ */
+export const MAX_TEMP_INDEX_UNTRACKED_PATHS = 1000;
+
+/**
  * An empty `process` driver turns off the `smudge` and `clean` commands too,
  * and an optional filter lets git skip it rather than fail.
  */
@@ -1053,18 +1060,20 @@ export class AgentHostGitService implements IAgentHostGitService {
 	}
 
 	private async _computeWorkingTreeDiffs(repositoryRoot: URI, baseCommit: string, sessionUri: string, knownStatusOutput?: string): Promise<ISessionFileDiff[] | undefined> {
-		// Detect whether the working tree has any untracked files. If so we
-		// have to use the temp-index trick so the untracked content is
-		// included in `--cached --raw` output; otherwise a plain `git diff`
-		// is sufficient and avoids the temp-dir overhead.
+		// Detect whether the working tree has any untracked files. If so (and the
+		// count is small enough to stage quickly) we use the temp-index trick so
+		// untracked content is included in `--cached --raw` output; otherwise a
+		// plain `git diff` is sufficient and avoids the temp-dir / `git add`
+		// overhead.
 		const statusOut = knownStatusOutput ?? await this._runGitStatus(repositoryRoot, ['--porcelain=v1', '-z', '--untracked-files=all']);
 		if (statusOut === undefined) {
 			return undefined;
 		}
-		const hasUntracked = parseUntrackedPaths(statusOut).length > 0;
+		const untrackedPaths = parseUntrackedPaths(statusOut);
+		const skipTempIndex = untrackedPaths.length > MAX_TEMP_INDEX_UNTRACKED_PATHS;
 
 		let rawDiffOutput: string | undefined;
-		if (!hasUntracked) {
+		if (untrackedPaths.length === 0 || skipTempIndex) {
 			rawDiffOutput = await this._runGit(repositoryRoot, ['diff', '--raw', '--numstat', '--diff-filter=ADMR', '-z', baseCommit, '--']);
 		} else {
 			const changedPaths = parseChangedPaths(statusOut);
@@ -1076,6 +1085,23 @@ export class AgentHostGitService implements IAgentHostGitService {
 		}
 
 		const diffs = parseGitDiffRawNumstat(rawDiffOutput, repositoryRoot, sessionUri, baseCommit);
+		if (skipTempIndex) {
+			const existingAfterUris = new Set(diffs.map(diff => diff.after?.uri).filter(isDefined));
+			for (const untrackedPath of untrackedPaths) {
+				const fileUri = URI.joinPath(repositoryRoot, untrackedPath);
+				const uriString = fileUri.toString();
+				if (!existingAfterUris.has(uriString)) {
+					existingAfterUris.add(uriString);
+					diffs.push({
+						after: {
+							uri: uriString,
+							content: { uri: uriString },
+						},
+						diff: { added: 0, removed: 0 },
+					});
+				}
+			}
+		}
 		const submodules = await this._getSubmodules(repositoryRoot);
 		if (!submodules.length) {
 			return diffs;
@@ -1179,7 +1205,10 @@ export class AgentHostGitService implements IAgentHostGitService {
 		}
 		const changedPaths = parseChangedPaths(statusOut);
 		if (changedPaths.length > MAX_FINGERPRINTED_CHANGED_PATHS) {
-			return undefined;
+			// Skip per-file `lstat` calls for very large change sets, but still
+			// return a coarse fingerprint from the refs and status output already
+			// read so identical refreshes can be skipped instead of recomputing.
+			return JSON.stringify([baseBranch || null, mergeBaseCommit, head?.trim(), statusOut]);
 		}
 		const limiter = new Limiter<string>(16);
 		try {

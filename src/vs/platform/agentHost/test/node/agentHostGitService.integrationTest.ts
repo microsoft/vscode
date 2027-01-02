@@ -33,7 +33,7 @@ import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle
 import { autorun } from '../../../../base/common/observable.js';
 import { CheckoutBlockedByLocalChangesError, GitRefType, type IAddWorktreeResult } from '../../common/agentHostGitService.js';
 import type { ISessionGitState } from '../../common/state/sessionState.js';
-import { AgentHostGitService } from '../../node/agentHostGitService.js';
+import { AgentHostGitService, MAX_TEMP_INDEX_UNTRACKED_PATHS } from '../../node/agentHostGitService.js';
 import { parseGitBlobUri } from '../../node/gitDiffContent.js';
 import { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { GitRepositoryRootsContribution } from '../../node/chatContributions/gitRepositoryRoots/gitRepositoryRootsContribution.js';
@@ -1137,6 +1137,33 @@ suite('AgentHostGitService - computeSessionFileDiffs (real git)', () => {
 		}
 	});
 
+	(hasGit ? test : test.skip)('skips temp-index staging when untracked files exceed MAX_TEMP_INDEX_UNTRACKED_PATHS', async () => {
+		const fs = await import('fs/promises');
+		const { dir, run } = initRepo();
+		await fs.writeFile(join(dir, 'tracked.txt'), 'before\n');
+		run('add', '.');
+		run('commit', '-q', '-m', 'init');
+
+		await fs.writeFile(join(dir, 'tracked.txt'), 'before\nafter\n');
+		const untrackedDir = join(dir, 'untracked');
+		await fs.mkdir(untrackedDir);
+		const untrackedCount = MAX_TEMP_INDEX_UNTRACKED_PATHS + 1;
+		await Promise.all(Array.from({ length: untrackedCount }, (_, i) => fs.writeFile(join(untrackedDir, `file-${i}.txt`), 'x\n')));
+
+		const logService = new TestLogService();
+		const counting = createGitService(disposables, logService);
+		const start = logService.commands.length;
+		const result = await counting.computeSessionFileDiffs(URI.file(dir), { sessionUri: 'copilot:/s' });
+		const commands = logService.commands.slice(start).filter(c => !c.includes(' failed: ')).map(c => c.replace('[agentHostGitService] > git ', '').split(' ')[0]);
+
+		assert.ok(result, 'expected diffs');
+		assert.strictEqual(result.length, untrackedCount + 1);
+		assert.ok(!commands.includes('add'), `expected git add to be skipped, got commands: ${commands.join(', ')}`);
+		assert.ok(!commands.includes('read-tree'), `expected git read-tree to be skipped, got commands: ${commands.join(', ')}`);
+		const trackedDiff = result.find(d => d.after?.uri.endsWith('/tracked.txt'));
+		assert.deepStrictEqual(trackedDiff?.diff, { added: 1, removed: 0 });
+	});
+
 	(hasGit ? test : test.skip)('anchors against the merge-base of the requested base branch', async () => {
 		const fs = await import('fs/promises');
 		const { dir, run } = initRepo();
@@ -1563,6 +1590,33 @@ suite('AgentHostGitService - computeSessionFileDiffs (real git)', () => {
 		} finally {
 			await fs.chmod(blockedPath, 0o600);
 		}
+	});
+
+	(hasGit ? test : test.skip)('skips temp-index staging when untracked files exceed MAX_TEMP_INDEX_UNTRACKED_PATHS', async () => {
+		const fs = await import('fs/promises');
+		const { dir, run } = initRepo();
+		await fs.writeFile(join(dir, 'tracked.txt'), 'before\n');
+		run('add', '.');
+		run('commit', '-q', '-m', 'init');
+
+		await fs.writeFile(join(dir, 'tracked.txt'), 'before\nafter\n');
+		const untrackedDir = join(dir, 'untracked');
+		await fs.mkdir(untrackedDir);
+		const untrackedCount = MAX_TEMP_INDEX_UNTRACKED_PATHS + 1;
+		await Promise.all(Array.from({ length: untrackedCount }, (_, i) => fs.writeFile(join(untrackedDir, `file-${i}.txt`), 'x\n')));
+
+		const logService = new TestLogService();
+		const counting = createGitService(disposables, logService);
+		const start = logService.commands.length;
+		const result = await counting.computeSessionFileDiffs(URI.file(dir), { sessionUri: 'copilot:/s' });
+		const commands = logService.commands.slice(start).filter(c => !c.includes(' failed: ')).map(c => c.replace('[agentHostGitService] > git ', '').split(' ')[0]);
+
+		assert.ok(result, 'expected diffs');
+		assert.strictEqual(result.length, untrackedCount + 1);
+		assert.ok(!commands.includes('add'), `expected git add to be skipped, got commands: ${commands.join(', ')}`);
+		assert.ok(!commands.includes('read-tree'), `expected git read-tree to be skipped, got commands: ${commands.join(', ')}`);
+		const trackedDiff = result.find(d => d.after?.uri.endsWith('/tracked.txt'));
+		assert.deepStrictEqual(trackedDiff?.diff, { added: 1, removed: 0 });
 	});
 
 	(hasGit ? test : test.skip)('showBlob retrieves committed content', async () => {
@@ -3480,6 +3534,26 @@ suite('AgentHostGitService - getBranchDiffFingerprint (real git)', () => {
 			// A fingerprint taken for another base branch is not reused.
 			otherBaseBranch: ['rev-parse', 'status', 'read-tree', 'add', 'diff'],
 		});
+	});
+
+	(hasGit ? test : test.skip)('returns a coarse reusable fingerprint when changed paths exceed MAX_FINGERPRINTED_CHANGED_PATHS', async () => {
+		const fs = await import('fs/promises');
+		const run = initRepo();
+		const directory = URI.file(tmpRoot!);
+		await fs.writeFile(join(tmpRoot!, 'a.txt'), 'base\n');
+		run('add', '.');
+		run('commit', '-q', '-m', 'base');
+
+		const bulkDir = join(tmpRoot!, 'bulk');
+		await fs.mkdir(bulkDir);
+		await Promise.all(Array.from({ length: 2001 }, (_, i) => fs.writeFile(join(bulkDir, `u-${i}.txt`), 'x\n')));
+
+		const first = await svc!.getBranchDiffFingerprint(directory, 'main');
+		assert.strictEqual(typeof first, 'string');
+		assert.strictEqual(await svc!.getBranchDiffFingerprint(directory, 'main'), first);
+
+		await fs.writeFile(join(bulkDir, 'u-extra.txt'), 'y\n');
+		assert.notStrictEqual(await svc!.getBranchDiffFingerprint(directory, 'main'), first);
 	});
 });
 
