@@ -13,7 +13,8 @@ import { ICodeEditor, IDiffEditor, IOverlayWidgetPosition } from '../../../../..
 import { ICodeEditorService } from '../../../../../editor/browser/services/codeEditorService.js';
 import { EditorOption } from '../../../../../editor/common/config/editorOptions.js';
 import { IPosition } from '../../../../../editor/common/core/position.js';
-import { IRange } from '../../../../../editor/common/core/range.js';
+import { IRange, Range } from '../../../../../editor/common/core/range.js';
+import { ITextModel } from '../../../../../editor/common/model.js';
 import { localize } from '../../../../../nls.js';
 import { DetailedLineRangeMapping } from '../../../../../editor/common/diff/rangeMapping.js';
 import { EditorResourceAccessor, isDiffEditorInput, SideBySideEditor } from '../../../../common/editor.js';
@@ -161,6 +162,15 @@ export function getSelectionOverlayWidgetPosition(editor: ICodeEditor, anchorPos
 
 export function changeMatchesResource(change: ISessionFileChange, resourceUri: URI): boolean {
 	return getChangeResources(change).some(resource => isEqual(resource, resourceUri));
+}
+
+export function isFeedbackAnchorOutdated(model: ITextModel, range: IRange, codeSelection: string | undefined): boolean {
+	return !Range.equalsRange(model.validateRange(range), range)
+		|| (codeSelection !== undefined && model.getValueInRange(range).replace(/\r\n/g, '\n') !== codeSelection.replace(/\r\n/g, '\n'));
+}
+
+export function isFeedbackOnDeletedFile(resource: URI, changes: readonly ISessionFileChange[]): boolean {
+	return changes.some(change => isIChatSessionFileChange2(change) && !change.modifiedUri && changeMatchesResource(change, resource));
 }
 
 export function getSessionChangeForResource(

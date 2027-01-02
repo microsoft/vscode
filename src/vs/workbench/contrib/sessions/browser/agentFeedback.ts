@@ -5,7 +5,7 @@
 
 import { Event } from '../../../../base/common/event.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
-import { IObservable } from '../../../../base/common/observable.js';
+import { IObservable, IReader } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IRange } from '../../../../editor/common/core/range.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -227,7 +227,10 @@ export interface IAgentFeedbackService {
 	getSessionForFile(resourceUri: URI, hostSession?: ISession): ISession | undefined;
 
 	/** File changes for the focused chat in the given session. */
-	getChatChanges(sessionResource: URI): readonly ISessionFileChange[];
+	getChatChanges(sessionResource: URI, reader?: IReader): readonly ISessionFileChange[];
+
+	/** Whether a session change or the live file system confirms that the feedback file is missing. */
+	isFeedbackFileDeleted(resourceUri: URI, changes: readonly ISessionFileChange[], reader?: IReader): boolean;
 
 	/**
 	 * Resolve the feedback scope shown for a file in the current session view, or
@@ -251,7 +254,7 @@ export interface IAgentFeedbackService {
 	 * Open an editor for the given session comment (feedback or code-review) at its range
 	 * and set it as the navigation anchor.
 	 */
-	revealSessionComment(sessionResource: URI, commentId: string, resourceUri: URI, range: IRange): Promise<void>;
+	revealSessionComment(sessionResource: URI, commentId: string, resourceUri: URI, range: IRange, codeSelection?: string): Promise<void>;
 
 	/**
 	 * Navigate to next/previous feedback item in a session.

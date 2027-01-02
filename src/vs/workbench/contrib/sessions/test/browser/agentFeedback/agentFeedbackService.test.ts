@@ -9,6 +9,10 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { constObservable, derived, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
+import { ITextModel } from '../../../../../../editor/common/model.js';
+import { IModelService } from '../../../../../../editor/common/services/model.js';
+import { createTextModel } from '../../../../../../editor/test/common/testTextModel.js';
+import { FileOperationError, FileOperationResult, IFileService, IFileStatWithPartialMetadata } from '../../../../../../platform/files/common/files.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
@@ -35,6 +39,16 @@ import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from '../../
 import { ISessionsProvider } from '../../../common/sessionsProvider.js';
 import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../common/agentHostSessionsProvider.js';
 import { ITestSessionWithChat, stubFocusedSessionHostFromSessionsService } from '../sessionHostTestUtils.js';
+
+function stubFeedbackFiles(instantiationService: TestInstantiationService): void {
+	instantiationService.stub(IFileService, new class extends mock<IFileService>() {
+		override onDidFilesChange = Event.None;
+		override hasProvider(): boolean { return false; }
+	});
+	instantiationService.stub(IModelService, new class extends mock<IModelService>() {
+		override getModel(): ITextModel | null { return null; }
+	});
+}
 
 function r(startLine: number, endLine: number = startLine): Range {
 	return new Range(startLine, 1, endLine, 1);
@@ -81,6 +95,7 @@ suite('AgentFeedbackService - Ordering', () => {
 
 	setup(() => {
 		const instantiationService = store.add(new TestInstantiationService());
+		stubFeedbackFiles(instantiationService);
 		onDidDeleteSession = store.add(new Emitter<ISession>());
 
 		instantiationService.stub(IChatEditingService, new class extends mock<IChatEditingService>() {
@@ -501,6 +516,7 @@ suite('AgentFeedbackService - getSessionForFile', () => {
 		managementLookups = 0;
 
 		const instantiationService = store.add(new TestInstantiationService());
+		stubFeedbackFiles(instantiationService);
 
 		instantiationService.stub(IChatEditingService, new class extends mock<IChatEditingService>() { });
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
@@ -894,6 +910,7 @@ suite('AgentFeedbackService - State', () => {
 	setup(() => {
 		sessionProviderId = undefined;
 		const instantiationService = store.add(new TestInstantiationService());
+		stubFeedbackFiles(instantiationService);
 		instantiationService.stub(IChatEditingService, new class extends mock<IChatEditingService>() { });
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
 		instantiationService.stub(IEditorService, new class extends mock<IEditorService>() {
@@ -1026,6 +1043,11 @@ suite('AgentFeedbackService - Submit (agent host)', () => {
 	let activeSession: ISettableObservable<ITestSessionWithChat | undefined>;
 	/** The chats of the submitted session, its main chat first. */
 	let chats: ISettableObservable<readonly IChat[]>;
+	let changes: ISettableObservable<readonly ISessionFileChange[]>;
+	let checkLiveFile: boolean;
+	let liveFileMissing: boolean;
+	let navigationModel: ITextModel | null;
+	let openedOptions: unknown[];
 	/** The chats a widget shows, or `undefined` when one shows any chat. */
 	let widgetChats: readonly URI[] | undefined;
 	/** The requests sent in the background. */
@@ -1041,17 +1063,40 @@ suite('AgentFeedbackService - Submit (agent host)', () => {
 		backgroundRequests = [];
 		backgroundSendError = undefined;
 		chats = observableValue<readonly IChat[]>('chats', []);
+		changes = observableValue<readonly ISessionFileChange[]>('changes', []);
+		checkLiveFile = false;
+		liveFileMissing = false;
+		navigationModel = null;
+		openedOptions = [];
 		acceptInputSent = new DeferredPromise<IChatResponseModel | undefined>();
 		acceptsRequest = true;
 		providerId = LOCAL_AGENT_HOST_PROVIDER_ID;
 		sessionLoaded = true;
 		const instantiationService = store.add(new TestInstantiationService());
+		stubFeedbackFiles(instantiationService);
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IFileService, new class extends mock<IFileService>() {
+			override onDidFilesChange = Event.None;
+			override hasProvider(resource: URI): boolean { return checkLiveFile && resource.toString() === fileA.toString(); }
+			override async stat(): Promise<IFileStatWithPartialMetadata> {
+				if (liveFileMissing) {
+					throw new FileOperationError('Missing test file', FileOperationResult.FILE_NOT_FOUND);
+				}
+				return { resource: fileA, name: 'a.ts', isFile: true, isDirectory: false, isSymbolicLink: false };
+			}
+		});
+		instantiationService.stub(IModelService, new class extends mock<IModelService>() {
+			override getModel(): ITextModel | null { return navigationModel; }
+		});
 		instantiationService.stub(IChatEditingService, new class extends mock<IChatEditingService>() { });
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
 		instantiationService.stub(IEditorService, new class extends mock<IEditorService>() {
 			override onDidVisibleEditorsChange = Event.None;
 			override visibleEditorPanes = [];
+			override async openEditor(input: unknown): Promise<undefined> {
+				openedOptions.push((input as { options: unknown }).options);
+				return undefined;
+			}
 		});
 		instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
 			override onDidChangeProviders = Event.None;
@@ -1112,7 +1157,7 @@ suite('AgentFeedbackService - Submit (agent host)', () => {
 		service = store.add(instantiationService.createInstance(AgentFeedbackService));
 		session = URI.parse('test://session/1');
 		fileA = URI.parse('file:///a.ts');
-		chats.set([{ resource: session } as IChat], undefined);
+		chats.set([{ resource: session, changes } as IChat], undefined);
 	});
 
 	/** Makes the focused host show `chat` of the session at `resource`. */
@@ -1151,6 +1196,28 @@ suite('AgentFeedbackService - Submit (agent host)', () => {
 			texts: ['Please simplify'],
 			state: AgentFeedbackState.Submitted,
 		});
+	});
+
+	test('leaves feedback on deleted files out of the request and retains it for review', async () => {
+		const deleted = service.addFeedback(session, fileA, r(10), 'Deleted file');
+		const kept = service.addFeedback(session, URI.file('/kept.ts'), r(2), 'Kept file');
+		changes.set([{ uri: fileA, originalUri: fileA.with({ scheme: 'git' }), insertions: 0, deletions: 10 }], undefined);
+
+		await service.submitFeedback(session);
+
+		assert.deepStrictEqual({
+			attachments: addedEntries.flatMap(entry => entry.feedbackItems.map(item => item.id)),
+			states: service.getFeedback(session).map(item => [item.id, item.state]),
+		}, {
+			attachments: [kept.id],
+			states: [[deleted.id, AgentFeedbackState.Accepted], [kept.id, AgentFeedbackState.Submitted]],
+		});
+	});
+
+	test('does not send an empty feedback request when all selected files were deleted', async () => {
+		service.addFeedback(session, fileA, r(10), 'Deleted file');
+		changes.set([{ uri: fileA, originalUri: fileA.with({ scheme: 'git' }), insertions: 0, deletions: 10 }], undefined);
+		assert.deepStrictEqual({ submitted: await service.submitFeedback(session), widgetOps }, { submitted: false, widgetOps: [] });
 	});
 
 	test('submits only selected feedback with a custom request', async () => {
@@ -1323,6 +1390,54 @@ suite('AgentFeedbackService - Submit (agent host)', () => {
 			{ id: first.id, state: AgentFeedbackState.Resolved },
 			{ id: second.id, state: AgentFeedbackState.Resolved },
 		]);
+	});
+
+	test('non-Agent-Host submission only resolves feedback included in the request', async () => {
+		providerId = 'test-provider';
+		const omitted = service.addFeedback(session, fileA, r(10), 'File deleted');
+		const included = service.addFeedback(session, URI.file('/kept.ts'), r(2), 'File kept');
+		changes.set([{ uri: fileA, originalUri: fileA.with({ scheme: 'git' }), insertions: 0, deletions: 10 }], undefined);
+
+		assert.strictEqual(await service.submitFeedback(session), true);
+		assert.deepStrictEqual(addedEntries.flatMap(entry => entry.feedbackItems.map(item => item.id)), [included.id]);
+		assert.deepStrictEqual(service.getFeedback(session).map(item => [item.id, item.state]), [
+			[omitted.id, AgentFeedbackState.Accepted],
+			[included.id, AgentFeedbackState.Resolved],
+		]);
+	});
+
+	test('omits a file created and deleted within a session even when its net diff is empty', async () => {
+		checkLiveFile = true;
+		changes.set([{ uri: fileA, modifiedUri: fileA, insertions: 10, deletions: 0 }], undefined);
+		const feedback = service.addFeedback(session, fileA, r(10), 'New file');
+		assert.strictEqual(service.isFeedbackFileDeleted(fileA, changes.get()), false);
+
+		liveFileMissing = true;
+		changes.set([], undefined);
+
+		assert.strictEqual(await service.submitFeedback(session), false);
+		assert.strictEqual(service.isFeedbackFileDeleted(fileA, changes.get()), true);
+		assert.strictEqual(service.getFeedback(session).find(item => item.id === feedback.id)?.state, AgentFeedbackState.Accepted);
+		assert.deepStrictEqual(widgetOps, []);
+	});
+
+	test('does not wait for an attachment when newly added feedback is on a deleted file', async () => {
+		providerId = 'test-provider';
+		changes.set([{ uri: fileA, originalUri: fileA.with({ scheme: 'git' }), insertions: 0, deletions: 10 }], undefined);
+
+		await service.addFeedbackAndSubmit(session, fileA, r(10), 'Already deleted');
+
+		assert.strictEqual(service.getFeedback(session)[0].state, AgentFeedbackState.Accepted);
+		assert.deepStrictEqual(widgetOps, []);
+	});
+
+	test('opens the editor without selecting an outdated range and still anchors the comment', async () => {
+		navigationModel = store.add(createTextModel('first\nrewritten'));
+		const feedback = service.addFeedback(session, fileA, new Range(2, 1, 2, 10), 'Review', undefined, { codeSelection: 'old value' });
+		await service.revealFeedback(session, feedback.id);
+		assert.deepStrictEqual(openedOptions.map(options => (options as { selection?: unknown }).selection), [undefined]);
+		const comments = getSessionEditorComments(session, service.getFeedback(session), undefined, new Set());
+		assert.strictEqual(comments[service.getNavigationBearing(session, comments).activeIdx]?.sourceId, feedback.id);
 	});
 
 	test('marks feedback as submitted once the request is queued behind an in-progress request', async () => {

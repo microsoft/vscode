@@ -293,7 +293,9 @@ export class AgentFeedbackEditorWidget extends Disposable implements IOverlayWid
 			}), { groupId: `${this._id}.authors` }));
 
 			const lineInfo = $('span.agent-feedback-widget-line-info');
-			if (comment.range.startLineNumber === comment.range.endLineNumber) {
+			if (comment.isOutdated) {
+				lineInfo.textContent = nls.localize('outdatedComment', "Outdated");
+			} else if (comment.range.startLineNumber === comment.range.endLineNumber) {
 				lineInfo.textContent = nls.localize('lineNumber', "Line {0}", comment.range.startLineNumber);
 			} else {
 				lineInfo.textContent = nls.localize('lineRange', "Lines {0}-{1}", comment.range.startLineNumber, comment.range.endLineNumber);
@@ -907,6 +909,10 @@ export class AgentFeedbackEditorWidget extends Disposable implements IOverlayWid
 		return this._isExpanded;
 	}
 
+	get hasFocusedFeedback(): boolean {
+		return [...this._itemElements.values()].some(item => item.classList.contains('focused'));
+	}
+
 	/**
 	 * Collapse the widget body.
 	 */
@@ -962,6 +968,10 @@ export class AgentFeedbackEditorWidget extends Disposable implements IOverlayWid
 	}
 
 	private _highlightRange(feedback: ISessionEditorComment): void {
+		if (feedback.isOutdated) {
+			this._rangeHighlightDecoration.clear();
+			return;
+		}
 		const endLineNumber = feedback.range.endLineNumber;
 		const range = new Range(
 			feedback.range.startLineNumber, 1,
@@ -1190,6 +1200,9 @@ export class AgentFeedbackEditorWidget extends Disposable implements IOverlayWid
 	}
 
 	private _revealComment(comment: ISessionEditorComment): void {
+		if (comment.isOutdated) {
+			return;
+		}
 		const range = new Range(
 			comment.range.startLineNumber,
 			1,

@@ -3,14 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Emitter } from '../../../../../base/common/event.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { createSingleCallFunction } from '../../../../../base/common/functional.js';
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../../base/common/map.js';
-import { derived, IObservable, runOnChange, waitForState } from '../../../../../base/common/observable.js';
+import { derived, IObservable, IReader, ISettableObservable, observableValue, runOnChange, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { isAgentHostFileUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IRange } from '../../../../../editor/common/core/range.js';
+import { IModelService } from '../../../../../editor/common/services/model.js';
+import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { isEqual } from '../../../../../base/common/resources.js';
@@ -21,7 +24,7 @@ import { ISessionsService } from '../sessionsService.js';
 import { IFocusedSessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { editingEntriesContainResource } from '../../../chat/browser/sessionResourceMatching.js';
-import { changeMatchesResource, getActiveResourceCandidates } from './agentFeedbackEditorUtils.js';
+import { changeMatchesResource, getActiveResourceCandidates, isFeedbackAnchorOutdated, isFeedbackOnDeletedFile } from './agentFeedbackEditorUtils.js';
 import { IAgentFeedbackContext, AGENT_FEEDBACK_NEW_SESSION_RESOURCE, INavigableSessionComment, IAcceptFeedbackOptions, IAgentFeedbackChangeEvent, IAgentFeedbackNavigationBearing, IAgentFeedbackNavigationChangeEvent, IAgentFeedbackCommentRevealEvent, IAgentFeedbackAddedEvent, IAgentFeedbackConvertedEvent, IAgentFeedbackReplyAddedEvent, IAgentFeedbackSubmittedEvent, ISubmitFeedbackOptions, IAgentFeedbackService } from '../agentFeedback.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
@@ -48,6 +51,12 @@ export function shouldIncludeRawPRReviewComments(agentFeedbackService: IAgentFee
 /** Stable identity of a session's workspace, or `undefined` when it has none (yet). */
 function workspaceFoldersKey(workspace: ISessionWorkspace | undefined): string | undefined {
 	return workspace?.folders.map(folder => folder.root.toString()).join(',');
+}
+
+interface IFeedbackFilePresence {
+	readonly missing: ISettableObservable<boolean>;
+	hadSessionChange: boolean;
+	check?: Promise<boolean>;
 }
 
 export class AgentFeedbackService extends Disposable implements IAgentFeedbackService {
@@ -85,6 +94,7 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 	/** fileResource → sessionResource active when the editor for that file was first seen */
 	private readonly _fileToSession = new ResourceMap<URI>();
 	private readonly _explicitResourceScopes = new ResourceMap<URI>();
+	private readonly _feedbackFilePresence = new ResourceMap<IFeedbackFilePresence>();
 
 	/**
 	 * The last {@link _resolveSession} lookup, hit or miss. Feedback resolution
@@ -112,6 +122,8 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 		@IFocusedSessionHostService private readonly _focusedSessionHostService: IFocusedSessionHostService,
 		@ISessionsProvidersService private readonly _sessionsProvidersService: ISessionsProvidersService,
 		@IEditorService private readonly _editorService: IEditorService,
+		@IFileService private readonly _fileService: IFileService,
+		@IModelService private readonly _modelService: IModelService,
 		@IChatWidgetService private readonly _chatWidgetService: IChatWidgetService,
 		@ILogService private readonly _logService: ILogService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
@@ -121,6 +133,13 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 		this._register(this._inMemoryBackend.onDidChangeItems(resource => this._handleBackendChange(resource)));
 		this._register(this._editorService.onDidVisibleEditorsChange(() => this._trackVisibleEditorResources()));
 		this._trackVisibleEditorResources();
+		this._register(this._fileService.onDidFilesChange(event => {
+			for (const [resource, presence] of this._feedbackFilePresence) {
+				if (event.affects(resource)) {
+					void this._refreshFeedbackFilePresence(resource, presence);
+				}
+			}
+		}));
 
 		this.activeFeedbackSessionResource = derived(this, reader => {
 			const activeSession = this._focusedSessionHostService.focusedHost.read(reader).session.read(reader);
@@ -314,12 +333,80 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 		return session;
 	}
 
-	getChatChanges(sessionResource: URI): readonly ISessionFileChange[] {
-		const activeSession = this._focusedSessionHostService.focusedHost.get().session.get();
+	getChatChanges(sessionResource: URI, reader?: IReader): readonly ISessionFileChange[] {
+		const host = this._focusedSessionHostService.focusedHost.read(reader);
+		const activeSession = host.session.read(reader);
 		if (activeSession && isEqual(activeSession.resource, sessionResource)) {
-			return this._focusedSessionHostService.focusedHost.get().chat.get()?.changes.get() ?? [];
+			return host.chat.read(reader)?.changes?.read(reader) ?? [];
 		}
-		return this._resolveSession(sessionResource)?.mainChat.get().changes.get() ?? [];
+		return this._resolveSession(sessionResource)?.mainChat.read(reader)?.changes?.read(reader) ?? [];
+	}
+
+	isFeedbackFileDeleted(resourceUri: URI, changes: readonly ISessionFileChange[], reader?: IReader): boolean {
+		if (changes.some(change => changeMatchesResource(change, resourceUri))) {
+			const presence = this._feedbackFilePresence.get(resourceUri);
+			if (presence) {
+				presence.hadSessionChange = true;
+			}
+			return isFeedbackOnDeletedFile(resourceUri, changes);
+		}
+		if (!this._hasLiveFileProvider(resourceUri)) {
+			return false;
+		}
+
+		const presence = this._getFeedbackFilePresence(resourceUri);
+		// Net changes omit a file added and then deleted. Check the live resource when
+		// a change disappears, even if its provider did not emit a file watcher event.
+		if (!presence.check || presence.hadSessionChange) {
+			presence.hadSessionChange = false;
+			void this._refreshFeedbackFilePresence(resourceUri, presence);
+		}
+		return presence.missing.read(reader);
+	}
+
+	private _hasLiveFileProvider(resource: URI): boolean {
+		return (resource.scheme === Schemas.file || resource.scheme === Schemas.vscodeRemote || isAgentHostFileUri(resource))
+			&& this._fileService.hasProvider(resource);
+	}
+
+	private _getFeedbackFilePresence(resource: URI): IFeedbackFilePresence {
+		let presence = this._feedbackFilePresence.get(resource);
+		if (!presence) {
+			presence = { missing: observableValue('feedbackFileMissing', false), hadSessionChange: false };
+			this._feedbackFilePresence.set(resource, presence);
+		}
+		return presence;
+	}
+
+	private _refreshFeedbackFilePresence(resource: URI, presence: IFeedbackFilePresence): Promise<boolean> {
+		const check = this._fileService.stat(resource).then(
+			() => false,
+			error => toFileOperationResult(error) === FileOperationResult.FILE_NOT_FOUND ? true : presence.missing.get(),
+		);
+		presence.check = check;
+		void check.then(missing => {
+			if (presence.check === check) {
+				presence.missing.set(missing, undefined);
+			}
+		});
+		return check;
+	}
+
+	/** Refresh live file checks before taking the attachment snapshot for a send. */
+	private async _getFeedbackForSubmission(sessionResource: URI, feedbackIds?: readonly string[]): Promise<readonly IAgentFeedback[]> {
+		const requested = feedbackIds && new Set(feedbackIds);
+		const candidates = this.getFeedback(sessionResource).filter(item =>
+			item.state === AgentFeedbackState.Accepted && (!requested || requested.has(item.id)));
+		const resources = new ResourceSet(candidates.map(item => item.resourceUri));
+		const changes = this.getChatChanges(sessionResource);
+		await Promise.all([...resources].map(resource =>
+			this._hasLiveFileProvider(resource) && !changes.some(change => changeMatchesResource(change, resource))
+				? this._refreshFeedbackFilePresence(resource, this._getFeedbackFilePresence(resource))
+				: undefined));
+		const candidateIds = new Set(candidates.map(item => item.id));
+		const currentChanges = this.getChatChanges(sessionResource);
+		return this.getFeedback(sessionResource).filter(item => item.state === AgentFeedbackState.Accepted
+			&& candidateIds.has(item.id) && !this.isFeedbackFileDeleted(item.resourceUri, currentChanges));
 	}
 
 	getFeedbackSessionResource(resourceUri: URI, hostSession?: ISession): URI | undefined {
@@ -583,12 +670,18 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 		}
 		this.showFeedbackInEditor(sessionResource, [feedbackId]);
 		// Anchor using the session-editor-comment id (not the raw feedback id) so the editor widget contribution matches the active item and expands its widget.
-		await this.revealSessionComment(sessionResource, toSessionEditorCommentId(SessionEditorCommentSource.AgentFeedback, feedbackId), feedback.resourceUri, feedback.range);
+		await this.revealSessionComment(sessionResource, toSessionEditorCommentId(SessionEditorCommentSource.AgentFeedback, feedbackId), feedback.resourceUri, feedback.range, feedback.codeSelection);
 	}
 
-	async revealSessionComment(sessionResource: URI, commentId: string, resourceUri: URI, range: IRange): Promise<void> {
-		const selection = { startLineNumber: range.startLineNumber, startColumn: range.startColumn };
-		const sessionChange = this._getSessionChange(resourceUri, this.getChatChanges(sessionResource));
+	async revealSessionComment(sessionResource: URI, commentId: string, resourceUri: URI, range: IRange, codeSelection?: string): Promise<void> {
+		const changes = this.getChatChanges(sessionResource);
+		const sessionChange = this._getSessionChange(resourceUri, changes);
+		const model = this._modelService.getModel(sessionChange?.modifiedUri ?? resourceUri);
+		// For an unopened file with a saved selection, the widget validates the anchor after loading.
+		const selection = !this.isFeedbackFileDeleted(resourceUri, changes)
+			&& (model ? !isFeedbackAnchorOutdated(model, range, codeSelection) : codeSelection === undefined)
+			? { startLineNumber: range.startLineNumber, startColumn: range.startColumn }
+			: undefined;
 
 		if (sessionChange?.isDeletion && sessionChange.originalUri) {
 			await this._editorService.openEditor({
@@ -707,28 +800,6 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 
 	async addFeedbackAndSubmit(sessionResource: URI, resourceUri: URI, range: IRange, text: string, suggestion?: ICodeReviewSuggestion, context?: IAgentFeedbackContext, sourcePRReviewCommentId?: string, kind?: AgentFeedbackKind): Promise<void> {
 		this.addFeedback(sessionResource, resourceUri, range, text, suggestion, context, sourcePRReviewCommentId, kind);
-		if (isEqual(sessionResource, AGENT_FEEDBACK_NEW_SESSION_RESOURCE)) {
-			await this.submitFeedback(sessionResource);
-			return;
-		}
-
-		if (!this.isAgentHostSession(sessionResource)) {
-			// Wait for the attachment contribution to update the chat widget's attachment model
-			const widget = await whenChatWidgetForSession(this._chatWidgetService, sessionResource);
-			if (widget) {
-				const attachmentId = ATTACHMENT_ID_PREFIX + sessionResource.toString();
-				const hasAttachment = () => widget.attachmentModel.attachments.some(a => a.id === attachmentId);
-
-				if (!hasAttachment()) {
-					await Event.toPromise(
-						Event.filter(widget.attachmentModel.onDidChange, () => hasAttachment())
-					);
-				}
-			} else {
-				this._logService.error('[AgentFeedback] addFeedbackAndSubmit: no chat widget found for session, feedback may not be submitted correctly', sessionResource.toString());
-			}
-		}
-
 		await this.submitFeedback(sessionResource);
 	}
 
@@ -750,9 +821,7 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 				this._logService.error('[AgentFeedback] Background submission requires an Agent Host session');
 				return false;
 			}
-			const feedbackIds = options.feedbackIds ? new Set(options.feedbackIds) : undefined;
-			const acceptedItems = this.getFeedback(sessionResource).filter(item =>
-				item.state === AgentFeedbackState.Accepted && (!feedbackIds || feedbackIds.has(item.id)));
+			const acceptedItems = await this._getFeedbackForSubmission(sessionResource, options.feedbackIds);
 			if (!acceptedItems.length) {
 				this._logService.error('[AgentFeedback] No accepted feedback for background submission');
 				return false;
@@ -761,7 +830,7 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 			const submitted = await options.backgroundSubmit(options.query ?? '/act-on-feedback',
 				createAgentFeedbackVariableEntry(sessionResource, acceptedItems, annotationsResource));
 			if (submitted) {
-				this.markFeedbackSubmitted(sessionResource, options.feedbackIds);
+				this.markFeedbackSubmitted(sessionResource, acceptedItems.map(item => item.id));
 				options.onRequestAccepted?.();
 			}
 			return submitted;
@@ -777,11 +846,16 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 			return false;
 		}
 
-		// For non-agent-host sessions the reactive attachment contribution also
-		// marks submission on send; marking from the helper is idempotent and
-		// covers sessions without that contribution.
-		const nonAgentHostOptions = options?.feedbackIds ? { ...options, feedbackIds: undefined } : options;
-		return this._sendActOnFeedbackRequest(widget, sessionResource, nonAgentHostOptions);
+		// Non-Agent-Host sessions submit the full attachable set. Use the same snapshot
+		// for the attachment and for the IDs marked by the acceptance callback.
+		const acceptedItems = await this._getFeedbackForSubmission(sessionResource);
+		if (!acceptedItems.length) {
+			return false;
+		}
+		const attachmentId = ATTACHMENT_ID_PREFIX + sessionResource.toString();
+		widget.attachmentModel.delete(attachmentId);
+		widget.attachmentModel.addContext(createAgentFeedbackVariableEntry(sessionResource, acceptedItems));
+		return this._sendActOnFeedbackRequest(widget, sessionResource, { ...options, feedbackIds: acceptedItems.map(item => item.id) });
 	}
 
 	/**
@@ -794,23 +868,25 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 	private async _submitAgentHostFeedback(sessionResource: URI, options: ISubmitFeedbackOptions | undefined): Promise<boolean> {
 		const session = this._resolveSession(sessionResource);
 		const targetChat = options?.targetChat ?? (session ? this._getAgentHostFeedbackChat(session).resource : sessionResource);
-		const feedbackIds = options?.feedbackIds ? new Set(options.feedbackIds) : undefined;
-		const acceptedItems = this.getFeedback(sessionResource).filter(item =>
-			item.state === AgentFeedbackState.Accepted && (!feedbackIds || feedbackIds.has(item.id)));
-		const createAttachment = () => createAgentFeedbackVariableEntry(sessionResource, acceptedItems, this._getAnnotationsBackend().getAnnotationsChannelResource(sessionResource));
-
 		// A widget only matches once it has loaded the chat, so wait for the one of the chat the user looks at.
 		const isFocusedChat = isEqual(this._focusedSessionHostService.focusedHost.get().chat.get()?.resource, targetChat);
 		const widget = isFocusedChat
 			? await whenChatWidgetForSession(this._chatWidgetService, targetChat)
 			: this._chatWidgetService.getWidgetBySessionResource(targetChat);
+		const acceptedItems = await this._getFeedbackForSubmission(sessionResource, options?.feedbackIds);
+		if (!acceptedItems.length) {
+			return false;
+		}
+		const createAttachment = () => createAgentFeedbackVariableEntry(sessionResource, acceptedItems, this._getAnnotationsBackend().getAnnotationsChannelResource(sessionResource));
+		const submittedIds = acceptedItems.map(item => item.id);
+
 		if (widget) {
 			const attachmentId = ATTACHMENT_ID_PREFIX + sessionResource.toString();
 			if (acceptedItems.length) {
 				widget.attachmentModel.delete(attachmentId);
 				widget.attachmentModel.addContext(createAttachment());
 			}
-			return this._sendActOnFeedbackRequest(widget, sessionResource, options, () => widget.attachmentModel.delete(attachmentId));
+			return this._sendActOnFeedbackRequest(widget, sessionResource, { ...options, feedbackIds: submittedIds }, () => widget.attachmentModel.delete(attachmentId));
 		}
 
 		const chat = session && [session.mainChat.get(), ...session.chats.get()].find(candidate => isEqual(candidate.resource, targetChat));
@@ -831,7 +907,7 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 			this._logService.error('[AgentFeedback] Failed to submit feedback in the background', error);
 			return false;
 		}
-		this.markFeedbackSubmitted(sessionResource, acceptedItems.map(item => item.id));
+		this.markFeedbackSubmitted(sessionResource, submittedIds);
 		options?.onRequestAccepted?.();
 		return true;
 	}
