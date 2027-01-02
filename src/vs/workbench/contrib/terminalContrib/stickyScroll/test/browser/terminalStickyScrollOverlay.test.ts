@@ -13,6 +13,7 @@ import { Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import type { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ICommandDetectionCapability, ITerminalCommand, TerminalCapability } from '../../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { TerminalCapabilityStore } from '../../../../../../platform/terminal/common/capabilities/terminalCapabilityStore.js';
@@ -171,8 +172,27 @@ suite('TerminalStickyScrollOverlay', () => {
 			contribution.layout();
 		}
 
-		return { raw, contribution, root, pane, element, screen, terminalScreen: raw.screenElement, endMarker, clock, write, layout };
+		return { raw, contribution, configurationService, root, pane, element, screen, terminalScreen: raw.screenElement, endMarker, clock, write, layout };
 	}
+
+	test('only enables ligatures in the sticky header when configured', async () => {
+		const { element, configurationService, clock } = await createOverlay(false);
+		const terminal = element.querySelector<HTMLElement>('.xterm');
+		ok(terminal);
+		deepStrictEqual(terminal.style.fontFeatureSettings, '');
+
+		for (const enabled of [true, false]) {
+			const integrated = configurationService.getValue<object>('terminal.integrated');
+			await configurationService.setUserConfiguration('terminal', {
+				integrated: { ...integrated, fontLigatures: { enabled, featureSettings: '"calt" off', fallbackLigatures: [] } }
+			});
+			configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+				override affectsConfiguration(section: string) { return section === 'terminal.integrated' || section === 'terminal.integrated.fontLigatures'; }
+			});
+			await clock.tickAsync(0);
+			deepStrictEqual(terminal.style.fontFeatureSettings !== '', enabled);
+		}
+	});
 
 	for (const modernUI of [false, true]) {
 		suite(modernUI ? 'Modern UI' : 'Classic UI', () => {

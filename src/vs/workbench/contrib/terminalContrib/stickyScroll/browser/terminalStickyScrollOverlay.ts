@@ -54,6 +54,7 @@ export class TerminalStickyScrollOverlay extends Disposable {
 	private readonly _webglAddon: MutableDisposable<WebglAddonType> = this._register(new MutableDisposable());
 	private _webglAddonCustomGlyphs?: boolean;
 	private _ligaturesAddon?: LigaturesAddonType;
+	private _ligaturesLoadId = 0;
 
 	private _element?: HTMLElement;
 	private _currentStickyCommand?: ITerminalCommand | ICurrentPartialCommand;
@@ -118,6 +119,9 @@ export class TerminalStickyScrollOverlay extends Disposable {
 			this._refreshGpuAcceleration();
 
 			this._register(configurationService.onDidChangeConfiguration(e => {
+				if (e.affectsConfiguration('terminal.integrated.fontLigatures')) {
+					this._refreshLigaturesAddon();
+				}
 				if (e.affectsConfiguration(TERMINAL_CONFIG_SECTION)) {
 					this._syncOptions();
 				}
@@ -437,13 +441,7 @@ export class TerminalStickyScrollOverlay extends Disposable {
 			return true;
 		});
 
-		this._xtermAddonLoader.importAddon('ligatures').then(LigaturesAddon => {
-			if (this._store.isDisposed || !this._stickyScrollOverlay) {
-				return;
-			}
-			this._ligaturesAddon = new LigaturesAddon();
-			this._stickyScrollOverlay.loadAddon(this._ligaturesAddon);
-		});
+		this._refreshLigaturesAddon();
 
 		// Scroll to the command on click
 		this._register(addStandardDisposableListener(hoverOverlay, 'click', () => {
@@ -473,6 +471,36 @@ export class TerminalStickyScrollOverlay extends Disposable {
 		// decorative characters like powerline symbols.
 		this._register(addStandardDisposableListener(hoverOverlay, 'mouseover', () => overlay.options.theme = this._getTheme(true)));
 		this._register(addStandardDisposableListener(hoverOverlay, 'mouseleave', () => overlay.options.theme = this._getTheme(false)));
+	}
+
+	private async _refreshLigaturesAddon(): Promise<void> {
+		if (!this._stickyScrollOverlay?.element) {
+			return;
+		}
+		const loadId = ++this._ligaturesLoadId;
+		const config = this._terminalConfigurationService.config.fontLigatures;
+		if (config?.enabled) {
+			const LigaturesAddon = await this._xtermAddonLoader.importAddon('ligatures');
+			// The setting may have changed while the addon was loading.
+			if (this._store.isDisposed || loadId !== this._ligaturesLoadId) {
+				return;
+			}
+			this._ligaturesAddon?.dispose();
+			this._ligaturesAddon = new LigaturesAddon({
+				fontFeatureSettings: config.featureSettings,
+				fallbackLigatures: config.fallbackLigatures?.slice()
+			});
+			this._stickyScrollOverlay.loadAddon(this._ligaturesAddon);
+		} else if (this._ligaturesAddon) {
+			this._ligaturesAddon.dispose();
+			this._ligaturesAddon = undefined;
+		} else {
+			return;
+		}
+		if (this._webglAddon.value) {
+			this._webglAddon.clear();
+			this._refreshGpuAcceleration();
+		}
 	}
 
 	@throttle(0)
