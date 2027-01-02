@@ -233,6 +233,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	private _onDidChangeOriginalResource = new EventEmitter<OriginalResourceChangeEvent>();
 	readonly onDidChangeOriginalResource: Event<OriginalResourceChangeEvent> = this._onDidChangeOriginalResource.event;
 
+	/** The longest root first, so that the first repository that contains a resource is the innermost one. */
 	private openRepositories: OpenRepository[] = [];
 	get repositories(): Repository[] { return this.openRepositories.map(r => r.repository); }
 
@@ -991,7 +992,8 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			dispose: () => close(() => repository.dispose()),
 			detach: () => close(() => repository.detach())
 		};
-		this.openRepositories.push(openRepository);
+		const index = this.openRepositories.findIndex(r => r.repository.root.length < repository.root.length);
+		this.openRepositories.splice(index === -1 ? this.openRepositories.length : index, 0, openRepository);
 		updateMergeChanges();
 		this._onDidOpenRepository.fire(repository);
 	}
@@ -1129,7 +1131,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			}
 
 			outer:
-			for (const liveRepository of this.openRepositories.sort((a, b) => b.repository.root.length - a.repository.root.length)) {
+			for (const liveRepository of this.openRepositories) {
 				if (!isDescendant(liveRepository.repository.root, resourcePath)) {
 					continue;
 				}
