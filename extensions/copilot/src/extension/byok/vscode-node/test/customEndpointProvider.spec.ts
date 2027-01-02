@@ -22,7 +22,7 @@ import { DisposableStore } from '../../../../util/vs/base/common/lifecycle';
 import { SyncDescriptor } from '../../../../util/vs/platform/instantiation/common/descriptors';
 import { IInstantiationService } from '../../../../util/vs/platform/instantiation/common/instantiation';
 import { createExtensionUnitTestingServices } from '../../../test/node/services';
-import { hasExplicitApiPath, resolveCustomEndpointUrl } from '../../../../util/vs/platform/agentHost/common/customEndpointUrl';
+import { hasExplicitApiPath, inferCustomEndpointApiType, resolveCustomEndpointUrl } from '../../../../util/vs/platform/agentHost/common/customEndpointUrl';
 import type { OpenAICompatibleLanguageModelChatInformation } from '../abstractLanguageModelChatProvider';
 import type { IBYOKStorageService } from '../byokStorageService';
 import { CustomEndpointBYOKModelProvider, type CustomEndpointModelConfig, type CustomEndpointModelProviderConfig, CustomEndpointOAIEndpoint } from '../customEndpointProvider';
@@ -156,6 +156,43 @@ describe('CustomEndpointBYOKModelProvider', () => {
 		it('honors apiType=responses for URL ending in /v1', () => {
 			expect(resolveCustomEndpointUrl('https://api.example.com/v1', 'responses')).toBe('https://api.example.com/v1/responses');
 		});
+
+		it.each([
+			['http://127.0.0.1:30000/v1/?deployment=coder', 'http://127.0.0.1:30000/v1/chat/completions?deployment=coder'],
+			['http://127.0.0.1:8000?deployment=coder', 'http://127.0.0.1:8000/v1/chat/completions?deployment=coder'],
+			['http://[::1]:8000/proxy/v2/?deployment=coder', 'http://[::1]:8000/proxy/v2/chat/completions?deployment=coder'],
+			['http://localhost:8080/v1///?deployment=coder', 'http://localhost:8080/v1/chat/completions?deployment=coder'],
+		])('keeps the query after the appended path for %s', (url, expected) => {
+			expect(resolveCustomEndpointUrl(url)).toBe(expected);
+		});
+
+		it.each(['chat-completions', 'responses', 'messages'] as const)('keeps the query after the appended %s path', apiType => {
+			const path = apiType === 'chat-completions' ? '/chat/completions' : `/${apiType}`;
+			expect(resolveCustomEndpointUrl('http://localhost:8000/v1/?deployment=coder', apiType)).toBe(`http://localhost:8000/v1${path}?deployment=coder`);
+		});
+
+		it.each([
+			['http://localhost:8000/responses-proxy/v1', 'http://localhost:8000/responses-proxy/v1/chat/completions'],
+			['http://localhost:8000/messages/coder/v1', 'http://localhost:8000/messages/coder/v1/chat/completions'],
+			['http://localhost:8000/chat/completions-proxy/v1', 'http://localhost:8000/chat/completions-proxy/v1/chat/completions'],
+			['http://localhost:8000/v1?route=/responses', 'http://localhost:8000/v1/chat/completions?route=/responses'],
+			['http://localhost:8000/v1?route=/messages', 'http://localhost:8000/v1/chat/completions?route=/messages'],
+			['http://localhost:8000/v1#chat/completions', 'http://localhost:8000/v1/chat/completions#chat/completions'],
+		])('ignores API names in gateway prefixes, queries and fragments of %s', (url, expected) => {
+			const resolved = resolveCustomEndpointUrl(url);
+			expect({ explicit: hasExplicitApiPath(url), resolved, apiType: inferCustomEndpointApiType(resolved) })
+				.toEqual({ explicit: false, resolved: expected, apiType: 'chat-completions' });
+		});
+
+		it.each([
+			['chat-completions', '/chat/completions'],
+			['responses', '/responses'],
+			['messages', '/messages'],
+		] as const)('uses the end of the path to identify %s despite conflicting prefixes and queries', (apiType, path) => {
+			const url = `http://localhost:8000/messages/responses/v1${path}/?route=/messages`;
+			expect({ explicit: hasExplicitApiPath(url), resolved: resolveCustomEndpointUrl(url), apiType: inferCustomEndpointApiType(url) })
+				.toEqual({ explicit: true, resolved: url, apiType });
+		});
 	});
 
 	describe('hasExplicitApiPath', () => {
@@ -173,6 +210,59 @@ describe('CustomEndpointBYOKModelProvider', () => {
 				bare: false,
 				baseV1: false,
 			});
+		});
+	});
+
+	describe('local inference servers', () => {
+		it.each([
+			['SGLang', 'http://127.0.0.1:30000/v1/?deployment=coder', 'http://127.0.0.1:30000/v1/chat/completions?deployment=coder'],
+			['KTransformers', 'http://127.0.0.1:10002/v1/?deployment=coder', 'http://127.0.0.1:10002/v1/chat/completions?deployment=coder'],
+			['vLLM', 'http://127.0.0.1:8000/responses-proxy/v1', 'http://127.0.0.1:8000/responses-proxy/v1/chat/completions'],
+			['TGI', 'http://127.0.0.1:8080/messages/coder/v1', 'http://127.0.0.1:8080/messages/coder/v1/chat/completions'],
+			['TensorRT-LLM', 'http://[::1]:8000/v1?route=/responses', 'http://[::1]:8000/v1/chat/completions?route=/responses'],
+			['NVIDIA NIM', 'http://localhost:8000/v1?route=/messages', 'http://localhost:8000/v1/chat/completions?route=/messages'],
+		])('creates a native Chat Completions endpoint for %s', async (name, url, expectedUrl) => {
+			const provider = instaService.createInstance(TestCustomEndpointBYOKModelProvider, createStorageService());
+			const configuration: CustomEndpointModelConfig = {
+				id: 'served-coder',
+				name,
+				url,
+				maxInputTokens: 12288,
+				maxOutputTokens: 4096,
+				toolCalling: false,
+				vision: false,
+			};
+			const [model] = await provider.provideLanguageModelChatInformation({
+				silent: true,
+				configuration: { models: [configuration] },
+			}, disposables.add(new vscode.CancellationTokenSource()).token);
+			const endpoint = await provider.createEndpoint(model);
+			expect({
+				model: model.id,
+				apiType: endpoint.apiType,
+				url: endpoint.urlOrRequestMetadata,
+				ownsAuthorization: endpoint.ownsAuthorization,
+				toolCalling: model.capabilities?.toolCalling,
+				vision: model.capabilities?.imageInput,
+			}).toEqual({
+				model: 'served-coder',
+				apiType: 'chatCompletions',
+				url: expectedUrl,
+				ownsAuthorization: true,
+				toolCalling: false,
+				vision: false,
+			});
+		});
+
+		it('keeps discovering valid models when another model has an empty or malformed URL', async () => {
+			const provider = instaService.createInstance(TestCustomEndpointBYOKModelProvider, createStorageService());
+			const model = (id: string, url: string): CustomEndpointModelConfig => ({ id, name: id, url, maxInputTokens: 12288, maxOutputTokens: 4096, toolCalling: false, vision: false });
+			const models = await provider.provideLanguageModelChatInformation({
+				silent: true,
+				configuration: { models: [model('empty', ''), model('malformed', 'not a url'), model('served-coder', 'http://127.0.0.1:8000/v1?deployment=coder')] },
+			}, disposables.add(new vscode.CancellationTokenSource()).token);
+			const valid = models.find(m => m.id === 'served-coder');
+			expect(valid && (await provider.createEndpoint(valid)).urlOrRequestMetadata).toBe('http://127.0.0.1:8000/v1/chat/completions?deployment=coder');
 		});
 	});
 

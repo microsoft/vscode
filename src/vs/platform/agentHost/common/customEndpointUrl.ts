@@ -21,30 +21,52 @@ export function isCustomEndpointApiType(value: unknown): value is CustomEndpoint
 	return typeof value === 'string' && customEndpointApiTypes.has(value);
 }
 
-/** Whether `url` already names an API path, so it is used as is. */
+/**
+ * Splits `url` before its query or fragment. This is string based so that a
+ * malformed URL is still routed (and fails when requested) instead of throwing.
+ */
+function splitCustomEndpointUrl(url: string): { readonly path: string; readonly suffix: string } {
+	const suffixStart = url.search(/[?#]/);
+	return suffixStart === -1
+		? { path: url.replace(/\/+$/, ''), suffix: '' }
+		: { path: url.slice(0, suffixStart).replace(/\/+$/, ''), suffix: url.slice(suffixStart) };
+}
+
+/** The API named by the end of `url`'s path. Gateway prefixes, query values and fragments are ignored. */
+function customEndpointApiTypeOfPath(url: string): CustomEndpointApiType | undefined {
+	const { path } = splitCustomEndpointUrl(url);
+	if (path.endsWith('/chat/completions')) {
+		return 'chat-completions';
+	}
+	if (path.endsWith('/responses')) {
+		return 'responses';
+	}
+	if (path.endsWith('/messages')) {
+		return 'messages';
+	}
+	return undefined;
+}
+
+/** Whether `url`'s path already ends in an API path, so it is used as is. */
 export function hasExplicitApiPath(url: string): boolean {
-	return url.includes('/responses') || url.includes('/chat/completions') || url.includes('/messages');
+	return customEndpointApiTypeOfPath(url) !== undefined;
 }
 
 /**
- * The URL a Custom Endpoint model sends requests to. A URL naming an API path
- * is used as is; a base URL gets `/v1` (unless it already ends in a version
- * segment) and the path for `apiType`, which defaults to Chat Completions.
+ * The URL a Custom Endpoint model sends requests to. A URL whose path ends in
+ * an API path is used as is; a base URL gets `/v1` (unless its path already
+ * ends in a version segment) and the path for `apiType`, which defaults to
+ * Chat Completions. The query and fragment of a base URL are kept after the
+ * appended path.
  */
 export function resolveCustomEndpointUrl(url: string, apiType?: CustomEndpointApiType): string {
 	if (hasExplicitApiPath(url)) {
 		return url;
 	}
 
-	if (url.endsWith('/')) {
-		url = url.slice(0, -1);
-	}
-
-	const apiPath = customEndpointApiPath(apiType);
-	if (/\/v\d+$/.test(url)) {
-		return `${url}${apiPath}`;
-	}
-	return `${url}/v1${apiPath}`;
+	const { path, suffix } = splitCustomEndpointUrl(url);
+	const versionPath = /\/v\d+$/.test(path) ? '' : '/v1';
+	return `${path}${versionPath}${customEndpointApiPath(apiType)}${suffix}`;
 }
 
 function customEndpointApiPath(apiType: CustomEndpointApiType | undefined): string {
@@ -59,13 +81,7 @@ function customEndpointApiPath(apiType: CustomEndpointApiType | undefined): stri
 
 /** The request format implied by a resolved URL's API path, for a model that sets no `apiType`. */
 export function inferCustomEndpointApiType(url: string): CustomEndpointApiType {
-	if (url.includes('/messages')) {
-		return 'messages';
-	}
-	if (url.includes('/responses')) {
-		return 'responses';
-	}
-	return 'chat-completions';
+	return customEndpointApiTypeOfPath(url) ?? 'chat-completions';
 }
 
 /**
