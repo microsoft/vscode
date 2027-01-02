@@ -296,7 +296,8 @@ describe('Notebook math', () => {
 				const matrix = '\\begin{bmatrix}1\\end{bmatrix}';
 				return {
 					failedContinuations: ['\\operatorname*{rank}(A)', '\\verb|x|', '\\textcolor{red}xy', '\\overline{x}', '\\fcolorbox{red}{blue}xy',
-						'\\left[x\\right]', '\\left\\{x\\middle|x>0\\right\\}', '\\left|x\\right|', '\\bigl[x\\bigr]'].filter(command => {
+						'\\left[x\\right]', '\\left\\{x\\middle|x>0\\right\\}', '\\left|x\\right|', '\\bigl[x\\bigr]',
+						'\\big {(}x\\big {)}', '\\bigl[x+\\bigl(y\\bigr),z\\bigr]', '\\Bigl { [ }x\\bigm|y,z\\Bigr { ] }'].filter(command => {
 						const tex = `${matrix} + ${command}`;
 						const displayHtml = (source: string) => render(source, 'text/markdown').querySelector('.katex-display .katex-html')?.innerHTML;
 						const bare = displayHtml(tex);
