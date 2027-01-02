@@ -405,6 +405,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		return {
 			isMatch: (item: ExplorerItem) => item.isMarkedAsFiltered(),
 			matchCount: searchResults.reduce((acc, { files, directories }) => acc + files.length + directories.length, 0),
+			limitHit: hitMaxResults,
 			warningMessage: hitMaxResults ? localize('searchMaxResultsWarning', "The result set only contains a subset of all matches. Be more specific in your search to narrow down the results.") : undefined
 		};
 	}
@@ -522,6 +523,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		return {
 			isMatch: (item: ExplorerItem) => this.findHighlightTree.isMatch(item) || (this.findHighlightTree.get(item) > 0 && this.treeProvider().isCollapsed(item)),
 			matchCount: searchResults.reduce((acc, { files, directories }) => acc + files.length + directories.length, 0),
+			limitHit: hitMaxResults,
 			warningMessage: hitMaxResults ? localize('searchMaxResultsWarning', "The result set only contains a subset of all matches. Be more specific in your search to narrow down the results.") : undefined
 		};
 	}
