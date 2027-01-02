@@ -67,7 +67,7 @@ suite('ReadFile', () => {
 		const largeDoc = createTextDocumentData(URI.file('/workspace/large.ts'), largeContent, 'ts').document;
 		// Create a document with long lines to test per-line truncation (each line is 2500 chars)
 		const longLine = 'x'.repeat(2500);
-		const longLinesContent = `normal line\n${longLine}\nanother normal line\n${longLine}`;
+		const longLinesContent = `normal line\r\n${longLine}\r\nanother normal line\r\n${longLine}`;
 		const longLinesDoc = createTextDocumentData(URI.file('/workspace/longlines.ts'), longLinesContent, 'ts').document;
 		const surrogateBoundaryLine = 'x'.repeat(1999) + '\u{1F6E1}' + 'tail';
 		const surrogateBoundaryDoc = createTextDocumentData(URI.file('/workspace/surrogate-boundary.ts'), surrogateBoundaryLine, 'ts').document;
@@ -218,23 +218,21 @@ suite('ReadFile', () => {
 			expect(resultString).not.toContain('line 2001');
 		});
 
-		test('long lines are truncated and a notice is appended', async () => {
+		test('reports the file line number and amount shown for each truncated line', async () => {
 			const toolsService = accessor.get(IToolsService);
 
 			const input: IReadFileParamsV2 = {
-				filePath: '/workspace/longlines.ts'
+				filePath: '/workspace/longlines.ts',
+				offset: 2,
 			};
 			const result = await toolsService.invokeTool(ToolName.ReadFile, { input, toolInvocationToken: null as never }, CancellationToken.None);
 			const resultString = await toolResultToString(accessor, result);
 			expect(resultString).toContain('normal line');
-			expect(resultString).toContain('[truncated]');
-			expect(resultString).toContain('[One or more long lines were truncated at 2000 characters]');
-			// The truncated line should be at most 2000 chars + ' [truncated]' = ~2012 chars, not the full 2500
-			const lines = resultString.split('\n');
-			const longLines = lines.filter(l => l.includes('x'.repeat(100)));
-			for (const l of longLines) {
-				expect(l.length).toBeLessThan(2500);
-			}
+			const longLines = resultString.split(/\r?\n/).filter(line => line.startsWith('x'.repeat(100)));
+			expect(longLines).toEqual([
+				'x'.repeat(2000) + ' [line 2 truncated: 2000 of 2500 UTF-16 code units shown]',
+				'x'.repeat(2000) + ' [line 4 truncated: 2000 of 2500 UTF-16 code units shown]',
+			]);
 		});
 
 		test('long line truncation does not split surrogate pairs', async () => {
@@ -244,9 +242,9 @@ suite('ReadFile', () => {
 			};
 			const result = await toolsService.invokeTool(ToolName.ReadFile, { input, toolInvocationToken: null as never }, CancellationToken.None);
 			const resultString = await toolResultToString(accessor, result);
-			const truncatedLine = resultString.split('\n').find(line => line.endsWith(' [truncated]'));
+			const truncatedLine = resultString.split('\n').find(line => line.includes('[line 1 truncated:'));
 
-			expect(truncatedLine).toBe('x'.repeat(1999) + ' [truncated]');
+			expect(truncatedLine).toBe('x'.repeat(1999) + ' [line 1 truncated: 1999 of 2005 UTF-16 code units shown]');
 		});
 
 		test('read file with offset beyond file line count should throw error', async () => {
