@@ -7,13 +7,14 @@ import { coalesce } from './arrays';
 import * as vscode from 'vscode';
 
 function splitUriList(str: string): string[] {
-	return str.split('\r\n');
+	return str.split(/\r?\n/);
 }
 
 function parseUriList(str: string): string[] {
 	return splitUriList(str)
 		.filter(value => !value.startsWith('#')) // Remove comments
-		.map(value => value.trim());
+		.map(value => value.trim())
+		.filter(value => value.length > 0);
 }
 
 export class UriList {
