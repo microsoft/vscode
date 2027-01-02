@@ -64,7 +64,7 @@ export class SSEParser {
 	private currentEventId?: string;
 	private lastEventIdBuffer?: string;
 	private reconnectionTime?: number;
-	private buffer: Uint8Array[] = [];
+	private buffer = new Uint8Array(0);
 	private bufferedLineBytes = 0;
 	private eventBytes = 0;
 	private endedOnCR = false;
@@ -127,14 +127,14 @@ export class SSEParser {
 			this.assertWithinLimits(lineBytes, this.eventBytes + lineBytes + lineEndingBytes);
 
 			let str = '';
-			for (const buf of this.buffer) {
-				str += this.decoder.decode(buf, { stream: true });
+			if (this.bufferedLineBytes > 0) {
+				str += this.decoder.decode(this.buffer.subarray(0, this.bufferedLineBytes), { stream: true });
 			}
 			// Decode the terminator to replace incomplete UTF-8 without resetting stream-wide BOM handling.
 			str += this.decoder.decode(chunk.subarray(offset, index + 1), { stream: true }).slice(0, -1);
 			this.processLine(str);
 
-			this.buffer.length = 0;
+			this.buffer = new Uint8Array(0);
 			this.bufferedLineBytes = 0;
 			this.eventBytes = str.length === 0 ? 0 : this.eventBytes + lineBytes + lineEndingBytes;
 			offset = index + lineEndingBytes;
@@ -142,12 +142,25 @@ export class SSEParser {
 
 		if (offset < chunk.length) {
 			const remainingBytes = chunk.length - offset;
-			this.assertWithinLimits(this.bufferedLineBytes + remainingBytes, this.eventBytes + this.bufferedLineBytes + remainingBytes);
-			this.buffer.push(chunk.subarray(offset));
-			this.bufferedLineBytes += remainingBytes;
+			const bufferedLineBytes = this.bufferedLineBytes + remainingBytes;
+			this.assertWithinLimits(bufferedLineBytes, this.eventBytes + bufferedLineBytes);
+			this.ensureBufferCapacity(bufferedLineBytes);
+			this.buffer.set(chunk.subarray(offset), this.bufferedLineBytes);
+			this.bufferedLineBytes = bufferedLineBytes;
 		} else {
 			this.endedOnCR = chunk[chunk.length - 1] === Chr.CR;
 		}
+	}
+
+	private ensureBufferCapacity(requiredBytes: number): void {
+		if (requiredBytes <= this.buffer.byteLength) {
+			return;
+		}
+
+		const capacity = Math.min(this.maxLineBytes, Math.max(requiredBytes, Math.max(64, this.buffer.byteLength * 2)));
+		const buffer = new Uint8Array(capacity);
+		buffer.set(this.buffer.subarray(0, this.bufferedLineBytes));
+		this.buffer = buffer;
 	}
 
 	private assertWithinLimits(lineBytes: number, eventBytes: number): void {
@@ -272,7 +285,7 @@ export class SSEParser {
 		this.eventTypeBuffer = '';
 		this.currentEventId = undefined;
 		this.eventBytes = 0;
-		this.buffer.length = 0;
+		this.buffer = new Uint8Array(0);
 		this.bufferedLineBytes = 0;
 		this.endedOnCR = false;
 		// Note: lastEventIdBuffer is not reset as it's used for reconnection

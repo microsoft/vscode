@@ -158,6 +158,15 @@ suite('SSEParser', () => {
 		assert.strictEqual(receivedEvents.length, 0);
 	});
 
+	test('handles a long line split into many small chunks', () => {
+		const data = 'x'.repeat(4096);
+		const message = toUint8Array('data: ' + data + '\n\n');
+		for (let i = 0; i < message.length; i++) {
+			parser.feed(message.subarray(i, i + 1));
+		}
+		assert.deepStrictEqual(receivedEvents, [{ type: 'message', data }]);
+	});
+
 	test('supports chunked data', () => {
 		parser.feed(toUint8Array('event: cus'));
 		parser.feed(toUint8Array('tom\nda'));
