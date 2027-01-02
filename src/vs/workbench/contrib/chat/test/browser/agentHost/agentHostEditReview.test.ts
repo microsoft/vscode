@@ -12,7 +12,7 @@ import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, IReference, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
-import { autorun, observableValue, transaction, waitForState } from '../../../../../../base/common/observable.js';
+import { autorun, derived, observableValue, transaction, waitForState } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -163,6 +163,7 @@ suite('AgentHostEditReview', () => {
 	let review: AgentHostEditReview;
 	let createReview: (editors?: IEditorService) => AgentHostEditReview;
 	let connectionAuthority: string;
+	let canonicalUri: (uri: URI) => URI;
 	let backendSession: URI;
 	let modelService: IModelService;
 	let models: ResourceMap<ITextModel>;
@@ -172,6 +173,7 @@ suite('AgentHostEditReview', () => {
 	let dirty: ResourceSet;
 	/** Contents the agent host recorded, which it serves at their URIs. */
 	let recorded: ResourceMap<string>;
+	let beforeRead: ((resource: URI) => Promise<void>) | undefined;
 	let saves: string[];
 	let errors: string[];
 	/** The accessibility signals played, as `kept` or `undone`. */
@@ -400,6 +402,8 @@ suite('AgentHostEditReview', () => {
 		vetoClose = false;
 		host = new TestAgentHost();
 		connectionAuthority = 'local';
+		canonicalUri = uri => uri;
+		beforeRead = undefined;
 		backendSession = URI.parse('copilot:/session');
 		store.add(host.onDidChangeWorkingSet);
 		store.add(host.onDidErrorWorkingSet);
@@ -492,6 +496,9 @@ suite('AgentHostEditReview', () => {
 				return disk.has(resource);
 			}
 			override async readFile(resource: URI): Promise<IFileContent> {
+				if (beforeRead) {
+					await beforeRead(resource);
+				}
 				const content = recorded.get(resource);
 				if (content === undefined) {
 					throw new Error(`Not recorded: ${resource}`);
@@ -531,7 +538,7 @@ suite('AgentHostEditReview', () => {
 		}());
 		collection.set(IUriIdentityService, new class extends mock<IUriIdentityService>() {
 			override asCanonicalUri(uri: URI): URI {
-				return uri;
+				return canonicalUri(uri);
 			}
 		}());
 
@@ -645,6 +652,80 @@ suite('AgentHostEditReview', () => {
 		}
 	}
 
+	test('resolves the host path to the editor even when the file is already open with different casing', async () => {
+		const resource = URI.file('/Library/options.ts');
+		const reported = URI.file('/library/options.ts');
+		canonicalUri = uri => isEqual(uri, reported) ? resource : uri;
+		hostWrites(resource.path, 'A\n');
+		host.setWorkingSet([workingSetFile(reported.path, 'a\n', 'A\n')]);
+		const resolved = await review.resolveEntry(reported);
+		const observed = derived(reader => review.readEntry(reported, reader)).get();
+		await review.accept(reported);
+		assert.deepStrictEqual({
+			resolved: resolved?.modifiedURI.path,
+			observed: observed?.modifiedURI.path,
+			target: host.invokedRequests[0]?.target,
+		}, {
+			resolved: resource.path,
+			observed: resource.path,
+			target: { kind: ChangesetOperationTargetKind.Resource, resource: reported.toString() },
+		});
+	});
+
+	test('only resolves a turn diff that matches both sides of the pending change', async () => {
+		hostWrites('/a.ts', 'A\n');
+		host.setWorkingSet([workingSetFile('/a.ts', 'a\n', 'A\n')]);
+		const [diff] = review.fileChanges.get();
+		const checkpoint = { ...diff, originalURI: URI.file('/checkpoint/before'), modifiedSnapshotURI: URI.file('/checkpoint/after') };
+		recorded.set(checkpoint.originalURI, 'a\r\n');
+		recorded.set(checkpoint.modifiedSnapshotURI, 'A\r\n');
+		const other = URI.file('/checkpoint/other');
+		recorded.set(other, 'b\n');
+		const changes = [diff, checkpoint, { ...checkpoint, originalURI: other }, { ...checkpoint, modifiedSnapshotURI: other }, { ...checkpoint, isCreated: true }];
+		const entries = await Promise.all(changes.map(change => review.resolveEntry(change)));
+		assert.deepStrictEqual(entries.map(entry => entry?.modifiedURI.path), ['/a.ts', '/a.ts', undefined, undefined, undefined]);
+	});
+
+	test('a replacement published during a checkpoint read invalidates live review before the editor updates', async () => {
+		hostWrites('/a.ts', 'A\n');
+		host.setWorkingSet([workingSetFile('/a.ts', 'a\n', 'A\n')]);
+		await waitForEntries('/a.ts');
+		const [diff] = review.fileChanges.get();
+		const originalURI = URI.file('/checkpoint/before');
+		recorded.set(originalURI, 'a\n');
+		const replacement = workingSetFile('/a.ts', 'a\n', 'B\n');
+		const release = new DeferredPromise<void>();
+		beforeRead = async resource => {
+			if (isEqual(resource, originalURI)) {
+				host.setWorkingSet([replacement]);
+			} else if (isEqual(resource, URI.parse(replacement.edit.after!.content.uri))) {
+				await release.p;
+			}
+		};
+		try {
+			const entry = await review.resolveEntry({ ...diff, originalURI });
+			assert.strictEqual(entry?.modifiedURI.path, undefined);
+		} finally {
+			release.complete();
+			await review.resolveEntry(diff.modifiedURI);
+		}
+	});
+
+	test('opening a file waits for a replacement working set queued during review preparation', async () => {
+		hostWrites('/a.ts', 'A\n');
+		const gate = stringDiffGate = { started: new DeferredPromise<void>(), release: new DeferredPromise<void>() };
+		host.setWorkingSet([workingSetFile('/a.ts', 'a\n', 'A\n')]);
+		await gate.started.p;
+		const opened = review.resolveEntry(URI.file('/a.ts'));
+		await timeout(0);
+		hostWrites('/a.ts', 'B\n');
+		host.setWorkingSet([workingSetFile('/a.ts', 'b\n', 'B\n')]);
+		stringDiffGate = undefined;
+		gate.release.complete();
+		const entry = await opened;
+		assert.strictEqual(entry instanceof ChatEditingModifiedDocumentEntry && entry.originalModel.getValue(), 'b\n');
+	});
+
 	test('follows the Working Set as the agent host updates it', async () => {
 		hostWrites('/a.ts', 'one\nTWO\nthree\n');
 		hostWrites('/b.ts', 'B\n');
@@ -681,6 +762,25 @@ suite('AgentHostEditReview', () => {
 			closedEditors: ['/a.ts, while its original was open'],
 			disposed: true,
 		});
+	});
+
+	test('releasing the last review hunk keeps the original alive through the diff widget detaching', async () => {
+		hostWrites('/a.ts', 'A\n');
+		host.setWorkingSet([workingSetFile('/a.ts', 'a\n', 'A\n')]);
+		await waitForEntries('/a.ts');
+		const entry = getEntry('/a.ts');
+		await getChanges(entry);
+		openDiffEditor(entry);
+		const model = entry.originalModel;
+		const view = model.onBeforeAttached();
+		host.setWorkingSet([]);
+		await waitForEntries();
+		await settle();
+		const afterClose = model.isDisposed();
+		model.onBeforeDetached(view);
+		const duringDetach = model.isDisposed();
+		await settle();
+		assert.deepStrictEqual({ afterClose, duringDetach, detached: model.isDisposed() }, { afterClose: false, duringDetach: false, detached: true });
 	});
 
 	suite('review diff focus', () => {

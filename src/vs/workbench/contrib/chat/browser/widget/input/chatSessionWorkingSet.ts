@@ -7,8 +7,7 @@ import * as dom from '../../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEvent.js';
 import { StandardMouseEvent } from '../../../../../../base/browser/mouseEvent.js';
 import { ButtonWithIcon } from '../../../../../../base/browser/ui/button/button.js';
-import { isCancellationError, onUnexpectedError } from '../../../../../../base/common/errors.js';
-import { toErrorMessage } from '../../../../../../base/common/errorMessage.js';
+import { onUnexpectedError } from '../../../../../../base/common/errors.js';
 import { Separator, toAction } from '../../../../../../base/common/actions.js';
 import { equals } from '../../../../../../base/common/arrays.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
@@ -37,7 +36,7 @@ import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../../service
 import { IEditorOptions } from '../../../../../../platform/editor/common/editor.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { ChatConfiguration } from '../../../common/constants.js';
-import { chatEditingWidgetFileStateContextKey, IChatEditingSession, IEditSessionEntryDiff, IModifiedFileEntry, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
+import { chatEditingWidgetFileStateContextKey, IChatEditingSession, IEditSessionEntryDiff, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
 import { IChatSessionReviewPreferencesService } from '../../../common/editing/chatSessionReviewPreferences.js';
 import { getChatFileChangeLineCounts, IChangesSummaryFileList, openChatFileChangeDiff, renderChangesSummaryFileList } from '../chatContentParts/chatChangesSummaryPart.js';
 import { openChatFileChanges } from '../../editorChatResponseFileChangesService.js';
@@ -294,7 +293,8 @@ export class ChatSessionWorkingSet extends Disposable {
 			const added = changes.reduce((total, diff) => total + diff.added, 0);
 			const removed = changes.reduce((total, diff) => total + diff.removed, 0);
 			button.label = label;
-			button.element.setAttribute('aria-label', localize('chat.sessionWorkingSet.summary', "Session changes, {0}, {1}", label, getChatFileChangeLineCounts(added, removed)));
+			button.setTitle(localize('chat.sessionWorkingSet.scope', "Changes still pending in this chat. Source Control can also include changes you kept or made elsewhere."));
+			button.setAriaLabel(localize('chat.sessionWorkingSet.summary', "Pending chat changes, {0}, {1}", label, getChatFileChangeLineCounts(added, removed)));
 			addedLabel.textContent = `+${added}`;
 			removedLabel.textContent = `-${removed}`;
 		}));
@@ -360,26 +360,11 @@ export class ChatSessionWorkingSet extends Disposable {
 		}
 	}
 
-	private async _openFileDiff(diff: IEditSessionEntryDiff, options?: IEditorOptions, sideBySide = false): Promise<void> {
+	private _openFileDiff(diff: IEditSessionEntryDiff, options?: IEditorOptions, sideBySide = false): Promise<void> {
 		const session = this._fileActions.editingSession?.();
-		let entry: IModifiedFileEntry | undefined;
-		try {
-			entry = session?.resolveEntry ? await session.resolveEntry(diff.modifiedURI) : session?.getEntry(diff.modifiedURI);
-		} catch (error) {
-			if (isCancellationError(error)) {
-				return;
-			}
-			this._notificationService.warn(localize('chat.sessionWorkingSet.liveReviewUnavailable', "The live review could not be loaded. Showing the recorded changes instead: {0}", toErrorMessage(error)));
-		}
-		if (entry?.state.get() === ModifiedFileEntryState.Modified) {
-			void this._editorService.openEditor({
-				original: { resource: entry.originalURI },
-				modified: { resource: entry.modifiedURI },
-				options,
-			}, sideBySide ? SIDE_GROUP : ACTIVE_GROUP);
-		} else {
-			openChatFileChangeDiff(this._editorService, diff, options, sideBySide);
-		}
+		return openChatFileChangeDiff(this._editorService, this._notificationService, diff, options, sideBySide, session
+			? async change => session.resolveEntry ? session.resolveEntry(change.modifiedURI) : session.getEntry(change.modifiedURI)
+			: undefined);
 	}
 
 	private _getDiffs(resources: readonly URI[]): IEditSessionEntryDiff[] {

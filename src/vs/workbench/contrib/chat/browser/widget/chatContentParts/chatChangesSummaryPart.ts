@@ -9,6 +9,8 @@ import { ActionBar } from '../../../../../../base/browser/ui/actionbar/actionbar
 import { IListRenderer, IListVirtualDelegate } from '../../../../../../base/browser/ui/list/list.js';
 import { IAction } from '../../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
+import { toErrorMessage } from '../../../../../../base/common/errorMessage.js';
+import { isCancellationError, onUnexpectedError } from '../../../../../../base/common/errors.js';
 import { Iterable } from '../../../../../../base/common/iterator.js';
 import { combinedDisposable, Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, IObservable, IReaderWithStore } from '../../../../../../base/common/observable.js';
@@ -22,13 +24,14 @@ import { IHoverService } from '../../../../../../platform/hover/browser/hover.js
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { WorkbenchList } from '../../../../../../platform/list/browser/listService.js';
+import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { DEFAULT_LABELS_CONTAINER, IResourceLabel, ResourceLabels } from '../../../../../browser/labels.js';
 import { IEditorService, SIDE_GROUP, ACTIVE_GROUP } from '../../../../../services/editor/common/editorService.js';
 import { createFileIconThemableTreeContainerScope } from '../../../../files/browser/views/explorerView.js';
 import { MultiDiffEditorInput } from '../../../../multiDiffEditor/browser/multiDiffEditorInput.js';
 import { MultiDiffEditorItem } from '../../../../multiDiffEditor/browser/multiDiffSourceResolverService.js';
-import { IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
+import { IEditSessionEntryDiff, IModifiedFileEntry, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
 import { ChatEditingSnapshotTextModelContentProvider } from '../../chatEditing/chatEditingTextModelContentProviders.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
@@ -79,17 +82,29 @@ export interface IChangesSummaryFileList extends IDisposable {
 	getSelectedElements(): readonly IEditSessionEntryDiff[];
 }
 
-/**
- * Opens the diff of a file's change, or the multi-diff editor with the absent
- * side empty when the change created or deleted the file.
- */
-export function openChatFileChangeDiff(editorService: IEditorService, diff: IEditSessionEntryDiff, options?: IEditorOptions, sideBySide = false): void {
-	const editorResource = toChatFileChangeEditorResource(diff);
+type ResolveReviewEntry = (diff: IEditSessionEntryDiff) => Promise<IModifiedFileEntry | undefined>;
+
+/** Opens the live review when available, otherwise the recorded diff with absent sides left empty. */
+export async function openChatFileChangeDiff(editorService: IEditorService, notificationService: INotificationService, diff: IEditSessionEntryDiff, options?: IEditorOptions, sideBySide = false, resolveEntry?: ResolveReviewEntry): Promise<void> {
+	let entry: IModifiedFileEntry | undefined;
+	if (resolveEntry && !diff.isDeleted) {
+		try {
+			entry = await resolveEntry(diff);
+		} catch (error) {
+			if (isCancellationError(error)) {
+				return;
+			}
+			notificationService.warn(localize('chat.sessionWorkingSet.liveReviewUnavailable', "The live review could not be loaded. Showing the recorded changes instead: {0}", toErrorMessage(error)));
+		}
+	}
+	const editorResource = entry?.state.get() === ModifiedFileEntryState.Modified
+		? { original: { resource: entry.originalURI }, modified: { resource: entry.modifiedURI } }
+		: toChatFileChangeEditorResource(diff);
 	if (!editorResource.original.resource || !editorResource.modified.resource) {
 		openChatFileChanges(editorService, localize('chat.fileChanges', "File Changes"), [diff], sideBySide, options);
 		return;
 	}
-	editorService.openEditor({
+	await editorService.openEditor({
 		original: editorResource.original,
 		modified: editorResource.modified,
 		options,
@@ -289,6 +304,7 @@ export class ChangesSummaryFileListPool extends Disposable {
 		@IThemeService private readonly themeService: IThemeService,
 		@IEditorService private readonly editorService: IEditorService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@INotificationService private readonly notificationService: INotificationService,
 	) {
 		super();
 		this._pool = this._register(new ResourcePool(() => this.listFactory(), { maxIdleSize: 2 }));
@@ -299,11 +315,11 @@ export class ChangesSummaryFileListPool extends Disposable {
 	 * expanded, or else the first time it is expanded, so collapsed summaries
 	 * create no list.
 	 */
-	renderOnFirstExpand(details: HTMLDetailsElement, diffs: IObservable<readonly IEditSessionEntryDiff[]>): IDisposable {
+	renderOnFirstExpand(details: HTMLDetailsElement, diffs: IObservable<readonly IEditSessionEntryDiff[]>, resolveEntry?: ResolveReviewEntry): IDisposable {
 		const fileList = new MutableDisposable<IChangesSummaryFileList>();
 		const renderIfExpanded = () => {
 			if (details.open && !fileList.value) {
-				fileList.value = this.render(details, diffs);
+				fileList.value = this.render(details, diffs, resolveEntry);
 			}
 		};
 		renderIfExpanded();
@@ -314,7 +330,7 @@ export class ChangesSummaryFileListPool extends Disposable {
 	 * Renders a list of changed files into `container`, keeping it in sync with
 	 * `diffs`. Disposing the result returns the list to the pool.
 	 */
-	render(container: HTMLElement, diffs: IObservable<readonly IEditSessionEntryDiff[]>): IChangesSummaryFileList {
+	render(container: HTMLElement, diffs: IObservable<readonly IEditSessionEntryDiff[]>, resolveEntry?: ResolveReviewEntry): IChangesSummaryFileList {
 		const wrapper = this._pool.get();
 		const { list, renderer, columnWidths } = wrapper;
 		const store = new DisposableStore();
@@ -347,7 +363,7 @@ export class ChangesSummaryFileListPool extends Disposable {
 				// fall back to the diff editor.
 			}
 
-			openChatFileChangeDiff(this.editorService, diff, { preserveFocus: true });
+			void openChatFileChangeDiff(this.editorService, this.notificationService, diff, { preserveFocus: true }, false, resolveEntry).catch(onUnexpectedError);
 		}));
 
 		store.add(list.onContextMenu(e => {

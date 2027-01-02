@@ -619,7 +619,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.OpenChangedFileInDiffEditor]: {
 			type: 'boolean',
-			markdownDescription: nls.localize('chat.editing.openChangedFileInDiffEditor.modifier', "Controls whether selecting a file in the changed files list of a chat response opens it in a diff editor showing the changes made by chat, or in a regular editor. Holding `{0}` while selecting the file opens it with the opposite behavior.", isMacintosh ? 'Option' : 'Alt'),
+			markdownDescription: nls.localize('chat.editing.openChangedFileInDiffEditor.modifier', "Controls whether selecting a changed file in a chat response opens a diff or a regular editor. The latest response opens an editable diff when the change matches a pending edit in the working set. Earlier responses show recorded diffs. Hold `{0}` while selecting a file to switch between the diff and regular editor.", isMacintosh ? 'Option' : 'Alt'),
 			default: true,
 		},
 		[ChatConfiguration.ReviewInDiffEditor]: {

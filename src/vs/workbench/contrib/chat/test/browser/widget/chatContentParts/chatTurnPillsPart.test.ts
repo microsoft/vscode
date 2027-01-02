@@ -4,19 +4,27 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../../../../base/common/async.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
-import { observableValue } from '../../../../../../../base/common/observable.js';
+import { constObservable, observableValue } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IModelService } from '../../../../../../../editor/common/services/model.js';
+import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { isResourceDiffEditorInput } from '../../../../../../common/editor.js';
+import { IEditorService } from '../../../../../../services/editor/common/editorService.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { AUTHORITATIVE_EMPTY_CHAT_RESPONSE_FILE_CHANGES, IChatResponseFileChangesService } from '../../../../browser/chatResponseFileChangesService.js';
 import { ChangesSummaryFileListPool } from '../../../../browser/widget/chatContentParts/chatChangesSummaryPart.js';
 import { ChatCollapsibleContentPart } from '../../../../browser/widget/chatContentParts/chatCollapsibleContentPart.js';
 import { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
 import { ChatTurnPillsContentPart, IChatTurnPillsDisclosureState } from '../../../../browser/widget/chatContentParts/chatTurnPillsPart.js';
-import { emptySessionEntryDiff, IEditSessionEntryDiff } from '../../../../common/editing/chatEditingService.js';
-import { IChatTurnPillsPart } from '../../../../common/model/chatViewModel.js';
+import { ChatConfiguration } from '../../../../common/constants.js';
+import { emptySessionEntryDiff, IChatEditingSession, IEditSessionEntryDiff, IModifiedFileEntry, ModifiedFileEntryState } from '../../../../common/editing/chatEditingService.js';
+import { IChatModel, IChatRequestModel } from '../../../../common/model/chatModel.js';
+import { IChatResponseViewModel, IChatTurnPillsPart, IChatViewModel } from '../../../../common/model/chatViewModel.js';
 
 suite('ChatTurnPillsContentPart', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -201,6 +209,42 @@ suite('ChatTurnPillsContentPart', () => {
 			expanded: { open: true, expandedChevron: true, ariaExpanded: 'true', rows: 2, toggleCount: 1, openChangesCount: 0 },
 			afterCountsClick: { open: true, expandedChevron: true, ariaExpanded: 'true', rows: 2, toggleCount: 1, openChangesCount: 1 },
 		});
+	});
+
+	test('only the latest editable response opens matching files in live review, even when reusing the same list', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
+		configuration.setUserConfiguration(ChatConfiguration.OpenChangedFileInDiffEditor, true);
+		const diff = { ...emptySessionEntryDiff(URI.file('/before'), URI.file('/file.ts')), modifiedSnapshotURI: URI.file('/after') };
+		instantiationService.stub(IChatResponseFileChangesService, { getChangesForRequest: () => constObservable([diff]) });
+		const opened: string[] = [];
+		instantiationService.stub(IEditorService, {
+			openEditor: async input => {
+				if (isResourceDiffEditorInput(input)) {
+					opened.push(`${input.original.resource?.path} -> ${input.modified.resource?.path}`);
+				}
+				return undefined;
+			},
+		});
+		const editingSession = upcastPartial<IChatEditingSession>({
+			resolveEntry: async change => change === diff ? upcastPartial<IModifiedFileEntry>({
+				originalURI: URI.file('/review'),
+				modifiedURI: diff.modifiedURI,
+				state: constObservable(ModifiedFileEntryState.Modified),
+			}) : undefined,
+		});
+		const model = upcastPartial<IChatModel>({ editingSession, lastRequest: upcastPartial<IChatRequestModel>({ id: 'latest' }) });
+		const element = upcastPartial<IChatResponseViewModel>({ session: upcastPartial<IChatViewModel>({ model }), setVote: () => { } });
+		const listPool = store.add(instantiationService.createInstance(ChangesSummaryFileListPool, undefined));
+		for (const [requestId, readOnly] of [['latest', false], ['earlier', false], ['latest', true]] as const) {
+			const part = store.add(instantiationService.createInstance(ChatTurnPillsContentPart, {
+				kind: 'turnPills', requestId, sessionResource: URI.parse('chat-session:/test'), isLastTurn: requestId === 'latest',
+			}, upcastPartial<IChatContentPartRenderContext>({ element, readOnly }), listPool, { open: true }));
+			part.domNode.querySelector('.monaco-list-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+			await timeout(0);
+			part.dispose();
+		}
+		assert.deepStrictEqual(opened, ['/review -> /file.ts', '/before -> /after', '/before -> /after']);
 	});
 
 	function setUpTurnChanges() {
