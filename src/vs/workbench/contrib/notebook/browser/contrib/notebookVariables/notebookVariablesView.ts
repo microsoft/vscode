@@ -81,7 +81,7 @@ export class NotebookVariablesView extends ViewPane {
 		super.renderBody(container);
 		this.element.classList.add('debug-pane');
 
-		this.tree = this.instantiationService.createInstance(
+		this.tree = this._register(this.instantiationService.createInstance(
 			WorkbenchAsyncDataTree<INotebookScope | IEmptyScope, INotebookVariableElement>,
 			'notebookVariablesTree',
 			container,
@@ -91,7 +91,7 @@ export class NotebookVariablesView extends ViewPane {
 			{
 				accessibilityProvider: this.accessibilityProvider,
 				identityProvider: { getId: (e: INotebookVariableElement) => e.id },
-			});
+			}));
 
 		this.tree.layout();
 		if (this.activeNotebook) {
