@@ -1149,6 +1149,22 @@ suite('HoverService', () => {
 	});
 
 	suite('setupManagedHover', () => {
+		test('respects explicit hover identities for identical content on different targets', () => {
+			const first = createTarget();
+			const second = createTarget();
+			const delegate = store.add(instantiationService.createInstance(WorkbenchHoverDelegate, 'element', { instantHover: true }, options => ({
+				id: options.target === first ? 'first' : 'second'
+			})));
+			const content = 'Same content';
+			const firstHover = delegate.showHover({ target: first, content });
+			assert.ok(firstHover);
+			assert.strictEqual(delegate.showHover({ target: first, content }), undefined);
+			const secondHover = delegate.showHover({ target: second, content });
+			assert.ok(secondHover);
+			assert.ok(firstHover.isDisposed);
+			secondHover.dispose();
+		});
+
 		test('updates a pinned hover without losing its content or focus', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const delegate = store.add(instantiationService.createInstance(WorkbenchHoverDelegate, 'element', undefined, (_options, focus) => ({
 				persistence: { sticky: focus },

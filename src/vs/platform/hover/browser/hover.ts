@@ -91,7 +91,7 @@ export class WorkbenchHoverDelegate extends Disposable implements IHoverDelegate
 				hideOnKeyDown: true,
 				...overrideOptions.persistence
 			},
-			id,
+			id: overrideOptions.id ?? id,
 			appearance: {
 				...options.appearance,
 				compact: true,
