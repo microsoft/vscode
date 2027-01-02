@@ -59,7 +59,14 @@ suite('Debug - REPL completions', () => {
 
 			assert.deepStrictEqual(getReplCompletionRange(model, position, { length: 3 }), new Range(1, 5, 1, 8));
 			assert.deepStrictEqual(getReplCompletionRange(model, position, { length: 20 }), new Range(1, 1, 1, 8));
-			assert.deepStrictEqual(getReplCompletionRange(model, position, {}), new Range(1, 8, 1, 8));
+			assert.deepStrictEqual(getReplCompletionRange(model, position, { length: 0 }), new Range(1, 8, 1, 8));
+		});
+
+		test('without start or length, replaces the word before the cursor', () => {
+			const model = disposables.add(createTextModel('foo.ba'));
+
+			assert.deepStrictEqual(getReplCompletionRange(model, new Position(1, 7), {}), new Range(1, 5, 1, 7));
+			assert.deepStrictEqual(getReplCompletionRange(model, new Position(1, 5), {}), new Range(1, 5, 1, 5));
 		});
 	});
 
