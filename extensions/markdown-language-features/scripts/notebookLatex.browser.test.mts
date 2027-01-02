@@ -118,6 +118,9 @@ describe('Notebook math', () => {
 		{ source: 'What is $ x $? Next $ y $.', text: ['x', 'y'] },
 		{ source: 'What is $(2)(3)$?', text: ['(2)(3)'] },
 		{ source: '$(x) y $, $(x), y $ and $(x), (y) $ then $ z $', text: ['(x)y', '(x),y', '(x),(y)', 'z'] },
+		{ source: '$? \\in \\mathbb{R} $ and $? + x = y $ then $ z $', text: ['?\u2208R', '?+x=y', 'z'] },
+		{ source: '<div>$@ + x $ and $? + y $</div>', text: ['@+x', '?+y'] },
+		{ source: 'echo $? $@ Next $ z $', text: ['z'] },
 		{ source: '$(x) / $(y) Next $ z $', text: ['z'] },
 		{ source: '$("#id") Next $ z $', text: ['z'] },
 		{ source: 'Before $a<x-y>b$ and $a<x-2>b$', text: ['a<x\u2212y>b', 'a<x\u22122>b'] },
@@ -125,6 +128,8 @@ describe('Notebook math', () => {
 		{ source: `<p><code>x\n\n</code> ${probe}`, text: ['&amp;lt;'] },
 		{ source: `Before <p><code>x<div></code>text</div> ${probe}`, text: ['&amp;lt;'] },
 		{ source: `<div></div><![cDaTa[>\n\n${probe}`, text: ['&amp;lt;'] },
+		{ source: `<li><form><span>x</form><li>y</li>\n\n${probe}`, text: ['&amp;lt;'] },
+		{ source: `<dt><form><div>x</form><dd>y</dd>\n\n${probe}`, text: ['&amp;lt;'] },
 		{ source: '<div><svg><desc><![CDATA[a></desc></svg>$x$]]></desc></svg></div>\n\n$z$', text: ['z'] },
 	].map(test => ({ ...test, preview: previewParser.render(test.source) }));
 
@@ -290,11 +295,12 @@ describe('Notebook math', () => {
 				const display = root.querySelector('p > span.katex-block');
 				const matrix = '\\begin{bmatrix}1\\end{bmatrix}';
 				return {
-					continuations: ['\\operatorname*{rank}(A)', '\\verb|x|', '\\textcolor{red}xy', '\\overline{x}', '\\fcolorbox{red}{blue}xy'].map(command => {
+					failedContinuations: ['\\operatorname*{rank}(A)', '\\verb|x|', '\\textcolor{red}xy', '\\overline{x}', '\\fcolorbox{red}{blue}xy',
+						'\\left[x\\right]', '\\left\\{x\\middle|x>0\\right\\}', '\\left|x\\right|', '\\bigl[x\\bigr]'].filter(command => {
 						const tex = `${matrix} + ${command}`;
 						const displayHtml = (source: string) => render(source, 'text/markdown').querySelector('.katex-display .katex-html')?.innerHTML;
 						const bare = displayHtml(tex);
-						return !!bare && bare === displayHtml(`$$${tex}$$`);
+						return !bare || bare !== displayHtml(`$$${tex}$$`);
 					}),
 					incomplete: render(`${matrix} + \\overline after $z$`, 'text/markdown').querySelector('.katex-block')?.nextSibling?.textContent,
 					alt: Array.from(images.querySelectorAll('img'), img => img.alt),
@@ -305,7 +311,7 @@ describe('Notebook math', () => {
 				};
 			});
 			assert.deepStrictEqual(actual, {
-				continuations: [true, true, true, true, true],
+				failedContinuations: [],
 				incomplete: ' + \\overline after ',
 				alt: ['\\begin{equation}x\\end{equation}', 'caption\n\\begin{equation}x\\end{equation}'],
 				paragraphs: 1, before: 'Before', after: ' after ', formulas: ['x', 'y'],
