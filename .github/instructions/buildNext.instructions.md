@@ -92,11 +92,13 @@ Focused coverage uses the production options for helper-free entries, service de
 node --test build/next/test/bundle.test.ts build/next/test/nls-sourcemap.test.ts
 ```
 
-### Desktop startup script encoding
+### Desktop startup modules and encoding
 
-The minified `vs/workbench/workbench.desktop.main.js` must not contain a decoded character above U+00FF. A single such character, even in a retained comment or an unused feature's regex literal, makes Blink widen and rehash the startup script. Use `\uXXXX` escapes in source regexes when needed. Latin-1 characters are fine; translated strings, stylesheets and source maps are not subject to a source-wide ASCII ban.
+Desktop builds split the first imports of `workbench.common.main.ts` into `workbench.desktop.core.js`. `workbench.html` preloads both modules for parallel compilation; the static import from `workbench.desktop.main.js` preserves evaluation order. Keep the core imports first, share the private-name counter across chunks, and include both scripts in the packaged checksums. The main entry still owns the complete stylesheet.
 
-`build/next/test/bundle.test.ts` checks the real desktop JavaScript entry with production esbuild options in PR CI, without packaging CSS or writing a product build. Minified desktop builds also check the final JavaScript after NLS, private-field and source-map URL rewriting. Errors include the code point, generated location and original source location when mapped.
+Neither minified startup module may contain a decoded character above U+00FF. A single such character, even in a retained comment or an unused feature's regex literal, makes Blink widen and rehash the startup script. Use `\uXXXX` escapes in source regexes when needed. Latin-1 characters are fine; translated strings, stylesheets and source maps are not subject to a source-wide ASCII ban.
+
+`build/next/test/bundle.test.ts` checks the preloads, encoding and source order against an unsplit build with production esbuild options in PR CI, without packaging CSS or writing a product build. Minified desktop builds also check the final JavaScript after NLS, private-field and source-map URL rewriting. Errors include the code point, generated location and original source location when mapped.
 
 ### Production SVG Optimization
 

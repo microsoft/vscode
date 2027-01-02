@@ -4,12 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { readFileSync } from 'fs';
 import { suite, test } from 'node:test';
 import * as path from 'path';
 import * as esbuild from 'esbuild';
 import ts from 'typescript';
-import { SourceMapConsumer } from 'source-map';
-import { assertOneByteStartupBundle, bundleAssetLoaders, desktopWorkbenchEntryPoint, getBundleOptions } from '../bundle.ts';
+import { type RawSourceMap, SourceMapConsumer } from 'source-map';
+import { assertOneByteStartupBundle, bundleAssetLoaders, bundleDesktopWorkbench, desktopWorkbenchCore, desktopWorkbenchEntryPoint, getBundleOptions } from '../bundle.ts';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..', '..');
 
@@ -40,20 +41,37 @@ function positionOf(text: string, token: string): { line: number; column: number
 	return { line: lines.length, column: lines[lines.length - 1].length };
 }
 
-suite('desktop workbench startup encoding', () => {
-	test('the minified desktop JavaScript import graph stays within Latin-1', async () => {
-		const file = path.join(repoRoot, 'out-test', `${desktopWorkbenchEntryPoint}.js`);
-		const result = await esbuild.build({
+suite('desktop workbench startup', () => {
+	test('preloaded modules stay within Latin-1 and preserve the single bundle’s source order', async () => {
+		const src = path.join(repoRoot, 'src');
+		const out = path.join(repoRoot, 'out-test');
+		const options: esbuild.BuildOptions = {
 			...getBundleOptions(true, 'neutral'),
-			entryPoints: [path.join(repoRoot, 'src', `${desktopWorkbenchEntryPoint}.ts`)],
-			outfile: file,
 			loader: { ...bundleAssetLoaders, '.css': 'empty' },
 			sourcesContent: false,
+		};
+		const { outputFiles } = await bundleDesktopWorkbench(src, out, options);
+		const htmlPath = 'vs/code/electron-browser/workbench/workbench.html';
+		const html = readFileSync(path.join(src, htmlPath), 'utf8');
+		const preloads = Array.from(html.matchAll(/rel="modulepreload" href="(?<href>[^"]+)"/g), match => path.resolve(out, path.dirname(htmlPath), match.groups!.href));
+		assert.deepStrictEqual(outputFiles.filter(file => file.path.endsWith('.js')).map(file => file.path).sort(), preloads.sort());
+
+		const sources = [desktopWorkbenchCore, desktopWorkbenchEntryPoint].flatMap(entry => {
+			const js = outputFiles.find(file => file.path === path.join(out, `${entry}.js`));
+			const map = outputFiles.find(file => file.path === path.join(out, `${entry}.js.map`));
+			assert.ok(js && map);
+			assertOneByteStartupBundle(js.path, js.text, () => map.text);
+			return (JSON.parse(map.text) as RawSourceMap).sources;
 		});
-		const js = result.outputFiles?.find(output => output.path === file);
-		const map = result.outputFiles?.find(output => output.path === `${file}.map`);
-		assert.ok(js && map);
-		assertOneByteStartupBundle(file, js.text, () => map.text);
+		const single = await esbuild.build({
+			...options,
+			entryPoints: [path.join(src, `${desktopWorkbenchEntryPoint}.ts`)],
+			outfile: path.join(out, `${desktopWorkbenchEntryPoint}.js`),
+			write: false,
+		});
+		const map = single.outputFiles.find(file => file.path.endsWith('.js.map'));
+		assert.ok(map);
+		assert.deepStrictEqual(sources, (JSON.parse(map.text) as RawSourceMap).sources);
 	});
 
 	test('allows Latin-1 regexes, Unicode escapes and strings escaped by esbuild', async () => {

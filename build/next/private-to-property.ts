@@ -75,9 +75,10 @@ export interface ConvertPrivateFieldsResult {
  *
  * @param code The JavaScript source code (typically a bundled output file).
  * @param filename Used for TypeScript parser diagnostics only.
+ * @param privateNames Shared by all chunks of a bundle to avoid collisions across class hierarchies.
  * @returns The transformed source code with `#` fields replaced, plus stats.
  */
-export function convertPrivateFields(code: string, filename: string): ConvertPrivateFieldsResult {
+export function convertPrivateFields(code: string, filename: string, privateNames = { next: 0 }): ConvertPrivateFieldsResult {
 	const t1 = Date.now();
 	// Quick bail-out: if there are no `#` characters, nothing to do
 	if (!code.includes('#')) {
@@ -86,8 +87,6 @@ export function convertPrivateFields(code: string, filename: string): ConvertPri
 
 	const sourceFile = ts.createSourceFile(filename, code, ts.ScriptTarget.ESNext, false, ts.ScriptKind.JS);
 
-	// Global counter for unique name generation
-	let nameCounter = 0;
 	let fieldCount = 0;
 	let classCount = 0;
 
@@ -152,7 +151,7 @@ export function convertPrivateFields(code: string, filename: string): ConvertPri
 				if (!scope.has(name)) {
 					let shortName: string;
 					do {
-						shortName = generateShortName(nameCounter++);
+						shortName = generateShortName(privateNames.next++);
 					} while (publicNames.has(shortName));
 					scope.set(name, shortName);
 					fieldCount++;
