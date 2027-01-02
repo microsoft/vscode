@@ -155,6 +155,11 @@ export class DropIntoEditorController extends Disposable implements IEditorContr
 			try {
 				const edits = await provider.provideDocumentDropEdits(model, position, dataTransfer, token);
 				if (edits) {
+					if (disposables.isDisposed) {
+						// The drop was canceled in the meantime
+						edits.dispose();
+						return undefined;
+					}
 					disposables.add(edits);
 				}
 				return edits?.edits.map(edit => ({ ...edit, providerId: provider.id }));
