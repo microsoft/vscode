@@ -258,6 +258,26 @@ export class MarkdownItEngine implements IMdParser {
 				return self.renderToken(tokens, idx, options);
 			}
 		};
+
+		for (const rule of ['html_block', 'html_inline'] as const) {
+			const originalHtml = md.renderer.rules[rule];
+			md.renderer.rules[rule] = (tokens: MarkdownIt.Token[], idx: number, options, env: RenderEnv | undefined, self) => {
+				if (env?.containingImages) {
+					let scanState = htmlScanStates.get(env);
+					if (!scanState) {
+						scanState = {};
+						htmlScanStates.set(env, scanState);
+					}
+					collectHtmlImageSources(tokens[idx].content, env.containingImages, md.utils.unescapeAll, scanState);
+				}
+
+				if (originalHtml) {
+					return originalHtml(tokens, idx, options, env, self);
+				} else {
+					return self.renderToken(tokens, idx, options);
+				}
+			};
+		}
 	}
 
 	#addFencedRenderer(md: MarkdownIt): void {
@@ -391,6 +411,237 @@ export class MarkdownItEngine implements IMdParser {
 			return href;
 		} catch {
 			return href;
+		}
+	}
+}
+
+const rawTextElements = new Set(['script', 'style', 'textarea', 'title', 'xmp']);
+
+interface HtmlScanState {
+	rawTextTag?: string;
+}
+
+const htmlScanStates = new WeakMap<object, HtmlScanState>();
+
+function isAsciiWhitespace(ch: number): boolean {
+	return ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d || ch === 0x0c;
+}
+
+function isAsciiAlpha(ch: number): boolean {
+	return (ch >= 0x41 && ch <= 0x5a) || (ch >= 0x61 && ch <= 0x7a);
+}
+
+function toAsciiLower(ch: number): number {
+	return ch >= 0x41 && ch <= 0x5a ? ch + 0x20 : ch;
+}
+
+function decodeHtmlEntities(value: string, unescapeAll: (str: string) => string): string {
+	if (!value.includes('&')) {
+		return value;
+	}
+	// Double backslashes so markdown-it's unescapeAll decodes HTML character references
+	// without interpreting backslashes as Markdown escapes.
+	return unescapeAll(value.replace(/\\/g, '\\\\'));
+}
+
+/**
+ * Finds the offset immediately after the matching closing tag for `tagName`, or `-1` if absent.
+ * Scans forward in the original string without lowercasing it so UTF-16 offsets stay exact
+ * and repeated raw-text elements remain linear time.
+ */
+function findRawTextElementEnd(html: string, start: number, tagName: string): number {
+	const len = html.length;
+	const nameLen = tagName.length;
+	let pos = start;
+
+	while (pos < len) {
+		const closeStart = html.indexOf('</', pos);
+		if (closeStart === -1) {
+			return -1;
+		}
+		const nameStart = closeStart + 2;
+		const afterName = nameStart + nameLen;
+		if (afterName < len) {
+			let matches = true;
+			for (let j = 0; j < nameLen; j++) {
+				if (toAsciiLower(html.charCodeAt(nameStart + j)) !== tagName.charCodeAt(j)) {
+					matches = false;
+					break;
+				}
+			}
+			if (matches) {
+				const next = html.charCodeAt(afterName);
+				if (isAsciiWhitespace(next) || next === 0x2f /* / */ || next === 0x3e /* > */) {
+					const closeEnd = html.indexOf('>', afterName);
+					return closeEnd === -1 ? -1 : closeEnd + 1;
+				}
+			}
+		}
+		pos = nameStart;
+	}
+	return -1;
+}
+
+/**
+ * Extracts `src` values from HTML `<img>` start tags into `containingImages` in linear time,
+ * preserving raw-text element state across inline tokens and skipping HTML comments,
+ * declarations, and raw-text elements such as `<script>` and `<style>`.
+ */
+function collectHtmlImageSources(
+	html: string,
+	containingImages: Set<string>,
+	unescapeAll: (str: string) => string,
+	state: HtmlScanState,
+): void {
+	const len = html.length;
+	let i = 0;
+
+	if (state.rawTextTag) {
+		const end = findRawTextElementEnd(html, i, state.rawTextTag);
+		if (end === -1) {
+			return;
+		}
+		state.rawTextTag = undefined;
+		i = end;
+	}
+
+	while (i < len) {
+		const lt = html.indexOf('<', i);
+		if (lt === -1 || lt + 1 >= len) {
+			break;
+		}
+
+		if (html.startsWith('<!--', lt)) {
+			const commentEnd = html.indexOf('-->', lt + 4);
+			i = commentEnd === -1 ? len : commentEnd + 3;
+			continue;
+		}
+
+		if (html.startsWith('<![CDATA[', lt)) {
+			const cdataEnd = html.indexOf(']]>', lt + 9);
+			i = cdataEnd === -1 ? len : cdataEnd + 3;
+			continue;
+		}
+
+		const second = html.charCodeAt(lt + 1);
+		if (second === 0x21 /* ! */ || second === 0x3f /* ? */ || second === 0x2f /* / */) {
+			const tagEnd = html.indexOf('>', lt + 2);
+			i = tagEnd === -1 ? len : tagEnd + 1;
+			continue;
+		}
+
+		if (!isAsciiAlpha(second)) {
+			i = lt + 1;
+			continue;
+		}
+
+		let pos = lt + 1;
+		while (pos < len) {
+			const ch = html.charCodeAt(pos);
+			if (isAsciiWhitespace(ch) || ch === 0x2f /* / */ || ch === 0x3e /* > */) {
+				break;
+			}
+			pos++;
+		}
+		const tagName = html.slice(lt + 1, pos).toLowerCase();
+		const isImg = tagName === 'img';
+		let imgSrc: string | undefined;
+		let closed = false;
+
+		while (pos < len) {
+			while (pos < len && isAsciiWhitespace(html.charCodeAt(pos))) {
+				pos++;
+			}
+			if (pos >= len) {
+				break;
+			}
+
+			const ch = html.charCodeAt(pos);
+			if (ch === 0x3e /* > */) {
+				pos++;
+				closed = true;
+				break;
+			}
+			if (ch === 0x2f /* / */) {
+				pos++;
+				continue;
+			}
+
+			const nameStart = pos;
+			while (pos < len) {
+				const nc = html.charCodeAt(pos);
+				if (isAsciiWhitespace(nc) || nc === 0x3d /* = */ || nc === 0x3e /* > */ || nc === 0x2f /* / */) {
+					break;
+				}
+				pos++;
+			}
+			if (pos === nameStart) {
+				pos++;
+				continue;
+			}
+			const attrName = isImg ? html.slice(nameStart, pos).toLowerCase() : '';
+
+			while (pos < len && isAsciiWhitespace(html.charCodeAt(pos))) {
+				pos++;
+			}
+
+			let value: string | undefined;
+			if (pos < len && html.charCodeAt(pos) === 0x3d /* = */) {
+				pos++;
+				while (pos < len && isAsciiWhitespace(html.charCodeAt(pos))) {
+					pos++;
+				}
+				if (pos < len) {
+					const quote = html.charCodeAt(pos);
+					if (quote === 0x22 /* " */ || quote === 0x27 /* ' */) {
+						pos++;
+						const valueStart = pos;
+						const quoteEnd = html.indexOf(html[pos - 1], pos);
+						if (quoteEnd === -1) {
+							pos = len;
+							break;
+						}
+						if (isImg && attrName === 'src') {
+							value = html.slice(valueStart, quoteEnd);
+						}
+						pos = quoteEnd + 1;
+					} else {
+						const valueStart = pos;
+						while (pos < len) {
+							const vc = html.charCodeAt(pos);
+							if (isAsciiWhitespace(vc) || vc === 0x3e /* > */) {
+								break;
+							}
+							pos++;
+						}
+						if (isImg && attrName === 'src') {
+							value = html.slice(valueStart, pos);
+						}
+					}
+				}
+			}
+
+			if (isImg && attrName === 'src' && value !== undefined && imgSrc === undefined) {
+				imgSrc = value;
+			}
+		}
+
+		if (closed && isImg && imgSrc) {
+			const decoded = decodeHtmlEntities(imgSrc, unescapeAll).trim();
+			if (decoded) {
+				containingImages.add(decoded);
+			}
+		}
+
+		if (closed && rawTextElements.has(tagName)) {
+			const end = findRawTextElementEnd(html, pos, tagName);
+			if (end === -1) {
+				state.rawTextTag = tagName;
+				return;
+			}
+			i = end;
+		} else {
+			i = pos;
 		}
 	}
 }
