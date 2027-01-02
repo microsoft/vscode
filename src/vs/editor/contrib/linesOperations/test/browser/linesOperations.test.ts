@@ -234,6 +234,17 @@ suite('Editor Contrib - Line Operations', () => {
 				});
 		});
 
+		test('keeps the surviving lines selected when the lower selection comes first', function () {
+			withTestCodeEditor(['hat', 'bob', 'bob', 'gap', 'bob', 'bob', 'end'], {}, (editor) => {
+				editor.setSelections([new Selection(5, 1, 6, 4), new Selection(2, 1, 3, 4)]);
+
+				executeAction(new DeleteDuplicateLinesAction(), editor);
+
+				assert.deepStrictEqual(editor.getModel()!.getLinesContent(), ['hat', 'bob', 'gap', 'bob', 'end']);
+				assertSelection(editor, [new Selection(4, 1, 4, 4), new Selection(2, 1, 2, 4)]);
+			});
+		});
+
 		test('should remove duplicate lines in multiple selections', function () {
 			withTestCodeEditor(
 				[

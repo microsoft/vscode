@@ -328,7 +328,11 @@ export class DeleteDuplicateLinesAction extends EditorAction {
 			updateSelection = false;
 		}
 
-		for (const selection of selections) {
+		// Earlier deletions shift later lines, but selection order determines the primary cursor.
+		const orderedSelections = selections.map((selection, index) => ({ selection, index }));
+		orderedSelections.sort((a, b) => Range.compareRangesUsingStarts(a.selection, b.selection));
+
+		for (const { selection, index } of orderedSelections) {
 			const uniqueLines = new Set();
 			const lines = [];
 
@@ -360,7 +364,7 @@ export class DeleteDuplicateLinesAction extends EditorAction {
 			);
 
 			edits.push(EditOperation.replace(selectionToReplace, lines.join('\n')));
-			endCursorState.push(finalSelection);
+			endCursorState[index] = finalSelection;
 
 			linesDeleted += (selection.endLineNumber - selection.startLineNumber + 1) - lines.length;
 		}
