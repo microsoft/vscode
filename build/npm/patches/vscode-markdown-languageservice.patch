@@ -1,0 +1,13 @@
+diff --git a/out/util/vscodeUri.js b/out/util/vscodeUri.js
+--- a/out/util/vscodeUri.js
++++ b/out/util/vscodeUri.js
+@@ -2,7 +2,7 @@
+  *  Copyright (c) Microsoft Corporation. All rights reserved.
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+-import uri from 'vscode-uri';
++import * as uri from 'vscode-uri';
+ export const URI = uri.URI;
+ export const Utils = uri.Utils;
+ //# sourceMappingURL=vscodeUri.js.map
+\ No newline at end of file

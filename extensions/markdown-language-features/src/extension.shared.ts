@@ -23,6 +23,7 @@ import { ExtensionContentSecurityPolicyArbiter } from './preview/security';
 import { loadDefaultTelemetryReporter } from './telemetryReporter';
 import { MdLinkOpener } from './util/openDocumentLink';
 import { registerUpdatePastedLinks } from './languageFeatures/updateLinksOnPaste';
+import { ValidateWorkspaceLinks } from './languageFeatures/workspaceLinkValidation';
 import { markdownLanguageIds } from './util/file';
 
 let flushOnDeactivate: (() => Promise<void>) | undefined;
@@ -132,6 +133,7 @@ function registerMarkdownLanguageFeatures(
 	return vscode.Disposable.from(
 		// Language features
 		registerDiagnosticSupport(selector, commandManager),
+		commandManager.register(new ValidateWorkspaceLinks(parser)),
 		registerFindFileReferenceSupport(commandManager, client),
 		registerResourceDropOrPasteSupport(selector, parser),
 		registerPasteUrlSupport(selector, parser),

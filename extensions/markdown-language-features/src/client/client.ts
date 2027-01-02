@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import * as lsp from 'vscode-languageclient';
 import { IMdParser } from '../markdownEngine';
 import { IDisposable } from '../util/dispose';
-import { looksLikeMarkdownPath, markdownFileExtensions, markdownLanguageIds } from '../util/file';
+import { looksLikeMarkdownPath, markdownFileExtensions, markdownFileGlob, markdownLanguageIds } from '../util/file';
 import { FileWatcherManager } from './fileWatchingManager';
 import { InMemoryDocument } from './inMemoryDocument';
 import * as proto from './protocol';
@@ -67,13 +67,11 @@ export class MdLanguageClient implements IDisposable {
 
 export async function startClient(factory: LanguageClientConstructor, parser: IMdParser): Promise<MdLanguageClient> {
 
-	const mdFileGlob = `**/*.{${markdownFileExtensions.join(',')}}`;
-
 	const clientOptions: lsp.LanguageClientOptions = {
 		documentSelector: markdownLanguageIds,
 		synchronize: {
 			configurationSection: ['markdown'],
-			fileEvents: vscode.workspace.createFileSystemWatcher(mdFileGlob),
+			fileEvents: vscode.workspace.createFileSystemWatcher(markdownFileGlob),
 		},
 		initializationOptions: {
 			markdownFileExtensions,
@@ -146,7 +144,7 @@ export async function startClient(factory: LanguageClientConstructor, parser: IM
 	});
 
 	client.onRequest(proto.findMarkdownFilesInWorkspace, async (): Promise<string[]> => {
-		return (await vscode.workspace.findFiles(mdFileGlob, '**/node_modules/**')).map(x => x.toString());
+		return (await vscode.workspace.findFiles(markdownFileGlob, '**/node_modules/**')).map(x => x.toString());
 	});
 
 	const watchers = new FileWatcherManager();
