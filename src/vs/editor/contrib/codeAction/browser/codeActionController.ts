@@ -24,7 +24,7 @@ import { IContextKeyService } from '../../../../platform/contextkey/common/conte
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IMarkerService } from '../../../../platform/markers/common/markers.js';
 import { IEditorProgressService } from '../../../../platform/progress/common/progress.js';
-import { editorFindMatchHighlight, editorFindMatchHighlightBorder, editorFindMatchHighlightForeground } from '../../../../platform/theme/common/colorRegistry.js';
+import { editorFindMatchHighlight, editorFindMatchHighlightBorder, editorFindMatchHighlightForeground, editorHoverBorder } from '../../../../platform/theme/common/colorRegistry.js';
 import { isHighContrast } from '../../../../platform/theme/common/theme.js';
 import { registerThemingParticipant } from '../../../../platform/theme/common/themeService.js';
 import { ICodeEditor } from '../../../browser/editorBrowser.js';
@@ -402,7 +402,9 @@ export class CodeActionController extends Disposable implements IEditorContribut
 			delegate,
 			anchor,
 			editorDom,
-			this._getActionBarActions(actions, at, options));
+			this._getActionBarActions(actions, at, options),
+			undefined,
+			{ widgetClassName: 'code-action-widget' });
 	}
 
 	private toCoords(position: IPosition): IAnchor {
@@ -470,6 +472,11 @@ export class CodeActionController extends Disposable implements IEditorContribut
 }
 
 registerThemingParticipant((theme, collector) => {
+	const hoverBorder = theme.getColor(editorHoverBorder);
+	if (hoverBorder && !isHighContrast(theme.type)) {
+		collector.addRule(`.monaco-editor .code-action-widget > .action-widget-action-bar { border-top-color: ${hoverBorder.transparent(0.5)}; }`);
+	}
+
 	const addBackgroundColorRule = (selector: string, color: Color | undefined): void => {
 		if (color) {
 			collector.addRule(`.monaco-editor ${selector} { background-color: ${color}; }`);
