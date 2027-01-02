@@ -180,7 +180,7 @@ const CLIENT_PING_INTERVAL = 10_000;
 const CLIENT_LIVENESS_TIMEOUT = 20_000;
 
 const CLIENT_ACTION_ACKNOWLEDGEMENT_TIMEOUT = 30_000;
-const CLIENT_RESOURCE_RESOLVE_TIMEOUT = 30_000;
+const CLIENT_RESOURCE_READ_TIMEOUT = 30_000;
 /** The longest a client's decisions request runs, and how long past its own timeout the host waits for the runtime. */
 const MAX_DECISIONS_TIMEOUT_MS = 30_000;
 const DECISIONS_TIMEOUT_GRACE_MS = 5_000;
@@ -3294,8 +3294,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	 * Sends a JSON-RPC request over one connection and waits for its response.
 	 * Rejects without sending once the connection has ended, and rejects a
 	 * pending request when the connection ends or the server is disposed.
-	 * A deadline also forgets unanswered requests. Client metadata lookups
-	 * have a default deadline because plugin sync waits for every client.
+	 * Client filesystem reads have a deadline because plugin sync waits for every client.
 	 */
 	private _sendReverseRequestToConnection<T>(client: IConnectedClient, method: string, params: unknown, timeoutMs?: number): Promise<T> {
 		const record = this._clients.get(client.clientId);
@@ -3304,13 +3303,13 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 		const checkAuthorization = this._captureRelayAuthorization(client);
 		const id = ++this._reverseRequestId;
-		const isResourceResolve = method === 'resourceResolve';
-		const timeout = timeoutMs ?? (isResourceResolve ? CLIENT_RESOURCE_RESOLVE_TIMEOUT : undefined);
+		const isResourceRead = method === 'resourceResolve' || method === 'resourceList' || method === 'resourceRead';
+		const timeout = timeoutMs ?? (isResourceRead ? CLIENT_RESOURCE_READ_TIMEOUT : undefined);
 		return new Promise<T>((resolve, reject) => {
 			const deadline = timeout === undefined ? undefined : disposableTimeout(() => {
 				if (this._pendingReverseRequests.delete(id)) {
 					const message = `Client ${client.clientId} did not respond to '${method}' within ${timeout}ms`;
-					reject(isResourceResolve ? createFileSystemProviderError(message, FileSystemProviderErrorCode.Unavailable) : new Error(message));
+					reject(isResourceRead ? createFileSystemProviderError(message, FileSystemProviderErrorCode.Unavailable) : new Error(message));
 				}
 			}, timeout, this._store);
 			this._pendingReverseRequests.set(id, {

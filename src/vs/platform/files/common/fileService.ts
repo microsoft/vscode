@@ -288,8 +288,14 @@ export class FileService extends Disposable implements IFileService {
 				// make sure to get rid of null values that signal a failure to resolve a particular entry
 				fileStat.children = coalesce(resolvedEntries);
 			} catch (error) {
-				if (options?.maxChildren !== undefined && toFileSystemProviderErrorCode(error) === FileSystemProviderErrorCode.FileTooLarge) {
+				const code = toFileSystemProviderErrorCode(error);
+				if (options?.maxChildren !== undefined && code === FileSystemProviderErrorCode.FileTooLarge) {
 					return { ...fileStat, childrenLimitExceeded: true };
+				}
+
+				// A copy must not mistake an unavailable source listing for an empty directory.
+				if (siblings === undefined && code === FileSystemProviderErrorCode.Unavailable) {
+					throw error;
 				}
 
 				this.logService.trace(error);
@@ -1162,7 +1168,10 @@ export class FileService extends Disposable implements IFileService {
 		try {
 			stat = await provider.stat(resource);
 		} catch (error) {
-			// Handled later
+			// A forced delete can ignore a missing file, but not a provider that failed to answer.
+			if (toFileSystemProviderErrorCode(error) === FileSystemProviderErrorCode.Unavailable) {
+				throw error;
+			}
 		}
 
 		if (stat) {

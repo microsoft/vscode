@@ -9,7 +9,7 @@ import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileService } from '../../../files/common/fileService.js';
-import { FileSystemProviderCapabilities } from '../../../files/common/files.js';
+import { createFileSystemProviderError, FileSystemProviderCapabilities, FileSystemProviderErrorCode } from '../../../files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { AGENT_CLIENT_SCHEME, toAgentClientUri } from '../../common/agentClientUri.js';
@@ -19,9 +19,17 @@ import { CopilotWorkspace, copilotSdkPathToUri, createCopilotSessionPathMapper, 
 
 class RecordingFileSystemProvider extends InMemoryFileSystemProvider {
 	readonly reads: string[] = [];
+	unavailable = false;
 
 	override get capabilities(): FileSystemProviderCapabilities {
 		return super.capabilities & ~FileSystemProviderCapabilities.FileAppend;
+	}
+
+	override async stat(resource: URI) {
+		if (this.unavailable) {
+			throw createFileSystemProviderError('Client lookup timed out', FileSystemProviderErrorCode.Unavailable);
+		}
+		return super.stat(resource);
 	}
 
 	override async readFile(resource: URI): Promise<Uint8Array> {
@@ -126,6 +134,17 @@ suite('Copilot virtual workspace', () => {
 			exists: false,
 			stat: { isFile: true, isDirectory: false, size: 12 },
 		});
+	});
+
+	test('forced removal ignores a missing file but not an unanswered client lookup', async () => {
+		const path = `${fs.pathMapper.rootSdkPath}/a.ts`;
+		await fs.writeFile(path, 'content');
+		clientFiles.unavailable = true;
+		await assert.rejects(fs.rm(path, false, true), { code: FileSystemProviderErrorCode.Unavailable });
+		clientFiles.unavailable = false;
+		assert.strictEqual(await fs.readFile(path), 'content');
+		await fs.rm(path, false, true);
+		await fs.rm(path, false, true);
 	});
 
 	test('uses the active client per call and keeps state available while disconnected', async () => {

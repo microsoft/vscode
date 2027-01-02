@@ -13805,6 +13805,41 @@ suite('ProtocolServerHandler', () => {
 		assert.strictEqual((await retry).type, FileType.Directory);
 	}));
 
+	for (const stalledMethod of ['resourceList', 'resourceRead']) {
+		test(`a plugin copy fails on an unanswered ${stalledMethod} and can retry on the same connection`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const transport = connectClient('remote-client', undefined, undefined, {
+				'vscode.clientConnectionKind': AgentHostClientConnectionKind.RemoteExtensionHost,
+			}, AgentHostTransportKind.WebSocket);
+			const source = agentHostUri('remote-client', '/opt/plugin');
+			const target = URI.file('/cache/plugin');
+			const files = disposables.add(new FileService(logService));
+			disposables.add(files.registerProvider(source.scheme, fileSystemProvider));
+			disposables.add(files.registerProvider(target.scheme, disposables.add(new InMemoryFileSystemProvider())));
+			let stalled = true;
+			disposables.add(transport.onDidSend(msg => {
+				if (!isJsonRpcRequest(msg) || (stalled && msg.method === stalledMethod)) {
+					return;
+				}
+				switch (msg.method) {
+					case 'resourceResolve':
+						transport.simulateMessage({ jsonrpc: '2.0', id: msg.id, result: { uri: 'file:///opt/plugin', type: ResourceType.Directory } });
+						break;
+					case 'resourceList':
+						transport.simulateMessage({ jsonrpc: '2.0', id: msg.id, result: { entries: [{ name: 'plugin.json', type: ResourceType.File }] } });
+						break;
+					case 'resourceRead':
+						transport.simulateMessage({ jsonrpc: '2.0', id: msg.id, result: { data: '{}', encoding: ContentEncoding.Utf8 } });
+						break;
+				}
+			}));
+
+			await assert.rejects(raceTimeout(files.copy(source, target, true), 31_000), { code: FileSystemProviderErrorCode.Unavailable, message: new RegExp(stalledMethod) });
+			stalled = false;
+			await files.copy(source, target, true);
+			assert.strictEqual((await files.readFile(URI.joinPath(target, 'plugin.json'))).value.toString(), '{}');
+		}));
+	}
+
 	test('reconnect re-registers the reverse-RPC filesystem authority', async () => {
 		// The server-side filesystem provider talks back to the client via
 		// reverse-RPC (e.g. `resourceList`). If the authority is not
