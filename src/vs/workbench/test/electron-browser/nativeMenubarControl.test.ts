@@ -4,17 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../base/common/async.js';
-import { Event } from '../../../base/common/event.js';
+import { DeferredPromise, timeout } from '../../../base/common/async.js';
+import { Emitter, Event } from '../../../base/common/event.js';
 import { KeyCode } from '../../../base/common/keyCodes.js';
 import { KeyCodeChord } from '../../../base/common/keybindings.js';
 import { isMacintosh, OperatingSystem } from '../../../base/common/platform.js';
 import { mock } from '../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { IMenu, IMenuService } from '../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../platform/commands/common/commands.js';
 import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
 import { USLayoutResolvedKeybinding } from '../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
+import { MockKeybindingService } from '../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IMenubarData } from '../../../platform/menubar/common/menubar.js';
 import { IMenubarService } from '../../../platform/menubar/electron-browser/menubar.js';
 import { INativeHostService } from '../../../platform/native/common/native.js';
@@ -42,6 +44,31 @@ suite('NativeMenubarControl', () => {
 		new KeyCodeChord(true, false, false, false, KeyCode.KeyK),
 		new KeyCodeChord(true, false, false, false, KeyCode.KeyT)
 	], OperatingSystem.Macintosh);
+
+	test('resends native menu data after keybindings change', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const keybindings = store.add(new Emitter<void>());
+		instantiationService.stub(INativeHostService, new TestNativeHostService());
+		instantiationService.stub(IMenuService, new EmptyMenubarMenuService());
+		instantiationService.stub(IUpdateService, new class extends mock<IUpdateService>() {
+			override readonly onStateChange = Event.None;
+			override readonly state = State.Uninitialized;
+		});
+		instantiationService.stub(IKeybindingService, new class extends MockKeybindingService {
+			override get onDidUpdateKeybindings() { return keybindings.event; }
+		}());
+		let updates = 0;
+		instantiationService.stub(IMenubarService, {
+			updateMenubar: async () => { updates++; }
+		});
+		const control = store.add(instantiationService.createInstance(NativeMenubarControl));
+		await timeout(250);
+		updates = 0;
+		keybindings.fire();
+		await timeout(250);
+		control.dispose();
+		assert.strictEqual(updates, 1);
+	}));
 
 	for (const { name, binding, expected } of [
 		{ name: 'native shortcut', binding: shortcut, expected: { label: 'Ctrl+T', userSettingsLabel: 'ctrl+t' } },

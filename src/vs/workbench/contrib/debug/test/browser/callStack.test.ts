@@ -24,6 +24,7 @@ import { DebugSession } from '../../browser/debugSession.js';
 import { CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY, CONTEXT_SESSION_REQUEST_IS_ATTACH, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, IDebugService, IDebugSession, IDebugSessionOptions, State } from '../../common/debug.js';
 import { DebugModel, StackFrame, Thread } from '../../common/debugModel.js';
 import { Source } from '../../common/debugSource.js';
+import { ITestResultService } from '../../../testing/common/testResultService.js';
 import { MockRawSession } from '../common/mockDebug.js';
 import { createMockDebugModel, mockUriIdentityService } from './mockDebugModel.js';
 import { RawDebugSession } from '../../browser/rawDebugSession.js';
@@ -36,7 +37,7 @@ const mockWorkspaceContextService = upcastDeepPartial<IWorkspaceContextService>(
 	}
 });
 
-export function createTestSession(model: DebugModel, name = 'mockSession', options?: IDebugSessionOptions, valueFormat?: DebugProtocol.ValueFormat, debugServiceOverride?: IDebugService): DebugSession {
+export function createTestSession(model: DebugModel, name = 'mockSession', options?: IDebugSessionOptions, valueFormat?: DebugProtocol.ValueFormat, debugServiceOverride?: IDebugService, testResultService?: ITestResultService): DebugSession {
 	const debugService = debugServiceOverride ?? {
 		getViewModel(): any {
 			return {
@@ -47,7 +48,7 @@ export function createTestSession(model: DebugModel, name = 'mockSession', optio
 			};
 		}
 	} as IDebugService;
-	return new DebugSession(generateUuid(), { resolved: { name, type: 'node', request: 'launch' }, unresolved: undefined }, undefined, model, options, debugService, undefined!, undefined!, new TestConfigurationService({ debug: { console: { collapseIdenticalLines: true } } }), undefined!, mockWorkspaceContextService, undefined!, undefined!, undefined!, mockUriIdentityService, new TestInstantiationService(), undefined!, undefined!, new NullLogService(), undefined!, undefined!, new TestAccessibilityService());
+	return new DebugSession(generateUuid(), { resolved: { name, type: 'node', request: 'launch' }, unresolved: undefined }, undefined, model, options, debugService, undefined!, undefined!, new TestConfigurationService({ debug: { console: { collapseIdenticalLines: true } } }), undefined!, mockWorkspaceContextService, undefined!, undefined!, undefined!, mockUriIdentityService, new TestInstantiationService(), undefined!, undefined!, new NullLogService(), undefined!, testResultService!, new TestAccessibilityService());
 }
 
 function createSingleStackFrame(session: DebugSession): StackFrame {

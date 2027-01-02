@@ -7,6 +7,7 @@ import assert from 'assert';
 import sinon from 'sinon';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import Severity from '../../../../../base/common/severity.js';
@@ -29,6 +30,7 @@ import { IActivityService } from '../../../../services/activity/common/activity.
 import { ChatEntitlement, ChatEntitlementContext, ChatEntitlementRequests, IChatEntitlementContextState } from '../../../../services/chat/common/chatEntitlementService.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 import { IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
+import { ChatSetupError } from '../../browser/chatSetup/chatSetup.js';
 import { ChatSetupController } from '../../browser/chatSetup/chatSetupController.js';
 import { gitHubEnterpriseUrisSetting } from '../../../../services/accounts/common/githubEnterprise.js';
 import { NullAgentHostService } from '../../../../../platform/agentHost/browser/nullAgentHostService.js';
@@ -154,63 +156,72 @@ suite('ChatSetupController', () => {
 		});
 	});
 
-	test('cancels while waiting for browser sign-in', async () => {
-		const signInStarted = new DeferredPromise<void>();
-		const pendingSignIn = new DeferredPromise<Awaited<ReturnType<ChatEntitlementRequests['signIn']>>>();
-		const context = new class extends mock<ChatEntitlementContext>() {
-			override readonly onDidChange = Event.None;
-			override get state(): IChatEntitlementContextState {
-				return {
-					entitlement: ChatEntitlement.Unknown,
-					sku: undefined,
-					organisations: undefined,
-					isStaff: undefined,
-					copilotTrackingId: undefined,
-				};
-			}
-			override suspend(): void { }
-			override resume(): void { }
-		}();
-		const requests = new class extends mock<ChatEntitlementRequests>() {
-			override signIn(): Promise<Awaited<ReturnType<ChatEntitlementRequests['signIn']>>> {
-				signInStarted.complete();
-				return pendingSignIn.p;
-			}
-		}();
-		const extensionsWorkbenchService = new class extends mock<IExtensionsWorkbenchService>() {
-			override get local() { return []; }
-		}();
-		const progressService = new class extends mock<IProgressService>() {
-			override withProgress<R>(
-				_options: IProgressOptions | IProgressDialogOptions | IProgressNotificationOptions | IProgressWindowOptions | IProgressCompositeOptions,
-				task: (progress: IProgress<IProgressStep>) => Promise<R>
-			): Promise<R> {
-				return task({ report() { } });
-			}
-		}();
-		const activityService = new class extends mock<IActivityService>() {
-			override showViewContainerActivity() { return Disposable.None; }
-		}();
-		const cancellation = disposables.add(new CancellationTokenSource());
+	/** A signed-out controller with a sign-in for the test to set up, which declines the prompt to retry a failed sign-in. */
+	function createSignedOutController() {
+		const installResults: unknown[] = [];
+		const signIn = sinon.stub<Parameters<ChatEntitlementRequests['signIn']>, ReturnType<ChatEntitlementRequests['signIn']>>();
+		const retryPrompt = sinon.stub<Parameters<IDialogService['confirm']>, ReturnType<IDialogService['confirm']>>().resolves({ confirmed: false });
 		const controller = disposables.add(new ChatSetupController(
-			context,
-			requests,
-			new NullTelemetryServiceShape(),
-			extensionsWorkbenchService,
+			new class extends mock<ChatEntitlementContext>() {
+				override readonly onDidChange = Event.None;
+				override get state(): IChatEntitlementContextState {
+					return {
+						entitlement: ChatEntitlement.Unknown,
+						sku: undefined,
+						organisations: undefined,
+						isStaff: undefined,
+						copilotTrackingId: undefined,
+					};
+				}
+				override suspend(): void { }
+				override resume(): void { }
+			}(),
+			new class extends mock<ChatEntitlementRequests>() { override signIn = signIn; }(),
+			new class extends NullTelemetryServiceShape {
+				override publicLog2(_eventName?: string, data?: Record<string, unknown>): void {
+					installResults.push(data?.installResult);
+				}
+			}(),
+			new class extends mock<IExtensionsWorkbenchService>() {
+				override get local() { return []; }
+			}(),
 			new NullLogService(),
-			progressService,
-			activityService,
+			new class extends mock<IProgressService>() {
+				override withProgress<R>(
+					_options: IProgressOptions | IProgressDialogOptions | IProgressNotificationOptions | IProgressWindowOptions | IProgressCompositeOptions,
+					task: (progress: IProgress<IProgressStep>) => Promise<R>
+				): Promise<R> {
+					return task({ report() { } });
+				}
+			}(),
+			new class extends mock<IActivityService>() {
+				override showViewContainerActivity() { return Disposable.None; }
+			}(),
 			new class extends mock<ICommandService>() { }(),
-			new class extends mock<IDialogService>() { }(),
+			new class extends mock<IDialogService>() { override confirm = retryPrompt; }(),
 			new class extends mock<IConfigurationService>() { }(),
 			new class extends mock<ILifecycleService>() { }(),
 			new class extends mock<IQuickInputService>() { }(),
-			new class extends mock<IDefaultAccountService>() { }(),
+			new class extends mock<IDefaultAccountService>() {
+				override getDefaultAccountAuthenticationProvider() { return { id: 'github', name: 'GitHub', enterprise: false }; }
+			}(),
 			new class extends mock<IProductService>() { }(),
 			new class extends mock<IWorkspaceTrustManagementService>() { }(),
 			new NullAgentHostService(),
 			new class extends mock<IAuthenticationService>() { }(),
 		));
+		return { controller, signIn, retryPrompt, installResults };
+	}
+
+	test('cancels while waiting for browser sign-in', async () => {
+		const signInStarted = new DeferredPromise<void>();
+		const pendingSignIn = new DeferredPromise<Awaited<ReturnType<ChatEntitlementRequests['signIn']>>>();
+		const cancellation = disposables.add(new CancellationTokenSource());
+		const { controller, signIn } = createSignedOutController();
+		signIn.callsFake(() => {
+			signInStarted.complete();
+			return pendingSignIn.p;
+		});
 
 		const resultPromise = controller.setup({ forceSignIn: true, cancellationToken: cancellation.token });
 		await signInStarted.p;
@@ -219,5 +230,36 @@ suite('ChatSetupController', () => {
 		pendingSignIn.complete({});
 
 		assert.strictEqual(result, undefined);
+	});
+
+	test('a sign-in the user backs out of ends setup without offering a retry', async () => {
+		const outcomes = [];
+		// GitHub sign-in rejects with a plain `Error('Cancelled')`, other providers with a cancellation error
+		for (const error of [new Error('Cancelled'), new CancellationError()]) {
+			const { controller, signIn, retryPrompt, installResults } = createSignedOutController();
+			signIn.rejects(error);
+			outcomes.push({ result: await controller.setup({ forceSignIn: true }), retryPrompts: retryPrompt.callCount, installResults });
+		}
+
+		assert.deepStrictEqual(outcomes, [
+			{ result: undefined, retryPrompts: 0, installResults: [] },
+			{ result: undefined, retryPrompts: 0, installResults: [] },
+		]);
+	});
+
+	test('a sign-in that fails offers a retry and fails setup', async () => {
+		const { controller, signIn, retryPrompt } = createSignedOutController();
+		signIn.rejects(new Error('getaddrinfo ENOTFOUND github.com'));
+
+		let failure: unknown;
+		try {
+			await controller.setup({ forceSignIn: true });
+		} catch (error) {
+			failure = error;
+		}
+
+		assert.deepStrictEqual(
+			{ failure: failure instanceof ChatSetupError && failure.message, retryPrompts: retryPrompt.callCount },
+			{ failure: 'getaddrinfo ENOTFOUND github.com', retryPrompts: 1 });
 	});
 });

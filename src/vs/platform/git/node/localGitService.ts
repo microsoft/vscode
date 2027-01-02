@@ -446,6 +446,10 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 	async clone(operationId: string, cloneUrl: string, targetPath: string, ref?: string, options?: IGitNetworkOptions): Promise<void> {
 		return this._runSerialized(targetPath, operationId, async () => {
 			const args = ['clone', '--depth', '1'];
+			if (this._platform === 'win32') {
+				// Store this in the clone so the initial checkout and later updates can both write long paths.
+				args.push('--config', 'core.longpaths=true');
+			}
 			const normalizedRef = ref?.trim().toLowerCase();
 			const pinnedCommit = normalizedRef && isGitObjectId(normalizedRef) ? normalizedRef : undefined;
 			if (pinnedCommit) {
