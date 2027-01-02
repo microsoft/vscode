@@ -23,8 +23,7 @@ export type BetaContentBlock = Anthropic.Beta.BetaContentBlock;
 /**
  * Static fixture uuid used by every helper that needs to emit a
  * `${string}-${string}-${string}-${string}-${string}`-shaped value.
- * Tests that exercise uuid-sensitive logic (e.g. the Cycle C send-seam
- * test) construct their own uuids instead of relying on this constant.
+ * Tests that exercise uuid-sensitive logic construct their own uuids instead of relying on this constant.
  */
 export const TEST_UUID = '11111111-2222-3333-4444-555555555555';
 
@@ -107,7 +106,7 @@ export function makeResultError(sessionId: string, errors: string[]): SDKResultE
 }
 
 // `stream_event` (SDKPartialAssistantMessage) builders. The SDK's
-// `Options.includePartialMessages: true` setting (Phase 6 §3.4) routes
+// `Options.includePartialMessages: true` setting (Phase 6) routes
 // raw `BetaRawMessageStreamEvent`s through to the agent so we can map
 // per-token. The deep `BetaMessage` shape on `message_start` carries
 // many required fields irrelevant to mapping; these helpers populate
@@ -202,7 +201,7 @@ export function makeThinkingDelta(index: number, thinking: string): BetaRawConte
 }
 
 /**
- * Phase 7 §3.3: `content_block_delta` with `input_json_delta` is the
+ * Phase 7: `content_block_delta` with `input_json_delta` is the
  * stream of partial parameter JSON for an open `tool_use` block.
  */
 export function makeInputJsonDelta(index: number, partialJson: string): BetaRawContentBlockDeltaEvent {
@@ -283,7 +282,7 @@ export function makeAssistantMessage(
 /**
  * Builds the synthetic {@link SDKUserMessage} envelope (`type: 'user'`)
  * the SDK delivers as the response to a previously-emitted `tool_use`.
- * Phase 7 §3.3.4 — the mapper detects this by walking
+ * Phase 7 — the mapper detects this by walking
  * `message.content` for `tool_result` blocks and emits a
  * `ChatToolCallComplete` per match. The `content` field is the SDK's
  * `string | (TextBlockParam | ImageBlockParam | ...)[]` shape; the

@@ -19,7 +19,7 @@ import type { IAgentChatConfigurationTarget, IAgentConfigurationService } from '
  *
  * Called on every canUseTool entry, on every rebind, and before each
  * `session.send` so a mid-turn `SessionConfigChanged` action wins over
- * the materialize-time seed (plan S3.6).
+ * the materialize-time seed.
  */
 export function readClaudePermissionMode(
 	configurationService: IAgentConfigurationService,

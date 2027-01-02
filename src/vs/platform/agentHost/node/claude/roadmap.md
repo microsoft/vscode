@@ -92,8 +92,8 @@ manual run).
 
 ### Execution order (non-numeric)
 
-Phase numbers are stable identifiers — code comments, plan files
-(`phaseN-plan.md`), and `TODO: Phase N` throws all reference them — so we
+Phase numbers are stable identifiers — code comments and
+`TODO: Phase N` throws reference them — so we
 do **not** renumber. The actual landing order diverges from numeric order
 to unblock self-hosting sooner:
 
@@ -382,13 +382,7 @@ in Phase 4. No throw-away code committed.
 ### Phase 4 — `ClaudeAgent` skeleton implementing `IAgent` ✅ **DONE**
 
 Landed in [#313780](https://github.com/microsoft/vscode/pull/313780)
-(commit `7211c0f3746`). Live-system smoke completed 2026-05-01 — see
-[phase4-plan.md](./phase4-plan.md) §7.8.
-
-> **Implementation contract: [phase4-plan.md](./phase4-plan.md).** That file
-> is the source of truth for the Phase 4 PR — code skeleton, registration
-> sites, full test list, acceptance checklist, and live-system smoke. The
-> summary below stays high-level for roadmap continuity.
+(commit `7211c0f3746`). Live-system smoke completed 2026-05-01.
 
 A registered `IAgent` whose lifecycle methods are wired but minimal. Mirror
 the pattern in `node/copilot/copilotAgent.ts`.
@@ -417,8 +411,7 @@ Scope (just enough surface for the agent to be discoverable):
   in the constructor). `IClaudeProxyService.start()` requires a non-empty
   github token (`claudeProxyService.ts:61`), so eager construction is
   impossible. The handle is refcounted; one outstanding handle per agent is
-  the right shared-proxy pattern. See [phase4-plan.md](./phase4-plan.md) §3.3
-  for the acquire-then-dispose-old ordering.
+  the right shared-proxy pattern.
 - **Strip `ANTHROPIC_API_KEY`** from any spawned SDK subprocess env.
 - `models` observable — derived from `ICopilotApiService.models()`, filtered
   to Claude-family models.
@@ -608,17 +601,15 @@ response in the UI.
 
 > **Status:** ✅ done. `createSession({ fork })` is implemented and
 > live-E2E verified (fork-and-continue + restart restore, 2026-06-24).
-> Implementation contract / retrospective:
-> [phase6.5-plan.md](./phase6.5-plan.md). The summary below stays
-> high-level for roadmap continuity; two design points shifted during
-> implementation (see the materialisation note and the plan's Drift
-> section): the turn→uuid lookup is a pure on-demand resolver
+> Two design points shifted during
+> implementation (see the materialisation note):
+> the turn→uuid lookup is a pure on-demand resolver
 > (`resolveForkAnchorUuid` in [claudeReplayMapper.ts](./claudeReplayMapper.ts)),
 > and fork **defers** the SDK `Query` to the first `sendMessage` rather
 > than materialising eagerly.
 >
 > **Sequencing note:** numbered 6.5 to stay consistent with the throw
-> message and `phase6-plan.md` §8.1, but **executed after Phase 13** because
+> message, but **executed after Phase 13** because
 > the clean fix shares Phase 13's transcript reconstruction.
 
 **Why deferred — structural mismatch.** Copilot's fork path
@@ -733,8 +724,7 @@ flag.
 > **Status:** ✅ done. In-place `truncateSession` for Claude is implemented
 > and live-E2E verified — both "Restore Checkpoint" (point-restore via
 > `resumeSessionAt`) and "Start Over" (remove-all via `deleteSession` +
-> same-id recreate), 2026-06-26. Implementation contract / retrospective:
-> [phase6.7-plan.md](./phase6.7-plan.md). **Superseded the "Do NOT implement
+> same-id recreate), 2026-06-26. **Superseded the "Do NOT implement
 > `IAgent.truncateSession`" decision in Phase 13 and CONTEXT M10's "no
 > in-place primitive" claim** — both were written before the SDK's
 > `resumeSessionAt` option was examined; it provides in-place,
@@ -841,7 +831,7 @@ sub-case where the SDK id changes — acceptable because "remove all" is
 semantically a new conversation; revisit if the workbench needs the id stable
 even here.)
 
-**Known caveats (call out in the plan, not blockers):**
+**Known caveats (not blockers):**
 - **Write timing — truncation finalizes on the next turn (by design — DECIDED).**
   Verified from the CLI source: a `resume + resumeSessionAt` restart truncates
   the transcript **only in memory**. At `query()` / resume time the CLI calls
@@ -872,8 +862,8 @@ even here.)
     turn. The in-memory window (truncated context, tail still on disk) exists
     only between the `truncateSession` call and the immediately-following
     `sendMessage`; a crash in that sub-second gap simply yields the
-    full-history fallback, which is the chosen behavior. **The plan must keep
-    this coupling intact** — if the handler is ever changed to dispatch
+    full-history fallback, which is the chosen behavior. **This coupling must stay
+    intact** — if the handler is ever changed to dispatch
     `ChatTruncated` standalone (decoupled from a turn), revisit whether option
     (b) is needed.
 - **Monotonic file growth.** Branching leaves orphaned tail lines in the JSONL
@@ -884,10 +874,10 @@ even here.)
 - **Live round-trip unverified.** Load + read semantics were confirmed from
   source and an offline transcript probe, but a live `resume + resumeSessionAt`
   through our `ClaudeAgentSession` wrapper (auth + a real model turn) was
-  **not** exercised. Make that the plan's task 1: after resume-at + a new turn,
-  assert our wrapper's next `getSessionMessages` shows the truncated history,
-  confirm the option-(a) fallback (truncate → reload *without* a follow-up turn
-  → full pre-restore history returns), and confirm a *subsequent* truncate
+  **not** exercised. The planned live check was to confirm that, after resume-at + a new turn,
+  our wrapper's next `getSessionMessages` shows the truncated history,
+  the option-(a) fallback holds (truncate → reload *without* a follow-up turn
+  → full pre-restore history returns), and a *subsequent* truncate
   still resolves its anchor (it should — the reader follows the active leaf).
 - **`rewindFiles` is not the conversation primitive.** Per the SDK docs,
   `rewindFiles` restores files only and *"does not rewind the conversation."*
@@ -1131,9 +1121,8 @@ adding one row to `TOOL_ROWS` and updating the snapshot test.
 
 ### Phase 9 — Abort + steering + model change + shutdown polish ✅ **DONE**
 
-Implementation contract: [phase9-plan.md](./phase9-plan.md). Unit tests
-green, type-check / layer-check clean, and live E2E (Scenarios A–D from
-[smoke.md](./smoke.md)) completed 2026-05-13 — abort + resend, steering
+Unit tests green, type-check / layer-check clean, and live E2E completed
+2026-05-13 — abort + resend, steering
 preemption with `steering_consumed` echo, `changeModel` hot-swap, and the
 `'max'` → `'xhigh'` clamp warning all verified against a live Claude
 proxy. The yield-restart primitive is in place; tool-set-diff and
@@ -1283,14 +1272,11 @@ Phase 10 race regressions still passing; E2E scenario (create →
 set-model → send → set-client-tools → send → rebind → abort →
 dispose) clean across the whole session lifecycle.
 
-Full step-by-step plan: [phase10.5-plan.md](./phase10.5-plan.md).
-
 ### Phase 10.6 — MCP elicitation (real `onElicitation` translation)
 
 Picks up the loose thread from Phase 7. `Options.onElicitation` was shipped
-in Phase 7 §3.7 as a deliberate, tested `cancel` stub with the note *"full
-MCP wiring deferred to Phase 10"* ([phase7-plan.md:43](./phase7-plan.md),
-[phase7-plan.md:930](./phase7-plan.md)). Phase 10 was then rescoped to
+in Phase 7 as a deliberate, tested `cancel` stub with the note *"full
+MCP wiring deferred to Phase 10"*. Phase 10 was then rescoped to
 in-process client tools and never carried the replacement forward, so the
 stub still stands ([claudeSdkOptions.ts:123](./claudeSdkOptions.ts)):
 
@@ -1347,8 +1333,7 @@ Work:
   the host parks a question-less request carrying the URL and resolves it from
   the user's Accept/Decline via the existing `ChatInputCompleted` path. The
   out-of-band `SDKElicitationCompleteMessage` ([CONTEXT.md:1096](./CONTEXT.md))
-  is **not** required for this and is out of scope — see
-  [phase10.6-plan.md](./phase10.6-plan.md) "Out of scope".
+  is **not** required for this and is out of scope.
 
 Tests: a synthetic `form` `ElicitationRequest` round-trips through
 `requestUserInput` and returns `{ action: 'accept', content }`; a declined /
@@ -1415,8 +1400,6 @@ Shipped in PR #318113. Two-tier model:
   snapshot skip the rewrite. The tree is intentionally a cross-session warm
   cache (not deleted on session dispose).
   **(Superseded by Phase 16 — this bundler is deleted; see Phase 16.)**
-
-Full step-by-step plan: [phase11-plan.md](./phase11-plan.md).
 
 ### Phase 12 — Subagents ✅ **DONE**
 
@@ -1488,9 +1471,8 @@ Manual end-to-end validation (run before each release of this surface):
    - No console errors / no `[Claude]` warn-logs in the renderer or
      agentHost log for the resolved sessions.
 
-Validated against this build: see the `Spin up 2 subagents...`
-run captured in the Phase 12 plan's Step 14 ("E2E validation")
-appendix; both flows rendered as specified.
+Validated against this build with a `Spin up 2 subagents...`
+run; both flows rendered as specified.
 
 Exit criteria: subagent sessions are first-class for clients.
 
@@ -1594,13 +1576,6 @@ Exit criteria: ready to enable for external preview.
 
 ### Phase 15 — SDK distribution via `product.json` + main.vscode-cdn.net ✅ **DONE**
 
-> **Implementation contract / retrospective:
-> [phase15-plan.md](./phase15-plan.md).** That file documents what
-> actually shipped — runtime downloader, the `build/agent-sdk/` tarball
-> pipeline, the per-platform `produce.ts` step, and the gulpfile
-> `product.json` stamping. The summary below stays high-level for roadmap
-> continuity.
-
 **Status:** both the runtime and the build pipeline have landed. Runtime
 shape is per-SDK `urlTemplate` + runtime `{sdkTarget}` substitution
 (replaced the per-platform `{url, sha256}` pair so macOS Universal bundles
@@ -1671,8 +1646,7 @@ deterministic-tar setup. The per-platform
 template runs `produce.ts` before each `gulp vscode-<platform>-<arch>-min-ci`
 step; `packageTask`'s `jsonEditor` callback then merges the results into
 `product.json` via `readAgentSdkResults()` (no separate `AgentSDK`
-pipeline stage, no `aggregate.ts`). Full retrospective in
-[phase15-plan.md](./phase15-plan.md).
+pipeline stage, no `aggregate.ts`).
 
 ### Phase 16 — Editable customization resolution via disk scan
 
@@ -1781,7 +1755,7 @@ Claude's directory conventions, not reimplementing Claude.
   ordering rework, no JSONL-write-timing investigation, no
   cleanup-on-discard net. The lifecycle (M9) is untouched.
 
-**Open design points** (settle in the phase plan):
+**Open design points** (at planning time):
 
 - **SDK-knows-it-but-not-found-on-disk** (built-ins, plugin-provided,
   or an unscanned dir): show it as a **non-editable name/description
@@ -1820,10 +1794,7 @@ unchanged. **Shipped.**
 > council-reviewed, and live-E2E verified (real `telegram@claude-plugins-official`
 > + `github-inbox@vscode-team-kit` plugins surface under the customization modal
 > with their real cache roots, and a workspace `settings.local.json` disable
-> hides them via the watcher). See [phase17-plan.md](./phase17-plan.md) for the
-> full retrospective, including the post-E2E fixes (multi-format manifest
-> detection, `source`-based post-materialize match, and PB-10 standalone-fallback
-> suppression).
+> hides them via the watcher).
 
 > **Driver.** Phase 16's disk scan surfaces agents, skills, slash commands,
 > MCP servers, and rules — but **hooks** and **Claude-native plugins** that
@@ -1988,8 +1959,7 @@ host-added `Options.plugins` entry; provisional sessions show the full
 disk set, materialized sessions hide native plugins the live session did
 not load; the `createSession` provisional/cold lifecycle (M9) is
 unchanged. Shipped as two PRs: Part A (hooks, #322637) then Part B
-(native plugins, #322766). Detailed implementation contract:
-[phase17-plan.md](./phase17-plan.md).
+(native plugins, #322766).
 
 ### Phase 18 — Transport-branched model source (SDK discovery workaround) ✅ **DONE**
 
@@ -2442,7 +2412,7 @@ cost surfaces from the SDK `result`; and all proxy-only plumbing
 protected resource) is cleanly quarantined behind the `'proxy'` transport
 mode. The proxied path remains the unchanged default.
 
-#### Open questions (settle in the phase plan)
+#### Open questions (at planning time)
 
 - **Model-enumeration query lifecycle** — owned by Phase 18 (start
   timing, `cwd`, cache duration, restart persistence, harvest from first

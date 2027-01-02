@@ -2040,7 +2040,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('authenticate sources configSchema enum from each model\'s reasoning_effort list (Phase 6.1 / Cycle D3 / I5)', async () => {
-		// Per Phase 6.1 plan D3 + CONTEXT.md M12 (line ~1802): the
+		// Per CONTEXT.md M11: the
 		// `configSchema.properties.thinkingLevel.enum` advertised on each
 		// Claude model must come from that model's own
 		// `capabilities.supports.reasoning_effort` list — different
@@ -2461,7 +2461,7 @@ suite('ClaudeAgent', () => {
 	// #region Phase 5 — session lifecycle
 
 	test('createChat (non-fork) mints a claude:/<uuid> backing with provisional: true; no DB or SDK contact', async () => {
-		// Phase 6 §5.1 Test 1. Per-session DB is overlay/cache only and
+		// Phase 6. Per-session DB is overlay/cache only and
 		// the SDK subprocess fork is deferred until first sendMessage.
 		// `provisional: true` opts the session into the AgentService's
 		// deferred-`sessionAdded` protocol. Workbench eagerly creates
@@ -3161,7 +3161,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('first sendMessage on a provisional session materializes it (single startup, single materialize event)', async () => {
-		// Phase 6 §5.1 Test 3 (tracer). Forces the materialize spine into
+		// Phase 6 (tracer). Forces the materialize spine into
 		// existence: `_provisionalSessions` map, `_materializeProvisional`,
 		// `IClaudeAgentSdkService.startup()`, `_onDidMaterializeChat`
 		// event, and `entry.send` plumbing in `ClaudeAgentSession`.
@@ -4101,8 +4101,8 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('materialize event payload includes the exact chat resource', async () => {
-		// Phase 6 §5.1 Test 4. Pins the {@link IAgentMaterializeChatEvent}
-		// payload independently of the tracer in Test 3. The default
+		// Phase 6. Pins the {@link IAgentMaterializeChatEvent}
+		// payload independently of the materialize tracer test. The default
 		// {@link createNoopGitService} produces no project metadata, so
 		// `project` is `undefined`. Claude never mints a fresh backing at
 		// materialize time, so `result` is omitted entirely — AgentService
@@ -4138,7 +4138,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('createChat model + config.permissionMode flow into Options on first send (M11 / Phase 6.1 C2)', async () => {
-		// Phase 6.1 Cycle E (drift C2). M11 mandates that the
+		// Phase 6.1. M11 mandates that the
 		// `IAgentCreateSessionConfig` bag (`model` + `config.*`) survives
 		// from `createSession` → provisional record → first `query()`'s
 		// `Options.*`. The pre-fix surface dropped both: `provisional`
@@ -4172,7 +4172,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('createChat model.config.thinkingLevel flows into Options.effort on first send (M11 / Phase 6.1 C2)', async () => {
-		// Phase 6.1 Cycle E. Per CONTEXT.md M11 + the M-portrait at
+		// Phase 6.1. Per CONTEXT.md M11 + the M-portrait at
 		// CONTEXT.md:1497, `effort` is the third leg of the
 		// `IAgentCreateSessionConfig` → `Options.*` triplet (alongside
 		// model and permissionMode). Unlike the other two, effort is
@@ -4206,7 +4206,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('two sendMessage calls reuse the materialized Query', async () => {
-		// Phase 6 §5.1 Test 5. After the first send materializes the
+		// Phase 6. After the first send materializes the
 		// session, subsequent sends MUST push onto the same prompt
 		// iterable / SDK Query — they MUST NOT re-fork the subprocess
 		// (`startup()` is expensive and would lose conversational state
@@ -4224,8 +4224,7 @@ suite('ClaudeAgent', () => {
 		// Stage two turns. Park the iterator at index 2 (right after the
 		// first `result`) until the test releases it; this proves the
 		// second send reuses the same Query rather than spawning a new
-		// one (the gate would otherwise be irrelevant). Index choice
-		// mirrors plan §5.1 test 5.
+		// one (the gate would otherwise be irrelevant).
 		const advance = new DeferredPromise<void>();
 		sdk.queryAdvance = async (idx: number) => {
 			if (idx === 2) {
@@ -4305,7 +4304,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('text content_block emits ChatResponsePart(Markdown) before ChatDelta', async () => {
-		// Phase 6 §5.1 Test 6 + §3.6. The protocol reducer at
+		// Phase 6. The protocol reducer at
 		// `actions.ts:233 (ChatDelta)` requires the targeted
 		// `ChatResponsePart` to have already been emitted, otherwise
 		// the delta has nowhere to land. This test pins that ordering by
@@ -4380,7 +4379,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('thinking content_block emits ChatResponsePart(Reasoning) before ChatReasoning', async () => {
-		// Phase 6 §5.1 Test 7. Same ordering invariant as Test 6 but for
+		// Phase 6. Same ordering invariant as the text block test but for
 		// extended-thinking blocks: `ChatResponsePart(Reasoning)` MUST
 		// precede every `ChatReasoning(partId)` for the same partId
 		// (`actions.ts:540` reducer requires the part to exist).
@@ -4448,7 +4447,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('result emits ChatUsage immediately before ChatTurnComplete', async () => {
-		// Phase 6 §5.1 Test 8 + §4 mapping table. The protocol contract
+		// Phase 6. The protocol contract
 		// requires usage to be reported BEFORE the turn is marked
 		// complete (otherwise consumers that flush state on
 		// `ChatTurnComplete` lose the usage attribution). Both
@@ -4545,7 +4544,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('multiple text blocks each get a distinct partId; deltas route correctly', async () => {
-		// Phase 6 §5.1 Test 9. Anthropic streams interleave text blocks
+		// Phase 6. Anthropic streams interleave text blocks
 		// (e.g. assistant emits two paragraphs in the same turn). Each
 		// `content_block_start` event has a distinct `index`; the mapper
 		// allocates a fresh partId per index and routes deltas via the
@@ -4614,7 +4613,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('canonical SDKAssistantMessage with tool_use content drops silently (partial stream owns ChatToolCallStart)', async () => {
-		// Phase 7 §3.3: the canonical `SDKAssistantMessage` (`type:
+		// Phase 7: the canonical `SDKAssistantMessage` (`type:
 		// 'assistant'`) is no longer special-cased for `tool_use`. The
 		// `stream_event` partials already emitted `ChatToolCallStart`
 		// — the reducer is append-only, so re-emitting from the canonical
@@ -4756,7 +4755,7 @@ suite('ClaudeAgent', () => {
 	test('canonical SDKAssistantMessage with text content does not double-emit signals already produced by stream_event partials (Phase 6.1 / Cycle F)', async () => {
 		// CONTEXT.md M8:875 — partials are advisory, final
 		// `SDKAssistantMessage` is canonical. With `includePartialMessages:
-		// true` (Phase 6 §3.4) the `stream_event` partials already drove
+		// true` (Phase 6) the `stream_event` partials already drove
 		// the response part + per-token deltas. The terminal `'assistant'`
 		// envelope MUST NOT add a second copy: the reducer is append-only
 		// (no replace path), so a double-emit would corrupt the activeTurn
@@ -4805,7 +4804,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('_isResumed flips on first system:init', async () => {
-		// Phase 6 §5.1 Test 10. The SDK's `system:init` message marks
+		// Phase 6. The SDK's `system:init` message marks
 		// the start of a session. Phase 7+ teardown+recreate uses
 		// `_isResumed` to drive `Options.resume = sessionId` on the
 		// second `startup()`, signalling the SDK to reuse the existing
@@ -4827,7 +4826,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('tearing a materialized session down aborts the controller and rejects the in-flight send', async () => {
-		// Phase 6 §5.1 Test 11. The dispose chain registered in
+		// Phase 6. The dispose chain registered in
 		// `ClaudeAgentSession`'s constructor calls
 		// `abortController.abort()`. The for-await loop sees
 		// `signal.aborted` and throws `CancellationError`, and the
@@ -4892,7 +4891,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('teardown racing _writeCustomizationDirectory does not orphan the materialized session (C1)', async () => {
-		// Council-review C1 regression. The plan's Q8 belt-and-suspenders
+		// Regression test. The belt-and-suspenders
 		// abort guard at `_materializeProvisional` only catches an abort
 		// that lands while `await sdk.startup()` is in flight.
 		// `_writeCustomizationDirectory` is a SECOND async boundary where
@@ -5099,7 +5098,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('disposing a provisional session never calls SDK startup and removes the record', async () => {
-		// Phase 6 §5.1 Test 12. Symmetric with createSession's
+		// Phase 6. Symmetric with createSession's
 		// "no SDK contact" invariant: provisional dispose must NOT
 		// reach `sdk.startup` (no subprocess spawn for an
 		// already-cancelled session). Pinned by:
@@ -5538,7 +5537,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('shutdown drains a mix of provisional and materialized sessions', async () => {
-		// Phase 6 §5.1 Test 13. The shutdown spec is two-phase:
+		// Phase 6. The shutdown spec is two-phase:
 		//  1) Provisional sessions: abort each AbortController + clear
 		//     the map. No SDK contact (mirrors `disposeSession`'s
 		//     provisional branch). This unblocks any racing
@@ -5607,7 +5606,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('mapper throwing on a malformed stream_event is logged and the turn continues', async () => {
-		// Phase 6 §5.1 Test 14. The mapper does its OWN warn-and-skip
+		// Phase 6. The mapper does its OWN warn-and-skip
 		// for known malformed shapes (e.g. tool_use streams while
 		// `canUseTool: deny`). The try/catch in `_processMessages` is
 		// defense-in-depth for everything else: a programming bug in
@@ -5673,7 +5672,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('sendMessage tags SDKUserMessage.uuid with the effective turn id (M1 / Turn.id ↔ uuid invariant)', async () => {
-		// Phase 6.1 Cycle C / drift C1. M1 + the Glossary mandate that
+		// Phase 6.1. M1 + the Glossary mandate that
 		// the outbound `SDKUserMessage.uuid` carries the agent host's
 		// `effectiveTurnId` (`turnId ?? generateUuid()`). Phase 6.5 fork
 		// (`sdk.getSessionMessages` → message-UUID lookup) and Phase 13
@@ -5702,7 +5701,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('attachments (File and Directory) become a system-reminder block on the user message', async () => {
-		// Phase 6 §5.1 Test 15. The prompt resolver must produce two
+		// Phase 6. The prompt resolver must produce two
 		// content blocks for an attachment-bearing send: a `text`
 		// block carrying the prompt, then a `text` block wrapped in
 		// `<system-reminder>` listing the attached URIs (one line
@@ -5857,8 +5856,7 @@ suite('ClaudeAgent', () => {
 		// Phase-6 update: createSession is provisional, so no
 		// `ClaudeAgentSession` wrappers exist before the first
 		// `sendMessage`. The wrapper-disposal-once invariant moves to
-		// the materialized-session shutdown drain in Cycle 13 (§5.1
-		// Test 13). What this test still pins: shutdown + a concurrent
+		// the materialized-session shutdown drain test. What this test still pins: shutdown + a concurrent
 		// `disposeSession` for a provisional URI complete without
 		// throwing, both share the `_disposeSequencer` for the same
 		// key, and the agent does not surface a double-dispose error.
@@ -5879,7 +5877,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('tearing a session down removes the wrapper but does NOT delete the SDK or DB session', async () => {
-		// Plan section 3.3.4 — `disposeSession` is wrapper teardown, NOT
+		// `disposeSession` is wrapper teardown, NOT
 		// session deletion. The SDK session and the per-session DB
 		// outlive `disposeSession`; permanent deletion is a Phase 13
 		// concern (deletion command) and goes through a different code
@@ -5954,7 +5952,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('native catalog returns every SDK entry while migration returns known sessions', async () => {
-		// Plan section 3.3.2: the SDK is the source of truth; the per-session DB
+		// The SDK is the source of truth; the per-session DB
 		// is a pure overlay/cache. We seed two SDK entries and a single
 		// DB carrying `claude.customizationDirectory` for entry 'a'. The
 		// result must include both entries; the overlay value must
@@ -6073,7 +6071,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('external chat discovery tolerates a corrupt DB without poisoning the rest of the listing', async () => {
-		// Plan section 3.3.2 risk: a single corrupt per-session DB MUST NOT
+		// A single corrupt per-session DB MUST NOT
 		// drop the other entries from the listing. CopilotAgent's
 		// `Promise.all`-with-throwing-mapper pattern at copilotAgent.ts:519
 		// has this latent bug; we follow AgentService.listSessions's
@@ -6168,7 +6166,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('getChatMetadata joins SDK info with sidecar overlay, returns SDK-only fields for external sessions, and undefined for unknown ids (Phase 6.1 / Cycle D4 / I7)', async () => {
-		// Phase 6.1 plan / Cycle D4 + drift I7. CONTEXT.md M11 / agents.md
+		// Phase 6.1. CONTEXT.md M11 / agents.md
 		// section "Lazy session metadata" (~line 2125) require Claude to
 		// expose a per-chat lookup that mirrors the
 		// `IAgent.getChatMetadata` shape so AgentService can hydrate
@@ -6364,7 +6362,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('ClaudeAgentSdkService caches the resolved module and logs the first load failure exactly once', async () => {
-		// Plan section 3.1 risk: a corrupt postinstall (missing native binding,
+		// A corrupt postinstall (missing native binding,
 		// bad node_modules) will fault every `import()` call. We MUST
 		// surface the first failure clearly so it's diagnosable, but
 		// MUST NOT spam the log on every subsequent call (listSessions
@@ -6507,7 +6505,7 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('resolveChatConfig returns Claude-native permissionMode + reused Permissions schema', async () => {
-		// Plan section 3.3.5 / decision B5 — Claude collapses the platform's
+		// Claude collapses the platform's
 		// two-axis approval model (`autoApprove` × `mode`) onto a single
 		// `permissionMode` axis matching the SDK's native
 		// `PermissionMode` enum (5/6 values, excluding `dontAsk`;
@@ -6516,8 +6514,7 @@ suite('ClaudeAgent', () => {
 		// `allowedTools` / `disallowedTools` natively.
 		// Tested keys: presence + ordering of enum + the five-value
 		// canonical set (matching SDK `PermissionMode` typedef at
-		// `sdk.d.ts:1560`, excluding `dontAsk`, ratified in Phase 6.1 Cycle A
-		// under I2) + default. Sensitive edit locations are platform-owned
+		// `sdk.d.ts:1560`, excluding `dontAsk`) + default. Sensitive edit locations are platform-owned
 		// transient config and remain hidden from the picker. Skipped keys (AutoApprove, Mode, Isolation,
 		// Branch, BranchNameHint) MUST be absent — workbench
 		// `AgentHostModePicker` and friends key off these property names
@@ -6562,11 +6559,11 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('chatConfigCompletions returns no items (permissionMode is a static enum)', async () => {
-		// Plan section 3.3.5 — Claude's only schema property is the
+		// Claude's only schema property is the
 		// `permissionMode` static enum, so dynamic completion is
 		// definitionally empty. Locks the contract before Phase 6's
-		// branch picker (subject to the worktree-extraction prerequisite
-		// in section 8) might want to plug into this method.
+		// branch picker (subject to the worktree-extraction prerequisite)
+		// might want to plug into this method.
 		const { agent } = createTestContext(disposables);
 		const result = await agent.chatConfigCompletions({ property: 'permissionMode', query: 'def' });
 		assert.deepStrictEqual(result, { items: [] });
@@ -6576,8 +6573,9 @@ suite('ClaudeAgent', () => {
 		// Phase-6 update: the wrapper-before-proxy ordering invariant
 		// only applies once a session has been materialized — provisional
 		// sessions hold no SDK subprocess that talks to the proxy. The
-		// wrapper-before-proxy ordering test moves to Cycle 11 (§5.1
-		// Test 11 — dispose materialized aborts controller). What this
+		// wrapper-before-proxy ordering test moves to the test "tearing a
+		// materialized session down aborts the controller and rejects the
+		// in-flight send". What this
 		// test still pins for Phase 6: dispose releases the proxy handle
 		// even if no session was ever materialized, so authenticated-but-
 		// unused agents don't leak the proxy refcount.
@@ -8214,7 +8212,7 @@ suite('ClaudeAgentSession (Phase 7 §3.2)', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('dispose with parked permission unblocks SDK (Test 17)', async () => {
-		// Phase 7 plan Step 1 / §3.2 / Test 17: the SDK parks inside its
+		// Test 17: the SDK parks inside its
 		// `canUseTool` callback on the deferred returned from
 		// `requestPermission`. If the session is disposed mid-park, the
 		// deferred MUST resolve with `false` so the SDK's `for await`
@@ -8532,7 +8530,7 @@ suite('ClaudeAgent (Phase 7 §3.4 — _handleCanUseTool)', () => {
 	// omitted: `_handleCanUseTool` makes no permission-mode-aware decisions
 	// for SDK tools; whatever the SDK delegates is
 	// surfaced to the user verbatim. Mode-driven behavior is covered by
-	// the §3.6 SDK-forwarding tests (live `setPermissionMode`).
+	// the SDK-forwarding tests, Test 16 and Test 16b (live `setPermissionMode`).
 
 	test('Test 7 — pending_confirmation signal carries the correct shape', async () => {
 		const { ctx, canUseTool, sessionUri } = await materialize();
@@ -9124,7 +9122,7 @@ suite('ClaudeAgent (Phase 7 §3.6 / §3.8 — permissionMode propagation)', () =
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('Test 16 — live permissionMode update forwards via Query.setPermissionMode on the next sendMessage', async () => {
-		// Plan §3.6 / §3.8: a `SessionConfigChanged` action arriving
+		// A `SessionConfigChanged` action arriving
 		// between turns must reach the SDK before the next user
 		// message yields. The agent re-reads the live state in
 		// `sendMessage` and forwards via `Query.setPermissionMode`
@@ -9189,7 +9187,7 @@ suite('ClaudeAgent (Phase 7 §3.6 / §3.8 — permissionMode propagation)', () =
 	});
 
 	test('Test 16b — live state seeded BEFORE first sendMessage flows into Options.permissionMode at materialize', async () => {
-		// Plan §3.6: `Options.permissionMode` reads live state first,
+		// `Options.permissionMode` reads live state first,
 		// falling back to `provisional.config` only when state has not
 		// been seeded. Production AgentService seeds state.config on
 		// createSession, so the live read wins there. This test
@@ -9417,7 +9415,7 @@ suite('ClaudeAgent (Phase 8 — file edit tracking via SDK message stream)', () 
 		// from subagent contexts; text and thinking are dropped. Replay
 		// via `getSubagentMessages` would then return the full transcript
 		// while the live child session was content-empty — a silent
-		// live-vs-replay asymmetry. The plan locks this on at startup.
+		// live-vs-replay asymmetry. So `forwardSubagentText` is always on at startup.
 		const { ctx } = await materialize();
 		const opts = ctx.sdk.capturedStartupOptions[0];
 		assert.ok(opts, 'Options captured');
@@ -10163,7 +10161,7 @@ suite('ClaudeAgent (Phase 13 — transcript reconstruction)', () => {
 			`expected warn-log; got: ${log.warns.join(' | ')}`);
 	});
 
-	// Note: Phase 12 step 8 priming used to be tested here against a
+	// Note: Phase 12 priming used to be tested here against a
 	// `FakeClaudeSubagentResolver`. With the per-session
 	// `SubagentRegistry`, priming is exercised by Phase D's
 	// `claudeSubagentRegistry.test.ts` (`primeFromTranscript`) and by

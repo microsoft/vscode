@@ -87,7 +87,7 @@ export function tagWithParent(
 }
 
 /**
- * Phase 12 step 7 — handle the two `type: 'system'` subtypes that drive
+ * Phase 12 — handle the two `type: 'system'` subtypes that drive
  * background-subagent lifecycle. `task_started` flips the matching
  * spawning entry to background so the foreground `tool_result` path
  * skips its `subagent_completed`. `task_notification` (with a terminal
@@ -270,7 +270,7 @@ export function emitInnerAssistantSignals(
 			// seed the registry directly. Without this the live
 			// `tool_result` handler falls back to a generic
 			// `"{displayName} finished"` past-tense and replay (which
-			// always computes rich text) drifts from live — violating D6.
+			// always computes rich text) drifts from live.
 			state.toolCalls.seedParsedInput(block.id, block.input);
 			registry.noteInnerTool(block.id, parentToolUseId);
 			const displayName = isClientTool ? toolName : getClaudeToolDisplayName(toolName);
