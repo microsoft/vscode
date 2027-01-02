@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { escapeHtmlTags, formatCommitMessage, getCoAuthorAvatars, getHistoryItemHover } from '../hover';
+import { escapeHtmlTags, formatCommitMessage, getCoAuthorAvatars, getHistoryItemHover, removeCoAuthorTrailers } from '../hover';
 
 suite('git hover', () => {
 	suite('history item co-author avatars', () => {
@@ -42,6 +42,23 @@ suite('git hover', () => {
 				assert.strictEqual(hover[0].value.split('\n\n')[1], '$(account) [**Bob**](mailto:bob@example.com) _(Co-author)_');
 			}
 		});
+	});
+
+	test('removeCoAuthorTrailers only removes the trailers of the listed co-authors', () => {
+		const jane = { name: 'Jane Doe', email: 'jane@example.com' };
+		const message = 'Subject\r\n\r\nBody\r\n\r\nCo-authored-by: Jane Doe <jane@example.com>\r\nco-authored-by: Jane <JANE@example.com>\r\nCo-authored-by: Bob Smith\r\nSigned-off-by: Al <al@example.com>';
+
+		assert.strictEqual(removeCoAuthorTrailers(message, [jane]), 'Subject\n\nBody\n\nCo-authored-by: Bob Smith\nSigned-off-by: Al <al@example.com>');
+		assert.strictEqual(removeCoAuthorTrailers(message, []), message);
+		assert.strictEqual(removeCoAuthorTrailers(message, undefined), message);
+	});
+
+	test('history item hover shows a co-author once', () => {
+		const coAuthors = [{ name: 'Jane Doe', email: 'jane@example.com' }];
+		const hover = getHistoryItemHover(undefined, 'Alice', undefined, undefined, 'Subject\n\nCo-authored-by: Jane Doe <jane@example.com>\n', undefined, undefined, coAuthors);
+
+		assert.strictEqual(hover[0].value.match(/jane@example\.com/g)?.length, 1);
+		assert.ok(hover[0].value.includes('Subject'));
 	});
 
 	test('escapeHtmlTags escapes HTML tags outside of code and autolinks', () => {

@@ -7,7 +7,7 @@ import { Command, l10n, MarkdownString, Uri } from 'vscode';
 import { fromNow, getCommitShortHash } from './util';
 import { emojify } from './emoji';
 import type { AvatarQueryCommit } from './api/git';
-import { CoAuthor, CommitShortStat } from './git';
+import { CoAuthor, CommitShortStat, parseCoAuthors } from './git';
 
 export const AVATAR_SIZE = 20;
 
@@ -136,8 +136,23 @@ function appendContent(markdownString: MarkdownString, authorAvatar: string | un
 	}
 
 	// Subject | Message (escape image syntax, HTML tags)
-	markdownString.appendMarkdown(emojify(formatCommitMessage(message)));
+	markdownString.appendMarkdown(emojify(formatCommitMessage(removeCoAuthorTrailers(message, coAuthors))));
 	markdownString.appendMarkdown(`\n\n---\n\n`);
+}
+
+/**
+ * Removes the `Co-authored-by` trailers of the given co-authors, which the hover already lists
+ * next to the author. Any other trailer (ex: one without an email) is kept.
+ */
+export function removeCoAuthorTrailers(message: string, coAuthors: CoAuthor[] | undefined): string {
+	if (!coAuthors || coAuthors.length === 0) {
+		return message;
+	}
+
+	const emails = new Set(coAuthors.map(({ email }) => email.toLowerCase()));
+	return message.split(/\r\n|\r|\n/)
+		.filter(line => !parseCoAuthors(line).some(({ email }) => emails.has(email.toLowerCase())))
+		.join('\n');
 }
 
 /**
