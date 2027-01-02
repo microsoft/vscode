@@ -6,7 +6,7 @@
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { NotebookTextModel } from '../../common/model/notebookTextModel.js';
-import { IOutputItemDto } from '../../common/notebookCommon.js';
+import { ICellOutput, IOutputItemDto } from '../../common/notebookCommon.js';
 import { isTextStreamMime } from '../../../../../base/common/mime.js';
 import { ICellOutputViewModel, ICellViewModel } from '../notebookBrowser.js';
 
@@ -14,6 +14,18 @@ interface Error {
 	name: string;
 	message: string;
 	stack?: string;
+}
+
+export function getOutputForTextEditor(outputs: readonly ICellOutput[], outputId: string | undefined): ICellOutput | undefined {
+	const match = outputs.find(output => output.outputId === outputId || output.alternativeOutputId === outputId);
+	if (match || outputs.length !== 1) {
+		return match;
+	}
+
+	// A rerun can clear the cell before adding a new stream with a fresh id.
+	// Only follow an unambiguous replacement in the already resolved cell.
+	const [output] = outputs;
+	return output.outputs.length > 0 && output.outputs.every(item => isTextStreamMime(item.mime)) ? output : undefined;
 }
 
 export function getAllOutputsText(notebook: NotebookTextModel, viewCell: ICellViewModel, shortErrors: boolean = false): string {
