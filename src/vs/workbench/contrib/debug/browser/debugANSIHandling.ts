@@ -133,7 +133,7 @@ export function handleANSIOutput(text: string, linkDetector: ILinkDetector, work
 
 	// Flush remaining text buffer if not empty.
 	if (buffer) {
-		addSegment(buffer, currentPos - buffer.length - unprintedChars);
+		addSegment(buffer, currentPos - buffer.length);
 	}
 
 	appendStyledSegmentsToContainer(root, segments, linkDetector, workspaceFolder, highlights, hoverBehavior);

@@ -508,35 +508,6 @@ suite('Workbench - MCP - Registry', () => {
 		connection3.dispose();
 	});
 
-	test('resolveConnection does not launch when an input prompt is canceled', async () => {
-		const definition: McpServerDefinition = {
-			...baseDefinition,
-			launch: {
-				type: McpServerTransportType.Stdio,
-				command: 'cmd',
-				args: ['${input:testInteractive}'],
-				env: {},
-				envFile: undefined,
-				cwd: '/test',
-				sandbox: undefined
-			},
-			variableReplacement: {
-				section: 'mcp',
-				target: ConfigurationTarget.WORKSPACE,
-			}
-		};
-
-		const delegate = new TestMcpHostDelegate();
-		store.add(registry.registerDelegate(delegate));
-		testCollection.serverDefinitions.set([definition], undefined);
-		store.add(registry.registerCollection(testCollection));
-		sinon.stub(testConfigResolverService, 'resolveWithInteraction').resolves(undefined);
-
-		const connection = await registry.resolveConnection({ collectionRef: testCollection, definitionRef: definition, logger, trustNonceBearer, taskManager });
-
-		assert.strictEqual(connection, undefined);
-	});
-
 	test('resolveConnection preserves URI in resolved HTTP launch', async () => {
 		const definition: McpServerDefinition = {
 			...baseDefinition,

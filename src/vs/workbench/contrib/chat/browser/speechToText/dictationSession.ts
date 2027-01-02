@@ -58,7 +58,6 @@ class LiveTranscriptInserter {
 	 * so dictation keeps working after a manual edit instead of stopping.
 	 */
 	private _committedText = '';
-	get hasCommittedText(): boolean { return !!this._committedText; }
 	/**
 	 * The position where dictation first began; set the first time `_anchor` is
 	 * assigned and preserved even after user edits (unlike `_anchor`, which is
@@ -504,7 +503,7 @@ async function finalizeDictation(active: IActiveDictation): Promise<void> {
 	// re-apply the styling or overwrite the final text.
 	active.inserter.beginFinalize();
 	try {
-		const text = await active.service.stopAndTranscribe({ preserveLiveTranscript: active.service.showTranscriptWhileDictating, isTranscriptEdited: () => active.inserter.hasCommittedText });
+		const text = await active.service.stopAndTranscribe({ preserveLiveTranscript: active.service.showTranscriptWhileDictating });
 		active.logService.trace(`${LOG_PREFIX} stopAndTranscribe resolved text=${text === undefined ? 'undefined' : `len=${text.length}`}`);
 		if (text !== undefined) {
 			// Final transcript: render it solid (no interim styling).

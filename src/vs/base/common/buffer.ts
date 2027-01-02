@@ -502,11 +502,6 @@ export function encodeBase64({ buffer }: VSBuffer, padded = true, urlSafe = fals
 		return toBase64.call(buffer, { alphabet: urlSafe ? 'base64url' : 'base64', omitPadding: !padded });
 	}
 
-	// Node 24 lacks Uint8Array.toBase64, and concatenating characters can exhaust the heap on large files.
-	if (padded && !urlSafe && VSBuffer.isNativeBuffer(buffer)) {
-		return (buffer as { toString(encoding: 'base64'): string }).toString('base64');
-	}
-
 	const dictionary = urlSafe ? base64UrlSafeAlphabet : base64Alphabet;
 	let output = '';
 

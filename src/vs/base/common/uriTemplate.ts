@@ -136,12 +136,9 @@ export class UriTemplate {
 		for (const v of varSpecs) {
 			const value = variables[v.name];
 			const defined = Object.prototype.hasOwnProperty.call(variables, v.name);
-			if (Array.isArray(value) && value.length === 0) {
-				continue;
-			}
-			if (value === undefined || value === null) {
+			if (value === undefined || value === null || (Array.isArray(value) && value.length === 0)) {
 				if (isParam) {
-					if (defined) {
+					if (defined && (value === null || value === undefined)) {
 						vals.push(v.name);
 					}
 					continue;
@@ -155,10 +152,6 @@ export class UriTemplate {
 				continue;
 			}
 			if (typeof value === 'object' && !Array.isArray(value)) {
-				if (Object.keys(value).length === 0) {
-					// A map with no members is undefined (RFC 6570 section 2.3)
-					continue;
-				}
 				if (v.explodable) {
 					const pairs: string[] = [];
 					for (const k in value) {

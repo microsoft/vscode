@@ -35,7 +35,6 @@ export class HighlightedLabel extends Disposable {
 	private text: string = '';
 	private title: string = '';
 	private highlights: readonly IHighlight[] = [];
-	private supportIcons: boolean | undefined;
 	private didEverRender: boolean = false;
 	private customHover: IManagedHover | undefined;
 
@@ -76,18 +75,17 @@ export class HighlightedLabel extends Disposable {
 			text = HighlightedLabel.escapeNewLines(text, highlights);
 		}
 
-		if (this.didEverRender && this.text === text && this.title === title && this.supportIcons === supportIcons && objects.equals(this.highlights, highlights)) {
+		if (this.didEverRender && this.text === text && this.title === title && objects.equals(this.highlights, highlights)) {
 			return;
 		}
 
 		this.text = text;
 		this.title = title;
 		this.highlights = highlights;
-		this.supportIcons = supportIcons;
-		this.render();
+		this.render(supportIcons);
 	}
 
-	private render(): void {
+	private render(supportIcons?: boolean): void {
 
 		const children: Array<HTMLSpanElement | string> = [];
 		let pos = 0;
@@ -99,7 +97,7 @@ export class HighlightedLabel extends Disposable {
 
 			if (pos < highlight.start) {
 				const substring = this.text.substring(pos, highlight.start);
-				if (this.supportIcons) {
+				if (supportIcons) {
 					children.push(...renderLabelWithIcons(substring, true));
 				} else {
 					children.push(substring);
@@ -108,7 +106,7 @@ export class HighlightedLabel extends Disposable {
 			}
 
 			const substring = this.text.substring(pos, highlight.end);
-			const element = dom.$('span.highlight', undefined, ...this.supportIcons ? renderLabelWithIcons(substring, true) : [substring]);
+			const element = dom.$('span.highlight', undefined, ...supportIcons ? renderLabelWithIcons(substring, true) : [substring]);
 
 			if (highlight.extraClasses) {
 				element.classList.add(...highlight.extraClasses);
@@ -120,7 +118,7 @@ export class HighlightedLabel extends Disposable {
 
 		if (pos < this.text.length) {
 			const substring = this.text.substring(pos,);
-			if (this.supportIcons) {
+			if (supportIcons) {
 				children.push(...renderLabelWithIcons(substring, true));
 			} else {
 				children.push(substring);

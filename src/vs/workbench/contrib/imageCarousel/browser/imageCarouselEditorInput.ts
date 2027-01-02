@@ -26,7 +26,6 @@ export class ImageCarouselEditorInput extends EditorInput {
 	markUpCloseHandler: IEditorCloseHandler | undefined;
 
 	override readonly closeHandler: IEditorCloseHandler = {
-		isInputSpecific: true,
 		showConfirm: () => !!this.markUpCloseHandler?.showConfirm(),
 		confirm: async editors => this.markUpCloseHandler?.confirm(editors) ?? ConfirmResult.DONT_SAVE,
 	};

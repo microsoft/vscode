@@ -5,15 +5,14 @@
 
 import assert from 'assert';
 import { readFileSync } from 'fs';
-import { Barrier, disposableTimeout, raceTimeout, timeout } from '../../../../../base/common/async.js';
-import { DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { Barrier, raceTimeout, timeout } from '../../../../../base/common/async.js';
 import { FileAccess } from '../../../../../base/common/network.js';
 import { join, resolve } from '../../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
 
 suite('Webview service worker', () => {
-	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	ensureNoDisposablesAreLeakedInTestSuite();
 
 	function readWorkerSource(): string {
 		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
@@ -113,11 +112,7 @@ suite('Webview service worker', () => {
 		};
 		const caches = { ...storage, open: async () => cache };
 		const quietConsole = { log: () => { }, error: () => { }, warn: () => { } };
-		// Each request starts a 30 second timer, which must not outlive the test like it does not outlive a real worker.
-		const timers = disposables.add(new DisposableStore());
-		const setWorkerTimeout = (callback: () => void, ms: number) => disposableTimeout(callback, ms, timers);
-		const clearWorkerTimeout = (timer: IDisposable) => timer.dispose();
-		const limits: { bytes: number } = new Function('self', 'location', 'caches', 'console', 'performance', 'setTimeout', 'clearTimeout', `${readWorkerSource()}\nreturn resourceCacheLimits;`)(self, location, caches, quietConsole, { mark: () => { } }, setWorkerTimeout, clearWorkerTimeout);
+		const limits: { bytes: number } = new Function('self', 'location', 'caches', 'console', 'performance', `${readWorkerSource()}\nreturn resourceCacheLimits;`)(self, location, caches, quietConsole, { mark: () => { } });
 		if (byteBudget !== undefined) {
 			limits.bytes = byteBudget;
 		}

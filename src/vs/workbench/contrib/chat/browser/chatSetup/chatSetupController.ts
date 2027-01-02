@@ -70,7 +70,6 @@ export interface IChatSetupControllerOptions extends Pick<IChatSetupRunOptions, 
 	readonly useSocialProvider?: string;
 	readonly useEnterpriseProvider?: boolean;
 	readonly additionalScopes?: readonly string[];
-	readonly keepMinimalSignIn?: boolean;
 	readonly forceAnonymous?: ChatSetupAnonymous;
 	readonly cancellationToken?: CancellationToken;
 }
@@ -89,11 +88,6 @@ function copilotServicesToReturn(offered: readonly ProtectedResourceMetadata[], 
 /** The Microsoft account a setup is for: the one the window is on, when the setup signs in with no provider of its own. */
 function microsoftAccountOfWindow(options: IChatSetupControllerOptions, account: IDefaultAccount | null): IDefaultAccount | undefined {
 	return !options.forceSignIn && account?.authenticationProvider.id === MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID ? account : undefined;
-}
-
-/** Whether a sign-in was rejected because the user backed out of it. GitHub sign-in rejects with a plain `Error('Cancelled')`, which `isCancellationError` does not recognise. */
-function isSignInCancelled(error: unknown): boolean {
-	return isCancellationError(error) || (error instanceof Error && error.message === 'Cancelled');
 }
 
 export class ChatSetupController extends Disposable {
@@ -459,7 +453,7 @@ export class ChatSetupController extends Disposable {
 		try {
 			await this.defaultAccountService.signIn({ provider: 'microsoft', account });
 		} catch (error) {
-			if (isSignInCancelled(error)) {
+			if (isCancellationError(error) || (error instanceof Error && error.message === 'Cancelled')) {
 				this.logService.info('[chat setup] The GitHub account linked to the Microsoft account was not signed in: cancelled');
 			} else {
 				this.logService.error('[chat setup] The GitHub account linked to the Microsoft account could not be signed in', error);
@@ -558,11 +552,6 @@ export class ChatSetupController extends Disposable {
 			}
 			({ defaultAccount, entitlements } = result);
 		} catch (e) {
-			// The user backed out of sign-in: there is nothing to retry and no failure to report
-			if (isSignInCancelled(e)) {
-				this.logService.info('[chat setup] signIn: cancelled');
-				return undefined;
-			}
 			this.logService.error(`[chat setup] signIn: error ${e}`);
 			signInError = e instanceof Error ? e : new Error(String(e));
 		}

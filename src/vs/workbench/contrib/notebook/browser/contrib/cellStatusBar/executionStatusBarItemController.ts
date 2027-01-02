@@ -37,13 +37,13 @@ export function formatCellDuration(duration: number, showMilliseconds: boolean =
 	}
 }
 
-export class NotebookStatusBarController<T extends IDisposable = IDisposable> extends Disposable {
-	private readonly _visibleCells = new Map<number, T>();
+export class NotebookStatusBarController extends Disposable {
+	private readonly _visibleCells = new Map<number, IDisposable>();
 	private readonly _observer: NotebookVisibleCellObserver;
 
 	constructor(
 		private readonly _notebookEditor: INotebookEditor,
-		private readonly _itemFactory: (vm: INotebookViewModel, cell: ICellViewModel) => T,
+		private readonly _itemFactory: (vm: INotebookViewModel, cell: ICellViewModel) => IDisposable,
 	) {
 		super();
 		this._observer = this._register(new NotebookVisibleCellObserver(this._notebookEditor));
@@ -58,19 +58,15 @@ export class NotebookStatusBarController<T extends IDisposable = IDisposable> ex
 		this._updateVisibleCells({ added: this._observer.visibleCells, removed: [] });
 	}
 
-	getVisibleItem(handle: number): T | undefined {
-		return this._visibleCells.get(handle);
-	}
-
 	private _updateVisibleCells(e: ICellVisibilityChangeEvent): void {
-		for (const oldCell of e.removed) {
-			this._visibleCells.get(oldCell.handle)?.dispose();
-			this._visibleCells.delete(oldCell.handle);
-		}
-
 		const vm = this._notebookEditor.getViewModel();
 		if (!vm) {
 			return;
+		}
+
+		for (const oldCell of e.removed) {
+			this._visibleCells.get(oldCell.handle)?.dispose();
+			this._visibleCells.delete(oldCell.handle);
 		}
 
 		for (const newCell of e.added) {
@@ -89,18 +85,11 @@ export class NotebookStatusBarController<T extends IDisposable = IDisposable> ex
 export class ExecutionStateCellStatusBarContrib extends Disposable implements INotebookEditorContribution {
 	static id: string = 'workbench.notebook.statusBar.execState';
 
-	constructor(
-		notebookEditor: INotebookEditor,
-		@IInstantiationService instantiationService: IInstantiationService,
-		@INotebookExecutionStateService executionStateService: INotebookExecutionStateService
+	constructor(notebookEditor: INotebookEditor,
+		@IInstantiationService instantiationService: IInstantiationService
 	) {
 		super();
-		const controller = this._register(new NotebookStatusBarController(notebookEditor, (vm, cell) => instantiationService.createInstance(ExecutionStateCellStatusBarItem, vm, cell)));
-		this._register(executionStateService.onDidChangeExecution(e => {
-			if (e.type === NotebookExecutionType.cell && notebookEditor.textModel && e.affectsNotebook(notebookEditor.textModel.uri)) {
-				controller.getVisibleItem(e.cellHandle)?.update();
-			}
-		}));
+		this._register(new NotebookStatusBarController(notebookEditor, (vm, cell) => instantiationService.createInstance(ExecutionStateCellStatusBarItem, vm, cell)));
 	}
 }
 registerNotebookContribution(ExecutionStateCellStatusBarContrib.id, ExecutionStateCellStatusBarContrib);
@@ -123,11 +112,16 @@ class ExecutionStateCellStatusBarItem extends Disposable {
 	) {
 		super();
 
-		this.update();
-		this._register(this._cell.model.onDidChangeInternalMetadata(() => this.update()));
+		this._update();
+		this._register(this._executionStateService.onDidChangeExecution(e => {
+			if (e.type === NotebookExecutionType.cell && e.affectsCell(this._cell.uri)) {
+				this._update();
+			}
+		}));
+		this._register(this._cell.model.onDidChangeInternalMetadata(() => this._update()));
 	}
 
-	update(): void {
+	private async _update() {
 		const items = this._getItemsForCell();
 		if (Array.isArray(items)) {
 			this._currentItemIds = this._notebookViewModel.deltaCellStatusBarItems(this._currentItemIds, [{ handle: this._cell.handle, items }]);
@@ -150,7 +144,7 @@ class ExecutionStateCellStatusBarItem extends Disposable {
 					this._clearExecutingStateTimer.value = disposableTimeout(() => {
 						this._showedExecutingStateTime = undefined;
 						this._clearExecutingStateTimer.clear();
-						this.update();
+						this._update();
 					}, timeUntilMin);
 				}
 

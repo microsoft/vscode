@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/modalEditorPart.css';
-import { $, addDisposableListener, append, clearNode, Dimension, EventHelper, EventType, getActiveWindow, getClientArea, getWindow, hide, IDimension, isAncestorOfActiveElement, isHTMLElement, onDidUnregisterWindow, setVisibility, show } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, Dimension, EventHelper, EventType, getWindow, hide, IDimension, isAncestorOfActiveElement, isHTMLElement, setVisibility, show } from '../../../../base/browser/dom.js';
 import { GlobalPointerMoveMonitor } from '../../../../base/browser/globalPointerMoveMonitor.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { ActionBar, prepareActions } from '../../../../base/browser/ui/actionbar/actionbar.js';
@@ -33,7 +33,6 @@ import { IEditorGroupView, IEditorPartsView } from './editor.js';
 import { EditorPart } from './editorPart.js';
 import { CloseEditorTabAction } from './editorActions.js';
 import { EditorCommandsContextActionRunner } from './editorTabsControl.js';
-import { IAuxiliaryWindow } from '../../../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { IModalEditorPart, GroupActivationReason } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService, USE_MODAL_EDITOR_SETTING, UseModalEditorMode } from '../../../services/editor/common/editorService.js';
 import { EditorPartModalCanMaximizeContext, EditorPartModalCanMoveToEditorAreaContext, EditorPartModalContext, EditorPartModalMaximizedContext, EditorPartModalNavigationContext, EditorPartModalSidebarContext, EditorPartModalSidebarVisibleContext } from '../../../common/contextkeys.js';
@@ -195,24 +194,12 @@ export class ModalEditorPart {
 	) {
 	}
 
-	create(auxiliaryWindow: IAuxiliaryWindow | undefined, options?: IModalEditorPartOptions): ICreateModalEditorPartResult {
+	async create(options?: IModalEditorPartOptions): Promise<ICreateModalEditorPartResult> {
 		const disposables = new DisposableStore();
-		const targetWindow = auxiliaryWindow?.window ?? mainWindow;
-		const container = auxiliaryWindow?.container ?? this.layoutService.mainContainer;
-		const getContainerBounds = () => {
-			if (!auxiliaryWindow) {
-				return { containerDimension: this.layoutService.mainContainerDimension, titleBarOffset: this.layoutService.mainContainerOffset.top };
-			}
-			const titleBar = this.layoutService.getContainer(targetWindow, Parts.TITLEBAR_PART);
-			return {
-				containerDimension: getClientArea(container),
-				titleBarOffset: titleBar?.ownerDocument === targetWindow.document ? titleBar.offsetHeight : 0
-			};
-		};
 
 		// Modal container
 		const modalElement = $('.monaco-modal-editor-block');
-		container.appendChild(modalElement);
+		this.layoutService.mainContainer.appendChild(modalElement);
 		disposables.add(toDisposable(() => modalElement.remove()));
 
 		// Context key service scoped to the entire modal element so that the
@@ -246,7 +233,7 @@ export class ModalEditorPart {
 
 			// Prevent unsupported commands unless all editors open in modal
 			if (useModalMode !== 'all') {
-				const resolved = this.keybindingService.softDispatch(event, container);
+				const resolved = this.keybindingService.softDispatch(event, this.layoutService.mainContainer);
 				if (resolved.kind === ResultKind.KbFound && resolved.commandId) {
 					if (
 						resolved.commandId.startsWith('workbench.') &&
@@ -346,7 +333,7 @@ export class ModalEditorPart {
 		const getFittedSidebarMaxWidth = () => {
 			const contentSize = editorPart.contentSize;
 
-			return contentSize ? Math.max(MODAL_SIDEBAR_MIN_WIDTH, getContainerBounds().containerDimension.width - contentSize.width - MODAL_BORDER_SIZE) : undefined;
+			return contentSize ? Math.max(MODAL_SIDEBAR_MIN_WIDTH, this.layoutService.mainContainerDimension.width - contentSize.width - MODAL_BORDER_SIZE) : undefined;
 		};
 		let isFirstLayout = true;
 		let isLayingOutModal = false;
@@ -369,7 +356,7 @@ export class ModalEditorPart {
 		)));
 		const editorPart = disposables.add(modalInstantiationService.createInstance(
 			ModalEditorPartImpl,
-			targetWindow.vscodeWindowId,
+			mainWindow.vscodeWindowId,
 			this.editorPartsView,
 			modalElement,
 			options,
@@ -379,22 +366,6 @@ export class ModalEditorPart {
 		editorPart.create(editorPartContainer);
 
 		disposables.add(Event.once(editorPart.onWillClose)(() => disposables.dispose()));
-		if (auxiliaryWindow) {
-			// Let the editor confirm unsaved changes (e.g. image markup) before the window goes away.
-			disposables.add(auxiliaryWindow.onBeforeUnload(event => {
-				if (editorPart.groups.some(group => group.editors.some(editor => editor.closeHandler?.showConfirm() ?? (editor.isDirty() && !editor.isSaving())))) {
-					event.confirm(() => editorPart.close());
-				}
-			}));
-			disposables.add(onDidUnregisterWindow(window => {
-				if (window === targetWindow) {
-					for (const group of editorPart.groups) {
-						group.closeAllEditors({ excludeConfirming: true, force: true });
-					}
-					disposables.dispose();
-				}
-			}));
-		}
 		disposables.add(addDisposableListener(modalElement, EventType.KEY_DOWN, e => {
 			const event = new StandardKeyboardEvent(e);
 			const isForwardTab = event.equals(KeyCode.Tab);
@@ -409,7 +380,7 @@ export class ModalEditorPart {
 			const tabbableElements = getModalTabbableElements(modalElement);
 			const target = isBackwardTab ? tabbableElements.at(-1) : tabbableElements[0];
 			const boundary = isBackwardTab ? tabbableElements[0] : tabbableElements.at(-1);
-			if (!target || targetWindow.document.activeElement !== boundary) {
+			if (!target || mainWindow.document.activeElement !== boundary) {
 				return;
 			}
 
@@ -417,7 +388,7 @@ export class ModalEditorPart {
 			target.focus();
 		}, true));
 		const pendingBubbleCloseEvents = new WeakSet<KeyboardEvent>();
-		disposables.add(addDisposableListener(targetWindow, EventType.KEY_DOWN, e => pendingBubbleCloseEvents.delete(e)));
+		disposables.add(addDisposableListener(mainWindow, EventType.KEY_DOWN, e => pendingBubbleCloseEvents.delete(e)));
 		// Capture close keybindings before focused controls can stop propagation.
 		disposables.add(addDisposableListener(modalElement, EventType.KEY_DOWN, e => {
 			const event = new StandardKeyboardEvent(e);
@@ -765,7 +736,8 @@ export class ModalEditorPart {
 				didDrag = true;
 				EventHelper.stop(moveEvent, true);
 
-				const { containerDimension, titleBarOffset } = getContainerBounds();
+				const containerDimension = this.layoutService.mainContainerDimension;
+				const titleBarOffset = this.layoutService.mainContainerOffset.top;
 				const dialogWidth = resizableElement.size.width;
 				const dialogHeight = resizableElement.size.height;
 
@@ -803,7 +775,8 @@ export class ModalEditorPart {
 					const currentTop = parseFloat(resizableElement.domNode.style.top) || 0;
 
 					// Check if snapped to center — if so, clear custom position
-					const { containerDimension, titleBarOffset } = getContainerBounds();
+					const containerDimension = this.layoutService.mainContainerDimension;
+					const titleBarOffset = this.layoutService.mainContainerOffset.top;
 					const centerLeft = (containerDimension.width - resizableElement.size.width) / 2;
 					const centerTop = Math.max(titleBarOffset, (containerDimension.height - resizableElement.size.height) / 2);
 
@@ -850,7 +823,8 @@ export class ModalEditorPart {
 			// (skip on `done` — values are already correct from prior events,
 			//  and directional flags are not set on the done event)
 			if (!e.done) {
-				const { containerDimension, titleBarOffset } = getContainerBounds();
+				const containerDimension = this.layoutService.mainContainerDimension;
+				const titleBarOffset = this.layoutService.mainContainerOffset.top;
 
 				const deltaWidth = e.dimension.width - resizeStartSize.width;
 				const deltaHeight = e.dimension.height - resizeStartSize.height;
@@ -914,7 +888,8 @@ export class ModalEditorPart {
 
 		// Compute default (non-custom, non-maximized) modal size
 		const getDefaultSize = (): Dimension => {
-			const { containerDimension, titleBarOffset } = getContainerBounds();
+			const containerDimension = this.layoutService.mainContainerDimension;
+			const titleBarOffset = this.layoutService.mainContainerOffset.top;
 			const availableHeight = Math.max(containerDimension.height - titleBarOffset, 0);
 			const targetWidth = containerDimension.width * 0.8;
 			const targetHeight = availableHeight * 0.8;
@@ -941,7 +916,8 @@ export class ModalEditorPart {
 		};
 		const doLayoutModal = () => {
 
-			const { containerDimension, titleBarOffset } = getContainerBounds();
+			const containerDimension = this.layoutService.mainContainerDimension;
+			const titleBarOffset = this.layoutService.mainContainerOffset.top;
 			const availableHeight = Math.max(containerDimension.height - titleBarOffset, 0);
 
 			const defaultSize = getDefaultSize();
@@ -1018,7 +994,7 @@ export class ModalEditorPart {
 
 			layout(true);
 		};
-		disposables.add(Event.runAndSubscribe(auxiliaryWindow?.onDidLayout ?? this.layoutService.onDidLayoutMainContainer, layoutModal));
+		disposables.add(Event.runAndSubscribe(this.layoutService.onDidLayoutMainContainer, layoutModal));
 		disposables.add(editorPart.onDidChangeMaximized(() => layoutModal()));
 		disposables.add(editorPart.onDidRequestLayout(() => layoutModal()));
 
@@ -1062,8 +1038,8 @@ export class ModalEditorPart {
 		}));
 
 		// Dim window controls to match the modal overlay
-		this.hostService.setWindowDimmed(targetWindow, true);
-		disposables.add(toDisposable(() => this.hostService.setWindowDimmed(targetWindow, false)));
+		this.hostService.setWindowDimmed(mainWindow, true);
+		disposables.add(toDisposable(() => this.hostService.setWindowDimmed(mainWindow, false)));
 
 		// Focus
 		editorPart.activeGroup.focus();
@@ -1257,7 +1233,7 @@ class ModalEditorPartImpl extends EditorPart implements IModalEditorPart {
 
 	private readonly optionsDisposable = this._register(new MutableDisposable());
 
-	private previousActiveElement: Element | null = null;
+	private previousMainWindowActiveElement: Element | null = null;
 
 	constructor(
 		windowId: number,
@@ -1300,13 +1276,8 @@ class ModalEditorPartImpl extends EditorPart implements IModalEditorPart {
 		}));
 	}
 
-	override get isTransient(): boolean {
-		// An auxiliary modal closes with its window and is not itself a floating window to restore.
-		return this.windowId !== mainWindow.vscodeWindowId;
-	}
-
 	override create(parent: HTMLElement, options?: object): void {
-		this.previousActiveElement = parent.ownerDocument.activeElement;
+		this.previousMainWindowActiveElement = mainWindow.document.activeElement;
 
 		super.create(parent, options);
 	}
@@ -1423,28 +1394,25 @@ class ModalEditorPartImpl extends EditorPart implements IModalEditorPart {
 	}
 
 	private doRemoveLastGroup(): void {
-		if (getActiveWindow().vscodeWindowId !== this.windowId) {
-			this._onWillClose.fire();
-			return; // do not bring a background or closing window to the front
-		}
 
-		const mainPart = this.editorPartsView.getWindowMainPart(this.windowId);
-		// A standalone window without an editor area falls back to the main window's part.
-		const activeMainGroup = mainPart.windowId === this.windowId
-			? mainPart.activateGroup(mainPart.activeGroup, undefined, GroupActivationReason.PART_CLOSE)
-			: undefined;
+		// Activate main editor group when closing
+		const activeMainGroup = this.editorPartsView.mainPart.activeGroup;
+		this.editorPartsView.mainPart.activateGroup(activeMainGroup, undefined, GroupActivationReason.PART_CLOSE);
 
-		// Restore the invoker without revealing an editor area that was hidden before.
-		const mainEditorPartContainer = this.windowId === mainWindow.vscodeWindowId ? this.layoutService.getContainer(mainWindow, Parts.EDITOR_PART) : undefined;
+		// Deal with focus: removing the last modal group
+		// means we return back to the main editor part.
+		// But we only want to focus that if it was focused
+		// before to prevent revealing the editor part if
+		// it was maybe hidden before.
+		const mainEditorPartContainer = this.layoutService.getContainer(mainWindow, Parts.EDITOR_PART);
 		if (
-			!isHTMLElement(this.previousActiveElement) ||
-			!this.previousActiveElement.isConnected ||
-			getWindow(this.previousActiveElement).vscodeWindowId !== this.windowId ||
-			mainEditorPartContainer?.contains(this.previousActiveElement)
+			!isHTMLElement(this.previousMainWindowActiveElement) ||					// invalid previous element
+			!this.previousMainWindowActiveElement.isConnected ||					// previous element no longer in the DOM
+			mainEditorPartContainer?.contains(this.previousMainWindowActiveElement)	// previous element is inside main editor part
 		) {
-			activeMainGroup?.focus();
+			activeMainGroup.focus();
 		} else {
-			this.previousActiveElement.focus();
+			this.previousMainWindowActiveElement.focus();
 		}
 
 		this._onWillClose.fire();

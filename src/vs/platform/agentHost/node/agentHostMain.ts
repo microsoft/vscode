@@ -14,7 +14,6 @@ import { autorun } from '../../../base/common/observable.js';
 import { isWindows } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
-import { timingSafeTokenEqual } from '../../../base/node/crypto.js';
 import * as os from 'os';
 import { writeSync } from 'fs';
 import { getHeapStatistics } from 'node:v8';
@@ -47,7 +46,7 @@ import { MissionControlClientRegistration } from './missionControl/missionContro
 import { AgentHostDevTunnelSharing } from './agentHostDevTunnelSharing.js';
 import { WebSocketProtocolServer } from './webSocketTransport.js';
 import { MessagePortProtocolServer } from './messagePortProtocolServer.js';
-import { AgentHostAutomationOnlyRegistryMarker, cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, registerAgentHostYieldRoute, setAgentHostAutomationOnly, startLocalAgentHostEndpointRefresh, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
+import { AgentHostAutomationOnlyRegistryMarker, cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, registerAgentHostYieldRoute, setAgentHostAutomationOnly, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
 import { AgentHostManagementService } from './agentHostManagementService.js';
 import { NativeEnvironmentService } from '../../environment/node/environmentService.js';
 import { parseArgs, OPTIONS } from '../../environment/node/argv.js';
@@ -590,10 +589,7 @@ async function startAgentHost(): Promise<void> {
 				protocolHandlers.push(localEndpointProtocolHandler);
 				try {
 					await publishLocalAgentHostEndpointMetadata(environmentService.userDataPath, endpointMetadata, logService);
-					const refresh = startLocalAgentHostEndpointRefresh(environmentService.userDataPath, endpointMetadata, logService);
 					localDataPlaneDisposables.add(toDisposable(() => {
-						// Stop refreshing before removing the entry, so it is not recreated.
-						refresh.dispose();
 						cleanupLocalAgentHostEndpoint(environmentService.userDataPath, endpointMetadata, logService);
 					}));
 				} catch (error) {
@@ -687,7 +683,7 @@ async function startLocalAgentHostEndpoint(
 		server = await WebSocketProtocolServer.create(
 			{
 				socketPath: endpointMetadata.endpoint.path,
-				connectionTokenValidate: token => timingSafeTokenEqual(endpointMetadata.connectionToken, token),
+				connectionTokenValidate: token => token === endpointMetadata.connectionToken,
 			},
 			logService,
 		);
@@ -761,14 +757,14 @@ async function startWebSocketServer(
 			? {
 				socketPath,
 				connectionTokenValidate: connectionToken
-					? (token) => timingSafeTokenEqual(connectionToken, token)
+					? (token) => token === connectionToken
 					: undefined,
 			}
 			: {
 				port: parseInt(port!, 10),
 				host,
 				connectionTokenValidate: connectionToken
-					? (token) => timingSafeTokenEqual(connectionToken, token)
+					? (token) => token === connectionToken
 					: undefined,
 			},
 		logService,
@@ -827,13 +823,7 @@ async function startWebSocketServer(
 			// Disposed before the cleanup below, so a late marker update cannot republish the entry.
 			automationOnlyMarker = disposables.add(new AgentHostAutomationOnlyRegistryMarker(registryUserDataPath, metadata, logService));
 			disposables.add(registerAgentHostYieldRoute(wsServer, automationOnlyMarker, () => connectedClientCount === 0, requestReplacement));
-			const marker = automationOnlyMarker;
-			const refresh = startLocalAgentHostEndpointRefresh(registryUserDataPath, metadata, logService, () => marker.refresh());
-			disposables.add(toDisposable(() => {
-				// Stop refreshing before removing the entry, so it is not recreated.
-				refresh.dispose();
-				cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService);
-			}));
+			disposables.add(toDisposable(() => cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService)));
 		} catch (error) {
 			cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService);
 			logService.error('[AgentHost] Failed to publish standalone protocol endpoint; continuing without discovery', error);

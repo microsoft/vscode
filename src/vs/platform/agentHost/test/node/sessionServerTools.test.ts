@@ -205,7 +205,7 @@ suite('SessionServerTools', () => {
 					},
 					isolation: {
 						type: 'boolean',
-						description: 'Whether to create an isolated Git worktree and use it as the workspace.',
+						description: 'Whether to create an isolated Git worktree and use it as the workspace. Include this choice in the required user confirmation immediately before calling this tool.',
 					},
 				},
 				required: ['workspaceFolder', 'isolation'],
@@ -229,13 +229,13 @@ suite('SessionServerTools', () => {
 		for (const clause of [
 			'only when the user explicitly asks to change this chat\'s workspace',
 			'Do not infer a workspace change from a file path',
-			'skip this tool; tell the user the chat already uses that workspace',
+			'skip this tool and the confirmation question',
 			'Compare against this chat\'s working directory, not its session\'s project root',
 			'Creating a new worktree from the same folder is a real change, not a no-op',
 			'For a workspace-less quick chat, attach a workspace only to modify its files or run commands requiring its project environment',
 			'Other chats keep their workspaces',
-			'If the workspace or isolation choice is unclear, first use the available user-input tool to ask one question',
-			'if both are clear, call this tool without asking',
+			'ask one question confirming both workspace and isolation',
+			'tool approval is not confirmation',
 			'the turn\'s final tool call',
 		]) {
 			assert.ok(description?.includes(clause), clause);

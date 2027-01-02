@@ -156,9 +156,7 @@ export class DebugSession implements IDebugSession {
 
 		if (this.correlatedTestRun) {
 			// Listen to the test completing because the user might have taken the cancel action rather than stopping the session.
-			const testRunListener = toDispose.add(this.correlatedTestRun.onComplete(() => this.terminate()));
-			// Once the adapter has ended there is nothing left to terminate, and doing so would report the end of the session again (#350699).
-			toDispose.add(Event.once(this.onDidEndAdapter)(() => testRunListener.dispose()));
+			toDispose.add(this.correlatedTestRun.onComplete(() => this.terminate()));
 		}
 
 		const compoundRoot = this._options.compoundRoot;
