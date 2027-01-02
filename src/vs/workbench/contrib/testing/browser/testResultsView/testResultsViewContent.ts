@@ -503,7 +503,7 @@ export class TestResultsViewContent extends Disposable {
 
 const FOLLOWUP_ANIMATION_MIN_TIME = 500;
 
-class FollowupActionWidget extends Disposable {
+export class FollowupActionWidget extends Disposable {
 	private readonly el = dom.h('div.testing-followup-action', []);
 	private readonly visibleStore = this._register(new DisposableStore());
 	private readonly onCloseEmitter = this._register(new Emitter<void>());
@@ -529,12 +529,16 @@ class FollowupActionWidget extends Disposable {
 	}
 
 	private async showMessage(subject: MessageSubject) {
-		const cts = this.visibleStore.add(new CancellationTokenSource());
+		const cts = new CancellationTokenSource();
+		this.visibleStore.add(toDisposable(() => cts.dispose(true)));
 		const start = Date.now();
 
 		// Wait for completion otherwise results will not be available to the ext host:
 		if (subject.result instanceof LiveTestResult && !subject.result.completedAt) {
-			await new Promise(r => Event.once((subject.result as LiveTestResult).onComplete)(r));
+			await Event.toPromise(subject.result.onComplete, this.visibleStore);
+			if (cts.token.isCancellationRequested) {
+				return;
+			}
 		}
 
 		const followups = await this.testService.provideTestFollowups({

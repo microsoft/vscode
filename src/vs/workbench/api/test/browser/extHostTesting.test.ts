@@ -1919,5 +1919,22 @@ suite('ExtHost Testing', () => {
 			});
 			assert.strictEqual(neverCalled.called, false);
 		});
+
+		test('logs a followup provider error only if the request was not cancelled', async () => {
+			const logError = sinon.spy(NullLogService.prototype, 'error');
+			const result = ds.add(new LiveTestResult('result', true, { group: TestRunProfileBitset.Run, targets: [] }, 0, NullTelemetryService));
+			result.addTestChainToRun('ctrlId', [convert.TestItem.from(single.root)]);
+			result.markComplete();
+			ctrl.$publishTestResults([result.toJSONWithMessages()!]);
+			ctrl.registerTestFollowupProvider({ provideFollowup: async () => { throw new Error('provider failure'); } });
+
+			const cts = new CancellationTokenSource();
+			const request = { resultId: 'result', extId: 'ctrlId', taskIndex: 0, messageIndex: 0 };
+			await ctrl.$provideTestFollowups(request, cts.token);
+			cts.cancel();
+			await ctrl.$provideTestFollowups(request, cts.token);
+
+			assert.strictEqual(logError.callCount, 1);
+		});
 	});
 });
