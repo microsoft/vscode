@@ -16,7 +16,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../ba
 import { IMarkdownRendererService } from '../../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { INotificationService } from '../../../../../../../platform/notification/common/notification.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
-import { ChatCustomConfirmationWidget, ChatQueryTitlePart, type IChatConfirmationButton } from '../../../../browser/widget/chatContentParts/chatConfirmationWidget.js';
+import { ChatCustomConfirmationWidget, ChatQueryTitlePart, SimpleChatConfirmationWidget, type IChatConfirmationButton } from '../../../../browser/widget/chatContentParts/chatConfirmationWidget.js';
 import type { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
 import { ChatTerminalToolExplanation } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatTerminalToolExplanation.js';
 import { IChatSideChatService } from '../../../../common/chatSideChatService.js';
@@ -170,6 +170,34 @@ suite('ChatCustomConfirmationWidget', () => {
 		return { label, data: true, moreActions };
 	}
 
+	test('mounts the labelled focus target around the approval controls without moving focus', () => {
+		const input = mainWindow.document.createElement('input');
+		mainWindow.document.body.appendChild(input);
+		store.add(toDisposable(() => input.remove()));
+		input.focus();
+		const widget = createWidget([button('Allow Once'), button('Skip')]);
+
+		assert.strictEqual(mainWindow.document.activeElement, input);
+		const confirmation = widget.domNode.closest<HTMLElement>('.chat-confirmation-widget-container[tabindex]');
+		assert.ok(confirmation?.isConnected);
+		assert.strictEqual(confirmation, widget.domNode);
+		assert.strictEqual(confirmation.getAttribute('role'), 'group');
+		assert.ok(confirmation.getAttribute('aria-label')?.includes('Confirm'));
+		assert.deepStrictEqual([...confirmation.querySelectorAll('.monaco-button')].map(element => element.textContent), ['Allow Once', 'Skip']);
+		confirmation.focus();
+		assert.strictEqual(mainWindow.document.activeElement, confirmation);
+	});
+
+	test('hides and restores the mounted approval controls', () => {
+		const widget = createWidget([button('Allow Once'), button('Skip')]);
+		const controls = widget.domNode.querySelector('.chat-confirmation-widget-buttons');
+		assert.ok(controls);
+		widget.setShowButtons(false);
+		assert.ok(controls.matches('.chat-confirmation-widget-container.hideButtons .chat-confirmation-widget-buttons'));
+		widget.setShowButtons(true);
+		assert.ok(!controls.matches('.chat-confirmation-widget-container.hideButtons .chat-confirmation-widget-buttons'));
+	});
+
 	test('runs the current primary action with its original button data', () => {
 		const widget = createWidget([button('Allow Once', [button('Always Allow')]), button('Skip')]);
 		const clicks: { label: string; data: boolean; isTouchClick: boolean }[] = [];
@@ -260,5 +288,34 @@ suite('ChatCustomConfirmationWidget', () => {
 
 		widget.updateButtons([button('Skip'), button('Allow')]);
 		assert.strictEqual(mainWindow.document.activeElement, externalButton);
+	});
+});
+
+suite('SimpleChatConfirmationWidget accessibility', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('mounts the labelled focus target and preserves button visibility controls', () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const widget = store.add(instantiationService.createInstance(
+			SimpleChatConfirmationWidget<boolean>,
+			{} as IChatContentPartRenderContext,
+			{ title: 'Confirm action', message: 'Review the requested action', buttons: [{ label: 'Allow', data: true }] }
+		));
+		mainWindow.document.body.appendChild(widget.domNode);
+		store.add(toDisposable(() => widget.domNode.remove()));
+
+		const confirmation = widget.domNode.closest<HTMLElement>('.chat-confirmation-widget-container[tabindex]');
+		assert.ok(confirmation?.isConnected);
+		assert.strictEqual(confirmation, widget.domNode);
+		assert.strictEqual(confirmation.getAttribute('role'), 'group');
+		assert.ok(confirmation.getAttribute('aria-label')?.includes('Review the requested action'));
+		confirmation.focus();
+		assert.strictEqual(mainWindow.document.activeElement, confirmation);
+		const controls = confirmation.querySelector('.chat-buttons-container');
+		assert.ok(controls);
+		widget.setShowButtons(false);
+		assert.ok(controls.matches('.chat-confirmation-widget-container.hideButtons .chat-buttons-container'));
+		widget.setShowButtons(true);
+		assert.ok(!controls.matches('.chat-confirmation-widget-container.hideButtons .chat-buttons-container'));
 	});
 });

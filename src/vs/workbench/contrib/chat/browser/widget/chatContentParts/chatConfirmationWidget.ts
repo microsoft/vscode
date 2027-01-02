@@ -192,7 +192,7 @@ abstract class BaseSimpleChatConfirmationWidget<T> extends Disposable {
 			]),
 		]);
 		configureAccessibilityContainer(elements.container, title, message);
-		this._domNode = elements.root;
+		this._domNode = elements.container;
 
 		this._register(instantiationService.createInstance(
 			ChatQueryTitlePart,
@@ -393,7 +393,7 @@ abstract class BaseChatConfirmationWidget<T> extends Disposable {
 			]),]);
 
 		configureAccessibilityContainer(elements.container, title, options.messageAriaLabel ?? message, footerBanner);
-		this._domNode = elements.root;
+		this._domNode = elements.container;
 		this._buttonsDomNode = elements.buttons;
 
 		this._register(instantiationService.createInstance(
@@ -588,6 +588,7 @@ export class ChatCustomConfirmationWidget<T> extends BaseChatConfirmationWidget<
 
 function configureAccessibilityContainer(container: HTMLElement, title: string | IMarkdownString, message?: string | IMarkdownString | HTMLElement, footerBanner?: HTMLElement): void {
 	container.tabIndex = 0;
+	container.setAttribute('role', 'group');
 	const titleAsString = typeof title === 'string' ? title : title.value;
 	const messageAsString = typeof message === 'string' ? message : message && 'value' in message ? message.value : message && 'textContent' in message ? message.textContent : '';
 	const bannerAsString = footerBanner?.textContent?.trim() ?? '';
