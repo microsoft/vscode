@@ -10,7 +10,7 @@ import { CancellationError } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { AUTH_SCOPE_SEPARATOR, fetchAuthorizationServerMetadata, fetchResourceMetadata, getDefaultMetadataForUrl, IAuthorizationProtectedResourceMetadata, IAuthorizationServerMetadata, parseWWWAuthenticateHeader, scopesMatch } from '../../../base/common/oauth.js';
-import { SSEParser } from '../../../base/common/sseParser.js';
+import { SSEParser, SSEParserLimitError } from '../../../base/common/sseParser.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
 import { vArray, vNumber, vObj, vObjAny, vOptionalProp, vString } from '../../../base/common/validation.js';
 import { localize } from '../../../nls.js';
@@ -33,6 +33,8 @@ import { IExtHostVariableResolverProvider } from './extHostVariableResolverServi
 import { IExtHostWorkspace } from './extHostWorkspace.js';
 
 export const IExtHostMpcService = createDecorator<IExtHostMpcService>('IExtHostMpcService');
+
+const MCP_SSE_MAX_EVENT_BYTES = 16 * 1024 * 1024;
 
 export interface IExtHostMpcService extends ExtHostMcpShape {
 	registerMcpConfigurationProvider(extension: IExtensionDescription, id: string, provider: vscode.McpServerDefinitionProvider): IDisposable;
@@ -519,11 +521,14 @@ export class McpHTTPHandle extends Disposable {
 					this._sseFallbackWithMessage(message);
 					throw new CancellationError(); // just to end the SSE stream
 				}
-			});
+			}, { maxEventBytes: MCP_SSE_MAX_EVENT_BYTES });
 
 			try {
 				await this._doSSE(parser, res);
 			} catch (err) {
+				if (err instanceof SSEParserLimitError) {
+					throw err;
+				}
 				this._log(LogLevel.Warning, `Error reading SSE stream: ${stringifyError(err)}`);
 			}
 		} else if (contentType.startsWith('application/json')) {
@@ -605,7 +610,7 @@ export class McpHTTPHandle extends Disposable {
 				if (event.id) {
 					lastEventId = event.id;
 				}
-			});
+			}, { maxEventBytes: MCP_SSE_MAX_EVENT_BYTES });
 
 			try {
 				await this._doSSE(parser, res);
@@ -660,7 +665,7 @@ export class McpHTTPHandle extends Disposable {
 					postEndpoint.error(error);
 				}
 			}
-		});
+		}, { maxEventBytes: MCP_SSE_MAX_EVENT_BYTES });
 
 		this._register(toDisposable(() => postEndpoint.cancel()));
 		this._doSSE(parser, res).catch(err => {
@@ -713,7 +718,12 @@ export class McpHTTPHandle extends Disposable {
 			}
 
 			if (chunk.value) {
-				parser.feed(chunk.value);
+				try {
+					parser.feed(chunk.value);
+				} catch (err) {
+					await reader.cancel().catch(() => undefined);
+					throw err;
+				}
 			}
 		} while (!chunk.done);
 	}
