@@ -259,6 +259,7 @@ suite('Webview service worker', () => {
 	]) {
 		test(`revalidates resources without copying them into ArrayBuffers unless Blob reads fail (${name})`, async () => {
 			const buffers: number[] = [];
+			const probeFinished = new Barrier();
 			class TestResponse extends Response {
 				constructor(body?: BodyInit | null, init?: ResponseInit) {
 					super(brokenBlobs && body instanceof Blob ? new ReadableStream({
@@ -268,8 +269,19 @@ suite('Webview service worker', () => {
 						buffers.push(body.byteLength);
 					}
 				}
+
+				override async arrayBuffer(): Promise<ArrayBuffer> {
+					try {
+						return await super.arrayBuffer();
+					} finally {
+						probeFinished.open();
+					}
+				}
 			}
 			const worker = startWorker(undefined, undefined, undefined, { isWebKit, responseCtor: TestResponse });
+			if (isWebKit) {
+				await probeFinished.wait();
+			}
 			const view = worker.addWebview('view', request => worker.answer(request, request.ifNoneMatch ? 304 : 200, { etag: 'tag' }));
 			await (await view.fetch('/script.js')).text();
 			await worker.finishWrites();
@@ -277,6 +289,30 @@ suite('Webview service worker', () => {
 			assert.deepStrictEqual([view.requests[1].ifNoneMatch, await reloaded.text(), buffers], ['tag', 'content', brokenBlobs ? [7] : []]);
 		});
 	}
+
+	test('streams an oversized response without starting a cache write while the WebKit Blob check is pending', async () => {
+		const resume = new Barrier();
+		class DelayedResponse extends Response {
+			override async arrayBuffer(): Promise<ArrayBuffer> {
+				await resume.wait();
+				return super.arrayBuffer();
+			}
+		}
+		const worker = startWorker(undefined, undefined, 8, { isWebKit: true, responseCtor: DelayedResponse });
+		const view = worker.addWebview('view', request => worker.answer(request, 200, { etag: 'tag', stream: undefined }));
+		try {
+			const response = await view.fetch('/large');
+			const { id } = view.requests[0];
+			worker.chunk(id, new Uint8Array(8));
+			worker.chunk(id, new Uint8Array(8));
+			worker.end(id);
+			const text = await raceTimeout(response.text(), 3000);
+			assert.strictEqual(text?.length, 16);
+		} finally {
+			resume.open();
+		}
+		assert.strictEqual((await worker.finishWrites()).length, 0);
+	});
 
 	test('shares the byte budget across differently sized entries and replacements after restart', async () => {
 		const cache = createResourceCache();

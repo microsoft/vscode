@@ -24,15 +24,21 @@ const searchParams = new URL(location.toString()).searchParams;
 const remoteAuthority = searchParams.get('remoteAuthority');
 const shouldLimitHostResourceResponseBodies = searchParams.get('platform') === 'electron';
 
-// Cross-site WebKit workers can create Blobs but fail to read them back. Probe once before consuming a cache stream.
-const webKitBlobSupport = searchParams.get('isWebKit') === 'true' ? canReadBlobResponse() : undefined;
+/** @type {boolean | undefined} */
+let canReadBlobResponses;
+if (searchParams.get('isWebKit') === 'true') {
+	void checkBlobResponseSupport();
+} else {
+	canReadBlobResponses = true;
+}
 
-async function canReadBlobResponse() {
+// Cross-site WebKit workers can create Blobs but fail to read them back.
+async function checkBlobResponseSupport() {
 	try {
 		await new Response(new Blob(['x'])).arrayBuffer();
-		return true;
+		canReadBlobResponses = true;
 	} catch {
-		return false;
+		canReadBlobResponses = false;
 	}
 }
 
@@ -348,8 +354,7 @@ async function cacheResource(request, headers, stream, releaseBody) {
 	}));
 	try {
 		const response = new Response(limitedStream);
-		const useBlob = !webKitBlobSupport || await webKitBlobSupport;
-		const body = await (useBlob ? response.blob() : response.arrayBuffer()).finally(releaseBody);
+		const body = await (canReadBlobResponses ? response.blob() : response.arrayBuffer()).finally(releaseBody);
 		if (fits) {
 			await putCacheEntry(request, headers, body, bytes);
 		}
@@ -725,7 +730,8 @@ async function processResourceRequest(
 				return new Response(trackReadableStreamLifetime(entry.stream, releaseHostResourceResponseBody), { status: 206, headers });
 			}
 
-			if (shouldTryCaching && entry.etag && pendingResourceCacheWrites < resourceCacheLimits.entries) {
+			// An unread tee branch would buffer the whole response outside the byte budget while the Blob check is pending.
+			if (shouldTryCaching && entry.etag && canReadBlobResponses !== undefined && pendingResourceCacheWrites < resourceCacheLimits.entries) {
 				const [responseStream, cacheStream] = entry.stream.tee();
 				const releaseAfterResponseAndCache = createJoinedFinalizer(releaseHostResourceResponseBody, 2);
 				const response = new Response(trackReadableStreamLifetime(responseStream, releaseAfterResponseAndCache), { status: 200, headers });
