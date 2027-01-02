@@ -8,15 +8,20 @@ import { DocumentMergeConflict } from './documentMergeConflict';
 import TelemetryReporter from '@vscode/extension-telemetry';
 
 const startHeaderMarker = '<<<<<<<';
-const commonAncestorsMarker = '|||||||';
-const splitterMarker = '=======';
 const endFooterMarker = '>>>>>>>';
+const startHeaderRegex = /^(<{7,})(?: ([\s\S]*))?$/;
+const commonAncestorsRegex = /^(\|{7,})(?: ([\s\S]*))?$/;
+const splitterRegex = /^(={7,})$/;
+const endFooterRegex = /^(>{7,})(?: ([\s\S]*))?$/;
 
 interface IScanMergedConflict {
+	markerLength: number;
 	startHeader: vscode.TextLine;
-	commonAncestors: vscode.TextLine[];
+	startHeaderName: string;
+	commonAncestors: { line: vscode.TextLine; name: string }[];
 	splitter?: vscode.TextLine;
 	endFooter?: vscode.TextLine;
+	endFooterName?: string;
 }
 
 export class MergeConflictParser {
@@ -40,9 +45,15 @@ export class MergeConflictParser {
 				continue;
 			}
 
-			// Is this a start line? <<<<<<<
-			if (line.text.startsWith(startHeaderMarker)) {
+			// Is this a start line? <<<<<<< (7 or more '<' characters)
+			const startMatch = startHeaderRegex.exec(line.text);
+			if (startMatch) {
 				if (currentConflict !== null) {
+					// Ignore nested/shorter markers inside a conflict block that uses longer markers
+					if (startMatch[1].length < currentConflict.markerLength) {
+						continue;
+					}
+
 					// Error, we should not see a startMarker before we've seen an endMarker
 					currentConflict = null;
 
@@ -52,19 +63,40 @@ export class MergeConflictParser {
 				}
 
 				// Create a new conflict starting at this line
-				currentConflict = { startHeader: line, commonAncestors: [] };
+				currentConflict = {
+					markerLength: startMatch[1].length,
+					startHeader: line,
+					startHeaderName: startMatch[2] ?? '',
+					commonAncestors: []
+				};
+				continue;
 			}
+
+			if (!currentConflict) {
+				continue;
+			}
+
 			// Are we within a conflict block and is this a common ancestors marker? |||||||
-			else if (currentConflict && !currentConflict.splitter && line.text.startsWith(commonAncestorsMarker)) {
-				currentConflict.commonAncestors.push(line);
+			if (!currentConflict.splitter) {
+				const commonAncestorMatch = commonAncestorsRegex.exec(line.text);
+				if (commonAncestorMatch && commonAncestorMatch[1].length === currentConflict.markerLength) {
+					currentConflict.commonAncestors.push({ line, name: commonAncestorMatch[2] ?? '' });
+					continue;
+				}
+
+				// Are we within a conflict block and is this a splitter? =======
+				const splitterMatch = splitterRegex.exec(line.text);
+				if (splitterMatch && splitterMatch[1].length === currentConflict.markerLength) {
+					currentConflict.splitter = line;
+					continue;
+				}
 			}
-			// Are we within a conflict block and is this a splitter? =======
-			else if (currentConflict && !currentConflict.splitter && line.text === splitterMarker) {
-				currentConflict.splitter = line;
-			}
+
 			// Are we within a conflict block and is this a footer? >>>>>>>
-			else if (currentConflict && line.text.startsWith(endFooterMarker)) {
+			const endMatch = endFooterRegex.exec(line.text);
+			if (endMatch && endMatch[1].length === currentConflict.markerLength) {
 				currentConflict.endFooter = line;
+				currentConflict.endFooterName = endMatch[2] ?? '';
 
 				// Create a full descriptor from the lines that we matched. This can return
 				// null if the descriptor could not be completed.
@@ -91,7 +123,7 @@ export class MergeConflictParser {
 			return null;
 		}
 
-		const tokenAfterCurrentBlock: vscode.TextLine = scanned.commonAncestors[0] || scanned.splitter;
+		const tokenAfterCurrentBlock: vscode.TextLine = scanned.commonAncestors[0]?.line || scanned.splitter;
 
 		// Assume that descriptor.current.header, descriptor.incoming.header and descriptor.splitter
 		// have valid ranges, fill in content and total ranges from these parts.
@@ -108,21 +140,21 @@ export class MergeConflictParser {
 				content: new vscode.Range(
 					scanned.startHeader.rangeIncludingLineBreak.end,
 					tokenAfterCurrentBlock.range.start),
-				name: scanned.startHeader.text.substring(startHeaderMarker.length + 1)
+				name: scanned.startHeaderName
 			},
-			commonAncestors: scanned.commonAncestors.map((currentTokenLine, index, commonAncestors) => {
-				const nextTokenLine = commonAncestors[index + 1] || scanned.splitter;
+			commonAncestors: scanned.commonAncestors.map((currentToken, index, commonAncestors) => {
+				const nextTokenLine = commonAncestors[index + 1]?.line || scanned.splitter;
 				return {
-					header: currentTokenLine.range,
+					header: currentToken.line.range,
 					decoratorContent: new vscode.Range(
-						currentTokenLine.rangeIncludingLineBreak.end,
-						MergeConflictParser.shiftBackOneCharacter(document, nextTokenLine.range.start, currentTokenLine.rangeIncludingLineBreak.end)),
+						currentToken.line.rangeIncludingLineBreak.end,
+						MergeConflictParser.shiftBackOneCharacter(document, nextTokenLine.range.start, currentToken.line.rangeIncludingLineBreak.end)),
 					// Each common ancestors block is range between one common ancestors token
 					// (shifted for linebreak) and start of next common ancestors token or splitter
 					content: new vscode.Range(
-						currentTokenLine.rangeIncludingLineBreak.end,
+						currentToken.line.rangeIncludingLineBreak.end,
 						nextTokenLine.range.start),
-					name: currentTokenLine.text.substring(commonAncestorsMarker.length + 1)
+					name: currentToken.name
 				};
 			}),
 			splitter: scanned.splitter.range,
@@ -135,7 +167,7 @@ export class MergeConflictParser {
 				content: new vscode.Range(
 					scanned.splitter.rangeIncludingLineBreak.end,
 					scanned.endFooter.range.start),
-				name: scanned.endFooter.text.substring(endFooterMarker.length + 1)
+				name: scanned.endFooterName ?? ''
 			},
 			// Entire range is between current header start and incoming header end (including line break)
 			range: new vscode.Range(scanned.startHeader.range.start, scanned.endFooter.rangeIncludingLineBreak.end)
