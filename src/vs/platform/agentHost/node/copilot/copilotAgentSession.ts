@@ -84,7 +84,7 @@ import { CopilotConnectorToolName } from '../../common/copilotConnectorToolNames
 import { resolveCopilotConfigSlashCommandOnSend } from '../../common/copilotConfigSlashCommands.js';
 import { STREAMING_TOOL_DISPLAY_INTERVAL_MS, streamingToolDisplayText } from '../../common/streamingToolCallDisplay.js';
 import { isAgentFeedbackAnnotationsAttachment, renderAgentFeedbackAnnotationsAttachment } from '../../common/meta/agentFeedbackAttachments.js';
-import { isHostSnapshotAttachment, readAttachmentSourceUri, readHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
+import { isHostSnapshotAttachment, readAttachmentSourceUris, readHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
 import { ISessionDatabase, ISessionDataService, MAX_TERMINAL_OUTPUT_BYTES } from '../../common/sessionDataService.js';
 import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { BackgroundWorkKind, ConfirmationOptionKind, MessageAttachmentKind, ToolCallContributorKind, type BackgroundWork, type FileEdit, type MessageAttachment, type MessageResourceAttachment, type ModelSelection, type SystemNotificationResponsePart, type ToolCallContributor, type ToolDefinition } from '../../common/state/protocol/state.js';
@@ -8867,6 +8867,18 @@ export class CopilotAgentSession extends Disposable {
 				},
 			};
 		}
+		if ((attachment.type === MessageAttachmentKind.Simple || attachment.type === MessageAttachmentKind.EmbeddedResource) && this._sandbox.isEnabled()) {
+			for (const sourceUri of readAttachmentSourceUris(attachment)) {
+				const blockedSourcePath = await this._sandbox.getBlockedSourcePath(sourceUri, this._realpath);
+				if (blockedSourcePath) {
+					const sourcePath = this._sdkAttachmentPath(sourceUri);
+					return {
+						sdkAttachment: { type: 'file' as const, path: sourcePath, displayName: attachment.label ?? sourcePath },
+						blockedSourcePath,
+					};
+				}
+			}
+		}
 		if (attachment.type === MessageAttachmentKind.Simple) {
 			if (attachment.modelRepresentation) {
 				return {
@@ -8881,19 +8893,6 @@ export class CopilotAgentSession extends Disposable {
 			return undefined;
 		}
 		if (attachment.type === MessageAttachmentKind.EmbeddedResource) {
-			if (this._sandbox.isEnabled()) {
-				const sourceUri = readAttachmentSourceUri(attachment);
-				if (sourceUri) {
-					const blockedSourcePath = await this._sandbox.getBlockedSourcePath(sourceUri, this._realpath);
-					if (blockedSourcePath) {
-						const sourcePath = this._sdkAttachmentPath(sourceUri);
-						return {
-							sdkAttachment: { type: 'file' as const, path: sourcePath, displayName: attachment.label ?? sourcePath },
-							blockedSourcePath,
-						};
-					}
-				}
-			}
 			return { sdkAttachment: { type: 'blob' as const, data: attachment.data, mimeType: attachment.contentType, displayName: attachment.label } };
 		}
 		if (attachment.type !== MessageAttachmentKind.Resource || attachment.displayKind === 'skill') {
@@ -8908,8 +8907,7 @@ export class CopilotAgentSession extends Disposable {
 		// dirty saved editor), enforce the sandbox policy on that backing file path so client-embedded
 		// files cannot bypass managed `readonlyPaths` or `deniedPaths` (#353150).
 		if (isSnapshot && this._sandbox.isEnabled()) {
-			const sourceUri = readAttachmentSourceUri(attachment);
-			if (sourceUri) {
+			for (const sourceUri of readAttachmentSourceUris(attachment)) {
 				const blockedSourcePath = await this._sandbox.getBlockedSourcePath(sourceUri, this._realpath);
 				if (blockedSourcePath) {
 					let sandboxConfigDirty = false;

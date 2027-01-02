@@ -46,7 +46,7 @@ import { isMacintosh } from '../../../../base/common/platform.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { BaseActionViewItem, IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
-import { MarkdownString } from '../../../../base/common/htmlContent.js';
+import { computeEditorHoverTitle } from '../../editor.js';
 import { IManagedHoverTooltipMarkdownString } from '../../../../base/browser/ui/hover/hover.js';
 import { applyDragImage } from '../../../../base/browser/ui/dnd/dnd.js';
 import { EditorAddTabControl } from './editorAddTabControl.js';
@@ -779,16 +779,7 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 	}
 
 	protected getHoverTitle(editor: EditorInput): string | IManagedHoverTooltipMarkdownString {
-		const title = editor.getTitle(Verbosity.LONG);
-		if (!this.tabsModel.isPinned(editor)) {
-			return {
-				markdown: new MarkdownString('', { supportThemeIcons: true, isTrusted: true }).
-					appendText(title).
-					appendMarkdown(' (_preview_ [$(gear)](command:workbench.action.openSettings?%5B%22workbench.editor.enablePreview%22%5D "Configure Preview Mode"))'),
-				markdownNotSupportedFallback: title + ' (preview)'
-			};
-		}
-		return title;
+		return computeEditorHoverTitle(editor.getTitle(Verbosity.LONG), !this.tabsModel.isPinned(editor));
 	}
 
 	protected updateTabHeight(): void {

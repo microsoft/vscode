@@ -16,6 +16,8 @@ import { isLocation, Location, SymbolKind } from '../../../../../editor/common/l
 import { localize } from '../../../../../nls.js';
 import { MarkerSeverity, IMarker } from '../../../../../platform/markers/common/markers.js';
 import type { IFeedbackPullRequest } from '../../../../../platform/agentHost/common/meta/agentFeedbackAnnotations.js';
+import { ChatFileSnapshotMetadata } from '../../../../../platform/agentHost/common/meta/agentSnapshotAttachmentMeta.js';
+import type { IResourceDiffEditorInput } from '../../../../common/editor.js';
 import { ISCMHistoryItem } from '../../../scm/common/history.js';
 import { IChatContentReference } from '../chatService/chatService.js';
 import { IChatRequestVariableValue } from './chatVariables.js';
@@ -98,13 +100,11 @@ export interface IGenericChatRequestVariableEntry extends IBaseChatRequestVariab
 }
 
 export const ChatPasteAttachmentMetadata = {
+	...ChatFileSnapshotMetadata,
 	Kind: 'vscode.chat.attachment.kind',
 	Language: 'vscode.chat.attachment.language',
-	FileName: 'vscode.chat.attachment.fileName',
 	PastedLines: 'vscode.chat.attachment.pastedLines',
 	TextArtifact: 'vscode.chat.attachment.textArtifact',
-	/** Preserves explicit-file sendability when its content is snapshotted as text. */
-	FileSnapshot: 'vscode.chat.attachment.fileSnapshot',
 } as const;
 
 const ChatTranscriptContextMetadataKey = 'vscode.chat.transcriptContext';
@@ -295,8 +295,15 @@ export interface IChatRequestPasteVariableEntry extends IBaseChatRequestVariable
 	readonly code: string;
 	readonly language: string;
 	readonly pastedLines: string;
+	/** Client-side comparison target and backing files for host path checks. */
+	readonly diff?: {
+		readonly sourceUris: readonly URI[];
+		readonly editor?: Pick<IResourceDiffEditorInput, 'original' | 'modified' | 'label' | 'description'>;
+		readonly title: string;
+		readonly description?: string;
+	};
 
-	// This is only used for old serialized data and should be removed once we no longer support it
+	/** Suggested snapshot basename, which can differ from the attachment's display name. */
 	readonly fileName: string;
 
 	// This is only undefined on old serialized data
@@ -1125,6 +1132,12 @@ export namespace IChatRequestVariableEntry {
 	}
 
 	export function toExport(v: IChatRequestVariableEntry): IChatRequestVariableEntry {
+		if (v.kind === 'paste' && v.diff?.editor) {
+			const { original, modified } = v.diff.editor;
+			if (original.resource?.scheme === Schemas.untitled || modified.resource?.scheme === Schemas.untitled) {
+				return { ...v, diff: { ...v.diff, editor: undefined } };
+			}
+		}
 		if (v.value instanceof Uint8Array) {
 			// 'dup' here is needed otherwise TS complains about the narrowed `value` in a spread operation
 			const dup: Mutable<IChatRequestVariableEntry> = { ...v };

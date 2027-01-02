@@ -146,6 +146,20 @@ suite('importedTurnsFromChatModel', () => {
 		]);
 	});
 
+	test('does not import file-backed patches as untracked pasted text', () => {
+		const stats = createImportedConversationStats();
+		const turns = importedTurnsFromChatModel(model([request('review', response([markdown('A')]), {
+			variables: [
+				{ kind: 'paste', name: 'a.ts', code: 'patch', diff: { title: 'a.ts', sourceUris: [URI.file('/repo/a.ts')] } },
+				{ kind: 'paste', name: 'Pasted', code: 'notes' },
+			],
+		})]), { stats });
+
+		assert.deepStrictEqual([turns[0].message.attachments, stats.skippedAttachments], [
+			[{ type: MessageAttachmentKind.Simple, label: 'Pasted', modelRepresentation: 'notes' }], 1,
+		]);
+	});
+
 	test('labels a migrated image by its bytes when the entry has no MIME type', () => {
 		const jpeg = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
 		const png = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);

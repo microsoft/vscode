@@ -26,7 +26,7 @@ import { StopWatch } from '../../../../../../base/common/stopwatch.js';
 import { AgentHostFirstResponseTiming, nextRendererRootInvocationOrdinal, type AgentHostFirstResponseClassification, type AgentHostFirstResponseOutcome, type IAgentHostFirstResponseEvent } from './agentHostFirstResponseTelemetry.js';
 import { AgentHostSteeringMessageHandoff } from './agentHostSteeringMessageHandoff.js';
 import { MicrotaskDelay } from '../../../../../../base/common/symbols.js';
-import { Mutable } from '../../../../../../base/common/types.js';
+import { isDefined, Mutable } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid, isUUID } from '../../../../../../base/common/uuid.js';
 import { getOlderHostSubagentChatUri } from '../../../../../../platform/agentHost/browser/agentHostOlderHostCompatibility.js';
@@ -9160,9 +9160,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 		// Pasted text is materialized by the agent host so large payloads stay out of synchronized state.
 		if (v.kind === 'paste') {
+			const sources = v.diff?.sourceUris.map(uri => this._toHostSourceFileUri(uri)).filter(isDefined);
+			const meta = sources?.length ? { ...v._meta, ...toAttachmentSourceUriMeta(sources[0], sources[1]) } : v._meta;
 			return materializePastes
-				? this._toEmbeddedTextAttachment(v.name, v.code, v._meta, referenceRange)
-				: this._toSimpleAttachment(v.name, v.code, v._meta, undefined, referenceRange);
+				? this._toEmbeddedTextAttachment(v.name, v.code, meta, referenceRange)
+				: this._toSimpleAttachment(v.name, v.code, meta, undefined, referenceRange);
 		}
 		if (v.kind === 'promptText') {
 			return this._toSimpleAttachment(v.name, v.value, v._meta, undefined, referenceRange);

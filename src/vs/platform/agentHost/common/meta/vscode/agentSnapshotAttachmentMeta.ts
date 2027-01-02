@@ -3,11 +3,33 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { isValidBasename } from '../../../../../base/common/extpath.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { normalizePath } from '../../../../../base/common/resources.js';
 import { isString } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { MessageAttachmentKind, type MessageAttachment } from '../../state/protocol/state.js';
+
+export const ChatFileSnapshotMetadata = {
+	FileName: 'vscode.chat.attachment.fileName',
+	/** Preserves explicit-file sendability when its content is snapshotted as text. */
+	FileSnapshot: 'vscode.chat.attachment.fileSnapshot',
+} as const;
+
+/** The host may use Windows naming rules or limit a path component to 255 UTF-8 bytes. */
+export function isValidSnapshotFileName(fileName: string): boolean {
+	return isValidBasename(fileName, true) && VSBuffer.byteLength(fileName) <= 255;
+}
+
+/** A suggested basename for a client-supplied snapshot, distinct from its display label. */
+export function readFileSnapshotName(attachment: MessageAttachment): string | undefined {
+	if (attachment._meta?.[ChatFileSnapshotMetadata.FileSnapshot] !== true) {
+		return undefined;
+	}
+	const fileName = attachment._meta[ChatFileSnapshotMetadata.FileName];
+	return isString(fileName) && isValidSnapshotFileName(fileName) ? fileName : undefined;
+}
 
 /**
  * Namespaced `_meta` slot recording the host-space `file:` URI that an embedded attachment (such
@@ -16,15 +38,28 @@ import { MessageAttachmentKind, type MessageAttachment } from '../../state/proto
  * `deniedPaths`) applies to the backing file path just like ordinary file attachments (#353150).
  */
 export const AttachmentSourceUriMetadataKey = 'vscode.agentHost.attachmentSourceUri';
+const AttachmentSecondarySourceUriMetadataKey = 'vscode.agentHost.attachmentSecondarySourceUri';
 
-export function toAttachmentSourceUriMeta(sourceUri: URI): Record<string, string> {
+/** Keep the single-source format for older hosts, including for Git revisions of the same file. */
+export function toAttachmentSourceUriMeta(sourceUri: URI, secondarySourceUri?: URI): Record<string, string> {
 	return {
 		[AttachmentSourceUriMetadataKey]: sourceUri.toString(),
+		...(secondarySourceUri && { [AttachmentSecondarySourceUriMetadataKey]: secondarySourceUri.toString() }),
 	};
 }
 
-export function readAttachmentSourceUri(attachment: { readonly _meta?: Record<string, unknown> }): URI | undefined {
-	const value = attachment._meta?.[AttachmentSourceUriMetadataKey];
+export function readAttachmentSourceUris(attachment: { readonly _meta?: Record<string, unknown> }): URI[] {
+	const sources: URI[] = [];
+	for (const key of [AttachmentSourceUriMetadataKey, AttachmentSecondarySourceUriMetadataKey]) {
+		const uri = parseAttachmentSourceUri(attachment._meta?.[key]);
+		if (uri) {
+			sources.push(uri);
+		}
+	}
+	return sources;
+}
+
+function parseAttachmentSourceUri(value: unknown): URI | undefined {
 	if (!isString(value) || value.length === 0) {
 		return undefined;
 	}

@@ -10,6 +10,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { Range } from '../../../../../editor/common/core/range.js';
 import { toAttachmentSourceUriMeta } from '../../../../../platform/agentHost/common/meta/agentSnapshotAttachmentMeta.js';
 import { MessageAttachmentKind } from '../../../../../platform/agentHost/common/state/protocol/state.js';
+import { toPasteVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
 import { captureScheduledChatRequest, parseScheduledChatTime } from '../../common/scheduledChatRequest.js';
 
 suite('Scheduled chat request', () => {
@@ -78,6 +79,17 @@ suite('Scheduled chat request', () => {
 				{ content: 'image', _meta: undefined },
 			],
 		);
+	});
+
+	test('retains both source paths when scheduling a comparison', async () => {
+		const original = URI.file('/workspace/left.txt');
+		const modified = URI.file('/workspace/right.txt');
+		const paste = toPasteVariableEntry('comparison', 'patch', { language: 'diff' });
+		const message = await captureScheduledChatRequest({
+			inputText: 'review',
+			attachments: [{ ...paste, diff: { title: paste.name, sourceUris: [original, modified] } }],
+		}, async () => '', async () => VSBuffer.alloc(0));
+		assert.deepStrictEqual(message.attachments?.[0]._meta, { ...paste._meta, ...toAttachmentSourceUriMeta(original, modified) });
 	});
 
 	test('refuses remote and unsupported context rather than silently dropping attachments', async () => {

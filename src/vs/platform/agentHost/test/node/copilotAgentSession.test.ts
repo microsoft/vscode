@@ -19660,6 +19660,47 @@ suite('CopilotAgentSession', () => {
 				});
 			});
 
+			test(`sandbox withholds the whole diff when either source is denied on ${platform}`, async () => {
+				const denied = URI.file('/confidential/private.txt');
+				const allowed = URI.file('/workspace/public.txt');
+				const other = URI.file('/workspace/other.txt');
+				const blockedSnapshot = URI.file('/session-data/test-session-1/attachments/id-1/blocked.diff');
+				const allowedSnapshot = URI.file('/session-data/test-session-1/attachments/id-2/allowed.diff');
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					rootValues: {
+						[AgentHostSandboxConfigKey.Sandbox]: {
+							[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+							[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/confidential'] },
+						},
+					},
+					realpath: path => Promise.resolve(path),
+					fileContents: { [blockedSnapshot.toString()]: 'blocked patch', [allowedSnapshot.toString()]: 'allowed patch' },
+				});
+				const snapshot = toHostSnapshotAttachmentMeta('text/plain');
+				await session.send('review', [
+					{ type: MessageAttachmentKind.Resource, uri: blockedSnapshot.toString(), label: 'blocked.diff', _meta: { ...snapshot, ...toAttachmentSourceUriMeta(allowed, denied) } },
+					{ type: MessageAttachmentKind.EmbeddedResource, label: 'embedded.diff', contentType: 'text/plain', data: encodeBase64(VSBuffer.fromString('blocked patch')), _meta: toAttachmentSourceUriMeta(denied, allowed) },
+					{ type: MessageAttachmentKind.Simple, label: 'scheduled.diff', modelRepresentation: 'blocked patch', _meta: toAttachmentSourceUriMeta(allowed, denied) },
+					{ type: MessageAttachmentKind.Resource, uri: allowedSnapshot.toString(), label: 'allowed.diff', _meta: { ...snapshot, ...toAttachmentSourceUriMeta(allowed, other) } },
+				], 'turn-1');
+
+				const deniedPaths = (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig).userPolicy?.filesystem?.deniedPaths;
+				assert.deepStrictEqual({
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					deniedPaths,
+				}, {
+					attachments: [
+						{ type: 'file', path: denied.fsPath, displayName: 'blocked.diff' },
+						{ type: 'file', path: denied.fsPath, displayName: 'embedded.diff' },
+						{ type: 'file', path: denied.fsPath, displayName: 'scheduled.diff' },
+						{ type: 'file', path: allowedSnapshot.fsPath, displayName: 'allowed.diff' },
+					],
+					deniedPaths: ['/confidential', blockedSnapshot.path].map(path => platform === 'win32' ? path.replace(/\//g, '\\') : path),
+				});
+			});
+
 			test(`sandbox persists denied snapshot paths across host restart and session resume on ${platform} (#353150)`, async () => {
 				const deniedImage = URI.file('/confidential/diagram.png');
 				const deniedImageSnap = URI.file('/session-data/test-session-1/attachments/id-1/diagram.png');

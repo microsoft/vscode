@@ -6,14 +6,25 @@
 import assert from 'assert';
 import { Barrier } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { basename, getComparisonKey } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { StringEdit } from '../../../../../editor/common/core/edits/stringEdit.js';
+import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
+import { computeStringDiff } from '../../../../../editor/common/services/editorWebWorker.js';
+import { IEditorWorkerService } from '../../../../../editor/common/services/editorWorker.js';
+import { IModelService } from '../../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
+import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { BrowserViewSharingState, IBrowserViewWorkbenchService, IBrowserViewModel } from '../../../browserView/common/browserView.js';
 import { BrowserEditorInput } from '../../../browserView/common/browserEditorInput.js';
@@ -26,7 +37,7 @@ import { ISharedWebContentExtractorService } from '../../../../../platform/webCo
 import { ChatAttachmentModel } from '../../browser/attachments/chatAttachmentModel.js';
 import { ChatAttachmentResolveService, IChatAttachmentResolveService } from '../../browser/attachments/chatAttachmentResolveService.js';
 import { createFileStat } from '../../../../test/common/workbenchTestServices.js';
-import { getImageAttachmentLimit, IChatRequestVariableEntry } from '../../common/attachments/chatVariableEntries.js';
+import { getImageAttachmentLimit, IChatRequestVariableEntry, restorePasteVariableEntryFromAttachment } from '../../common/attachments/chatVariableEntries.js';
 import { IAgentNetworkFilterService } from '../../../../../platform/networkFilter/common/networkFilterService.js';
 import { BrowserViewStorageScope } from '../../../../../platform/browserView/common/browserView.js';
 
@@ -73,7 +84,15 @@ suite('ChatAttachmentResolveService', () => {
 			}
 		});
 
-		instantiationService.stub(IEditorService, {});
+		instantiationService.stub(IEditorService, { editors: [] });
+		instantiationService.stub(IWorkbenchEnvironmentService, {});
+		instantiationService.stub(IPathService, { defaultUriScheme: Schemas.file, fileURI: async path => URI.file(path) });
+		instantiationService.stub(IModelService, { getModel: () => null });
+		instantiationService.stub(ITextFileService, {
+			read: async resource => ({ ...createFileStat(resource), encoding: 'utf8', value: 'start\nold\nend\n' })
+		});
+		instantiationService.stub(IEditorWorkerService, { computeStringEditFromDiff: computeStringDiff });
+		instantiationService.stub(ILabelService, { getUriLabel: resource => basename(resource) });
 		instantiationService.stub(ITextModelService, {});
 		instantiationService.stub(IExtensionService, {});
 		instantiationService.stub(IDialogService, {});
@@ -98,6 +117,105 @@ suite('ChatAttachmentResolveService', () => {
 			}
 			return undefined;
 		};
+	});
+
+	test('attaches a Git diff as a reviewable patch including unsaved edits, not a file reference', async () => {
+		const resource = URI.file('/workspace/forecast.ts');
+		const original = { resource: resource.with({ scheme: Schemas.git, query: JSON.stringify({ path: resource.fsPath, ref: 'HEAD' }) }) };
+		const entry = await service.resolveDiffEditorAttachContext({
+			label: 'forecast.ts (Working Tree)',
+			original,
+			modified: { resource, contents: 'start\nunsaved\nend\n' },
+		});
+		assert.ok(entry?.kind === 'paste');
+		const restored = restorePasteVariableEntryFromAttachment({ label: entry.name, modelRepresentation: entry.code, _meta: entry._meta });
+		const patch = '--- forecast.ts\n+++ forecast.ts\n@@ -1,3 +1,3 @@\n start\n-old\n+unsaved\n end\n';
+		assert.deepStrictEqual({
+			name: entry.name, editor: entry.diff?.editor, sources: entry.diff?.sourceUris, value: entry.value, code: entry.code,
+			restored: [restored?.name, restored?.fileName, restored?.language, restored?.code],
+		}, {
+			name: 'forecast.ts (Working Tree)', sources: [resource], value: patch, code: patch,
+			editor: { label: 'forecast.ts (Working Tree)', description: undefined, original, modified: { resource } },
+			restored: ['forecast.ts (Working Tree)', 'forecast.ts.diff', 'diff', patch],
+		});
+	});
+
+	test('uses the backing files of Git revisions for path checks but reopens the original editor URIs', async () => {
+		const before = URI.file('/workspace/before.ts');
+		const after = URI.file('/workspace/after.ts');
+		const original = { resource: before.with({ scheme: Schemas.git, path: `${before.path}.git`, query: JSON.stringify({ path: before.fsPath, ref: '' }) }) };
+		const modified = { resource: after.with({ scheme: Schemas.git, query: JSON.stringify({ path: after.fsPath, ref: 'HEAD' }) }) };
+		const entry = await service.resolveDiffEditorAttachContext({ original, modified: { ...modified, contents: 'new\n' } });
+		assert.ok(entry?.kind === 'paste');
+		assert.deepStrictEqual([entry.diff?.sourceUris.map(uri => getComparisonKey(uri)), entry.fileName, entry.diff?.editor?.original, entry.diff?.editor?.modified], [
+			[getComparisonKey(before), getComparisonKey(after)], 'before.ts-to-after.ts.diff', original, modified,
+		]);
+	});
+
+	test('an ordinary comparison names both sides and snapshots the direction of changes', async () => {
+		const original = { resource: URI.file('/workspace/metric.ts'), contents: 'degrees C\n' };
+		const modified = { resource: URI.file('/workspace/imperial.ts'), contents: 'degrees F\n' };
+		const entry = await service.resolveDiffEditorAttachContext({ original, modified });
+		assert.ok(entry?.kind === 'paste');
+		assert.deepStrictEqual([entry.name, entry.fileName, entry.diff?.sourceUris, entry.value], [
+			'metric.ts ↔ imperial.ts',
+			'metric.ts-to-imperial.ts.diff',
+			[original.resource, modified.resource],
+			'--- metric.ts\n+++ imperial.ts\n@@ -1,1 +1,1 @@\n-degrees C\n+degrees F\n',
+		]);
+	});
+
+	test('keeps a complete replacement from a timed-out diff if the patch fits', async () => {
+		instantiationService.stub(IEditorWorkerService, 'computeStringEditFromDiff', async (original: string, modified: string) => StringEdit.replace(OffsetRange.ofLength(original.length), modified));
+		const compare = (length: number) => service.resolveDiffEditorAttachContext({
+			original: { resource: URI.file('/left'), contents: 'a'.repeat(length) + '\n' },
+			modified: { resource: URI.file('/right'), contents: 'b'.repeat(length) + '\n' },
+		});
+		assert.deepStrictEqual([(await compare(3))?.value, await compare(512 * 1024)], [
+			'--- left\n+++ right\n@@ -1,1 +1,1 @@\n-aaa\n+bbb\n', undefined,
+		]);
+	});
+
+	test('a foreign untitled URI is not resolved against this window', async () => {
+		const entry = await service.resolveDiffEditorAttachContext({
+			original: { resource: URI.file('/workspace/left.txt'), contents: 'left' },
+			modified: { resource: URI.parse('untitled:Untitled-1') },
+		});
+		assert.strictEqual(entry, undefined);
+	});
+
+	test('keeps the diff extension when the combined names exceed the filesystem byte limit', async () => {
+		const stem = 'ä'.repeat(65);
+		const entry = await service.resolveDiffEditorAttachContext({
+			original: { resource: URI.file(`/${stem}-a.ts`), contents: '' },
+			modified: { resource: URI.file(`/${stem}-b.ts`), contents: 'new' },
+		});
+		assert.ok(entry?.kind === 'paste');
+		assert.strictEqual(entry.fileName, 'comparison.diff');
+	});
+
+	test('identical comparisons fall back to files instead of a header-only patch', async () => {
+		const compare = (before: string, after: string) => service.resolveDiffEditorAttachContext({
+			original: { resource: URI.file('/left'), contents: before },
+			modified: { resource: URI.file('/right'), contents: after },
+		});
+		assert.deepStrictEqual(await Promise.all([compare('', ''), compare('same\r\n', 'same\n')]), [undefined, undefined]);
+	});
+
+	test('empty and unterminated sides are distinct from blank lines in the attached patch', async () => {
+		const diff = async (before: string, after: string) => {
+			const entry = await service.resolveDiffEditorAttachContext({
+				original: { resource: undefined, contents: before, label: 'left' },
+				modified: { resource: undefined, contents: after, label: 'right' },
+			});
+			return entry?.value;
+		};
+
+		assert.deepStrictEqual(await Promise.all([diff('', 'line\n'), diff('line', 'line\n'), diff('line\n', '')]), [
+			'--- left\n+++ right\n@@ -0,0 +1,1 @@\n+line\n',
+			'--- left\n+++ right\n@@ -1,1 +1,1 @@\n-line\n\\ No newline at end of file\n+line\n',
+			'--- left\n+++ right\n@@ -1,1 +0,0 @@\n-line\n',
+		]);
 	});
 
 	test('resolves associated browser editor inputs through the live browser', async () => {

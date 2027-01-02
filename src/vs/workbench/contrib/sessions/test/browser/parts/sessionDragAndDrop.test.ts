@@ -8,7 +8,7 @@ import { DataTransfers } from '../../../../../../base/browser/dnd.js';
 import { $ } from '../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { timeout } from '../../../../../../base/common/async.js';
-import { Emitter } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
 import { isMacintosh } from '../../../../../../base/common/platform.js';
@@ -44,6 +44,14 @@ import { DraggedSessionIdentifier, fillChatReferenceDragData, fillSessionChatDra
 import { ISessionsService, SessionGridDirection } from '../../../browser/sessionsService.js';
 import { ISessionChange, ISessionsManagementService } from '../../../common/sessionsManagement.js';
 import '../../../../chat/browser/widget/media/chat.css';
+
+function createChatWidgetRef(sessionResource: URI): () => IChatWidget {
+	const widget = upcastDeepPartial<IChatWidget>({
+		viewModel: { model: upcastPartial<IChatModel>({ sessionResource }) },
+		onDidAcceptInput: Event.None,
+	});
+	return () => widget;
+}
 
 suite('Sessions - Chat Reference Drop Priority', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -88,7 +96,7 @@ suite('Sessions - Chat Reference Drop Priority', () => {
 		store.add(toDisposable(clearChatReferenceDragData));
 		const attachments: IChatRequestVariableEntry[] = [];
 		const inputDnd = store.add(services.createInstance(ChatDragAndDrop,
-			() => upcastDeepPartial<IChatWidget>({ viewModel: { model: upcastPartial<IChatModel>({ sessionResource: targetResource }) } }),
+			createChatWidgetRef(targetResource),
 			{ attachments, addAttachments: entries => attachments.push(...entries) },
 			{ overlayBackground: '', listForeground: '', listBackground: '' },
 		));
@@ -271,7 +279,7 @@ suite('Sessions - Chat Reference Drop Priority', () => {
 		store.add(toDisposable(clearChatReferenceDragData));
 		const attachments: IChatRequestVariableEntry[] = [];
 		const inputDnd = store.add(services.createInstance(ChatDragAndDrop,
-			() => upcastDeepPartial<IChatWidget>({ viewModel: { model: upcastPartial<IChatModel>({ sessionResource: targetResource }) } }),
+			createChatWidgetRef(targetResource),
 			{ attachments, addAttachments: entries => attachments.push(...entries) },
 			{ overlayBackground: '', listForeground: '', listBackground: '' },
 		));
@@ -707,7 +715,7 @@ suite('Sessions - Session Chat Drop Target', () => {
 		store.add(toDisposable(() => workbench.remove()));
 		store.add(toDisposable(clearChatReferenceDragData));
 		const inputDnd = store.add(services.createInstance(ChatDragAndDrop,
-			() => upcastDeepPartial<IChatWidget>({ viewModel: { model: upcastPartial<IChatModel>({ sessionResource: targetResource }) } }),
+			createChatWidgetRef(targetResource),
 			{ attachments: [], addAttachments: () => { } },
 			{ overlayBackground: '', listForeground: '', listBackground: '' },
 		));
