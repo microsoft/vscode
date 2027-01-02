@@ -97,6 +97,7 @@ export class ChatToolOutputSubPart extends BaseChatToolInvocationSubPart {
 			chatSessionResource: this.context.element.sessionResource,
 		}, this._disposeCts.token).then((renderedItem) => {
 			if (this._disposeCts.token.isCancellationRequested) {
+				renderedItem.dispose();
 				return;
 			}
 
