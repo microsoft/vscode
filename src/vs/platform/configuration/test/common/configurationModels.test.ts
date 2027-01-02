@@ -1534,6 +1534,19 @@ suite('Configuration', () => {
 		});
 	});
 
+	test('Test memory configuration of a resource is removed with its last value', () => {
+		const testObject = new TestConfiguration(ConfigurationModel.createEmptyModel(new NullLogService()), ConfigurationModel.createEmptyModel(new NullLogService()), ConfigurationModel.createEmptyModel(new NullLogService()), ConfigurationModel.createEmptyModel(new NullLogService()));
+		const resource = URI.file('file.txt');
+		testObject.updateValue('a', 1, { resource });
+		testObject.updateValue('b', 1, { resource });
+
+		testObject.updateValue('a', undefined, { resource });
+		const sizeWithValue = testObject.memoryConfigurationByResource.size;
+		testObject.updateValue('b', undefined, { resource });
+
+		assert.deepStrictEqual([sizeWithValue, testObject.memoryConfigurationByResource.size], [1, 0]);
+	});
+
 	function parseConfigurationModel(content: Record<string, unknown>): ConfigurationModel {
 		const parser = new ConfigurationModelParser('test', new NullLogService());
 		parser.parse(JSON.stringify(content));
