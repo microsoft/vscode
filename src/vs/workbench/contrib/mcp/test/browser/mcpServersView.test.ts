@@ -4,11 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { IPagedModel, PagedModel } from '../../../../../base/common/paging.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { IWorkbenchMcpServer } from '../../common/mcpTypes.js';
+import { IMcpGalleryManifestService } from '../../../../../platform/mcp/common/mcpGalleryManifest.js';
+import { IViewDescriptorService, ViewContainerLocation } from '../../../../common/views.js';
+import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { IMcpWorkbenchService, IWorkbenchMcpServer } from '../../common/mcpTypes.js';
 import { McpServersListView } from '../../browser/mcpServersView.js';
 
 interface ITestQueryResult {
@@ -73,6 +77,42 @@ suite('MCP Servers View', () => {
 		});
 
 		view.input?.disposables.dispose();
+	});
+
+	test('removes the MCP service listeners when the view is disposed', async () => {
+		const onChange = disposables.add(new Emitter<IWorkbenchMcpServer | undefined>());
+		const onReset = disposables.add(new Emitter<void>());
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		instantiationService.stub(IMcpWorkbenchService, {
+			onChange: onChange.event,
+			onReset: onReset.event,
+			queryLocal: async () => [],
+		});
+		instantiationService.stub(IMcpGalleryManifestService, { onDidChangeMcpGalleryManifest: Event.None });
+		instantiationService.stub(IViewDescriptorService, {
+			onDidChangeLocation: Event.None,
+			getViewLocationById: () => ViewContainerLocation.Sidebar,
+		});
+		const createView = () => instantiationService.createInstance(McpServersListView, {}, { id: 'test', title: 'test' });
+		const listeners = () => [onChange.hasListeners(), onReset.hasListeners()];
+
+		const view = createView();
+		await view.show('');
+		const shown = listeners();
+		view.dispose();
+		const disposed = listeners();
+
+		// The query of this view finishes after the view is disposed
+		const pendingView = createView();
+		const pendingShow = pendingView.show('');
+		pendingView.dispose();
+		await pendingShow;
+
+		assert.deepStrictEqual({ shown, disposed, disposedWhilePending: listeners() }, {
+			shown: [true, true],
+			disposed: [false, false],
+			disposedWhilePending: [false, false],
+		});
 	});
 
 	function createQueryResult(): { result: ITestQueryResult; readonly disposed: boolean } {

@@ -254,6 +254,14 @@ export class McpServersListView extends AbstractExtensionsListView<IWorkbenchMcp
 		}
 	}
 
+	override dispose(): void {
+		// A pending query disposes its result when the generation has changed.
+		++this.queryGeneration;
+		this.input?.disposables.dispose();
+		this.input = undefined;
+		super.dispose();
+	}
+
 	private renderInput(announce = true) {
 		if (!this.input) {
 			return;
