@@ -147,6 +147,27 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 		});
 	}
 
+	test('releases panel visibility when a desktop session draft is replaced or discarded', () => {
+		const draft = makeSession(URI.parse('session:draft-panel'), { isCreated: false });
+		const replacement = makeSession(URI.parse('session:replacement-panel'), { isCreated: false });
+		const controller = createDesktopController({ chatLayoutMode: 'chat' }, draft);
+		harness.layoutService.setPartHidden(false, Parts.PANEL_PART);
+		harness.onDidChangePartVisibility.fire({ partId: Parts.PANEL_PART, visible: true });
+
+		assert.strictEqual(controller.capturedPanelVisibility(draft.resource), true);
+
+		harness.onDidReplaceNewDraftSession.fire({ from: draft, to: replacement });
+		harness.activeSessionObs.set(replacement, undefined);
+
+		assert.strictEqual(controller.capturedPanelVisibility(draft.resource), undefined);
+		assert.strictEqual(controller.capturedPanelVisibility(replacement.resource), true);
+
+		harness.activeSessionObs.set(undefined, undefined);
+		harness.onDidDiscardNewSession.fire(replacement);
+
+		assert.strictEqual(controller.capturedPanelVisibility(replacement.resource), undefined);
+	});
+
 	for (const mode of ['chat', 'chat-shared'] as const) {
 		for (const sameResource of [false, true]) {
 			test(`[review regression] ${mode} main draft promotion transfers composition and last-open state with same-resource=${sameResource}`, async () => {
