@@ -62,4 +62,16 @@ suite('Notification security', () => {
 			],
 		});
 	});
+
+	test('shows multiple-lockfile warning at most once per folder per session', async () => {
+		const folder = Uri.file('/workspace/repeated-multiple-lockfiles');
+		sinon.stub(preferredPackageManager, 'findPreferredPM').resolves({ name: 'npm', multipleLockFilesDetected: true });
+		const messages = sinon.stub(window, 'showInformationMessage').resolves(undefined);
+		const globalState: ExtensionContext['globalState'] = new TestGlobalState();
+		const context = { globalState } as ExtensionContext;
+
+		const first = await detectPackageManager(folder, context, true);
+		const second = await detectPackageManager(folder, context, true);
+		assert.deepStrictEqual({ first, second, callCount: messages.callCount }, { first: 'npm', second: 'npm', callCount: 1 });
+	});
 });
