@@ -7,9 +7,20 @@ import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { DisposableStore, MutableDisposable, toDisposable, type IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { OperatingSystem, OS } from '../../../../../../base/common/platform.js';
 import type { IMarker as IXtermMarker } from '@xterm/xterm';
+import type { ICommandDetectionCapability } from '../../../../../../platform/terminal/common/capabilities/capabilities.js';
+import { PromptInputState } from '../../../../../../platform/terminal/common/capabilities/commandDetection/promptInputModel.js';
 import { GeneralShellType } from '../../../../../../platform/terminal/common/terminal.js';
 import type { ITerminalInstance } from '../../../../terminal/browser/terminal.js';
 import { isPowerShell } from '../runInTerminalHelpers.js';
+
+/**
+ * Whether shell integration reports a command that is actually executing. `executingCommandObject`
+ * alone is not enough as it is defined from the command start (B) sequence on, including while the
+ * prompt is idle; the prompt input model only enters the execute state once the command executes.
+ */
+export function isCommandExecuting(commandDetection: Pick<ICommandDetectionCapability, 'executingCommandObject' | 'promptInputModel'>): boolean {
+	return commandDetection.executingCommandObject !== undefined && commandDetection.promptInputModel.state === PromptInputState.Execute;
+}
 
 /**
  * Whether Ctrl+U can be sent to clear pending input on the prompt before sending a command.
