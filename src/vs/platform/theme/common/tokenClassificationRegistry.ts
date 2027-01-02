@@ -7,7 +7,7 @@ import { RunOnceScheduler } from '../../../base/common/async.js';
 import { Color } from '../../../base/common/color.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { IJSONSchema, IJSONSchemaMap } from '../../../base/common/jsonSchema.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
+import { Disposable, IDisposable } from '../../../base/common/lifecycle.js';
 import * as nls from '../../../nls.js';
 import { Extensions as JSONExtensions, IJSONContributionRegistry } from '../../jsonschemas/common/jsonContributionRegistry.js';
 import * as platform from '../../registry/common/platform.js';
@@ -222,8 +222,9 @@ export interface ITokenClassificationRegistry {
 	 * Register a TokenStyle default to the registry.
 	 * @param selector The rule selector
 	 * @param defaults The default values
+	 * @returns a disposable that removes only this default
 	 */
-	registerTokenStyleDefault(selector: TokenSelector, defaults: TokenStyleDefaults): void;
+	registerTokenStyleDefault(selector: TokenSelector, defaults: TokenStyleDefaults): IDisposable;
 
 	/**
 	 * Deregister a TokenStyle default to the registry.
@@ -423,8 +424,14 @@ class TokenClassificationRegistry extends Disposable implements ITokenClassifica
 		};
 	}
 
-	public registerTokenStyleDefault(selector: TokenSelector, defaults: TokenStyleDefaults): void {
-		this.tokenStylingDefaultRules.push({ selector, defaults });
+	public registerTokenStyleDefault(selector: TokenSelector, defaults: TokenStyleDefaults): IDisposable {
+		const rule: SemanticTokenDefaultRule = { selector, defaults };
+		this.tokenStylingDefaultRules.push(rule);
+		return {
+			dispose: () => {
+				this.tokenStylingDefaultRules = this.tokenStylingDefaultRules.filter(r => r !== rule);
+			}
+		};
 	}
 
 	public deregisterTokenStyleDefault(selector: TokenSelector): void {

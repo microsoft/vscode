@@ -3,7 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import * as nls from '../../../../nls.js';
+import { ExtensionIdentifierMap } from '../../../../platform/extensions/common/extensions.js';
 import { ExtensionsRegistry, ExtensionMessageCollector } from '../../extensions/common/extensionsRegistry.js';
 import { getTokenClassificationRegistry, ITokenClassificationRegistry, typeAndModifierIdPattern } from '../../../../platform/theme/common/tokenClassificationRegistry.js';
 
@@ -172,7 +174,12 @@ export class TokenClassificationExtensionPoints {
 				}
 			}
 		});
+		const tokenStyleDefaults = new ExtensionIdentifierMap<DisposableStore>();
 		tokenStyleDefaultsExtPoint.setHandler((extensions, delta) => {
+			for (const extension of delta.removed) {
+				tokenStyleDefaults.get(extension.description.identifier)?.dispose();
+				tokenStyleDefaults.delete(extension.description.identifier);
+			}
 			for (const extension of delta.added) {
 				const extensionValue = <ITokenStyleDefaultExtensionPoint[]>extension.value;
 				const collector = extension.collector;
@@ -181,6 +188,8 @@ export class TokenClassificationExtensionPoints {
 					collector.error(nls.localize('invalid.semanticTokenScopes.configuration', "'configuration.semanticTokenScopes' must be an array"));
 					return;
 				}
+				const registrations = new DisposableStore();
+				tokenStyleDefaults.set(extension.description.identifier, registrations);
 				for (const contribution of extensionValue) {
 					if (contribution.language && typeof contribution.language !== 'string') {
 						collector.error(nls.localize('invalid.semanticTokenScopes.language', "'configuration.semanticTokenScopes.language' must be a string"));
@@ -198,23 +207,9 @@ export class TokenClassificationExtensionPoints {
 						}
 						try {
 							const selector = tokenClassificationRegistry.parseTokenSelector(selectorString, contribution.language);
-							tokenClassificationRegistry.registerTokenStyleDefault(selector, { scopesToProbe: tmScopes.map(s => s.split(' ')) });
+							registrations.add(tokenClassificationRegistry.registerTokenStyleDefault(selector, { scopesToProbe: tmScopes.map(s => s.split(' ')) }));
 						} catch (e) {
 							collector.error(nls.localize('invalid.semanticTokenScopes.scopes.selector', "configuration.semanticTokenScopes.scopes': Problems parsing selector {0}.", selectorString));
-							// invalid selector, ignore
-						}
-					}
-				}
-			}
-			for (const extension of delta.removed) {
-				const extensionValue = <ITokenStyleDefaultExtensionPoint[]>extension.value;
-				for (const contribution of extensionValue) {
-					for (const selectorString in contribution.scopes) {
-						const tmScopes = contribution.scopes[selectorString];
-						try {
-							const selector = tokenClassificationRegistry.parseTokenSelector(selectorString, contribution.language);
-							tokenClassificationRegistry.registerTokenStyleDefault(selector, { scopesToProbe: tmScopes.map(s => s.split(' ')) });
-						} catch (e) {
 							// invalid selector, ignore
 						}
 					}
