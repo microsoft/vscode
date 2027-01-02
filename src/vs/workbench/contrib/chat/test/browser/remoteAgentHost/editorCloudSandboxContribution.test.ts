@@ -70,6 +70,7 @@ import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/ag
 import { AgentSessionProviders } from '../../../browser/agentSessions/agentSessions.js';
 import { DeleteAgentSessionAction } from '../../../browser/agentSessions/agentSessionsActions.js';
 import { AgentSessionsFilter } from '../../../browser/agentSessions/agentSessionsFilter.js';
+import { AgentSessionsFilterService } from '../../../browser/agentSessions/agentSessionsFilterService.js';
 import { IAgentSessionsService } from '../../../browser/agentSessions/agentSessionsService.js';
 import { LocalChatAvailabilityService } from '../../../common/localChatAvailability.js';
 import { IAgentSession } from '../../../browser/agentSessions/agentSessionsModel.js';
@@ -4365,10 +4366,11 @@ suite('Editor cloud sandbox discovery', () => {
 		await h.refresh();
 		const storage = store.add(new InMemoryStorageService());
 		const localChatAvailability = store.add(new LocalChatAvailabilityService());
+		const filterService = store.add(new AgentSessionsFilterService(storage));
 		// No sessions, so no worktrees to filter by
 		const emptyAgentSessions = upcastPartial<IAgentSessionsService>({ model: upcastPartial<IAgentSessionsService['model']>({ sessions: [], onDidChangeSessions: Event.None }) });
-		const cloud = store.add(new AgentSessionsFilter({ allowedProviders: [AgentSessionProviders.Cloud] }, h.chatSessionsService, storage, emptyAgentSessions, upcastPartial<IUriIdentityService>({ extUri: extUriBiasedIgnorePathCase }), localChatAvailability));
-		const local = store.add(new AgentSessionsFilter({ allowedProviders: [AgentSessionProviders.Local] }, h.chatSessionsService, storage, emptyAgentSessions, upcastPartial<IUriIdentityService>({ extUri: extUriBiasedIgnorePathCase }), localChatAvailability));
+		const cloud = store.add(new AgentSessionsFilter({ allowedProviders: [AgentSessionProviders.Cloud] }, h.chatSessionsService, storage, emptyAgentSessions, upcastPartial<IUriIdentityService>({ extUri: extUriBiasedIgnorePathCase }), localChatAvailability, filterService));
+		const local = store.add(new AgentSessionsFilter({ allowedProviders: [AgentSessionProviders.Local] }, h.chatSessionsService, storage, emptyAgentSessions, upcastPartial<IUriIdentityService>({ extUri: extUriBiasedIgnorePathCase }), localChatAvailability, filterService));
 		const session = upcastPartial<IAgentSession>({ providerType: sessionType, status: ChatSessionStatus.NeedsInput });
 		assert.deepStrictEqual({ cloud: cloud.exclude(session), local: local.exclude(session), resource: h.items()[0].resource.toString() }, { cloud: false, local: true, resource: resource.toString() });
 	});

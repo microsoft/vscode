@@ -12,6 +12,9 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { IAction } from '../../../../../../base/common/actions.js';
 import { IFolderLocation } from '../../../../../../platform/workspace/common/folderLocations.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { extUriBiasedIgnorePathCase } from '../../../../../../base/common/resources.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { getWorktreeFilterKey } from '../../../common/sessionWorktreeFolders.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
@@ -20,7 +23,8 @@ import { IKeybindingService } from '../../../../../../platform/keybinding/common
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { IMenuService } from '../../../../../../platform/actions/common/actions.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
-import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { AgentSessionsFilterService, IAgentSessionsFilterService } from '../../../browser/agentSessions/agentSessionsFilterService.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
@@ -28,6 +32,7 @@ import { IEditorService } from '../../../../../services/editor/common/editorServ
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IChatWidgetService } from '../../../browser/chat.js';
 import { IAgentSessionsService } from '../../../browser/agentSessions/agentSessionsService.js';
+import { AgentSessionStatus, IAgentSession } from '../../../browser/agentSessions/agentSessionsModel.js';
 import { IAgentTitleBarStatusService } from '../../../browser/agentSessions/experiments/agentTitleBarStatusService.js';
 import { AgentTitleBarStatusWidget } from '../../../browser/agentSessions/experiments/agentTitleBarStatusWidget.js';
 import { WindowTitle } from '../../../../../browser/parts/titlebar/windowTitle.js';
@@ -52,7 +57,7 @@ suite('AgentTitleBarStatusWidget', () => {
 		}) as T;
 	}
 
-	function renderWidget(location: { current: IFolderLocation | undefined }, store: DisposableStore, mode: { sessionWorkspaceTitle: ISessionWorkspaceTitle | undefined } = { sessionWorkspaceTitle: undefined }) {
+	function renderWidget(location: { current: IFolderLocation | undefined }, store: DisposableStore, mode: { sessionWorkspaceTitle: ISessionWorkspaceTitle | undefined } = { sessionWorkspaceTitle: undefined }, options: { filterService?: IAgentSessionsFilterService; sessions?: IAgentSession[]; onDidChangeSessions?: Event<void> } = {}) {
 		const instantiationService = store.add(new TestInstantiationService());
 		const windowTitle = inert<WindowTitle>({
 			workspaceName: 'repo-tasks',
@@ -68,13 +73,15 @@ suite('AgentTitleBarStatusWidget', () => {
 		instantiationService.stub(IHoverService, inert<IHoverService>());
 		instantiationService.stub(ICommandService, inert<ICommandService>());
 		instantiationService.stub(IKeybindingService, inert<IKeybindingService>());
-		instantiationService.stub(IAgentSessionsService, inert<IAgentSessionsService>({ model: inert({ sessions: [] }) }));
+		instantiationService.stub(IAgentSessionsService, inert<IAgentSessionsService>({ model: inert({ sessions: options.sessions ?? [], onDidChangeSessions: options.onDidChangeSessions ?? Event.None }) }));
 		instantiationService.stub(IWorkspaceContextService, inert<IWorkspaceContextService>());
 		instantiationService.stub(IEditorGroupsService, inert<IEditorGroupsService>({ partOptions: { showTabs: 'multiple' } }));
 		instantiationService.stub(IEditorService, inert<IEditorService>());
 		instantiationService.stub(IMenuService, inert<IMenuService>({ createMenu: () => inert({ getActions: () => [] }) }));
 		instantiationService.stub(IContextKeyService, inert<IContextKeyService>());
-		instantiationService.stub(IStorageService, inert<IStorageService>({ onDidChangeValue: () => Event.None, get: () => undefined, getBoolean: () => false, getNumber: () => 0 }));
+		const filterService = options.filterService ?? store.add(new AgentSessionsFilterService(store.add(new InMemoryStorageService())));
+		instantiationService.stub(IAgentSessionsFilterService, filterService);
+		instantiationService.stub(IUriIdentityService, { extUri: extUriBiasedIgnorePathCase });
 		instantiationService.stub(IConfigurationService, inert<IConfigurationService>({ getValue: () => undefined }));
 		instantiationService.stub(IChatEntitlementService, inert<IChatEntitlementService>());
 		instantiationService.stub(IChatWidgetService, inert<IChatWidgetService>());
@@ -86,6 +93,82 @@ suite('AgentTitleBarStatusWidget', () => {
 		widget.render(container);
 		return { container, widget };
 	}
+
+	test('badge clicks and automatic clearing affect only their own window', () => {
+		const store = disposables.add(new DisposableStore());
+		const storage = store.add(new InMemoryStorageService());
+		const firstFilter = store.add(new AgentSessionsFilterService(storage));
+		const secondFilter = store.add(new AgentSessionsFilterService(storage));
+		const firstSessionsChanged = store.add(new Emitter<void>());
+		const runningSession = inert<IAgentSession>({
+			providerType: 'test',
+			status: AgentSessionStatus.InProgress,
+			isArchived: () => false,
+			isRead: () => false,
+		});
+		const firstSessions = [runningSession];
+		const first = renderWidget({ current: undefined }, store, undefined, { filterService: firstFilter, sessions: firstSessions, onDidChangeSessions: firstSessionsChanged.event });
+		const second = renderWidget({ current: undefined }, store, undefined, { filterService: secondFilter, sessions: [runningSession] });
+
+		first.container.querySelector<HTMLElement>('.agent-status-badge-section.unread')!.click();
+		const unread = [firstFilter.badgeFilter, secondFilter.badgeFilter];
+		second.container.querySelector<HTMLElement>('.agent-status-badge-section.active')!.click();
+		const both = [firstFilter.badgeFilter, secondFilter.badgeFilter];
+		firstSessions.length = 0;
+		firstSessionsChanged.fire();
+
+		assert.deepStrictEqual({ unread, both, cleared: [firstFilter.badgeFilter, secondFilter.badgeFilter] }, {
+			unread: ['unread', undefined],
+			both: ['unread', 'inProgress'],
+			cleared: [undefined, 'inProgress'],
+		});
+	});
+
+	test('a badge clears when its selected worktree has no matching sessions', () => {
+		const store = disposables.add(new DisposableStore());
+		const filter = store.add(new AgentSessionsFilterService(store.add(new InMemoryStorageService())));
+		const sessionsChanged = store.add(new Emitter<void>());
+		const firstWorktree = getWorktreeFilterKey(URI.file('/work/repo.worktrees/first'), extUriBiasedIgnorePathCase);
+		filter.updateExcludes({ worktree: firstWorktree });
+
+		let firstIsRead = false;
+		let firstIsArchived = false;
+		const first = inert<IAgentSession>({
+			providerType: 'test',
+			status: AgentSessionStatus.Completed,
+			isArchived: () => firstIsArchived,
+			isRead: () => firstIsRead,
+			metadata: { worktreePath: '/work/repo.worktrees/first', repositoryPath: '/work/repo' },
+		});
+		const second = inert<IAgentSession>({
+			providerType: 'test',
+			status: AgentSessionStatus.Completed,
+			isArchived: () => false,
+			isRead: () => false,
+			metadata: { worktreePath: '/work/repo.worktrees/second', repositoryPath: '/work/repo' },
+		});
+		const { container } = renderWidget({ current: undefined }, store, undefined, { filterService: filter, sessions: [first, second], onDidChangeSessions: sessionsChanged.event });
+		const unreadBadge = () => container.querySelector<HTMLElement>('.agent-status-badge-section.unread');
+
+		const initialCount = unreadBadge()?.textContent;
+		unreadBadge()!.click();
+		const selectedBadge = filter.badgeFilter;
+
+		firstIsRead = true;
+		sessionsChanged.fire();
+		const cleared = { badge: filter.badgeFilter, unreadBadge: unreadBadge()?.textContent, worktree: filter.getExcludes().worktree };
+
+		// Once the selected worktree is no longer offered, both the view and badge use all worktrees.
+		firstIsArchived = true;
+		sessionsChanged.fire();
+
+		assert.deepStrictEqual({ initialCount, selectedBadge, cleared, fallbackCount: unreadBadge()?.textContent }, {
+			initialCount: '1',
+			selectedBadge: 'unread',
+			cleared: { badge: undefined, unreadBadge: undefined, worktree: firstWorktree },
+			fallbackCount: '1',
+		});
+	});
 
 	test('the focusable button keeps its Quick Access name and adds the folder location while switched', () => {
 		const location = { current: undefined as IFolderLocation | undefined };

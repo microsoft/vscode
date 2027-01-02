@@ -13,6 +13,7 @@ import { registerSingleton, InstantiationType } from '../../../../../platform/in
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { AgentSessionsViewerOrientation, AgentSessionsViewerPosition } from './agentSessions.js';
 import { IAgentSessionsService, AgentSessionsService } from './agentSessionsService.js';
+import { IAgentSessionsFilterService, AgentSessionsFilterService } from './agentSessionsFilterService.js';
 import { LocalAgentsSessionsController } from './localAgentSessionsController.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { ISubmenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
@@ -208,5 +209,6 @@ registerWorkbenchContribution2(LocalAgentsSessionsController.ID, LocalAgentsSess
 registerWorkbenchContribution2(AgentHostPermissionUiContribution.ID, AgentHostPermissionUiContribution, WorkbenchPhase.BlockRestore);
 
 registerSingleton(IAgentSessionsService, AgentSessionsService, InstantiationType.Delayed);
+registerSingleton(IAgentSessionsFilterService, AgentSessionsFilterService, InstantiationType.Delayed);
 
 //#endregion
