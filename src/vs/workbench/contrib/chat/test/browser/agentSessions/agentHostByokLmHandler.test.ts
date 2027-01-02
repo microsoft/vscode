@@ -516,6 +516,31 @@ suite('AgentHostByokLmHandler', () => {
 		}]);
 	});
 
+	test('keeps plain reasoning metadata out of encrypted content', async () => {
+		const service = new TestLanguageModelsService(
+			new Map([['id-byok', byokModel('customendpoint', 'reasoning')]]),
+			() => responseOf([
+				{ type: 'thinking', value: 'hmm', id: 'rs_1', metadata: { reasoningSourceField: 'reasoning_content' } },
+				{ type: 'thinking', value: '', id: 'rs_1', metadata: { toolId: 'call_1' } },
+			]),
+		);
+		const result = await createHandler(service).chat({
+			vendor: 'customendpoint',
+			modelId: 'reasoning',
+			input: [],
+		}, CancellationToken.None);
+
+		// Plain reasoning metadata rides its own field; encoding it as encrypted_content makes
+		// the Agent Host/Copilot harness treat the item as opaque and drop its summary on replay.
+		assert.deepStrictEqual(result.output, [{
+			type: 'reasoning',
+			id: 'rs_1',
+			summary: ['hmm'],
+			encryptedContent: undefined,
+			metadata: { reasoningSourceField: 'reasoning_content', toolId: 'call_1' },
+		}]);
+	});
+
 	test('preserves streamed reasoning summary part boundaries', async () => {
 		const service = new TestLanguageModelsService(
 			new Map([['id', byokModel('customendpoint', 'reasoning')]]),
@@ -566,7 +591,7 @@ suite('AgentHostByokLmHandler', () => {
 					{ type: 'custom', name: 'apply_patch' },
 				],
 				input: [
-					{ type: 'reasoning', id: 'rs_1', summary: ['thought'], encryptedContent: 'opaque' },
+					{ type: 'reasoning', id: 'rs_1', summary: ['thought'], encryptedContent: 'opaque', metadata: { reasoningSourceField: 'reasoning' } },
 					{ type: 'reasoning', id: 'rs_2', summary: ['other thought'], encryptedContent: 'vscode-reasoning-metadata:{"signature":"sig-2","_completeThinking":"other complete thought"}' },
 					{ type: 'message', role: 'assistant', content: [{ type: 'text', text: 'check' }, { type: 'text', text: 'ing' }] },
 					{ type: 'function_call', callId: 't1', name: 'getWeather', argumentsJson: '{"city":"NYC"}' },
@@ -600,7 +625,7 @@ suite('AgentHostByokLmHandler', () => {
 				{
 					role: ChatMessageRole.Assistant,
 					content: [
-						{ type: 'thinking', value: ['thought'], id: 'rs_1', metadata: { encrypted_content: 'opaque' } },
+						{ type: 'thinking', value: ['thought'], id: 'rs_1', metadata: { reasoningSourceField: 'reasoning', encrypted_content: 'opaque' } },
 						{ type: 'thinking', value: ['other thought'], id: 'rs_2', metadata: { signature: 'sig-2', _completeThinking: 'other complete thought' } },
 						{ type: 'text', value: 'checking' },
 						{ type: 'tool_use', name: 'getWeather', toolCallId: 't1', parameters: { city: 'NYC' } },

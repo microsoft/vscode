@@ -101,6 +101,27 @@ describe('GeminiMessageConverter', () => {
 		}]);
 	});
 
+	it('ignores reasoning source field metadata when attaching a thought signature', () => {
+		const messages: Array<LanguageModelChatMessage | LanguageModelChatMessage2> = [{
+			role: LanguageModelChatMessageRole.Assistant,
+			content: [
+				new LanguageModelThinkingPart('', undefined, { signature: 'thought-signature', reasoningSourceField: 'reasoning_content' }),
+				new LanguageModelToolCallPart('call-1', 'default_api:view', { path: 'README.md' }),
+			],
+			name: undefined,
+		}];
+
+		const result = apiMessageToGeminiMessage(messages);
+
+		expect(result.contents[0].parts).toEqual([{
+			functionCall: {
+				name: 'default_api:view',
+				args: { path: 'README.md' },
+			},
+			thoughtSignature: 'thought-signature',
+		}]);
+	});
+
 	it('should extract functionResponse parts from model message into subsequent user message and prune empty model', () => {
 		// Simulate a model message that (incorrectly) contains only a tool result part
 		const toolResult = new LanguageModelToolResultPart('myTool_12345', [new LanguageModelTextPart('{"foo":"bar"}')]);
