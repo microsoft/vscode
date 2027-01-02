@@ -1528,7 +1528,7 @@ export class ChatService extends Disposable implements IChatService {
 		}
 	}
 
-	async resendRequest(request: IChatRequestModel, options?: IChatSendRequestOptions, preserveRequestId = false): Promise<void> {
+	async resendRequest(request: IChatRequestModel, options?: IChatSendRequestOptions, preserveRequestId = false, canRetry?: () => boolean): Promise<void> {
 		if (isLocalChatSessionSubjectToManagedPolicy(request.session.sessionResource, request.session.initialLocation) && !this.policyInitialized) {
 			await whenAccountPolicySettled(this.accountPolicyGateService);
 		}
@@ -1537,6 +1537,9 @@ export class ChatService extends Disposable implements IChatService {
 			await remoteSessionMutation;
 		}
 		const model = this._sessionModels.get(request.session.sessionResource);
+		if (canRetry && model !== request.session) {
+			return;
+		}
 		if (!model && model !== request.session) {
 			throw new Error(`Unknown session: ${request.session.sessionResource}`);
 		}
@@ -1549,7 +1552,16 @@ export class ChatService extends Disposable implements IChatService {
 			return;
 		}
 
+		const validation = canRetry && this.validateAgentModel(model, options);
+		if (validation) {
+			options = await validation;
+		}
 		const cts = this._pendingRequests.get(request.session.sessionResource);
+		// Policy, history and migration waits can invalidate the retry target.
+		if (canRetry && (cts || model.getPendingRequests().length || this._sessionModels.get(model.sessionResource) !== model
+			|| model.lastRequest !== request || model.hasActiveRequest.get() || !canRetry())) {
+			return;
+		}
 		if (cts) {
 			this.trace('resendRequest', `Session ${request.session.sessionResource} already has a pending request, cancelling...`);
 			cts.cancel();
@@ -1563,15 +1575,20 @@ export class ChatService extends Disposable implements IChatService {
 		if (requestedAgentId && !requestedAgent) {
 			throw new Error('Unknown agent: ' + requestedAgentId);
 		}
-		const defaultAgent = requestedAgent ?? this.chatAgentService.getDefaultAgent(location, options?.modeInfo?.kind)!;
+		const defaultAgent = requestedAgent ?? this.chatAgentService.getDefaultAgent(location, options?.modeInfo?.kind);
+		if (canRetry && !defaultAgent) {
+			this.logService.warn('resendRequest', 'No default agent available for retry');
+			return;
+		}
 
 		const preservedRequest = preserveRequestId && request instanceof ChatRequestModel ? request : undefined;
 		if (!preservedRequest) {
 			model.removeRequest(request.id, ChatRequestRemovalReason.Resend);
 		}
 
+		const { onDidCreateResponse, ...requestOptions } = options ?? {};
 		const resendOptions: IChatSendRequestOptions = {
-			...options,
+			...requestOptions,
 			metadata: options?.metadata ?? request.agentHostMetadata,
 			locationData: request.locationData,
 			attachedContext: request.attachedContext,
@@ -1582,7 +1599,11 @@ export class ChatService extends Disposable implements IChatService {
 			terminalExecutionId: options?.terminalExecutionId ?? request.terminalExecutionId,
 			hideFromTranscript: options?.hideFromTranscript ?? (request.isHiddenFromTranscript ? true : undefined),
 		};
-		await this._sendRequestAsync(model, model.sessionResource, request.message, attempt, enableCommandDetection, defaultAgent, location, resendOptions, preservedRequest, preserveRequestId ? request.id : undefined).responseCompletePromise;
+		const result = this._sendRequestAsync(model, model.sessionResource, request.message, attempt, enableCommandDetection, defaultAgent!, location, resendOptions, preservedRequest, preserveRequestId ? request.id : undefined);
+		if (onDidCreateResponse) {
+			void result.responseCreatedPromise.then(response => onDidCreateResponse(response, 'sent')).catch(onUnexpectedError);
+		}
+		await result.responseCompletePromise;
 	}
 
 	private queuePendingRequest(model: ChatModel, sessionResource: URI, request: string, options: IChatSendRequestOptions, transferredMode?: IChatModelInputState['mode']): ChatSendResultQueued {
@@ -1631,6 +1652,33 @@ export class ChatService extends Disposable implements IChatService {
 			void response.then(response => onDidCreateResponse(response, result.kind)).catch(onUnexpectedError);
 		}
 		return result;
+	}
+
+	private validateAgentModel(model: ChatModel, options: IChatSendRequestOptions | undefined): Promise<IChatSendRequestOptions | undefined> | undefined {
+		const savedMode = model.inputModel.state.get()?.mode;
+		const modeUri = options?.modeInfo?.modeInstructions?.uri
+			?? (!options?.modeInfo && savedMode?.id && savedMode.id !== savedMode.kind ? URI.parse(savedMode.id) : undefined);
+		if (modeUri && getChatSessionType(model.sessionResource) === localChatSessionType) {
+			return this.promptsService.getCustomAgents(CancellationToken.None).then(agents => {
+				const agent = agents.find(agent => agent.enabled && isEqual(agent.uri, modeUri));
+				if (agent?.modelPolicy !== 'required' || !agent.model?.length) {
+					return options;
+				}
+				const models = this.languageModelsService.getLanguageModelIds().flatMap(identifier => {
+					const metadata = this.languageModelsService.lookupLanguageModel(identifier);
+					return metadata && !metadata.targetChatSessionType && metadata.isUserSelectable !== false
+						? [{ identifier, metadata }] : [];
+				});
+				const modelId = options?.userSelectedModelId ?? model.inputModel.state.get()?.selectedModel?.identifier;
+				const error = getAgentModelPolicyError({ models: agent.model, required: true }, modelId, models);
+				if (error) {
+					this.logService.warn('[ChatService] Rejected request: selected agent requires an available authored model');
+					throw new Error(error);
+				}
+				return { ...options, userSelectedModelId: modelId };
+			});
+		}
+		return undefined;
 	}
 
 	private async sendRequestInternal(sessionResource: URI, request: string, options: IChatSendRequestOptions | undefined, isSubmission: boolean): Promise<ChatSendResult> {
@@ -1692,26 +1740,9 @@ export class ChatService extends Disposable implements IChatService {
 			return { kind: 'rejected', reason: localize('legacySandbox.cancelled', "Sandboxing choice canceled. No message was sent."), newSessionResource };
 		}
 
-		const savedMode = model.inputModel.state.get()?.mode;
-		const modeUri = options?.modeInfo?.modeInstructions?.uri
-			?? (!options?.modeInfo && savedMode?.id && savedMode.id !== savedMode.kind ? URI.parse(savedMode.id) : undefined);
-		if (modeUri && getChatSessionType(sessionResource) === localChatSessionType) {
-			const agents = await this.promptsService.getCustomAgents(CancellationToken.None);
-			const agent = agents.find(agent => agent.enabled && isEqual(agent.uri, modeUri));
-			if (agent?.modelPolicy === 'required' && agent.model?.length) {
-				const models = this.languageModelsService.getLanguageModelIds().flatMap(identifier => {
-					const metadata = this.languageModelsService.lookupLanguageModel(identifier);
-					return metadata && !metadata.targetChatSessionType && metadata.isUserSelectable !== false
-						? [{ identifier, metadata }] : [];
-				});
-				const modelId = options?.userSelectedModelId ?? model.inputModel.state.get()?.selectedModel?.identifier;
-				const error = getAgentModelPolicyError({ models: agent.model, required: true }, modelId, models);
-				if (error) {
-					this.logService.warn('[ChatService] Rejected request: selected agent requires an available authored model');
-					throw new Error(error);
-				}
-				options = { ...options, userSelectedModelId: modelId };
-			}
+		const validation = this.validateAgentModel(model, options);
+		if (validation) {
+			options = await validation;
 		}
 
 		const isEligibleRequest = (request: IChatRequestModel) => !request.isSystemInitiated && !request.isHiddenFromTranscript;

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { isAncestorOfActiveElement } from '../../../../../base/browser/dom.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { marked } from '../../../../../base/common/marked/marked.js';
@@ -15,6 +16,7 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
 import { ResourceNotebookCellEdit } from '../../../bulkEdit/browser/bulkCellEdits.js';
 import { MENU_INLINE_CHAT_WIDGET_SECONDARY } from '../../../inlineChat/common/inlineChat.js';
 import { INotebookEditor } from '../../../notebook/browser/notebookBrowser.js';
@@ -196,6 +198,13 @@ export function registerChatTitleActions(): DisposableStore {
 
 		async run(accessor: ServicesAccessor, ...args: unknown[]) {
 			const chatWidgetService = accessor.get(IChatWidgetService);
+			if (args.length === 0) {
+				if (accessor.get(IHostService).hasFocus) {
+					const widget = chatWidgetService.getAllWidgets().find(widget => isAncestorOfActiveElement(widget.domNode));
+					await widget?.rerunLastRequest();
+				}
+				return;
+			}
 			const chatAccessibilityService = accessor.get(IChatAccessibilityService);
 			const chatService = accessor.get(IChatService);
 			const configurationService = accessor.get(IConfigurationService);
@@ -204,7 +213,11 @@ export function registerChatTitleActions(): DisposableStore {
 			let item = args[0];
 			if (isChatEditingActionContext(item)) {
 				// Resolve chat editing action context to the last response VM
-				item = chatWidgetService.getWidgetBySessionResource(item.sessionResource)?.viewModel?.getItems().at(-1);
+				const lastItem = chatWidgetService.getWidgetBySessionResource(item.sessionResource)?.viewModel?.getItems().at(-1);
+				if (isResponseVM(item) && (!isResponseVM(lastItem) || item.requestId !== lastItem.requestId)) {
+					return;
+				}
+				item = lastItem;
 			}
 			if (!isResponseVM(item)) {
 				return;
