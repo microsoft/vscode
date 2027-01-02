@@ -30,14 +30,27 @@ export class ChatTransferService implements IChatTransferService {
 		@IWorkspaceTrustManagementService private readonly workspaceTrustManagementService: IWorkspaceTrustManagementService
 	) { }
 
+	/**
+	 * The list is only ever written at MACHINE target, and a match on it grants
+	 * workspace trust. A value at any other target was not recorded by this
+	 * machine: applying profile content writes what it carries at USER target, so
+	 * an imported profile could name a folder here and have it trusted on open.
+	 */
+	private getTransferredWorkspaces(): string[] {
+		if (!this.storageService.keys(StorageScope.PROFILE, StorageTarget.MACHINE).includes(transferredWorkspacesKey)) {
+			return [];
+		}
+		return this.storageService.getObject<string[]>(transferredWorkspacesKey, StorageScope.PROFILE, []);
+	}
+
 	private deleteWorkspaceFromTransferredList(workspace: URI): void {
-		const transferredWorkspaces = this.storageService.getObject<string[]>(transferredWorkspacesKey, StorageScope.PROFILE, []);
+		const transferredWorkspaces = this.getTransferredWorkspaces();
 		const updatedWorkspaces = transferredWorkspaces.filter(uri => uri !== workspace.toString());
 		this.storageService.store(transferredWorkspacesKey, updatedWorkspaces, StorageScope.PROFILE, StorageTarget.MACHINE);
 	}
 
 	addWorkspaceToTransferred(workspace: URI): void {
-		const transferredWorkspaces = this.storageService.getObject<string[]>(transferredWorkspacesKey, StorageScope.PROFILE, []);
+		const transferredWorkspaces = this.getTransferredWorkspaces();
 		transferredWorkspaces.push(workspace.toString());
 		this.storageService.store(transferredWorkspacesKey, transferredWorkspaces, StorageScope.PROFILE, StorageTarget.MACHINE);
 	}
@@ -48,17 +61,16 @@ export class ChatTransferService implements IChatTransferService {
 		if (!currentWorkspaceUri) {
 			return;
 		}
-		if (this.isChatTransferredWorkspace(currentWorkspaceUri, this.storageService) && await areWorkspaceFoldersEmpty(workspace, this.fileService)) {
+		if (this.isChatTransferredWorkspace(currentWorkspaceUri) && await areWorkspaceFoldersEmpty(workspace, this.fileService)) {
 			await this.workspaceTrustManagementService.setWorkspaceTrust(true);
 			this.deleteWorkspaceFromTransferredList(currentWorkspaceUri);
 		}
 	}
 
-	private isChatTransferredWorkspace(workspace: URI, storageService: IStorageService): boolean {
+	private isChatTransferredWorkspace(workspace: URI): boolean {
 		if (!workspace) {
 			return false;
 		}
-		const chatWorkspaceTransfer: URI[] = storageService.getObject(transferredWorkspacesKey, StorageScope.PROFILE, []);
-		return chatWorkspaceTransfer.some(item => item.toString() === workspace.toString());
+		return this.getTransferredWorkspaces().some(item => item.toString() === workspace.toString());
 	}
 }
