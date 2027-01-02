@@ -175,13 +175,14 @@ export class McpGalleryMarketplaceProvider implements ICustomizationMarketplaceP
 
 		let cursorError: string | undefined;
 		let emptyPageCount = 0;
+		let recovering = false;
 		let recoveryPageCount = 0;
 		let maxRecoveryPages = 0;
 		while (state.buffered.length < pageSize && (!state.hasQueried || state.nativeCursor)) {
-			if (state.recoveryAttempted && recoveryPageCount++ >= maxRecoveryPages) {
+			if (recovering && recoveryPageCount++ >= maxRecoveryPages) {
 				throw new Error(localize('mcpGalleryRecoveryPages', "The MCP gallery could not recover its pagination cursor. Try the search again."));
 			}
-			if (!state.recoveryAttempted && emptyPageCount >= maxMcpGalleryEmptyPages) {
+			if (!recovering && emptyPageCount >= maxMcpGalleryEmptyPages) {
 				throw new Error(localize('mcpGalleryEmptyPages', "The MCP gallery returned too many empty pages. Try the search again."));
 			}
 			const nativeCursor = state.nativeCursor;
@@ -201,7 +202,7 @@ export class McpGalleryMarketplaceProvider implements ICustomizationMarketplaceP
 						state.buffered.push(server);
 					}
 				}
-				if (!state.recoveryAttempted) {
+				if (!recovering) {
 					emptyPageCount = state.seenNames.size === seenCount ? emptyPageCount + 1 : 0;
 				}
 				if (page.nextCursor && page.nextCursor === nativeCursor) {
@@ -213,6 +214,7 @@ export class McpGalleryMarketplaceProvider implements ICustomizationMarketplaceP
 				}
 				if (!state.recoveryAttempted) {
 					state.recoveryAttempted = true;
+					recovering = true;
 					maxRecoveryPages = Math.ceil(state.seenNames.size / fallbackMcpGalleryPageSize) + maxMcpGalleryEmptyPages;
 					state.nativePageSize = fallbackMcpGalleryPageSize;
 					state.nativeCursor = undefined;

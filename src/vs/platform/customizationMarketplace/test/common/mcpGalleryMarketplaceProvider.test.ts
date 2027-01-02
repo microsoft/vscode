@@ -251,6 +251,84 @@ suite('McpGalleryMarketplaceProvider', () => {
 		});
 	});
 
+	test('continues paginating with the recovered cursor on subsequent pages without recovering twice', async () => {
+		const requests: IMcpGalleryQueryPageOptions[] = [];
+		const gallery = new class extends mock<IMcpGalleryService>() {
+			override async queryPage(options: IMcpGalleryQueryPageOptions) {
+				requests.push(options);
+				const cursor = options.cursor ? Number(options.cursor.split('-')[1]) : 0;
+				if ((options.pageSize === 100 && cursor === 400) || options.cursor === 'recovery-693') {
+					throw new McpGalleryInvalidCursorError();
+				}
+				const items = Array.from({ length: options.pageSize }, (_, index) => ({
+					...server,
+					name: `io.github.owner/server-${cursor + index}`,
+				}));
+				return {
+					items,
+					nextCursor: `${options.pageSize === 100 ? 'native' : 'recovery'}-${cursor + options.pageSize}`,
+				};
+			}
+		}();
+		const provider = new McpGalleryMarketplaceProvider('custom', gallery, manifest(customUrl), configuration(), product);
+		let page = await provider.query({ pageSize: 100 }, CancellationToken.None);
+		for (let index = 0; index < 3; index++) {
+			page = await provider.query({ pageSize: 100, cursor: page.nextCursor }, CancellationToken.None);
+		}
+		const recovered = await provider.query({ pageSize: 100, cursor: page.nextCursor }, CancellationToken.None);
+		const continued = await provider.query({ pageSize: 100, cursor: recovered.nextCursor }, CancellationToken.None);
+		const failedAgain = await provider.query({ pageSize: 100, cursor: continued.nextCursor }, CancellationToken.None);
+
+		assert.deepStrictEqual({
+			postRecoveryRequests: requests.filter(request => request.pageSize === 99).map(request => request.cursor),
+			continued: continued.items.map(item => item.identifier),
+			continuedError: continued.error,
+			failedAgainCount: failedAgain.items.length,
+			failedAgainFirst: failedAgain.items[0]?.identifier,
+			failedAgainLast: failedAgain.items[failedAgain.items.length - 1]?.identifier,
+			failedAgainNextCursor: failedAgain.nextCursor,
+			failedAgainError: failedAgain.error,
+		}, {
+			postRecoveryRequests: [undefined, 'recovery-99', 'recovery-198', 'recovery-297', 'recovery-396', 'recovery-495', 'recovery-594', 'recovery-693'],
+			continued: Array.from({ length: 100 }, (_, index) => `custom:io.github.owner/server-${500 + index}`),
+			continuedError: undefined,
+			failedAgainCount: 93,
+			failedAgainFirst: 'custom:io.github.owner/server-600',
+			failedAgainLast: 'custom:io.github.owner/server-692',
+			failedAgainNextCursor: undefined,
+			failedAgainError: 'The MCP gallery could not continue loading because the registry rejected its pagination cursor. Retry to refresh the results.',
+		});
+	});
+
+	test('stops on excessive empty pages after cursor recovery', async () => {
+		const firstServer = { ...server, name: 'io.github.owner/first' };
+		const secondServer = { ...server, name: 'io.github.owner/second' };
+		let emptyCount = 0;
+		const gallery = new class extends mock<IMcpGalleryService>() {
+			override async queryPage(options: IMcpGalleryQueryPageOptions) {
+				if (options.cursor === 'invalid') {
+					throw new McpGalleryInvalidCursorError();
+				}
+				if (options.pageSize === 100) {
+					return { items: [firstServer], nextCursor: 'invalid' };
+				}
+				if (!options.cursor) {
+					return { items: [firstServer, secondServer], nextCursor: 'empty-0' };
+				}
+				return { items: [], nextCursor: `empty-${++emptyCount}` };
+			}
+		}();
+		const provider = new McpGalleryMarketplaceProvider('custom', gallery, manifest(customUrl), configuration(), product);
+		const first = await provider.query({ pageSize: 1 }, CancellationToken.None);
+		const recovered = await provider.query({ pageSize: 1, cursor: first.nextCursor }, CancellationToken.None);
+
+		await assert.rejects(
+			provider.query({ pageSize: 1, cursor: recovered.nextCursor }, CancellationToken.None),
+			/returned too many empty pages/,
+		);
+		assert.strictEqual(emptyCount, 5);
+	});
+
 	test('preserves buffered results and ends pagination when cursor recovery also fails', async () => {
 		const firstServer = { ...server, name: 'io.github.owner/first' };
 		const secondServer = { ...server, name: 'io.github.owner/second' };
