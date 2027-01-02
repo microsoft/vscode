@@ -364,6 +364,22 @@ suite('ExtensionsActions', () => {
 		});
 	});
 
+	test('deprecation status links to the settings that replace the extension', async () => {
+		instantiationService.stub(IMarkdownRendererService, { render: renderMarkdown });
+		const status = disposables.add(instantiationService.createInstance(ExtensionsActions.ExtensionStatusAction));
+		const container = document.createElement('div');
+		disposables.add(instantiationService.createInstance(ExtensionStatusWidget, container, status));
+		const extension = instantiationService.createInstance(Extension, () => ExtensionState.Uninstalled, () => undefined, undefined, undefined, aGalleryExtension('deprecated'), undefined);
+		extension.setExtensionsControlManifest({ malicious: [], search: [], deprecated: { [extension.identifier.id]: { settings: ['editor.first', 'editor.second'] } } });
+		status.extension = extension;
+		await status.recomputeStatus();
+
+		const links = Array.from(container.querySelectorAll('a'), link => URI.parse(link.dataset.href!));
+		assert.deepStrictEqual(links.map(({ path, query }) => ({ path, args: JSON.parse(decodeURIComponent(query)) })), [
+			{ path: 'workbench.action.openSettings', args: ['@id:editor.first @id:editor.second'] }
+		]);
+	});
+
 	for (const installPreReleaseVersion of [false, true]) {
 		test(`Marketplace deprecation allows ${installPreReleaseVersion ? 'pre-release' : 'release'} installation after confirmation`, async () => {
 			const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
