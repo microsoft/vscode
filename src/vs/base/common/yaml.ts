@@ -222,6 +222,9 @@ class YamlScanner {
 	// After the first key: value colon, subsequent ': ' on the same line is part of the scalar value.
 	private seenBlockColon = false;
 	private seenDocumentStart = 0;
+	// If the last content line ends with a plain scalar, the indentation that a line must exceed to continue it
+	private plainScalarParentIndent: number | undefined;
+	private seenContent = false;
 
 	constructor(private readonly input: string) { }
 
@@ -284,7 +287,10 @@ class YamlScanner {
 			if (c0 === '-' && c1 === '-' && c2 === '-' && isTerminator) {
 				this.tokens.push(makeToken(TokenType.DocumentStart, this.pos, this.pos + 3));
 				this.pos += 3;
+				this.seenContent = true;
+				this.plainScalarParentIndent = undefined;
 				this.scanLineContent();
+				this.updatePlainScalarParentIndent(this.tokens.length, indent);
 				this.scanNewline();
 				this.seenDocumentStart++;
 				return;
@@ -292,7 +298,10 @@ class YamlScanner {
 			if (c0 === '.' && c1 === '.' && c2 === '.' && isTerminator) {
 				this.tokens.push(makeToken(TokenType.DocumentEnd, this.pos, this.pos + 3));
 				this.pos += 3;
+				this.seenContent = true;
+				this.plainScalarParentIndent = undefined;
 				this.scanLineContent();
+				this.updatePlainScalarParentIndent(this.tokens.length, indent);
 				this.scanNewline();
 				return;
 			}
@@ -302,7 +311,15 @@ class YamlScanner {
 		if (this.peekChar() === '#') {
 			this.scanComment();
 			this.scanNewline();
+			this.plainScalarParentIndent = undefined;
 			return;
+		}
+
+		const firstTokenIndex = this.tokens.length;
+
+		// A line that continues a plain scalar is text, even if it starts with a character that is special elsewhere
+		if ('"\'[{|>%-'.includes(this.peekChar()) && this.plainScalarParentIndent !== undefined && indent > this.plainScalarParentIndent) {
+			this.scanUnquotedScalar();
 		}
 
 		// Skip directive lines (e.g., %YAML 1.2, %TAG) - consume rest of line
@@ -316,6 +333,7 @@ class YamlScanner {
 
 		// Scan the rest of the line for tokens
 		this.scanLineContent();
+		this.updatePlainScalarParentIndent(firstTokenIndex, indent);
 		this.scanNewline();
 	}
 
@@ -374,6 +392,19 @@ class YamlScanner {
 				this.scanUnquotedScalar();
 			}
 		}
+	}
+
+	/** Update `plainScalarParentIndent` after the content of a line, which starts at the given token, has been scanned */
+	private updatePlainScalarParentIndent(firstTokenIndex: number, indent: number): void {
+		const lastTokenIndex = this.tokens.length - 1;
+		const last = this.tokens[lastTokenIndex];
+		if (this.flowDepth > 0 || last.type !== TokenType.Scalar || last.format !== 'none') {
+			this.plainScalarParentIndent = undefined;
+		} else if (lastTokenIndex > firstTokenIndex || this.plainScalarParentIndent === undefined || indent <= this.plainScalarParentIndent) {
+			// A plain scalar starts on this line. At the document root it can continue at any indentation.
+			this.plainScalarParentIndent = this.seenContent || lastTokenIndex > firstTokenIndex ? this.getParentBlockIndent(lastTokenIndex - 1) : -1;
+		}
+		this.seenContent = true;
 	}
 
 	/** Check if '-' is a block sequence dash (followed by space, newline, or EOF) */
@@ -668,7 +699,7 @@ class YamlScanner {
 		// Per YAML spec 8.1.1.1, content indentation = parent_block_indent + N
 		// where N is the explicit indent indicator (or auto-detected).
 		// Also used to establish a minimum content indent for auto-detection.
-		const parentBlockIndent = this.getParentBlockIndent(start);
+		const parentBlockIndent = this.getParentBlockIndent(this.tokens.length - 1);
 
 		// Compute the content indentation level
 		let contentIndent = explicitIndent > 0 ? parentBlockIndent + explicitIndent : 0;
@@ -850,14 +881,14 @@ class YamlScanner {
 	}
 
 	/**
-	 * Determine the parent block's indentation level for a block scalar.
-	 * Looks at preceding tokens to find the context:
+	 * Determine the parent block's indentation level for a scalar.
+	 * Looks at the tokens up to `lastTokenIndex`, which precede the scalar, to find the context:
 	 * - After Colon: the indentation of the line containing the mapping key
 	 * - After Dash: the column of the dash
 	 * - At document level: -1 (allows content at indent 0)
 	 */
-	private getParentBlockIndent(blockScalarPos: number): number {
-		for (let i = this.tokens.length - 1; i >= 0; i--) {
+	private getParentBlockIndent(lastTokenIndex: number): number {
+		for (let i = lastTokenIndex; i >= 0; i--) {
 			const t = this.tokens[i];
 			if (t.type === TokenType.Newline || t.type === TokenType.Comment || t.type === TokenType.Indent) { continue; }
 			if (t.type === TokenType.Colon) {
