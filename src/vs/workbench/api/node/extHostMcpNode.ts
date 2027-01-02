@@ -142,6 +142,9 @@ export class NodeExtHostMpcService extends ExtHostMcpService {
 		child.on('spawn', () => this._proxy.$onDidChangeState(id, { state: McpConnectionState.Kind.Running }));
 
 		child.on('error', e => {
+			if (child.pid === undefined) {
+				this.nodeServers.deleteAndDispose(id); // 'exit' is not emitted when the process could not be spawned
+			}
 			onError(e);
 		});
 		child.on('exit', code => {
