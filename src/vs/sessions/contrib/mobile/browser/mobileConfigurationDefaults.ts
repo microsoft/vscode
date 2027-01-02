@@ -10,6 +10,11 @@ import { NEW_SESSION_WELCOME_PHRASES_SETTING } from '../../../../workbench/contr
 /** Presentation defaults owned by the mobile entry; explicit user values and policy still win. */
 export const mobileConfigurationDefaults: IConfigurationDefaults = {
 	overrides: {
+		// Without the prompt-basics extension, *.instructions.md opens as Markdown.
+		'[markdown][instructions]': {
+			'editor.wordWrap': 'on',
+			'editor.minimap.enabled': false,
+		},
 		// Desktop composer experiments must not change the mobile presentation between builds.
 		[NEW_SESSION_WELCOME_PHRASES_SETTING]: false,
 		// The prompt timeline rail is a 16px gutter handle that opens on hover;
