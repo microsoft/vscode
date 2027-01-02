@@ -16,6 +16,7 @@ import {
 	isAuthorizationDynamicClientRegistrationResponse,
 	isAuthorizationProtectedResourceMetadata,
 	isAuthorizationServerMetadata,
+	isProtectedResourceForServer,
 	isAuthorizationTokenResponse,
 	parseWWWAuthenticateHeader,
 	fetchDynamicRegistration,
@@ -339,6 +340,39 @@ suite('OAuth', () => {
 			assert.strictEqual(metadata.token_endpoint, 'https://auth.example.com/token');
 			assert.strictEqual(metadata.registration_endpoint, 'https://auth.example.com/register');
 			assert.deepStrictEqual(metadata.response_types_supported, ['code', 'id_token', 'id_token token']);
+		});
+	});
+
+	suite('isProtectedResourceForServer', () => {
+		test('accepts only the server URL or its origin, whatever the trailing slash', () => {
+			const server = 'https://example.com/mcp/team';
+			const resources = [
+				'https://example.com/mcp/team',
+				'https://EXAMPLE.com:443/mcp/team',
+				'https://example.com',
+				'https://example.com/',
+				'https://example.com/mcp/team/',
+				'https://example.com/mcp',
+				'https://example.com/mcp/team/tools',
+				'https://example.com/mcp/other',
+				'https://example.com/mcp/team?tenant=a',
+				'http://example.com/mcp/team',
+				'https://example.com:8443/mcp/team',
+				'https://example.com.attacker.test/mcp/team',
+				'https://api.github.com',
+				'api://0000-1111',
+				'/mcp/team',
+				'',
+			];
+			assert.deepStrictEqual(
+				resources.filter(resource => isProtectedResourceForServer(resource, server)),
+				['https://example.com/mcp/team', 'https://EXAMPLE.com:443/mcp/team', 'https://example.com', 'https://example.com/', 'https://example.com/mcp/team/']);
+		});
+
+		test('accepts nothing for a server URL that is not a URL', () => {
+			assert.deepStrictEqual(
+				['not-a-url', 'https://example.com'].filter(resource => isProtectedResourceForServer(resource, 'not-a-url')),
+				[]);
 		});
 	});
 
@@ -1490,6 +1524,29 @@ suite('OAuth', () => {
 
 			assert.deepStrictEqual(result.metadata, expectedMetadata);
 			assert.strictEqual(fetchStub.callCount, 2);
+		});
+
+		test('should accept a PRM resource that differs from the target only by a trailing slash', async () => {
+			// The server is configured with a trailing slash and advertises its URL without one.
+			const expectedMetadata = {
+				resource: 'https://example.com/api/v1',
+				scopes_supported: ['read', 'write']
+			};
+
+			fetchStub.resolves({
+				status: 200,
+				json: async () => expectedMetadata,
+				text: async () => JSON.stringify(expectedMetadata)
+			});
+
+			const result = await fetchResourceMetadata(
+				'https://example.com/api/v1/',
+				undefined,
+				{ fetch: fetchStub }
+			);
+
+			assert.deepStrictEqual(result.metadata, expectedMetadata);
+			assert.strictEqual(fetchStub.callCount, 1);
 		});
 
 		test('should reject PRM with full path resource when using root discovery fallback', async () => {
