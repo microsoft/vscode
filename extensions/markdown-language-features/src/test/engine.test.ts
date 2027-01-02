@@ -54,6 +54,15 @@ suite('markdown.engine', () => {
 			}, { svgCount: 2, imageAlt: ['$', 'graph $x$'], formulas: ['(y)'] });
 		});
 
+		test('Distinguishes punctuation after padded math from shell parameters', async () => {
+			const markdown = 'What is $x $? Then echo $x $? Next $ z $.';
+			const html = await vscode.commands.executeCommand<string>('markdown.api.render', markdown);
+			assert.deepStrictEqual({
+				formulas: mathAnnotations(html),
+				shell: html.includes('echo $x $?'),
+			}, { formulas: ['x ', ' z '], shell: true });
+		});
+
 		test('Tracks HTML context across split tags, implicit end tags and plaintext', async () => {
 			const markdown = [
 				'<div><code title="one\n\n<div>$x$">$y$</code></div>',

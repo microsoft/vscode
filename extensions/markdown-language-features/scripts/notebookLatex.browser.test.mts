@@ -118,6 +118,8 @@ describe('Notebook math', () => {
 		{ source: '<div title=\n\n$$\nliteral>\n\n# After\n\n$z$', text: ['z'], heading: 'After' },
 		{ source: '<div title="start\n\n$$\n\n</div>">\n\n# After\n\n$z$', text: ['z'], heading: 'After' },
 		{ source: 'What is $ x $? Next $ y $.', text: ['x', 'y'] },
+		{ source: 'What is $x $?', text: ['x'] },
+		{ source: '<div>What is $x $? Then echo $x $? Next $ z $.</div>', text: ['x', 'z'] },
 		{ source: 'What is $(2)(3)$?', text: ['(2)(3)'] },
 		{ source: '$(x) y $, $(x), y $ and $(x), (y) $ then $ z $', text: ['(x)y', '(x),y', '(x),(y)', 'z'] },
 		{ source: '$(AB) CD $ then $ z $', text: ['(AB)CD', 'z'] },
