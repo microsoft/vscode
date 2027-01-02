@@ -10,8 +10,8 @@ import { Event } from '../../../../../base/common/event.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { FoldingModel, updateFoldingStateAtIndex } from '../../browser/viewModel/foldingModel.js';
-import { expandCellRangesWithHiddenCells, INotebookEditor } from '../../browser/notebookBrowser.js';
-import { CellKind, NotebookSetting } from '../../common/notebookCommon.js';
+import { CellEditState, expandCellRangesWithHiddenCells, INotebookEditor } from '../../browser/notebookBrowser.js';
+import { CellKind, INotebookTextModel, NotebookSetting } from '../../common/notebookCommon.js';
 import { createNotebookCellList, setupInstantiationService, TestNotebookExecutionStateService, withTestNotebook } from './testNotebookEditor.js';
 import { ListViewInfoAccessor } from '../../browser/view/notebookCellList.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -38,43 +38,50 @@ import { INotebookExecutionStateService } from '../../common/notebookExecutionSt
 import { INotebookKernelService } from '../../common/notebookKernelService.js';
 import { INotebookLoggingService } from '../../common/notebookLoggingService.js';
 import { INotebookRendererMessagingService } from '../../common/notebookRendererMessagingService.js';
+import { NotebookCellTextModel } from '../../common/model/notebookCellTextModel.js';
+
+function createNotebookEditor(disposables: Pick<DisposableStore, 'add'>, configurationService: TestConfigurationService, executionService = new class extends mock<INotebookExecutionService>() { }): NotebookEditorWidget {
+	const instantiationService = workbenchInstantiationService({
+		configurationService: () => configurationService,
+	}, disposables);
+	instantiationService.stub(IContextKeyService, disposables.add(instantiationService.createInstance(ContextKeyService)));
+	instantiationService.stub(ISizeService, {
+		_serviceBrand: undefined,
+		onDidChangeSizes: Event.None,
+		getSize: () => undefined,
+	});
+	instantiationService.stub(ICommandService, new class extends mock<ICommandService>() { });
+	instantiationService.stub(IEditorProgressService, new class extends mock<IEditorProgressService>() { });
+	instantiationService.stub(INotebookRendererMessagingService, new class extends mock<INotebookRendererMessagingService>() { });
+	instantiationService.stub(INotebookExecutionService, executionService);
+	instantiationService.stub(INotebookExecutionStateService, new TestNotebookExecutionStateService());
+	instantiationService.stub(INotebookLoggingService, new NullLogService());
+	instantiationService.stub(INotebookEditorService, new class extends mock<INotebookEditorService>() {
+		override addNotebookEditor(): void { }
+		override removeNotebookEditor(): void { }
+	});
+	instantiationService.stub(INotebookService, new class extends mock<INotebookService>() {
+		override onDidChangeOutputRenderers = Event.None;
+	});
+	instantiationService.stub(INotebookKernelService, new class extends mock<INotebookKernelService>() {
+		override onDidAddKernel = Event.None;
+		override onDidChangeSelectedNotebooks = Event.None;
+		override onDidChangeSourceActions = Event.None;
+		override getMatchingKernel() { return { all: [], suggestions: [], hidden: [], selected: undefined }; }
+		override getSourceActions() { return []; }
+	});
+	return disposables.add(instantiationService.createInstance(NotebookEditorWidget, {
+		...getDefaultNotebookCreationOptions(),
+		contributions: [],
+		cellEditorContributions: [],
+	}, undefined));
+}
 
 suite('NotebookEditor layout styles', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createLayoutStyles(fontFamily: string, configurationService = new TestConfigurationService({ editor: { fontFamily, fontSize: 14 } })): HTMLStyleElement {
-		const instantiationService = workbenchInstantiationService({
-			configurationService: () => configurationService,
-		}, disposables);
-		instantiationService.stub(IContextKeyService, disposables.add(instantiationService.createInstance(ContextKeyService)));
-		instantiationService.stub(ISizeService, {
-			_serviceBrand: undefined,
-			onDidChangeSizes: Event.None,
-			getSize: () => undefined,
-		});
-		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() { });
-		instantiationService.stub(IEditorProgressService, new class extends mock<IEditorProgressService>() { });
-		instantiationService.stub(INotebookRendererMessagingService, new class extends mock<INotebookRendererMessagingService>() { });
-		instantiationService.stub(INotebookExecutionService, new class extends mock<INotebookExecutionService>() { });
-		instantiationService.stub(INotebookExecutionStateService, new TestNotebookExecutionStateService());
-		instantiationService.stub(INotebookLoggingService, new NullLogService());
-		instantiationService.stub(INotebookEditorService, new class extends mock<INotebookEditorService>() {
-			override addNotebookEditor(): void { }
-			override removeNotebookEditor(): void { }
-		});
-		instantiationService.stub(INotebookService, new class extends mock<INotebookService>() {
-			override onDidChangeOutputRenderers = Event.None;
-		});
-		instantiationService.stub(INotebookKernelService, new class extends mock<INotebookKernelService>() {
-			override onDidAddKernel = Event.None;
-			override onDidChangeSelectedNotebooks = Event.None;
-			override onDidChangeSourceActions = Event.None;
-		});
-		const widget = disposables.add(instantiationService.createInstance(NotebookEditorWidget, {
-			...getDefaultNotebookCreationOptions(),
-			contributions: [],
-			cellEditorContributions: [],
-		}, undefined));
+		const widget = createNotebookEditor(disposables, configurationService);
 		const style = widget.getDomNode().querySelector<HTMLStyleElement>('.cell-list-container > style');
 		assert.ok(style);
 		return style;
@@ -182,6 +189,73 @@ suite('NotebookEditor layout styles', () => {
 			{ fontSize: '16px;', outputFontSize: '16px;', injectedRule: false },
 			{ fontSize: '16px;', outputFontSize: '16px;', injectedRule: false },
 		]);
+	});
+});
+
+suite('NotebookEditor markdown execution', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	teardown(() => sinon.restore());
+
+	test('refreshes unchanged markdown in edit and preview mode and preserves code execution', async () => {
+		await withTestNotebook([
+			['<img src="missing.png">', 'markdown', CellKind.Markup, [], {}],
+			['1 + 1', 'javascript', CellKind.Code, [], {}]
+		], async (_editor, viewModel) => {
+			const execute = sinon.spy(async (_notebook: INotebookTextModel, _cells: Iterable<NotebookCellTextModel>) => { });
+			const widget = createNotebookEditor(disposables, new TestConfigurationService({ editor: EDITOR_FONT_DEFAULTS }), new class extends mock<INotebookExecutionService>() {
+				override executeNotebookCells = execute;
+			});
+			widget.viewModel = viewModel;
+			const preview = sinon.stub(widget, 'createMarkupPreview').resolves();
+			const cell = viewModel.viewCells[0];
+			cell.updateEditState(CellEditState.Editing, 'test');
+
+			await widget.executeNotebookCells(viewModel.viewCells.values());
+			await widget.executeNotebookCells([cell]);
+
+			assert.deepStrictEqual({
+				previews: preview.args.map(([renderedCell]) => renderedCell.handle),
+				executions: execute.args.map(([, cells]) => Array.from(cells, cell => cell.handle)),
+				state: cell.getEditState(),
+				content: cell.getText()
+			}, {
+				previews: [cell.handle, cell.handle],
+				executions: [viewModel.viewCells.map(cell => cell.handle), [cell.handle]],
+				state: CellEditState.Preview,
+				content: '<img src="missing.png">'
+			});
+		});
+	});
+
+	test('does not show a collapsed markdown cell when executing it', async () => {
+		await withTestNotebook([['markdown', 'markdown', CellKind.Markup, [], {}]], async (_editor, viewModel) => {
+			const widget = createNotebookEditor(disposables, new TestConfigurationService({ editor: EDITOR_FONT_DEFAULTS }), new class extends mock<INotebookExecutionService>() {
+				override async executeNotebookCells(): Promise<void> { }
+			});
+			widget.viewModel = viewModel;
+			const preview = sinon.stub(widget, 'createMarkupPreview').resolves();
+			const cell = viewModel.viewCells[0];
+			cell.isInputCollapsed = true;
+
+			await widget.executeNotebookCells();
+			assert.deepStrictEqual({ previews: preview.callCount, collapsed: cell.isInputCollapsed }, { previews: 0, collapsed: true });
+		});
+	});
+
+	test('does not execute against a notebook selected while markup is rendering', async () => {
+		await withTestNotebook([['markdown', 'markdown', CellKind.Markup, [], {}]], async (_editor, viewModel) => {
+			const execute = sinon.spy(async () => { });
+			const widget = createNotebookEditor(disposables, new TestConfigurationService({ editor: EDITOR_FONT_DEFAULTS }), new class extends mock<INotebookExecutionService>() {
+				override executeNotebookCells = execute;
+			});
+			widget.viewModel = viewModel;
+			sinon.stub(widget, 'createMarkupPreview').callsFake(async () => {
+				widget.viewModel = undefined;
+			});
+
+			await widget.executeNotebookCells();
+			assert.strictEqual(execute.callCount, 0);
+		});
 	});
 });
 

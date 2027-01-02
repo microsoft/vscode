@@ -104,16 +104,6 @@ registerAction2(class QuitEditCellAction extends NotebookCellAction {
 			{
 				id: QUIT_EDIT_CELL_COMMAND_ID,
 				title: localize('notebookActions.quitEdit', "Stop Editing Cell"),
-				menu: {
-					id: MenuId.NotebookCellTitle,
-					when: ContextKeyExpr.and(
-						NOTEBOOK_CELL_TYPE.isEqualTo('markup'),
-						NOTEBOOK_CELL_MARKDOWN_EDIT_MODE,
-						NOTEBOOK_CELL_EDITABLE),
-					order: CellToolbarOrder.SaveCell,
-					group: CELL_TITLE_CELL_GROUP_ID
-				},
-				icon: icons.stopEditIcon,
 				keybinding: [
 					{
 						when: ContextKeyExpr.and(quitEditCondition,
@@ -128,16 +118,6 @@ registerAction2(class QuitEditCellAction extends NotebookCellAction {
 							NOTEBOOK_OUTPUT_FOCUSED),
 						primary: KeyCode.Escape,
 						weight: KeybindingWeight.WorkbenchContrib + 5
-					},
-					{
-						when: ContextKeyExpr.and(
-							quitEditCondition,
-							NOTEBOOK_CELL_TYPE.isEqualTo('markup')),
-						primary: KeyMod.WinCtrl | KeyCode.Enter,
-						win: {
-							primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyCode.Enter
-						},
-						weight: NOTEBOOK_EDITOR_WIDGET_ACTION_WEIGHT - 5
 					},
 				]
 			});
