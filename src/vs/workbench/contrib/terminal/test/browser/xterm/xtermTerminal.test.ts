@@ -12,6 +12,7 @@ import { Emitter } from '../../../../../../base/common/event.js';
 import { ImmortalReference, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../../../../base/common/platform.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IEditorOptions } from '../../../../../../editor/common/config/editorOptions.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -30,6 +31,7 @@ import { IWorkbenchEnvironmentService } from '../../../../../services/environmen
 import { LayoutSettings } from '../../../../../services/layout/browser/layoutService.js';
 import { ILifecycleService } from '../../../../../services/lifecycle/common/lifecycle.js';
 import { TerminalInstanceColorProvider } from '../../../browser/terminalInstance.js';
+import type { IXtermAddonNameToCtor } from '../../../browser/xterm/xtermAddonImporter.js';
 import { XtermTerminal } from '../../../browser/xterm/xtermTerminal.js';
 import { ITerminalConfiguration } from '../../../common/terminal.js';
 import { registerColors, TERMINAL_BACKGROUND_COLOR, TERMINAL_CURSOR_BACKGROUND_COLOR, TERMINAL_CURSOR_FOREGROUND_COLOR, TERMINAL_FOREGROUND_COLOR, TERMINAL_INACTIVE_SELECTION_BACKGROUND_COLOR, TERMINAL_SELECTION_BACKGROUND_COLOR, TERMINAL_SELECTION_FOREGROUND_COLOR } from '../../../common/terminalColorRegistry.js';
@@ -664,6 +666,54 @@ suite('XtermTerminal', () => {
 		await timeout(0);
 
 		deepStrictEqual({ created, afterMove, inTheSameWindow: TestWebglAddon.customGlyphOptions.length, enabled: TestWebglAddon.isEnabled }, { created: 1, afterMove: 2, inTheSameWindow: 2, enabled: true });
+	});
+
+	test('removes the image listener when the image addon is disposed', async () => {
+		await runWithFakedTimers({}, async () => {
+			let listeners = 0;
+			class TestImageAddon {
+				activate(): void { }
+				dispose(): void { }
+				onImageAdded() {
+					listeners++;
+					return toDisposable(() => listeners--);
+				}
+			}
+			xterm = store.add(instantiationService.createInstance(XtermTerminal, undefined, XTermBaseCtor, {
+				cols: 80,
+				rows: 30,
+				xtermColorProvider: { getBackgroundColor: () => undefined },
+				capabilities: capabilityStore,
+				disableShellIntegrationReporting: true,
+				xtermAddonImporter: new class extends TestXtermAddonImporter {
+					override async importAddon<T extends keyof IXtermAddonNameToCtor>(name: T): Promise<IXtermAddonNameToCtor[T]> {
+						return name === 'image' ? TestImageAddon as unknown as IXtermAddonNameToCtor[T] : super.importAddon(name);
+					}
+				}(),
+			}, undefined));
+			const container = document.createElement('div');
+			document.body.appendChild(container);
+			store.add(toDisposable(() => container.remove()));
+			xterm.attachToElement(container);
+
+			const states: { loaded: boolean; listeners: number }[] = [];
+			for (const gpuAcceleration of ['on', 'off', 'on'] as const) {
+				await configurationService.setUserConfiguration('terminal.integrated', { ...defaultTerminalConfig, enableImages: true, gpuAcceleration });
+				configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+					override affectsConfiguration(section: string): boolean {
+						return section.startsWith('terminal.integrated');
+					}
+				});
+				// loading the image addon is debounced
+				await timeout(200);
+				states.push({ loaded: xterm.isImageAddonLoaded, listeners });
+			}
+			deepStrictEqual(states, [
+				{ loaded: true, listeners: 1 },
+				{ loaded: false, listeners: 0 },
+				{ loaded: true, listeners: 1 },
+			]);
+		});
 	});
 
 	suite('getContentsAsText', () => {
