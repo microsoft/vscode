@@ -205,6 +205,9 @@ export class AccessibleContentProvider extends Disposable implements IAccessible
 	/** Releases caller-owned state on teardown, including context-view replacement without onClose. */
 	onDispose?: () => void;
 
+	/** The original provider, if this provider is a copy of it. */
+	original?: AccesibleViewContentProvider;
+
 	constructor(
 		public id: AccessibleViewProviderId,
 		public options: IAccessibleViewOptions,
@@ -239,6 +242,9 @@ export function isIAccessibleViewContentProvider(obj: unknown): obj is IAccessib
 }
 
 export class ExtensionContentProvider extends Disposable implements IBasicContentProvider {
+
+	/** The original provider, if this provider is a copy of it. */
+	original?: AccesibleViewContentProvider;
 
 	constructor(
 		public readonly id: string,

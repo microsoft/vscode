@@ -304,6 +304,44 @@ suite('AccessibleView', () => {
 		assert.deepStrictEqual(counts, [1, 2, 2, 3, 3]);
 	});
 
+	test('does not wrap a provider again each time it is restored from help', async () => {
+		const contextViewService = new RenderingContextViewService();
+		const instantiationService = workbenchInstantiationService({}, disposables);
+		instantiationService.stub(IContextViewService, contextViewService);
+		instantiationService.stub(IUserInteractionService, new MockUserInteractionService());
+		const accessibleView = disposables.add(instantiationService.createInstance(AccessibleView));
+		const modelService = instantiationService.get(IModelService);
+		disposables.add(toDisposable(() => modelService.getModels().forEach(model => model.dispose())));
+		const getCurrentProvider = () => (accessibleView as unknown as { _currentProvider: AccessibleContentProvider })._currentProvider;
+
+		const disposedOnProvider: boolean[] = [];
+		const provider = new AccessibleContentProvider(
+			AccessibleViewProviderId.Editor,
+			{ type: AccessibleViewType.View },
+			function provideContent() { return 'content'; },
+			() => { },
+			'test.verbosity',
+		);
+		provider.onDispose = function onDispose(this: unknown) { disposedOnProvider.push(this === provider); };
+		accessibleView.show(provider);
+		const names: (string | undefined)[][] = [];
+		for (let i = 0; i < 3; i++) {
+			accessibleView.showAccessibleViewHelp();
+			await timeout(0);
+			getCurrentProvider().onClose();
+			await timeout(0);
+			const { provideContent, onDispose } = getCurrentProvider();
+			names.push([provideContent.name, onDispose?.name]);
+		}
+		contextViewService.hideContextView();
+
+		// Binding a bound function again adds another 'bound' to its name
+		assert.deepStrictEqual({ names, disposedOnProvider }, {
+			names: Array(3).fill(['bound provideContent', 'bound onDispose']),
+			disposedOnProvider: [true],
+		});
+	});
+
 	test('releases the listeners of every render when the view hides', async () => {
 		const contextViewService = new RenderingContextViewService();
 		const instantiationService = workbenchInstantiationService({}, disposables);

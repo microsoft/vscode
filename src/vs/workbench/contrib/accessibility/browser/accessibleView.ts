@@ -847,10 +847,12 @@ export class AccessibleView extends Disposable {
 	}
 
 	private _updateLastProvider(transferDisposal = false): AccesibleViewContentProvider | undefined {
-		const provider = this._currentProvider;
-		if (!provider) {
+		const currentProvider = this._currentProvider;
+		if (!currentProvider) {
 			return;
 		}
+		// Bind to the original provider, so that earlier copies are not kept in memory
+		const provider = currentProvider.original ?? currentProvider;
 		const lastProvider = isIAccessibleViewContentProvider(provider) ? new AccessibleContentProvider(
 			provider.id,
 			provider.options,
@@ -858,7 +860,7 @@ export class AccessibleView extends Disposable {
 			provider.onClose.bind(provider),
 			provider.verbositySettingKey,
 			provider.onOpen?.bind(provider),
-			provider.actions,
+			currentProvider.actions,
 			provider.provideNextContent?.bind(provider),
 			provider.providePreviousContent?.bind(provider),
 			provider.onDidChangeContent?.bind(provider),
@@ -873,12 +875,14 @@ export class AccessibleView extends Disposable {
 			provider.onOpen?.bind(provider),
 			provider.provideNextContent?.bind(provider),
 			provider.providePreviousContent?.bind(provider),
-			provider.actions,
+			currentProvider.actions,
 			provider.onDidChangeContent?.bind(provider),
 		);
-		if (transferDisposal && provider instanceof AccessibleContentProvider && lastProvider instanceof AccessibleContentProvider) {
-			lastProvider.onDispose = provider.onDispose?.bind(provider);
-			provider.onDispose = undefined;
+		lastProvider.original = provider;
+		if (transferDisposal && currentProvider instanceof AccessibleContentProvider && lastProvider instanceof AccessibleContentProvider) {
+			// A copy already has the callback that is bound to the original provider
+			lastProvider.onDispose = currentProvider.original ? currentProvider.onDispose : currentProvider.onDispose?.bind(currentProvider);
+			currentProvider.onDispose = undefined;
 		}
 		return lastProvider;
 	}
