@@ -26,7 +26,7 @@ import { IHostService } from '../../../services/host/browser/host.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { IUserDataSyncEnablementService, IUserDataSyncService, IUserDataSyncStoreManagementService, SyncStatus, UserDataSyncStoreType } from '../../../../platform/userDataSync/common/userDataSync.js';
 import { IsWebContext } from '../../../../platform/contextkey/common/contextkeys.js';
-import { Promises, Throttler } from '../../../../base/common/async.js';
+import { Promises, raceTimeout, Throttler } from '../../../../base/common/async.js';
 import { IUserDataSyncWorkbenchService } from '../../../services/userDataSync/common/userDataSync.js';
 import { Event } from '../../../../base/common/event.js';
 import { IDefaultAccountService } from '../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -34,18 +34,20 @@ import { getInternalOrg } from '../../../../platform/assignment/common/assignmen
 import { IVersion, tryParseVersion } from '../common/updateUtils.js';
 import { UpdateGlobalActivityBadgeVisibleContext } from '../common/update.js';
 import { ReleaseNotesSource } from './releaseNotesTelemetry.js';
+import { IWorkbenchAssignmentService } from '../../../services/assignment/common/assignmentService.js';
+import { experimentsEnabled } from '../../../services/telemetry/common/workbenchTelemetryUtils.js';
 
 export const CONTEXT_UPDATE_STATE = new RawContextKey<string>('updateState', StateType.Uninitialized);
 export const MAJOR_MINOR_UPDATE_AVAILABLE = new RawContextKey<boolean>('majorMinorUpdateAvailable', false);
 
 let releaseNotesManager: ReleaseNotesManager | undefined = undefined;
 
-export function showReleaseNotesInEditor(instantiationService: IInstantiationService, version: string, useCurrentFile: boolean, source: ReleaseNotesSource = 'other') {
+export function showReleaseNotesInEditor(instantiationService: IInstantiationService, version: string, useCurrentFile: boolean, source: ReleaseNotesSource = 'other', highlightsVideo?: Promise<boolean | undefined>) {
 	if (!releaseNotesManager) {
 		releaseNotesManager = instantiationService.createInstance(ReleaseNotesManager);
 	}
 
-	return releaseNotesManager.show(version, useCurrentFile, source);
+	return releaseNotesManager.show(version, useCurrentFile, source, highlightsVideo);
 }
 
 async function openLatestReleaseNotesInBrowser(accessor: ServicesAccessor) {
@@ -177,6 +179,8 @@ export class ProductContribution implements IWorkbenchContribution {
 		@IConfigurationService configurationService: IConfigurationService,
 		@IHostService hostService: IHostService,
 		@IProductService productService: IProductService,
+		@IWorkbenchAssignmentService assignmentService: IWorkbenchAssignmentService,
+		@IDefaultAccountService defaultAccountService: IDefaultAccountService,
 	) {
 		if (isWeb) {
 			return;
@@ -195,7 +199,14 @@ export class ProductContribution implements IWorkbenchContribution {
 
 			// was there a major/minor update? if so, open release notes (unless post-install info is enabled, which takes over)
 			if (shouldShowReleaseNotes && !shouldShowPostInstallInfo && !environmentService.skipReleaseNotes && releaseNotesUrl && lastVersion && currentVersion && isMajorMinorUpdate(lastVersion, currentVersion)) {
-				showReleaseNotesInEditor(instantiationService, productService.version, false, 'automaticUpdate')
+				// The setting's experiment default can land after this first render, so read the treatment itself.
+				// It resolves once the assignment fetch completes (after account routing), in both arms alike.
+				const highlightsVideo = experimentsEnabled(configurationService, productService, environmentService)
+					? raceTimeout(defaultAccountService.getDefaultAccount()
+						.then(() => assignmentService.getTreatmentWithAssignment<boolean>('config.update.showReleaseHighlightsVideo'))
+						.then(({ value, hasAssignment }) => { hasAssignment.catch(() => { }); return value === true; }, () => undefined), 3000)
+					: undefined;
+				showReleaseNotesInEditor(instantiationService, productService.version, false, 'automaticUpdate', highlightsVideo)
 					.then(undefined, () => {
 						notificationService.prompt(
 							severity.Info,
