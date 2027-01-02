@@ -31,6 +31,37 @@
 		return undefined;
 	}
 
+	/**
+	 * Copies the variables of `source` into `target`. Windows treats environment
+	 * variable names case-insensitively, so on Windows a variable whose name
+	 * matches an existing variable in another case replaces that variable's
+	 * value and keeps its name. Without this, launching from a shell that spells
+	 * names differently, such as Git Bash with `PATH` where Windows has `Path`,
+	 * leaves both names in the environment, and programs read either one.
+	 */
+	function assignEnv(target: Record<string, string | undefined>, source: Record<string, string | undefined> | undefined): void {
+		if (!source) {
+			return;
+		}
+
+		if (process.platform !== 'win32') {
+			Object.assign(target, source);
+			return;
+		}
+
+		const targetKeys = new Map<string, string>();
+		for (const key of Object.keys(target)) {
+			targetKeys.set(key.toLowerCase(), key);
+		}
+
+		for (const key of Object.keys(source)) {
+			const lowerCaseKey = key.toLowerCase();
+			const targetKey = targetKeys.get(lowerCaseKey) ?? key;
+			targetKeys.set(lowerCaseKey, targetKey);
+			target[targetKey] = source[key];
+		}
+	}
+
 	//#endregion
 
 	//#region Resolve Configuration
@@ -50,7 +81,7 @@
 			const resolvedConfiguration: ISandboxConfiguration = configuration = await ipcRenderer.invoke(windowConfigIpcChannel);
 
 			// Apply `userEnv` directly
-			Object.assign(process.env, resolvedConfiguration.userEnv);
+			assignEnv(process.env, resolvedConfiguration.userEnv);
 
 			// Apply zoom level early before even building the
 			// window DOM elements to avoid UI flicker. We always
@@ -85,7 +116,11 @@
 			ipcRenderer.invoke('vscode:fetchShellEnv')
 		]);
 
-		return { ...process.env, ...shellEnv, ...userEnv };
+		const env = { ...process.env };
+		assignEnv(env, shellEnv);
+		assignEnv(env, userEnv);
+
+		return env;
 	})();
 
 	//#endregion
