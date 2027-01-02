@@ -12,7 +12,7 @@ import { FileAccess } from '../../base/common/network.js';
 import { delimiter, join } from '../../base/common/path.js';
 import { IProcessEnvironment, isWindows } from '../../base/common/platform.js';
 import { removeDangerousEnvVariables } from '../../base/common/processes.js';
-import { createRandomIPCHandle, NodeSocket, WebSocketNodeSocket } from '../../base/parts/ipc/node/ipc.net.js';
+import { NodeSocket, WebSocketNodeSocket } from '../../base/parts/ipc/node/ipc.net.js';
 import { IConfigurationService } from '../../platform/configuration/common/configuration.js';
 import { ILogService } from '../../platform/log/common/log.js';
 import { IRemoteExtensionHostStartParams } from '../../platform/remote/common/remoteAgentConnection.js';
@@ -20,7 +20,7 @@ import { getResolvedShellEnv } from '../../platform/shell/node/shellEnv.js';
 import { IExtensionHostStatusService } from './extensionHostStatusService.js';
 import { getNLSConfiguration } from './remoteLanguagePacks.js';
 import { IServerEnvironmentService } from './serverEnvironmentService.js';
-import { IPCExtHostConnection, SocketExtHostConnection, writeExtHostConnection } from '../../workbench/services/extensions/common/extensionHostEnv.js';
+import { SocketExtHostConnection, writeExtHostConnection } from '../../workbench/services/extensions/common/extensionHostEnv.js';
 import { IExtHostReadyMessage, IExtHostReduceGraceTimeMessage, IExtHostSocketMessage } from '../../workbench/services/extensions/common/extensionHostProtocol.js';
 
 export async function buildUserEnvironment(startParamsEnv: { [key: string]: string | null } = {}, withUserShellEnvironment: boolean, language: string, environmentService: IServerEnvironmentService, logService: ILogService, configurationService: IConfigurationService): Promise<IProcessEnvironment> {
@@ -78,6 +78,15 @@ class ConnectionData {
 		return this.socket.drain();
 	}
 
+	/**
+	 * Whether the client's socket has already ended or closed. Its `end` and `close` events have
+	 * then passed, so listeners added from now on never fire.
+	 */
+	public isSocketClosed(): boolean {
+		const socket = this.socket instanceof NodeSocket ? this.socket.socket : this.socket.socket.socket;
+		return socket.destroyed || socket.readableEnded;
+	}
+
 	public toIExtHostSocketMessage(): IExtHostSocketMessage {
 
 		let skipWebSocketFrames: boolean;
@@ -127,6 +136,9 @@ export class ExtensionHostConnection extends Disposable {
 		@IConfigurationService private readonly _configurationService: IConfigurationService
 	) {
 		super();
+		// Windows cannot pass a named-pipe socket (`--socket-path`) to a child process (libuv
+		// passes only TCP handles there), so such connections reach the extension host through
+		// a loopback TCP pair instead, see `_sendSocketViaLoopback`.
 		this._canSendSocket = (!isWindows || !this._environmentService.args['socket-path']);
 		this._disposed = false;
 		this._remoteAddress = remoteAddress;
@@ -188,6 +200,9 @@ export class ExtensionHostConnection extends Disposable {
 	}
 
 	private async _sendSocketToExtensionHost(extensionHostProcess: cp.ChildProcess, connectionData: ConnectionData): Promise<void> {
+		if (!this._canSendSocket) {
+			return this._sendSocketViaLoopback(extensionHostProcess, connectionData);
+		}
 		// Make sure all outstanding writes have been drained before sending the socket
 		await connectionData.socketDrain();
 		const msg = connectionData.toIExtHostSocketMessage();
@@ -198,6 +213,58 @@ export class ExtensionHostConnection extends Disposable {
 			socket = connectionData.socket.socket.socket;
 		}
 		extensionHostProcess.send(msg, socket);
+	}
+
+	/**
+	 * Hands a connection whose socket cannot be passed to the extension host (a named pipe on
+	 * Windows) over through a loopback TCP pair: the extension host gets one end as a plain
+	 * socket, and the client's connection is proxied through the other. This keeps the
+	 * extension host in socket mode, so it survives reconnections like on other platforms.
+	 */
+	private async _sendSocketViaLoopback(extensionHostProcess: cp.ChildProcess, connectionData: ConnectionData): Promise<void> {
+		let pair: { local: net.Socket; remote: net.Socket };
+		try {
+			pair = await connectLoopbackPair();
+		} catch (err) {
+			this._logError(`Could not create a loopback socket for the extension host`);
+			this._logService.error(err);
+			connectionData.socket.end();
+			return;
+		}
+
+		// The proxy unwraps any WebSocket framing and writes the initial data chunk itself.
+		const msg: IExtHostSocketMessage = {
+			type: 'VSCODE_EXTHOST_IPC_SOCKET',
+			initialDataChunk: '',
+			skipWebSocketFrames: true,
+			permessageDeflate: false,
+			inflateBytes: ''
+		};
+		try {
+			await new Promise<void>((resolve, reject) => {
+				extensionHostProcess.send(msg, pair.remote, err => err ? reject(err) : resolve());
+			});
+		} catch (err) {
+			this._logError(`Could not pass the loopback socket to the extension host`);
+			this._logService.error(err);
+			pair.local.destroy();
+			pair.remote.destroy();
+			connectionData.socket.end();
+			return;
+		}
+
+		// The client may have disconnected while the extension host was starting or the pair was
+		// set up. The proxy would then never see that, and the extension host would wait on an
+		// open socket: close its end instead, so that its reconnection grace time starts.
+		if (connectionData.isSocketClosed()) {
+			this._log(`The client disconnected before its connection reached the extension host.`);
+			pair.local.destroy();
+			connectionData.socket.dispose();
+			return;
+		}
+
+		pair.local.setNoDelay(true);
+		this._pipeSockets(pair.local, connectionData);
 	}
 
 	public shortenReconnectionGraceTimeIfNecessary(): void {
@@ -260,16 +327,7 @@ export class ExtensionHostConnection extends Disposable {
 			const env = await buildUserEnvironment(startParams.env, true, startParams.language, this._environmentService, this._logService, this._configurationService);
 			removeDangerousEnvVariables(env);
 
-			let extHostNamedPipeServer: net.Server | null;
-
-			if (this._canSendSocket) {
-				writeExtHostConnection(new SocketExtHostConnection(), env);
-				extHostNamedPipeServer = null;
-			} else {
-				const { namedPipeServer, pipeName } = await this._listenOnPipe();
-				writeExtHostConnection(new IPCExtHostConnection(pipeName), env);
-				extHostNamedPipeServer = namedPipeServer;
-			}
+			writeExtHostConnection(new SocketExtHostConnection(), env);
 
 			const opts = {
 				env,
@@ -312,21 +370,14 @@ export class ExtensionHostConnection extends Disposable {
 				this._cleanResources();
 			});
 
-			if (extHostNamedPipeServer) {
-				extHostNamedPipeServer.on('connection', (socket) => {
-					extHostNamedPipeServer.close();
-					this._pipeSockets(socket, this._connectionData!);
-				});
-			} else {
-				const messageListener = (msg: IExtHostReadyMessage) => {
-					if (msg.type === 'VSCODE_EXTHOST_IPC_READY') {
-						this._extensionHostProcess!.removeListener('message', messageListener);
-						this._sendSocketToExtensionHost(this._extensionHostProcess!, this._connectionData!);
-						this._connectionData = null;
-					}
-				};
-				this._extensionHostProcess.on('message', messageListener);
-			}
+			const messageListener = (msg: IExtHostReadyMessage) => {
+				if (msg.type === 'VSCODE_EXTHOST_IPC_READY') {
+					this._extensionHostProcess!.removeListener('message', messageListener);
+					this._sendSocketToExtensionHost(this._extensionHostProcess!, this._connectionData!);
+					this._connectionData = null;
+				}
+			};
+			this._extensionHostProcess.on('message', messageListener);
 
 		} catch (error) {
 			this._logError(`Failed to start extension host process`);
@@ -334,19 +385,69 @@ export class ExtensionHostConnection extends Disposable {
 			this._cleanResources();
 		}
 	}
+}
 
-	private _listenOnPipe(): Promise<{ pipeName: string; namedPipeServer: net.Server }> {
-		return new Promise<{ pipeName: string; namedPipeServer: net.Server }>((resolve, reject) => {
-			const pipeName = createRandomIPCHandle();
+/**
+ * Connects a TCP socket pair over 127.0.0.1. The accepted end (`remote`) starts paused, so
+ * nothing is read from it before it is passed to another process. Only our own connection
+ * is accepted: anything else that reaches the ephemeral port first is closed.
+ */
+export function connectLoopbackPair(): Promise<{ local: net.Socket; remote: net.Socket }> {
+	return new Promise((resolve, reject) => {
+		const server = net.createServer({ pauseOnConnect: true });
+		const pending: net.Socket[] = [];
+		let local: net.Socket | undefined;
+		let connected = false;
+		let settled = false;
 
-			const namedPipeServer = net.createServer();
-			namedPipeServer.on('error', reject);
-			namedPipeServer.listen(pipeName, () => {
-				namedPipeServer?.removeListener('error', reject);
-				resolve({ pipeName, namedPipeServer });
+		function settle(): void {
+			settled = true;
+			clearTimeout(timeout);
+			server.close();
+		}
+		function fail(err: Error): void {
+			if (settled) {
+				return; // later errors on `local` are handled by whoever uses it
+			}
+			settle();
+			local?.destroy();
+			pending.forEach(socket => socket.destroy());
+			reject(err);
+		}
+		function tryMatch(): void {
+			if (!connected || !local || settled) {
+				return;
+			}
+			for (const socket of pending.splice(0)) {
+				if (!settled && socket.remotePort === local.localPort && socket.remoteAddress === local.localAddress) {
+					settle();
+					resolve({ local, remote: socket });
+				} else {
+					socket.destroy();
+				}
+			}
+		}
+
+		const timeout = setTimeout(() => fail(new Error('Timed out connecting a loopback socket pair')), 10000);
+		server.on('error', fail);
+		server.on('connection', socket => {
+			if (settled) {
+				socket.destroy();
+				return;
+			}
+			pending.push(socket);
+			tryMatch();
+		});
+		server.listen(0, '127.0.0.1', () => {
+			const { port } = server.address() as net.AddressInfo;
+			local = net.createConnection({ host: '127.0.0.1', port });
+			local.on('error', fail);
+			local.once('connect', () => {
+				connected = true;
+				tryMatch();
 			});
 		});
-	}
+	});
 }
 
 function readCaseInsensitive(env: { [key: string]: string | undefined }, key: string): string | undefined {
