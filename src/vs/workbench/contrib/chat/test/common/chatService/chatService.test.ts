@@ -664,6 +664,53 @@ suite('ChatService', () => {
 		}
 	}
 
+	test('only the retry passes the original request ID for replacement', async () => {
+		const invoke = spy(chatAgentService, 'invokeAgent');
+		testDisposables.add(toDisposable(() => invoke.restore()));
+		const service = createChatService();
+		const model = testDisposables.add(startSessionModel(service)).object;
+		const sent = await service.sendRequest(model.sessionResource, 'original');
+		ChatSendResult.assertSent(sent);
+		await sent.data.responseCompletePromise;
+		const original = model.getRequests()[0];
+		await service.resendRequest(original);
+		const followUp = await service.sendRequest(model.sessionResource, 'follow up');
+		ChatSendResult.assertSent(followUp);
+		await followUp.data.responseCompletePromise;
+
+		assert.deepStrictEqual(invoke.getCalls().map(call => call.args[1].replacedRequestIds), [undefined, [original.id], undefined]);
+	});
+
+	for (const edit of [false, true]) {
+		test(`an Agent Host retry after activation fails replaces only the original host turns (edit: ${edit})`, async () => {
+			const sessionType = 'remote-test-copilot';
+			const sessions = new MockChatSessionsService();
+			sessions.setContributions([{ type: sessionType, name: 'Remote', displayName: 'Remote', description: '', agentHostProviderId: 'copilot' }]);
+			testDisposables.add(sessions.registerChatSessionContentProvider(sessionType, {
+				provideChatSessionContent: async resource => ({ sessionResource: resource, history: [], onWillDispose: Event.None, dispose() { } }),
+			}));
+			instantiationService.stub(IChatSessionsService, sessions);
+			const extensions = new TestExtensionService();
+			instantiationService.stub(IExtensionService, extensions);
+			const service = createChatService();
+			const model = await getOrRestoreModel(service, URI.from({ scheme: sessionType, path: '/retry' }));
+			assert.ok(model);
+			const activate = stub(extensions, 'activateByEvent').resolves();
+			testDisposables.add(toDisposable(() => activate.restore()));
+			activate.onFirstCall().rejects(new Error('Agent unavailable'));
+			const invoke = spy(chatAgentService, 'invokeAgent');
+			testDisposables.add(toDisposable(() => invoke.restore()));
+
+			const sent = await service.sendRequest(model.sessionResource, 'new prompt', { replacedRequestIds: edit ? ['original'] : undefined });
+			ChatSendResult.assertSent(sent);
+			await sent.data.responseCompletePromise;
+			const failed = model.getRequests()[0];
+			assert.strictEqual(failed.response?.result?.errorDetails?.message, 'Agent unavailable');
+			await service.resendRequest(failed);
+			assert.deepStrictEqual(invoke.getCalls().map(call => call.args[1].replacedRequestIds), [edit ? ['original'] : []]);
+		});
+	}
+
 	test('acceptance counts submissions once, not rejections, system messages, retries or queue drains', async () => {
 		const service = createChatService();
 		const model = startSessionModel(service).object;

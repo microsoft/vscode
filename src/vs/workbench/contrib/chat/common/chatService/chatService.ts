@@ -2163,6 +2163,35 @@ export interface IRemotePendingRequest {
 	readonly systemInitiatedLabel?: string;
 }
 
+/** A model can outlive its connection handler. An empty target list identifies a local request with no host turn. */
+const pendingAgentHostRequests = new WeakMap<IChatModel, Map<string, readonly string[]>>();
+
+export function getPendingAgentHostRequests(model: IChatModel): Map<string, readonly string[]> {
+	let pending = pendingAgentHostRequests.get(model);
+	if (!pending) {
+		pending = new Map();
+		pendingAgentHostRequests.set(model, pending);
+	}
+	return pending;
+}
+
+/** Record the original host targets before preparation can fail, even if a retry replaces another unsent request. */
+export function trackAgentHostRequest(model: IChatModel, requestId: string, replacedRequestIds: readonly string[] | undefined): readonly string[] | undefined {
+	const pending = getPendingAgentHostRequests(model);
+	const targets = replacedRequestIds?.flatMap(id => pending.get(id) ?? id);
+	if (pending.size && replacedRequestIds?.length) {
+		// A disabled checkpoint can still be part of a subsequent attempt if preparation fails.
+		const disabled = new Set(model.editingSession?.requestDisablement.get().map(item => item.requestId));
+		for (const id of replacedRequestIds) {
+			if (!disabled.has(id)) {
+				pending.delete(id);
+			}
+		}
+	}
+	pending.set(requestId, targets ?? []);
+	return targets;
+}
+
 export interface IChatSendRequestOptions {
 	/**
 	 * Invoked after a silent slash command has completed successfully. This is
@@ -2186,6 +2215,8 @@ export interface IChatSendRequestOptions {
 	locationData?: IChatLocationData;
 	parserContext?: IChatParserContext;
 	attempt?: number;
+	/** Requests explicitly removed for this edit or retry, not inferred from the visible history. */
+	replacedRequestIds?: readonly string[];
 	noCommandDetection?: boolean;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	acceptedConfirmationData?: any[];

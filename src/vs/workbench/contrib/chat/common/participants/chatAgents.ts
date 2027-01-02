@@ -138,6 +138,8 @@ export type UserSelectedTools = Record<string, boolean>;
 export interface IChatAgentRequest {
 	sessionResource: URI;
 	requestId: string;
+	/** Requests explicitly replaced by this submission. */
+	replacedRequestIds?: readonly string[];
 	agentId: string;
 	command?: string;
 	message: string;

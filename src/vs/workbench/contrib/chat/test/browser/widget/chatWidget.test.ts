@@ -3582,6 +3582,19 @@ suite('ChatWidget - acceptInput submission', () => {
 		assert.deepStrictEqual({ requests: fixture.chatService.sendRequest.callCount }, { requests: 1 });
 	});
 
+	test('submitting an edit identifies only the requests removed at the checkpoint', async () => {
+		const fixture = createSubmissionWidget();
+		const requests = ['keep', 'edit', 'later'].map(id => upcastPartial<IChatRequestModel>({ id, shouldBeBlocked: constObservable(id !== 'keep') }));
+		Object.defineProperties(fixture.original.model, {
+			getRequests: { value: () => requests },
+			checkpoint: { value: requests[1] },
+			setCheckpoint: { value: () => { } },
+		});
+
+		await fixture.widget.acceptInput();
+		assert.deepStrictEqual(fixture.chatService.sendRequest.firstCall.args[2]?.replacedRequestIds, ['later', 'edit']);
+	});
+
 	for (const scenario of ['latest', 'unchanged', 'fallback', 'older', 'queued', 'rejected', 'composer configuration changed', 'composer model switched back'] as const) {
 		test(`inline edit model selection on resubmit (${scenario})`, async () => {
 			const fixture = createSubmissionWidget();
