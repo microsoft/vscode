@@ -31,7 +31,7 @@ import { ExtensionIdentifier } from '../../../../../platform/extensions/common/e
 
 
 export interface IChatSessionPickerDelegate {
-	readonly onDidChangeOption: Event<IChatSessionProviderOptionItem>;
+	readonly onDidChangeOption: Event<IChatSessionProviderOptionItem | undefined>;
 	getCurrentOption(): IChatSessionProviderOptionItem | undefined;
 	setOption(option: IChatSessionProviderOptionItem): void;
 	getOptionGroup(): IChatSessionProviderOptionGroup | undefined;
