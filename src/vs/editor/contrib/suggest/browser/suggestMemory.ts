@@ -96,8 +96,8 @@ export class LRUMemory extends Memory {
 			return 0;
 		}
 
-		const lineSuffix = model.getLineContent(pos.lineNumber).substr(pos.column - 10, pos.column - 1);
-		if (/\s$/.test(lineSuffix)) {
+		const linePrefix = model.getLineContent(pos.lineNumber).substring(Math.max(0, pos.column - 10), pos.column - 1);
+		if (/\s$/.test(linePrefix)) {
 			return super.select(model, pos, items);
 		}
 
