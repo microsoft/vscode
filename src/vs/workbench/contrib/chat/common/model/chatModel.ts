@@ -1919,7 +1919,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			return;
 		}
 		this._subagentCopilotCredits.set(subagentCallId, copilotCredits);
-		const usage = this._parentUsage ?? { kind: 'usage', promptTokens: 0, completionTokens: 0 };
+		const usage = this._parentUsage ?? { kind: 'usage', promptTokens: 0, completionTokens: 0, contextUsageKnown: false };
 		this._setUsage(this._withSubagentCopilotCredits(usage), false);
 	}
 
@@ -1974,7 +1974,8 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 	}
 
 	private isSameUsage(currentUsage: IChatUsage, usage: IChatUsage): boolean {
-		return currentUsage.promptTokens === usage.promptTokens
+		return currentUsage.actualModelId === usage.actualModelId
+			&& currentUsage.promptTokens === usage.promptTokens
 			&& currentUsage.completionTokens === usage.completionTokens
 			&& currentUsage.outputBuffer === usage.outputBuffer
 			&& currentUsage.copilotCredits === usage.copilotCredits
@@ -1982,8 +1983,10 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			&& currentUsage.sessionCopilotCreditsStatus === usage.sessionCopilotCreditsStatus
 			&& equals(currentUsage.promptTokenDetails, usage.promptTokenDetails)
 			&& equals(currentUsage.contextUsage, usage.contextUsage)
+			&& currentUsage.contextUsageKnown === usage.contextUsageKnown
 			&& equals(currentUsage.latestModelCall, usage.latestModelCall)
-			&& equals(currentUsage.modelTotals, usage.modelTotals);
+			&& equals(currentUsage.modelTotals, usage.modelTotals)
+			&& currentUsage.modelTotalsDirectOnly === usage.modelTotalsDirectOnly;
 	}
 
 	complete(completedAt = Date.now()): void {
@@ -2135,12 +2138,14 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			promptTokenDetails: this.usage?.promptTokenDetails,
 			...(this.usage?.latestModelCall ? { latestModelCall: this.usage.latestModelCall } : {}),
 			...(this.usage?.contextUsage ? { contextUsage: this.usage.contextUsage } : {}),
+			...(this.usage?.contextUsageKnown !== undefined ? { contextUsageKnown: this.usage.contextUsageKnown } : {}),
 			copilotCredits: this.usage?.copilotCredits,
 			modelTotals: this.usage?.modelTotals,
+			modelTotalsDirectOnly: this.usage?.modelTotalsDirectOnly,
 			sessionCopilotCredits: this.usage?.sessionCopilotCredits,
 			sessionCopilotCreditsStatus: this.usage?.sessionCopilotCreditsStatus,
 			elapsedMs: this.elapsedMs ?? (this.completionTimestamp ? Math.max(0, this.completionTimestamp - this.confirmationAdjustedTimestamp.get()) : undefined),
-		} satisfies WithDefinedProps<Omit<ISerializableChatResponseData, 'timestamp' | 'latestModelCall' | 'contextUsage'>> & Pick<ISerializableChatResponseData, 'latestModelCall' | 'contextUsage'>;
+		} satisfies WithDefinedProps<Omit<ISerializableChatResponseData, 'timestamp' | 'latestModelCall' | 'contextUsage' | 'contextUsageKnown'>> & Pick<ISerializableChatResponseData, 'latestModelCall' | 'contextUsage'>;
 	}
 }
 
@@ -2267,8 +2272,10 @@ interface ISerializableChatResponseData {
 	promptTokenDetails?: readonly IChatUsagePromptTokenDetail[];
 	latestModelCall?: IChatUsage['latestModelCall'];
 	contextUsage?: IChatUsage['contextUsage'];
+	contextUsageKnown?: IChatUsage['contextUsageKnown'];
 	copilotCredits?: number;
 	modelTotals?: readonly IChatUsageModelTotal[];
+	modelTotalsDirectOnly?: IChatUsage['modelTotalsDirectOnly'];
 	sessionCopilotCredits?: number;
 	sessionCopilotCreditsStatus?: IChatUsage['sessionCopilotCreditsStatus'];
 	elapsedMs?: number;
@@ -3561,8 +3568,10 @@ export class ChatModel extends Disposable implements IChatModel {
 					promptTokenDetails: raw.promptTokenDetails,
 					latestModelCall: raw.latestModelCall,
 					contextUsage: raw.contextUsage,
+					contextUsageKnown: raw.contextUsageKnown,
 					copilotCredits: raw.copilotCredits,
 					modelTotals: raw.modelTotals,
+					modelTotalsDirectOnly: raw.modelTotalsDirectOnly,
 					sessionCopilotCredits: raw.sessionCopilotCredits,
 					sessionCopilotCreditsStatus: raw.sessionCopilotCreditsStatus,
 				}, raw.completionTokens, raw.lastCallCompletionTokens !== undefined);

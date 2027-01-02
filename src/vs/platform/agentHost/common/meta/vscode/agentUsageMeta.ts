@@ -163,9 +163,10 @@ export interface UsageInfoMeta {
 	 */
 	contextAttribution?: IContextAttributionData;
 	/**
-	 * Per-model token totals accumulated across every model call in the turn,
+	 * Token totals accumulated across every model call in the turn,
 	 * including calls made by subagents and the summarization call a compaction
-	 * performs. Unlike {@link UsageInfo.inputTokens}, which describes only the
+	 * performs. A row without a model is usage whose model was not reported.
+	 * Unlike {@link UsageInfo.inputTokens}, which describes only the
 	 * most recent model call, these are whole-turn sums, so clients can report
 	 * what a completed turn consumed in aggregate.
 	 */
@@ -277,7 +278,7 @@ function readTurnTokenTotals(value: unknown): readonly ITurnTokenTotal[] | undef
 			continue;
 		}
 		const raw = item as Record<string, unknown>;
-		if (typeof raw.model !== 'string' || !raw.model
+		if ((raw.model !== undefined && (typeof raw.model !== 'string' || !raw.model))
 			|| !isTokenCount(raw.inputTokens)
 			|| !isTokenCount(raw.cachedTokens)
 			|| !isTokenCount(raw.outputTokens)
@@ -285,7 +286,7 @@ function readTurnTokenTotals(value: unknown): readonly ITurnTokenTotal[] | undef
 			continue;
 		}
 		totals.push({
-			model: raw.model,
+			...(typeof raw.model === 'string' ? { model: raw.model } : {}),
 			inputTokens: raw.inputTokens,
 			cachedTokens: raw.cachedTokens,
 			outputTokens: raw.outputTokens,

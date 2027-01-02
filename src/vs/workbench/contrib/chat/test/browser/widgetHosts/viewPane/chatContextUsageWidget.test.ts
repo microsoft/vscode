@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
+import { URI } from '../../../../../../../base/common/uri.js';
 import { CancellationToken } from '../../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
@@ -235,6 +236,73 @@ suite('ChatContextUsageWidget', () => {
 			limit: getData()?.totalContextWindow,
 			label: widget.domNode.querySelector('.percentage-label')?.textContent,
 		}, { used: 25_000, limit: 100_000, label: '25%' });
+	});
+
+	test('does not replace context usage with consumption-only token totals', () => {
+		const { widget, getData } = createWidgetWithData();
+		widget.update(createRequest(CONCRETE_MODEL, usageInfoToChatUsage({ inputTokens: 50_000, outputTokens: 4_000 })));
+		// Open the details so `getData()` reads the widget's data; otherwise both
+		// captures below are undefined and the comparison cannot detect a replacement.
+		widget.showDetails();
+		const previousData = getData();
+		widget.update(createRequest(CONCRETE_MODEL, usageInfoToChatUsage({
+			_meta: { turnTokenTotals: [{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }] },
+		})));
+		assert.deepStrictEqual(getData(), previousData);
+		assert.strictEqual(widget.isVisible.get(), true);
+
+		const emptyWidget = createWidget();
+		emptyWidget.update(createRequest(CONCRETE_MODEL, usageInfoToChatUsage({
+			_meta: { turnTokenTotals: [{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }] },
+		})));
+		assert.strictEqual(emptyWidget.isVisible.get(), false);
+	});
+
+	test('clears cached context usage when the chat session changes', () => {
+		const { widget, getData } = createWidgetWithData();
+		const sessionA = { sessionResource: URI.file('/session-a'), get sessionCost() { return 0.5; } } as unknown as IChatRequestModel['session'];
+		const sessionB = { sessionResource: URI.file('/session-b'), get sessionCost() { return 0.6; } } as unknown as IChatRequestModel['session'];
+		const requestFor = (session: IChatRequestModel['session'], usage: IChatUsage | undefined): IChatRequestModel => ({
+			modelId: CONCRETE_MODEL,
+			response: { usage, onDidChange: Event.None, session } as unknown as IChatResponseModel,
+			session,
+		} as unknown as IChatRequestModel);
+
+		widget.update(requestFor(sessionA, usageInfoToChatUsage({ inputTokens: 50_000, outputTokens: 4_000 })));
+		widget.showDetails();
+		assert.ok(getData(), 'expected cached data after the first session reports usage');
+
+		// Switch to another session whose latest response has only consumption totals.
+		widget.update(requestFor(sessionB, usageInfoToChatUsage({
+			_meta: { turnTokenTotals: [{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }] },
+		})));
+		assert.strictEqual(getData(), undefined, 'expected the previous session\'s data to be cleared');
+		assert.strictEqual(widget.isVisible.get(), false);
+	});
+
+	test('refreshes the cached session cost when a response reports only subagent credits', () => {
+		const { widget, getData } = createWidgetWithData();
+		let cost = 0.5;
+		const changed = store.add(new Emitter<void>());
+		const session = { get sessionCost() { return cost; } } as unknown as IChatRequestModel['session'];
+		const response = {
+			usage: usageInfoToChatUsage({ inputTokens: 50_000, outputTokens: 4_000 }),
+			onDidChange: changed.event,
+			session,
+		} as unknown as IChatResponseModel;
+		widget.update({ modelId: CONCRETE_MODEL, response, session } as unknown as IChatRequestModel);
+		widget.showDetails();
+		assert.strictEqual(getData()?.sessionCost, 0.5);
+
+		// The latest response reports only subagent credits — no new context counters.
+		cost = 0.9;
+		(response as unknown as { usage: IChatUsage | undefined }).usage = usageInfoToChatUsage({
+			_meta: { turnTokenTotals: [{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }] },
+		});
+		changed.fire();
+
+		assert.strictEqual(getData()?.sessionCost, 0.9, 'expected the cached cost to refresh');
+		assert.strictEqual(getData()?.usedTokens, 54_000, 'expected the previous context counters to be retained');
 	});
 
 	for (const { name, limits } of [

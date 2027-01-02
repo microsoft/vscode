@@ -496,14 +496,20 @@ export function getVisibleCompletedResponseItemCount(nodes: ReadonlyArray<Node>)
  * carries a footer label with exact counts but no completion time, since the
  * verbose footer already includes it in its accessible name.
  */
-export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTotal[] | undefined, completedAt?: number): { readonly markdown: MarkdownString; readonly markdownNotSupportedFallback: string; readonly footerAriaLabel: string } | undefined {
+export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTotal[] | undefined, completedAt?: number, directOnly = false): { readonly markdown: MarkdownString; readonly markdownNotSupportedFallback: string; readonly footerAriaLabel: string } | undefined {
 	if (!modelTotals?.length) {
 		return undefined;
 	}
 
 	const title = localize('chat.responseTokenStats.title', "Response details");
+	const directOnlyWarning = directOnly
+		? localize('chat.responseTokenStats.directOnly', "Totals cover this response's own calls only; descendant subagent usage is not included.")
+		: undefined;
 	const markdown = new MarkdownString();
 	markdown.appendMarkdown(`**${escapeMarkdownSyntaxTokens(title)}**\n\n`);
+	if (directOnlyWarning) {
+		markdown.appendMarkdown(`${escapeMarkdownSyntaxTokens(directOnlyWarning)}\n\n`);
+	}
 
 	const formatInputTokens = (count: number | string) => localize('chat.responseTokenStats.input', "Input tokens: {0}", count);
 	const formatOutputTokens = (count: number | string) => localize('chat.responseTokenStats.output', "Output tokens: {0}", count);
@@ -517,7 +523,9 @@ export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTo
 	}
 
 	for (const total of modelTotals) {
-		const model = localize('chat.responseTokenStats.model', "Model: {0}", total.model);
+		const model = total.model
+			? localize('chat.responseTokenStats.model', "Model: {0}", total.model)
+			: localize('chat.responseTokenStats.unattributed', "Model not reported");
 		const input = formatInputTokens(formatTokenCount(total.inputTokens));
 		markdown.appendMarkdown(`${escapeMarkdownSyntaxTokens(model)}\n\n`);
 		markdown.appendMarkdown(`- ${escapeMarkdownSyntaxTokens(input)}\n`);
@@ -537,8 +545,8 @@ export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTo
 		markdown.appendMarkdown('\n');
 	}
 
-	const footerAriaLabel = [title, ...tokenDetailsAriaParts].join('. ');
-	const markdownNotSupportedFallback = [title, completed, ...tokenDetailsAriaParts].filter(value => value !== undefined).join('. ');
+	const footerAriaLabel = [title, directOnlyWarning, ...tokenDetailsAriaParts].filter(value => value !== undefined).join('. ');
+	const markdownNotSupportedFallback = [title, directOnlyWarning, completed, ...tokenDetailsAriaParts].filter(value => value !== undefined).join('. ');
 	return { markdown, markdownNotSupportedFallback, footerAriaLabel };
 }
 
@@ -2248,7 +2256,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			// whose provider reports no totals get no hover rather than an empty one.
 			const tokenStats = isResponseVM(element)
 				&& !rendersInlineSystemNotificationTiming
-				? formatResponseTokenStats(element.model.usage?.modelTotals, element.model.completionTimestamp)
+				? formatResponseTokenStats(element.model.usage?.modelTotals, element.model.completionTimestamp, element.model.usage?.modelTotalsDirectOnly)
 				: undefined;
 			const responseStats = this.configService.getValue<ChatResponseStats>(ChatConfiguration.ResponseStats);
 			const workingTime = isResponseVM(element) && !rendersInlineSystemNotificationTiming && element.isComplete

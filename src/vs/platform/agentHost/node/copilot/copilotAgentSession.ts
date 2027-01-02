@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
+import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, readUsageInfoMeta, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import type { ILocalTurnExecution } from '../../common/localModel.js';
 import type { ILocalModelDirectRequestWait } from './localModelBridge/localModelProvider.js';
 import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, NextActionPredictionOptions, NextActionPredictionSnapshot, MessageSource, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
@@ -449,6 +449,8 @@ interface ICopilotActiveToolCall {
 	readonly contributor: ToolCallContributor | undefined;
 	readonly intention: string | undefined;
 	readonly autoTier: AutoTierSnapshot;
+	/** The model attributed to this subagent when the tool starts. */
+	readonly subagentModel: string | undefined;
 	/** The HydraFusion model (`hydrafusion` or `hydrafusion-max`) that routed this call, when the runtime attributed it to one. */
 	readonly fusionModel: string | undefined;
 	/** The concrete model the runtime attributed this call to within a HydraFusion phase. */
@@ -1164,6 +1166,26 @@ interface UsageContext {
 	cost?: number;
 }
 
+interface PendingCompactionUsage extends UsageContext {
+	readonly identity: string;
+	readonly turnId?: string;
+	/** The compaction attempt that was current when this report was recorded. */
+	readonly attemptId?: string;
+	readonly copilotNanoAiu?: number;
+	/** Pending token counters kept per call until the completion is reconciled. */
+	readonly modelUsages?: readonly UsageContext[];
+}
+
+/**
+ * Result of consuming pending compaction usage: the merged usage, an ownership
+ * ambiguity that must quarantine the completion instead of falling back to the
+ * current turn, or no pending records.
+ */
+type TakePendingCompactionUsageResult =
+	| { readonly kind: 'usage'; readonly usage: PendingCompactionUsage }
+	| { readonly kind: 'ambiguous' }
+	| { readonly kind: 'none' };
+
 /** Which SDK source produced an MCP lifecycle log record. */
 type McpLifecycleOrigin = 'statusChanged' | 'inventory';
 
@@ -1190,15 +1212,22 @@ function getEffectiveMcpServerEnablement(enabled: boolean | undefined, status: S
 }
 
 class DirectUsageAccumulator {
-	private readonly _tokenTotalsByModel = new Map<string, Mutable<ITurnTokenTotal>>();
+	private readonly _tokenTotalsByModel = new Map<string | undefined, Mutable<ITurnTokenTotal>>();
 	private _copilotNanoAiu: number | undefined;
 
-	add(model: string | undefined, tokens: UsageContext, copilotNanoAiu: number | undefined): void {
-		if (model) {
-			let total = this._tokenTotalsByModel.get(model);
+	add(model: string | undefined, tokens: UsageContext, copilotNanoAiu: number | undefined, includeUnattributed = false): void {
+		if (includeUnattributed && !hasValidTokenCounter(tokens)) {
+			if (typeof copilotNanoAiu === 'number') {
+				this._copilotNanoAiu = (this._copilotNanoAiu ?? 0) + copilotNanoAiu;
+			}
+			return;
+		}
+		const tokenModel = model || undefined;
+		if (tokenModel || includeUnattributed) {
+			let total = this._tokenTotalsByModel.get(tokenModel);
 			if (!total) {
-				total = { model, inputTokens: 0, cachedTokens: 0, outputTokens: 0 };
-				this._tokenTotalsByModel.set(model, total);
+				total = { ...(tokenModel ? { model: tokenModel } : {}), inputTokens: 0, cachedTokens: 0, outputTokens: 0 };
+				this._tokenTotalsByModel.set(tokenModel, total);
 			}
 			total.inputTokens += toTokenCount(tokens.inputTokens);
 			total.cachedTokens += toTokenCount(tokens.cacheReadTokens);
@@ -1256,25 +1285,29 @@ class CopilotTurn extends Disposable {
 	 * the turn as a whole consumed rather than just its last call. Subagents may
 	 * run on a different model than the parent, hence the per-model keying.
 	 */
-	private readonly _tokenTotalsByModel = new Map<string, Mutable<ITurnTokenTotal>>();
+	private readonly _tokenTotalsByModel = new Map<string | undefined, Mutable<ITurnTokenTotal>>();
 
 	/**
 	 * Folds one model call's token counts into the turn's per-model totals.
-	 * Calls without a model id are ignored: they cannot be attributed, and every
-	 * usage-reporting path this session has carries one.
+	 * Calls without a model id are ignored unless the caller keeps them as
+	 * unattributed usage.
 	 */
-	addTokenTotals(model: string | undefined, tokens: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }): void {
-		this._addTokenTotals(this._tokenTotalsByModel, model, tokens);
+	addTokenTotals(model: string | undefined, tokens: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }, includeUnattributed = false): void {
+		this._addTokenTotals(this._tokenTotalsByModel, model, tokens, includeUnattributed);
 	}
 
-	private _addTokenTotals(totals: Map<string, Mutable<ITurnTokenTotal>>, model: string | undefined, tokens: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }): void {
-		if (!model) {
+	private _addTokenTotals(totals: Map<string | undefined, Mutable<ITurnTokenTotal>>, model: string | undefined, tokens: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }, includeUnattributed: boolean): void {
+		if (includeUnattributed && !hasValidTokenCounter(tokens)) {
 			return;
 		}
-		let total = totals.get(model);
+		const tokenModel = model || undefined;
+		if (!tokenModel && !includeUnattributed) {
+			return;
+		}
+		let total = totals.get(tokenModel);
 		if (!total) {
-			total = { model, inputTokens: 0, cachedTokens: 0, outputTokens: 0 };
-			totals.set(model, total);
+			total = { ...(tokenModel ? { model: tokenModel } : {}), inputTokens: 0, cachedTokens: 0, outputTokens: 0 };
+			totals.set(tokenModel, total);
 		}
 		total.inputTokens += toTokenCount(tokens.inputTokens);
 		total.cachedTokens += toTokenCount(tokens.cacheReadTokens);
@@ -1291,7 +1324,7 @@ class CopilotTurn extends Disposable {
 		return this._cloneTokenTotals(this._tokenTotalsByModel);
 	}
 
-	private _cloneTokenTotals(totals: ReadonlyMap<string, ITurnTokenTotal> | undefined): readonly ITurnTokenTotal[] | undefined {
+	private _cloneTokenTotals(totals: ReadonlyMap<string | undefined, ITurnTokenTotal> | undefined): readonly ITurnTokenTotal[] | undefined {
 		return totals?.size
 			? [...totals.values()].map(total => ({ ...total }))
 			: undefined;
@@ -1819,12 +1852,30 @@ export class CopilotAgentSession extends Disposable {
 	private _hasSentTurn = false;
 	private _completedTurnHistory: Promise<boolean> | undefined;
 	private readonly _subagentObservedTokenUsage = new LRUCache<string, ObservedTokenUsage>(256);
+	/** Retains token-accounting owners even when a child attempt is not yet routable to a tool call. */
+	private readonly _compactionAccountingTurnIds = new LRUCache<string, { readonly turnId: string | undefined }>(200);
 	private readonly _observedUsageEventIds = new Set<string>();
+	/** Compaction usage events are reconciled with their completion payload before token totals are updated. */
+	private readonly _pendingCompactionUsageByToolCallId = new Map<string | undefined, PendingCompactionUsage[]>();
+	private readonly _pendingCompactionUsageByAgentId = new Map<string, PendingCompactionUsage[]>();
+	/** The compaction attempt currently owning each usage owner, so pending reports
+	 * can be scoped to the attempt whose completion consumes them. */
+	private readonly _currentCompactionAttemptByOwner = new Map<string | undefined, string>();
+	/** Root compaction owners survive turn cancellation until their completion arrives. */
+	private readonly _pendingRootCompactionOwners: { readonly attemptId?: string; readonly turnId?: string }[] = [];
+	/** Root compaction attempts started and completed, so owners whose completions
+	 * were quarantined as ambiguous can be retired once every attempt finished. */
+	private _rootCompactionOwnerStarts = 0;
+	private _rootCompactionOwnerCompletions = 0;
 	private _resumingTurnAwaitingProviderStart: CopilotTurn | undefined;
 	private _abortingTurn: CopilotTurn | undefined;
 	private _developmentRecoverableError: { readonly turnId: string; remainingFailures: number; readonly totalFailures: number } | undefined;
 	private readonly _developmentErrorInjectionEnabled: boolean;
 	private _dropLateRootTurnEvents = false;
+	/** > 0 while an inline `/compact` history RPC is in flight, so its compaction
+	 * events are accounted even though no provider turn boundary cleared the
+	 * late-event quarantine. */
+	private _inlineCompactionInFlight = 0;
 	/**
 	 * Set when a root `session.error` ends the protocol turn. The SDK still emits
 	 * that failed execution's terminal `session.idle` afterwards, which can arrive
@@ -2379,12 +2430,17 @@ export class CopilotAgentSession extends Disposable {
 	private _localModelTurn: { readonly turnId: string; readonly generation: number } | undefined;
 	/** The last root-scope usage reported for a turn; the attribution is merged into it (`ChatUsage` replaces usage). */
 	private _lastRootUsage: { readonly turnId: string; readonly usage: UsageInfo } | undefined;
+	/** The last usage emitted for the root scope, carried into later emissions so
+	 * top-level counters and metadata survive between reports. */
+	private _lastParentUsage: UsageInfo | undefined;
+	private _lastParentUsageTurnId: string | undefined;
 	/** The session's selected model id, for usage accounting of bound direct chats. */
 	private _localModelSelection: string | undefined;
 	private _workingDirectoryMutationInProgress = false;
 	private _requiresRestartAfterWorkingDirectoryChange = false;
 	private _requiresRestartAfterModelChange = false;
 	private _requiresRestartAfterTelemetryRevocation = false;
+	private _rootContextAttributionGeneration = 0;
 	private _requiresRestartAfterProjectExtensionRevocation = false;
 	private readonly _slashCommandProvider: CopilotSlashCommandProvider;
 	/** Last agent mode pushed to the SDK via {@link applyMode}, to elide redundant `rpc.mode.set` calls. */
@@ -3751,6 +3807,199 @@ export class CopilotAgentSession extends Disposable {
 		}
 	}
 
+	private _recordCompactionUsage(parentToolCallId: string | undefined, agentId: string | undefined, turnId: string | undefined, eventId: string, apiCallId: string | undefined, usage: UsageContext, copilotNanoAiu: number | undefined): void {
+		const identity = apiCallId ? `api:${apiCallId}` : `event:${eventId}`;
+		const attemptId = this._currentCompactionAttemptByOwner.get(agentId ?? parentToolCallId);
+		const recordIn = <TKey extends string | undefined>(recordsById: Map<TKey, PendingCompactionUsage[]>, id: TKey): void => {
+			const records = recordsById.get(id) ?? [];
+			if (records.some(record => record.identity === identity)) {
+				return;
+			}
+			records.push({ identity, turnId, ...usage, ...(attemptId !== undefined ? { attemptId } : {}), ...(copilotNanoAiu !== undefined ? { copilotNanoAiu } : {}) });
+			if (records.length > 32) {
+				records.shift();
+			}
+			if (!recordsById.has(id) && recordsById.size >= 64) {
+				recordsById.delete(recordsById.keys().next().value!);
+			}
+			recordsById.set(id, records);
+		};
+		// Keep child records keyed by the SDK agent id even after a tool-call mapping
+		// becomes available. A background child can outlive the root turn that
+		// originally owned its compaction.
+		if (agentId) {
+			recordIn(this._pendingCompactionUsageByAgentId, agentId);
+		} else {
+			recordIn(this._pendingCompactionUsageByToolCallId, parentToolCallId);
+		}
+	}
+
+	/** Root compaction records belong to one turn; child records are keyed by tool call or agent until they can be routed. */
+	private _peekPendingRootCompactionOwner(): { readonly attemptId?: string; readonly turnId?: string } | undefined {
+		return this._pendingRootCompactionOwners.length === 1 ? this._pendingRootCompactionOwners[0] : undefined;
+	}
+
+	/** True when more than one root compaction attempt is pending, so an
+	 * id-less completion cannot be matched to a single owning attempt — even
+	 * when both attempts belong to the same turn, an id-less completion could
+	 * consume the other attempt's pending records. */
+	private _hasAmbiguousPendingRootCompactionOwners(): boolean {
+		return this._pendingRootCompactionOwners.length >= 2;
+	}
+
+	private _takePendingRootCompactionOwner(attemptId?: string): { readonly attemptId?: string; readonly turnId?: string } | undefined {
+		const index = attemptId
+			? this._pendingRootCompactionOwners.findIndex(owner => owner.attemptId === attemptId)
+			: 0;
+		if (index < 0 || index >= this._pendingRootCompactionOwners.length) {
+			return undefined;
+		}
+		this._rootCompactionOwnerCompletions++;
+		return this._pendingRootCompactionOwners.splice(index, 1)[0];
+	}
+
+	private _discardPendingRootCompactionUsage(turnId?: string): void {
+		const records = this._pendingCompactionUsageByToolCallId.get(undefined);
+		if (!records?.length) {
+			return;
+		}
+		if (turnId === undefined) {
+			this._pendingCompactionUsageByToolCallId.delete(undefined);
+			return;
+		}
+		const remaining = records.filter(record => record.turnId !== turnId);
+		if (remaining.length) {
+			this._pendingCompactionUsageByToolCallId.set(undefined, remaining);
+		} else {
+			this._pendingCompactionUsageByToolCallId.delete(undefined);
+		}
+	}
+
+	/**
+	 * Folds the ending turn's pending root compaction reports into its totals before
+	 * the turn ends. Those reports only ever entered the pending map, so discarding
+	 * them would lose counters already reported by `assistant.usage` when the turn
+	 * fails or is cancelled before the compaction completion arrives. The flushed
+	 * records are consumed so neither this nor a later flush can count them again;
+	 * the owning-turn tombstone keeps a later completion from charging the
+	 * replacement turn, and the ended turn's totals are frozen.
+	 */
+	private _flushPendingRootCompactionUsage(turn: CopilotTurn): void {
+		const records = this._pendingCompactionUsageByToolCallId.get(undefined);
+		if (!records?.length) {
+			return;
+		}
+		const flushed = records.filter(record => record.turnId === turn.id);
+		if (!flushed.length) {
+			return;
+		}
+		const remaining = records.filter(record => record.turnId !== turn.id);
+		if (remaining.length) {
+			this._pendingCompactionUsageByToolCallId.set(undefined, remaining);
+		} else {
+			this._pendingCompactionUsageByToolCallId.delete(undefined);
+		}
+		for (const record of flushed) {
+			turn.addTokenTotals(record.model, record, true);
+			turn.directUsage.add(record.model, record, record.copilotNanoAiu, true);
+			turn.observedTokenUsage.add(record.identity, record.model, 'compaction', record);
+			if (typeof record.copilotNanoAiu === 'number' && Number.isFinite(record.copilotNanoAiu) && record.copilotNanoAiu >= 0) {
+				turn.copilotNanoAiu += record.copilotNanoAiu;
+			}
+		}
+		this._emitRootTurnUsage();
+	}
+
+	private _takePendingCompactionUsage(parentToolCallId: string | undefined, turnId: string | undefined, agentId?: string, allowStaleChildOwner = true, compactionAttemptId?: string): TakePendingCompactionUsageResult {
+		// Peek at pending records to detect ambiguous ownership before consuming them.
+		// If multiple turns have pending usage for the same owner and no compaction
+		// attempt ID is available to disambiguate, quarantine by reporting ambiguity
+		// without consuming the records.
+		const records = agentId
+			? this._pendingCompactionUsageByAgentId.get(agentId)
+			: this._pendingCompactionUsageByToolCallId.get(parentToolCallId);
+		if (records?.length && compactionAttemptId === undefined) {
+			const turnIds = new Set(records.map(r => r.turnId).filter(t => t !== undefined));
+			const attemptIds = new Set(records.map(r => r.attemptId).filter((attemptId): attemptId is string => attemptId !== undefined));
+			if (turnIds.size > 1 || attemptIds.size > 1) {
+				return { kind: 'ambiguous' };
+			}
+		}
+		const matchingRecords: PendingCompactionUsage[] = [];
+		const seenIdentities = new Set<string>();
+		const takeMatching = <TKey extends string | undefined>(recordsById: Map<TKey, PendingCompactionUsage[]>, id: TKey): void => {
+			const records = recordsById.get(id);
+			if (!records?.length) {
+				return;
+			}
+			const exactMatches = records.filter(record => record.turnId === turnId);
+			// Without an attempt id, a background child can complete after its root
+			// turn has changed. Its stable agent id still identifies the pending
+			// compaction; consume the oldest owner group rather than charging it to
+			// the replacement root turn.
+			const ownerTurnId = exactMatches.length || !agentId || !allowStaleChildOwner
+				? turnId
+				: records[0].turnId;
+			// A completion that names its attempt consumes only the reports recorded
+			// for that attempt (or before any attempt was tracked); reports of an
+			// overlapping attempt stay pending for their own completion.
+			const matches = records.filter(record => record.turnId === ownerTurnId
+				&& (compactionAttemptId === undefined || record.attemptId === undefined || record.attemptId === compactionAttemptId));
+			if (!matches.length) {
+				return;
+			}
+			for (const record of matches) {
+				if (!seenIdentities.has(record.identity)) {
+					seenIdentities.add(record.identity);
+					matchingRecords.push(record);
+				}
+			}
+			if (matches.length === records.length) {
+				recordsById.delete(id);
+			} else {
+				const matching = new Set(matches);
+				recordsById.set(id, records.filter(record => !matching.has(record)));
+			}
+		};
+		if (agentId) {
+			takeMatching(this._pendingCompactionUsageByAgentId, agentId);
+		} else {
+			takeMatching(this._pendingCompactionUsageByToolCallId, parentToolCallId);
+		}
+		if (!matchingRecords.length) {
+			return { kind: 'none' };
+		}
+		const merged: Mutable<PendingCompactionUsage> = { identity: 'merged', turnId: matchingRecords[0].turnId };
+		const modelUsages: UsageContext[] = [];
+		for (const record of matchingRecords) {
+			if (record.model !== undefined || hasValidTokenCounter(record)) {
+				modelUsages.push({
+					model: record.model,
+					inputTokens: record.inputTokens,
+					outputTokens: record.outputTokens,
+					cacheReadTokens: record.cacheReadTokens,
+				});
+			}
+			if (typeof record.copilotNanoAiu === 'number' && Number.isFinite(record.copilotNanoAiu) && record.copilotNanoAiu >= 0) {
+				merged.copilotNanoAiu = (merged.copilotNanoAiu ?? 0) + record.copilotNanoAiu;
+			}
+		}
+		const perModelUsage = modelUsages;
+		if (perModelUsage.length > 0 && perModelUsage.every(usage => usage.model === perModelUsage[0].model)) {
+			merged.model = perModelUsage[0].model;
+			for (const counter of ['inputTokens', 'outputTokens', 'cacheReadTokens'] as const) {
+				const values = perModelUsage.map(usage => usage[counter]).filter(isValidTokenCounter);
+				if (values.length) {
+					merged[counter] = values.reduce((sum, value) => sum + value, 0);
+				}
+			}
+		}
+		if (perModelUsage.length > 0) {
+			merged.modelUsages = perModelUsage;
+		}
+		return { kind: 'usage', usage: merged };
+	}
+
 	private _observeTokenUsage(parentToolCallId: string | undefined, eventId: string, model: string | undefined, scope: 'direct-model' | 'compaction', tokens: UsageContext, reasoningEffort?: string, apiCallId?: string): void {
 		const recordId = apiCallId ? `api:${apiCallId}` : eventId ? `event:${eventId}` : undefined;
 		const identity = recordId ? `${scope}\0${recordId}` : undefined;
@@ -4018,17 +4267,60 @@ export class CopilotAgentSession extends Disposable {
 		return turn;
 	}
 
-	private _recordCompactionTurn(e: { readonly agentId?: string; readonly data: { readonly compactionAttemptId?: string } }): void {
+	private _recordCompactionTurn(e: { readonly agentId?: string; readonly data: { readonly compactionAttemptId?: string } }, isStart = false): void {
 		const attemptId = e.data.compactionAttemptId;
+		if (isStart && !e.agentId) {
+			const alreadyQueued = attemptId && this._pendingRootCompactionOwners.some(owner => owner.attemptId === attemptId);
+			if (!alreadyQueued) {
+				this._pendingRootCompactionOwners.push({ attemptId, turnId: this._currentTurn.value?.id });
+				this._rootCompactionOwnerStarts++;
+				if (this._pendingRootCompactionOwners.length > 64) {
+					this._pendingRootCompactionOwners.shift();
+				}
+			}
+		}
 		if (!attemptId) {
 			return;
 		}
 		const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
+		// Only a start stamps the owner's current attempt. A completion must
+		// not leave its attempt id behind: a later usage report for a compaction
+		// with no identified start would otherwise be tagged with the stale
+		// attempt and become unconsumable by its own completion.
+		if (isStart) {
+			this._currentCompactionAttemptByOwner.set(e.agentId ?? parentToolCallId, attemptId);
+		}
+		if (!this._compactionAccountingTurnIds.has(attemptId)) {
+			const accountingTurn = parentToolCallId ? this._owningRootTurn(parentToolCallId) : this._currentTurn.value;
+			this._compactionAccountingTurnIds.set(attemptId, { turnId: accountingTurn?.id });
+		}
 		const turn = e.agentId && !parentToolCallId ? undefined : this._owningRootTurn(parentToolCallId);
 		// Subagent compaction currently carries the owning root turnId (not the subagent's remapped turnId),
 		// so omit chatSessionId on subagent compactions rather than pairing a subagent chat hash with a root turnId.
 		const chatIdentity = getTelemetryChatIdentity(this._ownerSessionUri, e.agentId ? undefined : this._chatChannelUri);
 		this.compactionTurnCorrelation.record(attemptId, turn?.id, chatIdentity);
+	}
+
+	/**
+	 * Retires the owner's current-attempt stamp after its compaction completes.
+	 * If another attempt for the same owner is still pending (root compactions
+	 * tracked in `_pendingRootCompactionOwners`), restores the stamp to that
+	 * attempt so subsequent usage reports are tagged correctly.
+	 */
+	private _retireCompactionAttemptOwner(agentId: string | undefined, parentToolCallId: string | undefined): void {
+		const ownerKey = agentId ?? parentToolCallId;
+		if (agentId || parentToolCallId) {
+			// Subagent compactions have no pending-attempt tracker; just clear.
+			this._currentCompactionAttemptByOwner.delete(ownerKey);
+			return;
+		}
+		// Root compaction: restore to a still-pending owner, if any.
+		const pending = this._pendingRootCompactionOwners.find(owner => owner.attemptId !== undefined);
+		if (pending?.attemptId) {
+			this._currentCompactionAttemptByOwner.set(ownerKey, pending.attemptId);
+		} else {
+			this._currentCompactionAttemptByOwner.delete(ownerKey);
+		}
 	}
 
 	private _shouldDropUnmappedSubagentEvent(e: { readonly agentId?: string }, eventName: string): boolean {
@@ -4192,6 +4484,7 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	private _startTurn(turnId: string, senderClientId: string | undefined, clientContext = createUnknownAgentHostClientTelemetryContext(AgentHostClientType.Unknown), providerInitiated = false): void {
+		this._discardPendingRootCompactionUsage();
 		this._reasoningTiming.clear(undefined);
 		this._clearActivity();
 		this._setManagedPluginActivity(undefined);
@@ -4358,6 +4651,44 @@ export class CopilotAgentSession extends Disposable {
 		};
 	}
 
+	/** Emits the root turn's current usage, carrying the last emitted report's
+	 * top-level counters and metadata forward. Preserves the parent turn's own
+	 * model/context tokens: a compaction call's tokens describe the summarization
+	 * request, not the conversation, so they must not replace what is shown. */
+	private _emitRootTurnUsage(trustedRootTurn = false): void {
+		const turnId = this._turnId;
+		const turn = this._currentTurn.value;
+		if (!turnId || !turn) {
+			return;
+		}
+		const parentCopilotUsage = this._parentCopilotUsageMeta();
+		const turnTokenTotals = turn.tokenTotals;
+		const directTurnTokenTotals = turn.directUsage.tokenTotals;
+		const directNanoAiu = turn.directUsage.copilotNanoAiu;
+		if (!parentCopilotUsage && !turnTokenTotals && !directTurnTokenTotals && directNanoAiu === undefined) {
+			return;
+		}
+		const base = this._lastParentUsageTurnId === turnId ? this._lastParentUsage : undefined;
+		const usage: UsageInfo = {
+			...base,
+			model: base?.model ?? this._lastSeenModelId,
+			_meta: {
+				...(base?._meta ?? {}),
+				...(parentCopilotUsage ? { copilotUsage: parentCopilotUsage } : {}),
+				...(turnTokenTotals ? { turnTokenTotals } : {}),
+				...(directTurnTokenTotals ? { directTurnTokenTotals } : {}),
+				...(directNanoAiu !== undefined ? { directCopilotUsage: { totalNanoAiu: directNanoAiu } } : {}),
+			},
+		};
+		this._lastParentUsage = usage;
+		this._lastParentUsageTurnId = turnId;
+		this._emitAction({
+			type: ActionType.ChatUsage,
+			turnId,
+			usage,
+		}, undefined, trustedRootTurn);
+	}
+
 	/** Reads the SDK's per-source context-window attribution, or `undefined` when unavailable. */
 	private async _readContextAttribution(): Promise<IContextAttributionData | undefined> {
 		let attribution: IContextAttributionData | undefined;
@@ -4382,6 +4713,7 @@ export class CopilotAgentSession extends Disposable {
 		if (!turn) {
 			return;
 		}
+		this._flushPendingRootCompactionUsage(turn);
 		turn.markCompleted();
 		turn.mcpUsage?.complete('success');
 		this._hasCompletedTurn = true;
@@ -4400,6 +4732,7 @@ export class CopilotAgentSession extends Disposable {
 		if (!turn) {
 			return undefined;
 		}
+		this._flushPendingRootCompactionUsage(turn);
 		turn.mcpUsage?.complete('failed');
 		this._reportToolCallDetails(turn, 'failed');
 		this._attributeLocalModelTurn(turn.id);
@@ -4427,6 +4760,10 @@ export class CopilotAgentSession extends Disposable {
 	 */
 	private _clearActiveTurn(preservesFusionState = false): void {
 		const turn = this._currentTurn.value;
+		if (turn && turn.state !== 'completed') {
+			this._flushPendingRootCompactionUsage(turn);
+			this._discardPendingRootCompactionUsage(turn.id);
+		}
 		this._cancelHeldClientToolCalls(false);
 		if (!preservesFusionState) {
 			this._clearPendingFusionEvents();
@@ -5683,6 +6020,13 @@ export class CopilotAgentSession extends Disposable {
 				continue;
 			}
 			this._wrapperDisposables.clear();
+			// A runtime replacement interrupts any in-flight root compaction;
+			// its pending owner and attempt stamps belong to the old runtime and
+			// would only cause spurious ambiguity quarantines on the new one.
+			this._pendingRootCompactionOwners.length = 0;
+			this._rootCompactionOwnerStarts = 0;
+			this._rootCompactionOwnerCompletions = 0;
+			this._currentCompactionAttemptByOwner.clear();
 			this._wrapper = this._wrapperDisposables.add(wrapper);
 			void this._mcpServerLogs.refresh();
 			this._adoptLaunchPermissionMode(wrapper);
@@ -5791,6 +6135,12 @@ export class CopilotAgentSession extends Disposable {
 			await wrapper.disconnect().catch(() => { /* best-effort teardown */ });
 		}
 		this._wrapperDisposables.clear();
+		// The runtime is gone; pending root compaction owners and attempt
+		// stamps from it would only cause spurious ambiguity quarantines.
+		this._pendingRootCompactionOwners.length = 0;
+		this._rootCompactionOwnerStarts = 0;
+		this._rootCompactionOwnerCompletions = 0;
+		this._currentCompactionAttemptByOwner.clear();
 		this._lastAppliedShellInitScripts = undefined;
 		this._registeredShellInitScriptPath = undefined;
 	}
@@ -8195,7 +8545,9 @@ export class CopilotAgentSession extends Disposable {
 				if (!this._canSendTurn(sendingTurn, abortToken)) {
 					return;
 				}
-				const execution = await this._executeSdkOperation(() => measureAgentProviderOperation(stageRecorder, 'command', () => this._wrapper.session.rpc.history.compact()), sendingTurn, abortToken);
+				this._inlineCompactionInFlight++;
+				const execution = await this._executeSdkOperation(() => measureAgentProviderOperation(stageRecorder, 'command', () => this._wrapper.session.rpc.history.compact()), sendingTurn, abortToken)
+					.finally(() => this._inlineCompactionInFlight--);
 				if (execution.kind === 'skipped') {
 					return;
 				}
@@ -9443,6 +9795,10 @@ export class CopilotAgentSession extends Disposable {
 		const abortTarget = abortingTurn ?? resumingTurn;
 		this._abortingTurn = abortTarget;
 		if (abortTarget) {
+			// Fold already-reported compaction usage into the aborting turn
+			// before it is cancelled; discarding here would lose tokens and
+			// credits that the SDK already reported via assistant.usage.
+			this._flushPendingRootCompactionUsage(abortTarget);
 			this._cancelFusionEvents(abortTarget.id);
 		}
 		let droppedBackgroundTaskReads = false;
@@ -12178,6 +12534,7 @@ export class CopilotAgentSession extends Disposable {
 		if (!turn) {
 			return;
 		}
+		this._flushPendingRootCompactionUsage(turn);
 		this._emitAction({ type: ActionType.ChatTurnCancelled, turnId: turn.id, duration: turn.duration });
 		this._clearActiveTurn();
 	}
@@ -13070,6 +13427,9 @@ export class CopilotAgentSession extends Disposable {
 				autoTier: isSubagent
 					? this._committedAutoTierBySubagentToolCallId.get(parentToolCallId)
 					: this._committedAutoTier,
+				subagentModel: isSubagent
+					? this._lastSubagentUsageByToolCallId.get(parentToolCallId)?.model ?? this._autoModeResolvedByToolCallId.get(parentToolCallId)?.chosenModel
+					: undefined,
 				fusionModel: getHydraFusionModel(e.data.fusion?.syntheticModel ?? (this._fusionPhaseToolCallId(e.agentId, e.data.fusion) !== undefined || (parentToolCallId && this._fusionPhases.has(parentToolCallId)) ? this._fusionProgress.syntheticModel : undefined)),
 				fusionSourceModel: getHydraFusionModel(e.data.fusion?.syntheticModel) ? e.data.fusion?.sourceModel || undefined : undefined,
 				meta: undefined,
@@ -13275,7 +13635,7 @@ export class CopilotAgentSession extends Disposable {
 				this._subagents.recordInvocationTurn(e.data.toolCallId, invocationTurnId);
 			}
 			const chatUri = parentToolCallId ? this._subagentChatUri(parentToolCallId) : this._chatChannelUri.toString();
-			const modelId = tracked.fusionSourceModel ?? this._lastSeenModelId;
+			const modelId = tracked.fusionSourceModel ?? (isSubagent ? tracked.subagentModel : this._lastSeenModelId);
 			if (isSubagent && editTurnId === undefined && filePaths.length > 0) {
 				this._logService.trace(`[Copilot:${sessionId}] Storing edit without root turn attribution for subagent tool ${e.data.toolCallId}`);
 			}
@@ -13976,8 +14336,6 @@ export class CopilotAgentSession extends Disposable {
 
 		// Tracks the last parent-scope usage so the async attribution enrichment
 		// can re-emit a complete action (with accumulated credits, quota, etc.).
-		let lastParentUsage: UsageInfo | undefined;
-		let lastParentUsageTurnId: string | undefined;
 		let autoModeResolved: { readonly turnId: string; readonly data: NonNullable<UsageInfoMeta['autoModeResolved']> } | undefined;
 
 		const handleMeteredToolUsage = (e: SessionEventPayload<'tool.execution_complete'>): void => {
@@ -14032,7 +14390,7 @@ export class CopilotAgentSession extends Disposable {
 				if (!turn || this._currentTurn.value !== turn || this._dropLateRootTurnEvents) {
 					return;
 				}
-				const base = lastParentUsageTurnId === turn.id ? lastParentUsage : undefined;
+				const base = this._lastParentUsageTurnId === turn.id ? this._lastParentUsage : undefined;
 				const updated: UsageInfo = {
 					...base,
 					model: base?.model ?? this._lastSeenModelId,
@@ -14044,8 +14402,8 @@ export class CopilotAgentSession extends Disposable {
 						...(turn.directUsage.copilotNanoAiu !== undefined ? { directCopilotUsage: { totalNanoAiu: turn.directUsage.copilotNanoAiu } } : {}),
 					},
 				};
-				lastParentUsage = updated;
-				lastParentUsageTurnId = turn.id;
+				this._lastParentUsage = updated;
+				this._lastParentUsageTurnId = turn.id;
 				this._emitAction({ type: ActionType.ChatUsage, turnId: turn.id, usage: updated });
 			};
 			emitUsage();
@@ -14073,7 +14431,9 @@ export class CopilotAgentSession extends Disposable {
 			if (!e.agentId && this._shouldDropLateRootTurnEvent('session.auto_mode_resolved')) {
 				return;
 			}
-			this._lastSeenModelId = e.data.chosenModel;
+			if (!e.agentId) {
+				this._lastSeenModelId = e.data.chosenModel;
+			}
 			const turnId = this._turnId;
 			this._logService.info(`[Copilot:${sessionId}] Auto mode resolved to ${e.data.chosenModel}${e.data.reasoningBucket ? ` (${e.data.reasoningBucket})` : ''}${formatAutoModeRoutingForLog(e.data)}`);
 			// A subagent's routing is recorded against its tool call, so unlike the
@@ -14117,7 +14477,7 @@ export class CopilotAgentSession extends Disposable {
 				return;
 			}
 			autoModeResolved = { turnId, data: resolved };
-			const priorUsage = lastParentUsageTurnId === turnId ? lastParentUsage : undefined;
+			const priorUsage = this._lastParentUsageTurnId === turnId ? this._lastParentUsage : undefined;
 			const usage: UsageInfo = {
 				...priorUsage,
 				model: e.data.chosenModel,
@@ -14126,8 +14486,8 @@ export class CopilotAgentSession extends Disposable {
 					autoModeResolved: resolved,
 				},
 			};
-			lastParentUsage = usage;
-			lastParentUsageTurnId = turnId;
+			this._lastParentUsage = usage;
+			this._lastParentUsageTurnId = turnId;
 			this._emitAction({
 				type: ActionType.ChatUsage,
 				turnId,
@@ -14136,8 +14496,42 @@ export class CopilotAgentSession extends Disposable {
 		}));
 
 		store.add(wrapper.onUsage(e => {
+			const isSubagentUsage = !!e.agentId || e.data.interactionType === 'conversation-subagent' || e.data.initiator === 'sub-agent';
+			const isCompactionUsage = e.data.interactionType === 'conversation-compaction';
+			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
+			// Child usage without an owner cannot safely be assigned to a replacement turn
+			// while late root events are quarantined after cancellation.
+			if (isSubagentUsage && !parentToolCallId && this._dropLateRootTurnEvents) {
+				this._shouldDropLateRootTurnEvent('assistant.usage', true);
+				return;
+			}
 			this._resumeSubagentForEvent(e);
-			if (!e.agentId && this._shouldDropLateRootTurnEvent('assistant.usage')) {
+			if (!isSubagentUsage && !(isCompactionUsage && this._inlineCompactionInFlight > 0) && this._shouldDropLateRootTurnEvent('assistant.usage')) {
+				return;
+			}
+			if (isCompactionUsage) {
+				// The completion event may omit token counters while still reporting credits.
+				// Keep the usage-event counters until that event arrives so the two payloads
+				// can be merged without counting the same summarization call twice.
+				if (!parentToolCallId && !e.agentId && this._pendingRootCompactionOwners.length > 1) {
+					this._logService.trace(`[Copilot:${sessionId}] Quarantining root compaction usage while multiple attempts are pending`);
+					return;
+				}
+				const copilotUsage = readCopilotUsage(e.data);
+				const pendingRootOwner = isCompactionUsage && !parentToolCallId && !e.agentId
+					? this._peekPendingRootCompactionOwner()
+					: undefined;
+				const turnId = parentToolCallId
+					? this._owningRootTurn(parentToolCallId)?.id ?? this._subagents.getRootTurnId(parentToolCallId)
+					: pendingRootOwner ? pendingRootOwner.turnId : this._currentTurn.value?.id;
+				if (!isSubagentUsage || parentToolCallId || e.agentId) {
+					this._recordCompactionUsage(parentToolCallId, isSubagentUsage ? e.agentId : undefined, turnId, e.id, e.data.apiCallId, {
+						model: e.data.model,
+						inputTokens: e.data.inputTokens,
+						outputTokens: e.data.outputTokens,
+						cacheReadTokens: e.data.cacheReadTokens,
+					}, copilotUsage?.totalNanoAiu);
+				}
 				return;
 			}
 			// Usage events for a subagent's model calls carry the subagent's
@@ -14146,12 +14540,11 @@ export class CopilotAgentSession extends Disposable {
 			// needs only the subagent's own running component total emitted to its
 			// child session (via `parentToolCallId`) for the subagent tool to show
 			// its own cost.
-			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
-			const isUnmappedSubagent = !!e.agentId && !parentToolCallId;
+			const isUnmappedSubagent = isSubagentUsage && !parentToolCallId;
 			if (isUnmappedSubagent) {
 				this._logService.warn(`[Copilot:${sessionId}] Unable to attribute direct assistant.usage for unknown subagent agentId=${e.agentId}; retaining inclusive root usage`);
 			}
-			if (!parentToolCallId && !e.agentId) {
+			if (!parentToolCallId && !isSubagentUsage) {
 				this._promptCacheRefreshGeneration++;
 				if (e.data.model && e.data.cacheExpiresAt) {
 					this._setPromptCacheState({ modelId: e.data.model, cacheExpiresAt: e.data.cacheExpiresAt });
@@ -14168,7 +14561,7 @@ export class CopilotAgentSession extends Disposable {
 			const quotaSnapshots = normalizeQuotaSnapshots((e.data as unknown as Record<string, unknown>).quotaSnapshots);
 			const turn = isUnmappedSubagent ? this._currentTurn.value : this._owningRootTurn(parentToolCallId);
 
-			if (typeof e.data.model === 'string' && e.data.model) {
+			if (!isSubagentUsage && typeof e.data.model === 'string' && e.data.model) {
 				this._lastSeenModelId = e.data.model;
 			}
 
@@ -14195,30 +14588,29 @@ export class CopilotAgentSession extends Disposable {
 
 			// Record the parent agent's own context usage so subagent events
 			// don't overwrite the model/context tokens shown for the parent turn.
-			if (!parentToolCallId && turn) {
+			if (!parentToolCallId && !isSubagentUsage && turn) {
 				turn.parentContextUsage = eventContext;
+				this._rootContextAttributionGeneration++;
 			}
 
 			// Fold this model call into the turn's whole-turn per-model totals.
 			// Done once per event, before the usage objects are built, so a
 			// subagent call counts toward the turn under its own model without
 			// being counted twice by the parent and subagent emits below.
-			turn?.addTokenTotals(eventContext.model, eventContext);
+			turn?.addTokenTotals(eventContext.model, eventContext, true);
 			// Usage identifies calls from every Fusion phase, including review phases with no committed message.
 			const fusion = e.data.fusion;
-			if (turn && !e.agentId && !parentToolCallId && fusion?.phaseId && e.data.apiCallId && e.data.interactionType !== 'conversation-compaction') {
+			if (turn && !isSubagentUsage && !parentToolCallId && fusion?.phaseId && e.data.apiCallId) {
 				const ownerTurnId = this.getFusionTurnId(fusion.fusionId);
 				if (ownerTurnId !== undefined) {
 					this._emitModelCallCompleted(ownerTurnId, e.data.apiCallId);
 				}
 			}
 			const directUsage = isUnmappedSubagent ? undefined : this._directUsageFor(parentToolCallId, true);
-			directUsage?.add(eventContext.model, eventContext, copilotUsage?.totalNanoAiu);
-			const isChildUsage = e.data.interactionType === 'conversation-subagent' || e.data.initiator === 'sub-agent';
-			// Compaction is counted from compaction_complete only; assistant.usage can report the same work.
-			if (!isUnmappedSubagent && (!isChildUsage || parentToolCallId) && e.data.interactionType !== 'conversation-compaction') {
+			directUsage?.add(eventContext.model, eventContext, copilotUsage?.totalNanoAiu, true);
+			if (!isUnmappedSubagent && (!isSubagentUsage || parentToolCallId)) {
 				this._observeTokenUsage(parentToolCallId, e.id, eventContext.model, 'direct-model', eventContext, e.data.reasoningEffort, e.data.apiCallId);
-				if (turn && !e.agentId && !parentToolCallId && e.data.apiCallId) {
+				if (turn && !isSubagentUsage && !parentToolCallId && e.data.apiCallId) {
 					this._telemetryReporter.modelCallUsageCounted({ sdkSessionId: wrapper.sessionId, modelCallId: e.data.apiCallId, usageCountedInTurnId: turn.id });
 				}
 			}
@@ -14288,10 +14680,25 @@ export class CopilotAgentSession extends Disposable {
 			// Parent turn aggregate: a subagent event must not replace the parent
 			// turn's own model/context-token usage, so preserve the parent's context.
 			if (turn) {
-				const parentContext = (parentToolCallId || isUnmappedSubagent) ? (turn.parentContextUsage ?? {}) : eventContext;
-				const parentUsage = buildUsage(parentContext, this._parentCopilotUsageMeta(), true, undefined);
-				lastParentUsage = parentUsage;
-				lastParentUsageTurnId = this._turnId;
+				// Auto Mode can establish the root model before the first root usage event.
+				// Keep that root usage as the fallback when child usage arrives first.
+				const previousParentUsage = this._lastParentUsageTurnId === turn.id ? this._lastParentUsage : undefined;
+				const parentContext = (parentToolCallId || isUnmappedSubagent)
+					? (turn.parentContextUsage ?? previousParentUsage ?? {})
+					: eventContext;
+				const parentUsageBase = buildUsage(parentContext, this._parentCopilotUsageMeta(), true, undefined);
+				const previousParentContextAttribution = readUsageInfoMeta(previousParentUsage).contextAttribution;
+				const parentUsage = (parentToolCallId || isUnmappedSubagent) && previousParentContextAttribution
+					? {
+						...parentUsageBase,
+						_meta: {
+							...(parentUsageBase._meta ?? {}),
+							contextAttribution: previousParentContextAttribution,
+						},
+					}
+					: parentUsageBase;
+				this._lastParentUsage = parentUsage;
+				this._lastParentUsageTurnId = this._turnId;
 				this._emitAction({
 					type: ActionType.ChatUsage,
 					turnId: this._turnId,
@@ -14303,11 +14710,15 @@ export class CopilotAgentSession extends Disposable {
 			// total to its child session. The SDK's session metrics carry no
 			// per-agent breakdown, so this is the only source for it.
 			if (parentToolCallId) {
+				const previousSubagentUsage = this._lastSubagentUsageByToolCallId.get(parentToolCallId);
 				const scopedTotal = directUsage?.copilotNanoAiu;
 				const subagentCopilotUsage = copilotUsage && scopedTotal !== undefined
 					? { ...copilotUsage, totalNanoAiu: scopedTotal }
 					: undefined;
-				const subagentUsage = buildUsage(eventContext, subagentCopilotUsage, false, parentToolCallId);
+				const subagentUsage = {
+					...buildUsage(eventContext, subagentCopilotUsage, false, parentToolCallId),
+					model: eventContext.model || previousSubagentUsage?.model,
+				};
 				this._lastSubagentUsageByToolCallId.set(parentToolCallId, subagentUsage);
 				this._emitAction({
 					type: ActionType.ChatUsage,
@@ -14328,29 +14739,34 @@ export class CopilotAgentSession extends Disposable {
 		// Losing this re-emit to a turn that ended mid-flight costs only the session
 		// total's freshness; the turn's own cost was already reported synchronously.
 		store.add(wrapper.onUsage(async e => {
-			if (!e.agentId && this._shouldDropLateRootTurnEvent('assistant.usage')) {
+			const isSubagentEvent = !!e.agentId || !!this._parentToolCallIdForSubagentEvent(e) || e.data.interactionType === 'conversation-subagent' || e.data.initiator === 'sub-agent';
+			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
+			if (isSubagentEvent && !parentToolCallId && this._dropLateRootTurnEvents) {
+				this._shouldDropLateRootTurnEvent('assistant.usage', true);
+				await this._refreshSessionUsageMetrics();
 				return;
 			}
-			const isSubagentEvent = !!this._parentToolCallIdForSubagentEvent(e);
+			if (!isSubagentEvent && this._shouldDropLateRootTurnEvent('assistant.usage')) {
+				return;
+			}
 			const turnId = this._turnId;
-			// Capture the base usage before the await boundary so concurrent
-			// usage events don't overwrite what we merge into.
-			const baseUsage = lastParentUsageTurnId === turnId ? lastParentUsage : undefined;
-			const usage: UsageInfo = baseUsage ?? {
-				inputTokens: e.data.inputTokens,
-				outputTokens: e.data.outputTokens,
-				model: e.data.model,
-				cacheReadTokens: e.data.cacheReadTokens,
-			};
+			const rootContextUsage = isSubagentEvent ? undefined : this._currentTurn.value?.parentContextUsage;
+			const rootContextAttributionGeneration = this._rootContextAttributionGeneration;
 			await this._refreshSessionUsageMetrics();
 			const attribution = isSubagentEvent ? undefined : await this._readContextAttribution();
 			if (!turnId) {
 				return;
 			}
-			// If the turn changed while we were awaiting, don't pollute the
-			// new turn's state with stale data. Likewise, guard against a newer
-			// usage event having arrived — only enrich if baseUsage is current.
-			if (turnId !== this._turnId || usage !== lastParentUsage || lastParentUsageTurnId !== turnId) {
+			// A child report may replace the aggregate while a root attribution
+			// read is pending. Apply that result to the latest aggregate only if
+			// the root context it describes is still current.
+			if (turnId !== this._turnId || this._lastParentUsageTurnId !== turnId
+				|| (!isSubagentEvent && (this._currentTurn.value?.parentContextUsage !== rootContextUsage
+					|| this._rootContextAttributionGeneration !== rootContextAttributionGeneration))) {
+				return;
+			}
+			const currentUsage = this._lastParentUsage;
+			if (!currentUsage) {
 				return;
 			}
 			const copilotUsage = this._parentCopilotUsageMeta();
@@ -14358,15 +14774,15 @@ export class CopilotAgentSession extends Disposable {
 				return;
 			}
 			const enriched: UsageInfo = {
-				...usage,
+				...currentUsage,
 				_meta: {
-					...(usage._meta ?? {}),
+					...(currentUsage._meta ?? {}),
 					...(copilotUsage ? { copilotUsage } : {}),
 					...(attribution ? { contextAttribution: attribution } : {}),
 				},
 			};
-			lastParentUsage = enriched;
-			lastParentUsageTurnId = turnId;
+			this._lastParentUsage = enriched;
+			this._lastParentUsageTurnId = turnId;
 			this._emitAction({
 				type: ActionType.ChatUsage,
 				turnId,
@@ -14376,7 +14792,7 @@ export class CopilotAgentSession extends Disposable {
 
 		// Attribute each compaction attempt to the turn that owned it when it started, so the
 		// runtime's forwarded compaction telemetry can carry the same turn id as response telemetry.
-		store.add(wrapper.onSessionCompactionStart(e => this._recordCompactionTurn(e)));
+		store.add(wrapper.onSessionCompactionStart(e => this._recordCompactionTurn(e, true)));
 
 		// Compaction (manual `/compact` or automatic) runs its own summarization model call, which the
 		// SDK bills on `session.compaction_complete` rather than as an `assistant.usage` event.
@@ -14386,39 +14802,173 @@ export class CopilotAgentSession extends Disposable {
 		// only, rather than being carried onto whatever runs next and inflating an unrelated
 		// response footer by what is often the session's single most expensive call.
 		store.add(wrapper.onSessionCompactionComplete(async e => {
+			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
+			// A compaction event arriving while an inline `/compact` RPC is in flight
+			// belongs to that command, which runs without a provider turn boundary and
+			// therefore never clears the late-event quarantine itself.
+			const inlineCompactionEvent = !e.agentId && !parentToolCallId && this._inlineCompactionInFlight > 0;
+			if ((!e.agentId || !parentToolCallId) && !inlineCompactionEvent && this._shouldDropLateRootTurnEvent('session.compaction_complete', true)) {
+				if (!e.agentId) {
+					this._takePendingRootCompactionOwner(e.data.compactionAttemptId);
+				}
+				this._retireCompactionAttemptOwner(e.agentId, parentToolCallId);
+				await this._refreshSessionUsageMetrics();
+				return;
+			}
+			// An id-less completion cannot be matched to one attempt while pending
+			// root compactions span multiple turns (e.g. a cancelled attempt
+			// overlapping its replacement). Quarantine it instead of consuming the
+			// oldest owner or charging it to the current turn.
+			if (!e.agentId && !parentToolCallId && !e.data.compactionAttemptId && this._hasAmbiguousPendingRootCompactionOwners()) {
+				this._rootCompactionOwnerCompletions++;
+				if (this._rootCompactionOwnerCompletions >= this._rootCompactionOwnerStarts) {
+					// Every pending attempt has now completed — each quarantined
+					// completion finished one of them — so the stale owners would only
+					// suppress later accounting. Retire them.
+					this._pendingRootCompactionOwners.length = 0;
+					this._rootCompactionOwnerStarts = 0;
+					this._rootCompactionOwnerCompletions = 0;
+				}
+				this._logService.trace(`[Copilot:${sessionId}] Quarantining root compaction completion without an attempt id while multiple attempts are pending`);
+				this._retireCompactionAttemptOwner(e.agentId, parentToolCallId);
+				await this._refreshSessionUsageMetrics();
+				return;
+			}
+			const compactionTokens = e.data.compactionTokensUsed;
+			const attemptOwner = e.data.compactionAttemptId ? this._compactionAccountingTurnIds.get(e.data.compactionAttemptId) : undefined;
 			this._recordCompactionTurn(e);
+			const pendingRootOwner = !e.agentId && !parentToolCallId
+				? this._takePendingRootCompactionOwner(e.data.compactionAttemptId)
+				: undefined;
+			const fallbackTurnId = parentToolCallId
+				? this._owningRootTurn(parentToolCallId)?.id
+				: this._currentTurn.value?.id;
+			const compactionOwnerTurnId = pendingRootOwner
+				? pendingRootOwner.turnId
+				: attemptOwner ? attemptOwner.turnId : fallbackTurnId;
+			const pendingResult = this._takePendingCompactionUsage(parentToolCallId, compactionOwnerTurnId, e.agentId, !attemptOwner && !pendingRootOwner, e.data.compactionAttemptId);
+			if (pendingResult.kind === 'ambiguous') {
+				// The pending records span multiple owning turns and the completion
+				// carries no attempt id to disambiguate them. Skip turn accounting
+				// rather than charging the completion to the current turn.
+				this._logService.trace(`[Copilot:${sessionId}] Quarantining compaction completion with ambiguous pending usage ownership`);
+				await this._refreshSessionUsageMetrics();
+				return;
+			}
+			const pendingCompactionUsage = pendingResult.kind === 'usage' ? pendingResult.usage : undefined;
+			const turnId = pendingRootOwner ? pendingRootOwner.turnId : attemptOwner ? attemptOwner.turnId : pendingCompactionUsage?.turnId ?? fallbackTurnId;
+			const compactionModel = (toolCallId: string | undefined): string | undefined => compactionTokens?.model ?? pendingCompactionUsage?.model ?? (
+				toolCallId
+					? this._lastSubagentUsageByToolCallId.get(toolCallId)?.model ?? this._autoModeResolvedByToolCallId.get(toolCallId)?.chosenModel
+					: e.agentId ? undefined : this._lastSeenModelId
+			);
+			const model = compactionModel(parentToolCallId);
+			const usageContext: UsageContext = {
+				model,
+				inputTokens: preferTokenCounter(compactionTokens?.inputTokens, pendingCompactionUsage?.inputTokens),
+				outputTokens: preferTokenCounter(compactionTokens?.outputTokens, pendingCompactionUsage?.outputTokens),
+				cacheReadTokens: preferTokenCounter(compactionTokens?.cacheReadTokens, pendingCompactionUsage?.cacheReadTokens),
+			};
+			const pendingModelUsages = pendingCompactionUsage?.modelUsages ?? (
+				pendingCompactionUsage && hasValidTokenCounter(pendingCompactionUsage)
+					? [{ model: pendingCompactionUsage.model, inputTokens: pendingCompactionUsage.inputTokens, outputTokens: pendingCompactionUsage.outputTokens, cacheReadTokens: pendingCompactionUsage.cacheReadTokens }]
+					: []
+			);
+			const accountingUsageContexts = [...pendingModelUsages];
+			if (compactionTokens?.model && !hasValidTokenCounter(compactionTokens) && accountingUsageContexts.length === 1 && accountingUsageContexts[0].model === undefined) {
+				accountingUsageContexts[0] = { ...accountingUsageContexts[0], model: compactionTokens.model };
+			}
+			let completionUsage: UsageContext | undefined;
+			let observedCompletionModel: string | undefined;
+			if (hasValidTokenCounter(compactionTokens ?? {})) {
+				// Reconcile completion counters with the matching model only. Pending
+				// calls from other models remain separate instead of being relabelled.
+				const completionModel = compactionTokens?.model
+					?? pendingCompactionUsage?.model
+					?? (pendingModelUsages.length === 1 ? pendingModelUsages[0].model : pendingModelUsages.length === 0 ? model : undefined);
+				// The usage event and the completion can describe one call while only
+				// the completion names its model. Equal counters identify that
+				// restatement, so it is preferred over a same-model row that differs.
+				const restatesCall = (candidate: UsageContext) => hasSameTokenCounters(candidate, compactionTokens ?? {});
+				let matchingIndex = accountingUsageContexts.findIndex(candidate => candidate.model === completionModel && restatesCall(candidate));
+				if (matchingIndex < 0) {
+					matchingIndex = accountingUsageContexts.findIndex(candidate => candidate.model === undefined && restatesCall(candidate));
+				}
+				if (matchingIndex < 0 && completionModel === undefined) {
+					const matchingIndices = accountingUsageContexts
+						.map((candidate, index) => restatesCall(candidate) ? index : -1)
+						.filter(index => index >= 0);
+					if (matchingIndices.length > 0) {
+						// Several pending calls can share the completion's counters; the
+						// completion still restates one of them. Reconcile with the first
+						// match so the existing model attribution is preserved instead of
+						// appending a duplicate token row that inflates the totals.
+						matchingIndex = matchingIndices[0];
+					}
+				}
+				if (matchingIndex < 0) {
+					// Model-only fallback: a partial completion merges into a pending call on
+					// the same model only when none of that call's known counters contradict
+					// the completion's. A conflicting shared counter means a different call,
+					// which stays a separate row instead of having its counters overwritten.
+					matchingIndex = accountingUsageContexts.findIndex(candidate => candidate.model === completionModel && !hasConflictingTokenCounters(candidate, compactionTokens ?? {}));
+				}
+				const previous = matchingIndex >= 0 ? accountingUsageContexts[matchingIndex] : undefined;
+				observedCompletionModel = compactionTokens?.model ?? previous?.model;
+				completionUsage = {
+					model: completionModel ?? previous?.model,
+					inputTokens: preferTokenCounter(compactionTokens?.inputTokens, previous?.inputTokens),
+					outputTokens: preferTokenCounter(compactionTokens?.outputTokens, previous?.outputTokens),
+					cacheReadTokens: preferTokenCounter(compactionTokens?.cacheReadTokens, previous?.cacheReadTokens),
+				};
+				if (matchingIndex >= 0) {
+					accountingUsageContexts[matchingIndex] = completionUsage;
+				} else {
+					accountingUsageContexts.push(completionUsage);
+				}
+			}
+			const compactionCopilotUsage = readCopilotUsage(compactionTokens) ?? (pendingCompactionUsage?.copilotNanoAiu !== undefined
+				? { totalNanoAiu: pendingCompactionUsage.copilotNanoAiu }
+				: undefined);
+			const copilotUsage = e.data.success === false ? undefined : compactionCopilotUsage;
+			const currentTurnId = this._currentTurn.value?.id;
+			const isOwningCurrentTurn = currentTurnId === turnId;
 			const observeUsage = () => {
-				const observedParentToolCallId = this._parentToolCallIdForSubagentEvent(e);
-				if ((!e.agentId || observedParentToolCallId) && !this._dropLateRootTurnEvents) {
-					this._observeTokenUsage(observedParentToolCallId, e.id, e.data.compactionTokensUsed?.model, 'compaction', {
-						inputTokens: e.data.compactionTokensUsed?.inputTokens,
-						outputTokens: e.data.compactionTokensUsed?.outputTokens,
-						cacheReadTokens: e.data.compactionTokensUsed?.cacheReadTokens,
-					});
+				const observedParentToolCallId = parentToolCallId;
+				if ((!e.agentId || observedParentToolCallId) && (e.agentId || isOwningCurrentTurn) && (!this._dropLateRootTurnEvents || inlineCompactionEvent)) {
+					const observedContexts = accountingUsageContexts.length ? accountingUsageContexts : [usageContext];
+					for (let index = 0; index < observedContexts.length; index++) {
+						const context = observedContexts[index];
+						// A display fallback is not evidence of the model that actually
+						// performed a model-less compaction.
+						const observedModel = context === completionUsage
+							? observedCompletionModel
+							: accountingUsageContexts.length > 0
+								? context.model
+								: compactionTokens?.model ?? (pendingModelUsages.length === 1 ? pendingModelUsages[0].model : undefined);
+						this._observeTokenUsage(observedParentToolCallId, `${e.id}:compaction:${index}`, observedModel, 'compaction', context);
+					}
 				}
 			};
-			if (e.data.success === false) {
-				observeUsage();
-				return;
+			if (e.data.success !== false) {
+				this._resumeSubagentForEvent(e);
 			}
-			this._resumeSubagentForEvent(e);
 			observeUsage();
-			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
-			if (e.agentId && !parentToolCallId) {
-				return;
+			if (!e.agentId && !parentToolCallId && (!currentTurnId || isOwningCurrentTurn)) {
+				this._rootContextAttributionGeneration++;
 			}
-			const copilotUsage = readCopilotUsage(e.data.compactionTokensUsed);
-			const turn = this._owningRootTurn(parentToolCallId);
-			const compactionTokens = e.data.compactionTokensUsed;
-			const model = compactionTokens?.model ?? this._lastSeenModelId;
-			const usageContext: UsageContext = {
-				inputTokens: compactionTokens?.inputTokens,
-				outputTokens: compactionTokens?.outputTokens,
-				cacheReadTokens: compactionTokens?.cacheReadTokens,
-			};
-			turn?.addTokenTotals(model, usageContext);
-			const directUsage = this._directUsageFor(parentToolCallId, true);
-			directUsage?.add(model, usageContext, copilotUsage?.totalNanoAiu);
+			const turn = isOwningCurrentTurn ? this._owningRootTurn(parentToolCallId) : undefined;
+			for (const context of accountingUsageContexts) {
+				turn?.addTokenTotals(context.model, context, true);
+			}
+			const directUsage = (!this._dropLateRootTurnEvents || inlineCompactionEvent) && (parentToolCallId || (isOwningCurrentTurn && !e.agentId))
+				? this._directUsageFor(parentToolCallId, true)
+				: undefined;
+			const directUsageContexts = accountingUsageContexts.length ? accountingUsageContexts : [usageContext];
+			for (let index = 0; index < directUsageContexts.length; index++) {
+				const context = directUsageContexts[index];
+				directUsage?.add(context.model, context, index === 0 ? copilotUsage?.totalNanoAiu : undefined, true);
+			}
 			if (turn && copilotUsage) {
 				turn.copilotNanoAiu += copilotUsage.totalNanoAiu;
 			}
@@ -14427,38 +14977,6 @@ export class CopilotAgentSession extends Disposable {
 			// which the reducer drops usage for it — so a compaction whose turn ends
 			// immediately (e.g. one followed by a failing model call) would never be
 			// persisted if this waited.
-			const emitParentUsage = (): string | undefined => {
-				const turnId = this._turnId;
-				const parentCopilotUsage = this._parentCopilotUsageMeta();
-				const turnTokenTotals = this._currentTurn.value?.tokenTotals;
-				const directTurnTokenTotals = this._currentTurn.value?.directUsage.tokenTotals;
-				const directNanoAiu = this._currentTurn.value?.directUsage.copilotNanoAiu;
-				if (!turnId || (!parentCopilotUsage && !turnTokenTotals && !directTurnTokenTotals && directNanoAiu === undefined)) {
-					return undefined;
-				}
-				// Preserve the parent turn's own model/context tokens: the compaction call's tokens describe
-				// the summarization request, not the conversation, so they must not replace what is shown.
-				const base = lastParentUsageTurnId === turnId ? lastParentUsage : undefined;
-				const usage: UsageInfo = {
-					...base,
-					model: base?.model ?? this._lastSeenModelId,
-					_meta: {
-						...(base?._meta ?? {}),
-						...(parentCopilotUsage ? { copilotUsage: parentCopilotUsage } : {}),
-						...(turnTokenTotals ? { turnTokenTotals } : {}),
-						...(directTurnTokenTotals ? { directTurnTokenTotals } : {}),
-						...(directNanoAiu !== undefined ? { directCopilotUsage: { totalNanoAiu: directNanoAiu } } : {}),
-					},
-				};
-				lastParentUsage = usage;
-				lastParentUsageTurnId = turnId;
-				this._emitAction({
-					type: ActionType.ChatUsage,
-					turnId,
-					usage,
-				});
-				return turnId;
-			};
 
 			if (parentToolCallId && directUsage) {
 				const priorUsage = this._lastSubagentUsageByToolCallId.get(parentToolCallId);
@@ -14490,14 +15008,19 @@ export class CopilotAgentSession extends Disposable {
 				}, parentToolCallId);
 			}
 			if (turn) {
-				emitParentUsage();
+				this._emitRootTurnUsage(inlineCompactionEvent);
+			}
+			if (e.data.success === false) {
+				this._retireCompactionAttemptOwner(e.agentId, parentToolCallId);
+				return;
 			}
 			// Then pick up the session-wide total, which also covers a compaction billed
 			// while no turn was active, and re-emit so the widget reflects it.
 			const turnIdBeforeRefresh = this._turnId;
 			if (await this._refreshSessionUsageMetrics() && turnIdBeforeRefresh === this._turnId) {
-				emitParentUsage();
+				this._emitRootTurnUsage(inlineCompactionEvent);
 			}
+			this._retireCompactionAttemptOwner(e.agentId, parentToolCallId);
 		}));
 
 		store.add(wrapper.onReasoningDelta(e => {
@@ -16434,6 +16957,12 @@ export class CopilotAgentSession extends Disposable {
 		store.add(wrapper.onAbort(e => {
 			this._logService.trace(`[Copilot:${sessionId}] Aborted: ${e.data.reason}`);
 			if (!e.agentId) {
+				// Preserve the owning turn long enough to fold already-reported
+				// compaction usage into its totals before cancelling.
+				const abortTurn = this._abortingTurn ?? this._currentTurn.value;
+				if (abortTurn) {
+					this._flushPendingRootCompactionUsage(abortTurn);
+				}
 				this._pendingTaskCompletion = undefined;
 				// A queued turn can start before the runtime acknowledges the abort; the acknowledgement still belongs to the aborted turn.
 				this._cancelFusionEvents(this._abortingTurn?.id);
@@ -16798,6 +17327,34 @@ function readCopilotUsage(raw: unknown): { totalNanoAiu: number } & Record<strin
  */
 function toTokenCount(value: number | undefined): number {
 	return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+function isValidTokenCounter(value: number | undefined): value is number {
+	return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Whether two reports share a token count and disagree on no counter both carry.
+ * A shared cache-read count only qualifies when positive, so two calls that both
+ * read nothing are not treated as one call. */
+function hasSameTokenCounters(first: UsageContext, second: UsageContext): boolean {
+	const isShared = (counter: 'inputTokens' | 'outputTokens' | 'cacheReadTokens') => isValidTokenCounter(first[counter]) && isValidTokenCounter(second[counter]);
+	const sharesCount = isShared('inputTokens') || isShared('outputTokens') || (isShared('cacheReadTokens') && first.cacheReadTokens! > 0);
+	return sharesCount
+		&& (['inputTokens', 'outputTokens', 'cacheReadTokens'] as const).every(counter => !isShared(counter) || first[counter] === second[counter]);
+}
+
+/** Whether two reports carry the same counter with different values, so they cannot describe one call. */
+function hasConflictingTokenCounters(first: UsageContext, second: UsageContext): boolean {
+	return (['inputTokens', 'outputTokens', 'cacheReadTokens'] as const)
+		.some(counter => isValidTokenCounter(first[counter]) && isValidTokenCounter(second[counter]) && first[counter] !== second[counter]);
+}
+
+function preferTokenCounter(primary: number | undefined, fallback: number | undefined): number | undefined {
+	return isValidTokenCounter(primary) ? primary : isValidTokenCounter(fallback) ? fallback : undefined;
+}
+
+function hasValidTokenCounter(tokens: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }): boolean {
+	return [tokens.inputTokens, tokens.outputTokens, tokens.cacheReadTokens].some(isValidTokenCounter);
 }
 
 /**

@@ -163,13 +163,15 @@ export interface IChatUsagePromptTokenDetail {
 }
 
 /**
- * Whole-turn token consumption attributed to a single model. Unlike
+ * Whole-turn token consumption attributed to a model, or unattributed when the
+ * model is unknown. Unlike
  * {@link IChatUsage.promptTokens}, which describes only the most recent model
  * call, these are sums across every model call the response made — including
  * calls made by subagents, which may run on a different model.
  */
 export interface IChatUsageModelTotal {
-	readonly model: string;
+	/** Missing when usage is known but its model could not be identified. */
+	readonly model?: string;
 	readonly inputTokens: number;
 	readonly cachedTokens: number;
 	readonly outputTokens: number;
@@ -177,6 +179,12 @@ export interface IChatUsageModelTotal {
 
 export interface IChatUsage {
 	readonly contextUsage?: { readonly currentTokens: number; readonly tokenLimit: number };
+	/**
+	 * False when this report contains consumption totals but no counters for the
+	 * current context window. Consumers must not interpret the fallback zeroes
+	 * in promptTokens/completionTokens as an empty context.
+	 */
+	readonly contextUsageKnown?: boolean;
 	/** Optional latest-call diagnostics; costs here must not be added as turn totals. */
 	latestModelCall?: {
 		readonly cost?: number;
@@ -205,6 +213,12 @@ export interface IChatUsage {
 	 * Only agent host sessions supply this today.
 	 */
 	modelTotals?: readonly IChatUsageModelTotal[];
+	/**
+	 * True when `modelTotals` falls back to the response's direct usage, which
+	 * excludes descendant subagents. Consumers must not present those totals as
+	 * the complete whole-turn consumption.
+	 */
+	modelTotalsDirectOnly?: boolean;
 	/**
 	 * The whole session's Copilot credit cost as reported by the backend, rather
 	 * than summed from the individual turns. Unlike {@link copilotCredits} this
