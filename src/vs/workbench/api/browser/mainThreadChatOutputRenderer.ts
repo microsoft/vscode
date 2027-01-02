@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VSBuffer } from '../../../base/common/buffer.js';
+import { Event } from '../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../base/common/lifecycle.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
 import { ExtensionIdentifier } from '../../../platform/extensions/common/extensions.js';
@@ -52,6 +53,8 @@ export class MainThreadChatOutputRenderer extends Disposable implements MainThre
 				this._mainThreadWebview.addWebview(webviewHandle, webview, {
 					serializeBuffersForPostMessage: true,
 				});
+
+				Event.once(webview.onDidDispose)(() => this._proxy.$disposeChatOutputWebview(webviewHandle));
 
 				return this._proxy.$renderChatOutput(viewType, mime, VSBuffer.wrap(data), webviewHandle, context, token);
 			},

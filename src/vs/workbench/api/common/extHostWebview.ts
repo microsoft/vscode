@@ -270,7 +270,7 @@ export class ExtHostWebviews extends Disposable implements extHostProtocol.ExtHo
 		this._webviews.delete(handle);
 	}
 
-	private getWebview(handle: extHostProtocol.WebviewHandle): ExtHostWebview | undefined {
+	public getWebview(handle: extHostProtocol.WebviewHandle): ExtHostWebview | undefined {
 		return this._webviews.get(handle);
 	}
 }

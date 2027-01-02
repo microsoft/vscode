@@ -2022,6 +2022,7 @@ export interface IChatOutputRenderContextDto {
 
 export interface ExtHostChatOutputRendererShape {
 	$renderChatOutput(viewType: string, mime: string, valueData: VSBuffer, webviewHandle: string, context: IChatOutputRenderContextDto, token: CancellationToken): Promise<void>;
+	$disposeChatOutputWebview(webviewHandle: string): void;
 }
 
 export interface MainThreadProfileContentHandlersShape {
