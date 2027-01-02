@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Promises } from '../../../../base/common/async.js';
 import { dispose, IDisposable, IReference } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
@@ -281,6 +282,9 @@ export class BulkTextEditSequence {
 
 export class BulkTextEdits {
 
+	// Limit concurrent reads without splitting the workspace edit or its undo element.
+	private static readonly MAX_PARALLEL_MODEL_RESOLVES = 32;
+
 	private readonly _edits = new ResourceMap<ResourceTextEdit[]>();
 
 	constructor(
@@ -325,13 +329,16 @@ export class BulkTextEdits {
 		}
 	}
 
-	private async _createEditsTasks(): Promise<ModelEditTask[]> {
-
-		const tasks: ModelEditTask[] = [];
-		const promises: Promise<any>[] = [];
-
-		for (const [key, edits] of this._edits) {
-			const promise = this._textModelResolverService.createModelReference(key).then(async ref => {
+	private async _createEditsTasks(tasks: ModelEditTask[]): Promise<void> {
+		// Share one iterator so only in-flight resolutions need promises. Exiting
+		// the loop on cancellation or failure closes the iterator for all workers.
+		const pending = this._edits.entries();
+		const resolveNext = async () => {
+			for (const [key, edits] of pending) {
+				if (this._token.isCancellationRequested) {
+					return;
+				}
+				const ref = await this._textModelResolverService.createModelReference(key);
 				let task: ModelEditTask;
 				let makeMinimal = false;
 				if (this._editor?.getModel()?.uri.toString() === ref.object.textEditorModel.uri.toString()) {
@@ -342,10 +349,9 @@ export class BulkTextEdits {
 				}
 				tasks.push(task);
 
-
 				if (!makeMinimal) {
 					edits.forEach(task.addEdit, task);
-					return;
+					continue;
 				}
 
 				// group edits by type (snippet, metadata, or simple) and make simple groups more minimal
@@ -373,13 +379,12 @@ export class BulkTextEdits {
 					}
 				}
 				await makeGroupMoreMinimal(start, i);
+			}
+		};
 
-			});
-			promises.push(promise);
-		}
-
-		await Promise.all(promises);
-		return tasks;
+		// All in-flight references must reach tasks before apply disposes them.
+		const count = Math.min(this._edits.size, BulkTextEdits.MAX_PARALLEL_MODEL_RESOLVES);
+		await Promises.settled(Array.from({ length: count }, resolveNext));
 	}
 
 	private _validateTasks(tasks: ModelEditTask[]): ValidationResult {
@@ -395,9 +400,10 @@ export class BulkTextEdits {
 	async apply(reason?: TextModelEditSource): Promise<readonly URI[]> {
 
 		this._validateBeforePrepare();
-		const tasks = await this._createEditsTasks();
+		const tasks: ModelEditTask[] = [];
 
 		try {
+			await this._createEditsTasks(tasks);
 			if (this._token.isCancellationRequested) {
 				return [];
 			}

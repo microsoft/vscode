@@ -1030,6 +1030,7 @@ export class TextFileEditorModel extends BaseTextEditorModel implements ITextFil
 			const savedContent = this.resolvedContentRetainers > 0 && !this.textEditorModel.isTooLargeForSyncing() ? this.textEditorModel.getValue() : undefined;
 			return this.saveSequentializer.run(versionId, (async () => {
 				try {
+					options.onWillWrite?.();
 					const stat = await this.textFileService.write(lastResolvedFileStat.resource, resolvedTextFileEditorModel.createSnapshot(), {
 						mtime: lastResolvedFileStat.mtime,
 						encoding: this.getEncoding(),

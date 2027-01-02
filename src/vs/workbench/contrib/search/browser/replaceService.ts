@@ -6,7 +6,8 @@
 import * as nls from '../../../../nls.js';
 import { URI } from '../../../../base/common/uri.js';
 import * as network from '../../../../base/common/network.js';
-import { Disposable, IReference } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Iterable } from '../../../../base/common/iterator.js';
 import { IReplaceService } from './replace.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
@@ -20,14 +21,17 @@ import { ITextModel } from '../../../../editor/common/model.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { createTextBufferFactoryFromSnapshot } from '../../../../editor/common/model/textModel.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
+import { IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { IBulkEditService, ResourceTextEdit } from '../../../../editor/browser/services/bulkEditService.js';
 import { Range } from '../../../../editor/common/core/range.js';
 import { EditOperation, ISingleEditOperation } from '../../../../editor/common/core/editOperation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { dirname } from '../../../../base/common/resources.js';
-import { Promises } from '../../../../base/common/async.js';
+import { ResourceSet } from '../../../../base/common/map.js';
+import { Limiter } from '../../../../base/common/async.js';
 import { SaveSourceRegistry } from '../../../common/editor.js';
-import { CellUri, IResolvedNotebookEditorModel } from '../../notebook/common/notebookCommon.js';
+import { INotebookService } from '../../notebook/common/notebookService.js';
+import { CellUri } from '../../notebook/common/notebookCommon.js';
 import { INotebookEditorModelResolverService } from '../../notebook/common/notebookEditorModelResolverService.js';
 import { ISearchTreeFileMatch, isSearchTreeFileMatch, ISearchTreeMatch, FileMatchOrMatch, isSearchTreeMatch } from './searchTreeModel/searchTreeCommon.js';
 import { isIMatchInNotebook } from './notebookSearch/notebookSearchModelBase.js';
@@ -94,10 +98,15 @@ class ReplacePreviewModel extends Disposable {
 	}
 }
 
+type ReplaceSave = (onWillWrite: () => void) => Promise<boolean | undefined>;
+
 export class ReplaceService implements IReplaceService {
 
 	declare readonly _serviceBrand: undefined;
 
+	// Keep disk writes moving without flooding formatters or other save participants.
+	private static readonly MAX_PARALLEL_SAVE_PARTICIPANTS = 16;
+	private static readonly MAX_PARALLEL_SAVES = 128;
 	private static readonly REPLACE_SAVE_SOURCE = SaveSourceRegistry.registerSource('searchReplace.source', nls.localize('searchReplace.source', "Search and Replace"));
 
 	constructor(
@@ -106,7 +115,9 @@ export class ReplaceService implements IReplaceService {
 		@ITextModelService private readonly textModelResolverService: ITextModelService,
 		@IBulkEditService private readonly bulkEditorService: IBulkEditService,
 		@ILabelService private readonly labelService: ILabelService,
-		@INotebookEditorModelResolverService private readonly notebookEditorModelResolverService: INotebookEditorModelResolverService
+		@INotebookEditorModelResolverService private readonly notebookEditorModelResolverService: INotebookEditorModelResolverService,
+		@INotebookService private readonly notebookService: INotebookService,
+		@IFilesConfigurationService private readonly filesConfigurationService: IFilesConfigurationService
 	) { }
 
 	replace(match: ISearchTreeMatch): Promise<any>;
@@ -114,27 +125,101 @@ export class ReplaceService implements IReplaceService {
 	replace(match: FileMatchOrMatch, progress?: IProgress<IProgressStep>, resource?: URI): Promise<any>;
 	async replace(arg: any, progress: IProgress<IProgressStep> | undefined = undefined, resource: URI | null = null): Promise<any> {
 		const edits = this.createEdits(arg, resource);
-		await this.bulkEditorService.apply(edits, { progress });
 
-		const rawTextPromises = edits.map(async e => {
-			if (e.resource.scheme === network.Schemas.vscodeNotebookCell) {
-				const notebookResource = CellUri.parse(e.resource)?.notebook;
-				if (notebookResource) {
-					let ref: IReference<IResolvedNotebookEditorModel> | undefined;
-					try {
-						ref = await this.notebookEditorModelResolverService.resolve(notebookResource);
-						await ref.object.save({ source: ReplaceService.REPLACE_SAVE_SOURCE });
-					} finally {
-						ref?.dispose();
-					}
+		// Save each file once, including notebooks with matches in multiple cells.
+		const files = new ResourceSet();
+		const notebooks = new ResourceSet();
+		for (const { resource } of edits) {
+			if (resource.scheme === network.Schemas.vscodeNotebookCell) {
+				const notebook = CellUri.parse(resource)?.notebook;
+				if (notebook) {
+					notebooks.add(notebook);
 				}
-				return;
 			} else {
-				return this.textFileService.files.get(e.resource)?.save({ source: ReplaceService.REPLACE_SAVE_SOURCE });
+				files.add(resource);
 			}
-		});
+		}
 
-		return Promises.settled(rawTextPromises);
+		const disposables = new DisposableStore();
+		try {
+			// Auto-save can clean a queued model before its explicit save runs format-on-save.
+			for (const target of Iterable.concat(files, notebooks)) {
+				disposables.add(this.filesConfigurationService.disableAutoSave(target));
+			}
+			await this.bulkEditorService.apply(edits, { progress });
+
+			const saves: ReplaceSave[] = [];
+
+			// A queued save must not write edits made after Replace All, or a reopened model.
+			for (const file of files) {
+				const model = this.textFileService.files.get(file);
+				const textModel = model?.textEditorModel;
+				if (model && textModel) {
+					const version = textModel.getVersionId();
+					saves.push(async onWillWrite => {
+						if (model.textEditorModel === textModel && !textModel.isDisposed() && textModel.getVersionId() === version) {
+							return model.save({ source: ReplaceService.REPLACE_SAVE_SOURCE, onWillWrite });
+						}
+						return undefined;
+					});
+				}
+			}
+
+			for (const notebook of notebooks) {
+				const model = this.notebookService.getNotebookTextModel(notebook);
+				const version = model?.versionId;
+				saves.push(async () => {
+					const ref = await this.notebookEditorModelResolverService.resolve(notebook);
+					try {
+						if (!model || (ref.object.notebook === model && model.versionId === version)) {
+							return await ref.object.save({ source: ReplaceService.REPLACE_SAVE_SOURCE });
+						}
+						return undefined;
+					} finally {
+						ref.dispose();
+					}
+				});
+			}
+
+			return await this.saveAll(saves);
+		} finally {
+			disposables.dispose();
+		}
+	}
+
+	private async saveAll(saves: ReplaceSave[]): Promise<(boolean | undefined)[]> {
+		const participants = new Limiter<void>(ReplaceService.MAX_PARALLEL_SAVE_PARTICIPANTS);
+		const pending = saves.entries();
+		const results: (boolean | undefined)[] = [];
+		let firstError: unknown;
+
+		const saveNext = async () => {
+			for (const [index, save] of pending) {
+				try {
+					let result: Promise<boolean | undefined> | undefined;
+					await participants.queue(async () => {
+						const writing = Promise.withResolvers<void>();
+						result = save(writing.resolve);
+						// A skipped, joined or failed save may never start a write.
+						await Promise.race([writing.promise, result]);
+					});
+					results[index] = await result;
+				} catch (error) {
+					firstError ??= error;
+				}
+			}
+		};
+
+		try {
+			const count = Math.min(saves.length, ReplaceService.MAX_PARALLEL_SAVES);
+			await Promise.all(Array.from({ length: count }, saveNext));
+			if (firstError !== undefined) {
+				throw firstError;
+			}
+			return results;
+		} finally {
+			participants.dispose();
+		}
 	}
 
 	async openReplacePreview(element: FileMatchOrMatch, preserveFocus?: boolean, sideBySide?: boolean, pinned?: boolean): Promise<any> {
