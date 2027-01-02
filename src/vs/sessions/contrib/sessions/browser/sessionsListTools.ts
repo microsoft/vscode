@@ -20,9 +20,12 @@ import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actio
 import { CountTokensCallback, ILanguageModelToolsService, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IViewsService } from '../../../../workbench/services/views/common/viewsService.js';
+import { getIconRegistry } from '../../../../platform/theme/common/iconRegistry.js';
+import { getColorRegistry } from '../../../../platform/theme/common/colorUtils.js';
+import { ansiColorMap } from '../../../../workbench/contrib/terminal/common/terminalColorRegistry.js';
 import { SESSIONS_LIST_AGENT_TOOLS_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
-import { getSessionGroupSectionId, ISessionGroupsService } from '../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
+import { getSessionGroupIdOfSection, getSessionGroupSectionId, ISessionGroupsService } from '../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { SESSIONS_LIST_UNGROUPED_PLACEMENT, SessionsList, SessionsListSessionPosition, SessionsListSnapshotNode } from '../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
@@ -46,7 +49,7 @@ const sessionStatusNames: Record<SessionStatus, string> = {
 	[SessionStatus.Error]: 'error',
 };
 
-const sessionsListActions = ['setView', 'createGroup', 'renameGroup', 'deleteGroup', 'moveSessions', 'moveHeader', 'setCollapsed'] as const;
+const sessionsListActions = ['setView', 'createGroup', 'renameGroup', 'setGroupAppearance', 'deleteGroup', 'moveSessions', 'moveHeader', 'setCollapsed'] as const;
 type SessionsListAction = typeof sessionsListActions[number];
 /** Actions that resolve their targets against the composed list rather than only the list's state services. */
 const listReadingActions: ReadonlySet<string> = new Set<SessionsListAction>(['createGroup', 'moveSessions', 'moveHeader', 'setCollapsed']);
@@ -59,6 +62,8 @@ type SessionsListNodeOutput =
 		readonly collapsed: boolean;
 		readonly hidden?: true;
 		readonly comparison?: true;
+		readonly icon?: string;
+		readonly color?: string;
 		readonly children: readonly SessionsListNodeOutput[];
 		readonly omittedSessions?: number;
 	}
@@ -112,6 +117,7 @@ export class ReadSessionsListTool implements IToolImpl {
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@ISessionsProvidersService private readonly sessionsProvidersService: ISessionsProvidersService,
+		@ISessionGroupsService private readonly sessionGroupsService: ISessionGroupsService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 	) { }
 
@@ -123,7 +129,7 @@ export class ReadSessionsListTool implements IToolImpl {
 			icon: Codicon.listTree,
 			displayName: localize('sessionsList.tool.read.displayName', "Read Sessions List"),
 			userDescription: localize('sessionsList.tool.read.userDescription', "Read how the Sessions list is grouped, sorted, filtered, and organized"),
-			modelDescription: `Read the Agents window Sessions list as the user sees it: its view options (grouping, sorting, filters, archived visibility, section capping) and its tree of sections, nested custom groups, and session rows. Use it to find where sessions are and to get the IDs that organizeSessionsList takes before changing the list. Header IDs are stable section IDs: "pinned", "quickchats", "external", "archived" (the Done section), "recent"/"older" when grouped by time, "workspace:<label>", "repository:<owner/name>", "environment:<id>", and "group:<id>" for custom groups. The tree reflects the current filters: sessions they exclude are not listed. Rows and sections that capping hides behind "Show more" are listed with hidden: true. Without headerId, each header lists at most ${MAX_SESSIONS_PER_HEADER} sessions and reports omittedSessions; pass headerId to list every session of one header. The session running this tool is marked current: true. This tool changes nothing.`,
+			modelDescription: `Read the Agents window Sessions list as the user sees it: its view options (grouping, sorting, filters, archived visibility, section capping) and its tree of sections, nested custom groups with their icon and color overrides, and session rows. Use it to find where sessions are and to get the IDs that organizeSessionsList takes before changing the list. Header IDs are stable section IDs: "pinned", "quickchats", "external", "archived" (the Done section), "recent"/"older" when grouped by time, "workspace:<label>", "repository:<owner/name>", "environment:<id>", and "group:<id>" for custom groups. The tree reflects the current filters: sessions they exclude are not listed. Rows and sections that capping hides behind "Show more" are listed with hidden: true. Without headerId, each header lists at most ${MAX_SESSIONS_PER_HEADER} sessions and reports omittedSessions; pass headerId to list every session of one header. The session running this tool is marked current: true. This tool changes nothing.`,
 			source: ToolDataSource.Internal,
 			when: sessionsListToolsWhen,
 			runsInWorkspace: false,
@@ -170,7 +176,7 @@ export class ReadSessionsListTool implements IToolImpl {
 		}
 		const output = {
 			view: this.getViewState(view),
-			tree: tree.map(node => toNodeOutput(node, currentSessionId, headerId === undefined ? MAX_SESSIONS_PER_HEADER : undefined)),
+			tree: tree.map(node => toNodeOutput(node, currentSessionId, headerId === undefined ? MAX_SESSIONS_PER_HEADER : undefined, this.sessionGroupsService)),
 		};
 		return toolResult(output, headerId === undefined
 			? localize('sessionsList.tool.read.result', "Read the Sessions list")
@@ -212,7 +218,7 @@ export class OrganizeSessionsListTool implements IToolImpl {
 			icon: Codicon.listTree,
 			displayName: localize('sessionsList.tool.organize.displayName', "Organize Sessions List"),
 			userDescription: localize('sessionsList.tool.organize.userDescription', "Group, order, filter, and sort the Sessions list"),
-			modelDescription: `Change how the Agents window Sessions list is organized and displayed, as the user can by hand: create, rename, nest, reorder, collapse, and delete custom groups; move sessions into a group, Pinned, archived (Done), or back to their ungrouped section, and reorder them; nest or reorder workspace, repository, and environment sections; and change grouping, sorting, filters, archived visibility, and section capping. Use it whenever the user asks to arrange, group, pin, sort, or filter their sessions. It does not rename, open, or delete sessions.
+			modelDescription: `Change how the Agents window Sessions list is organized and displayed, as the user can by hand: create, rename, customize the icon and color of, nest, reorder, collapse, and delete custom groups; move sessions into a group, Pinned, archived (Done), or back to their ungrouped section, and reorder them; nest or reorder workspace, repository, and environment sections; and change grouping, sorting, filters, archived visibility, and section capping. Use it whenever the user asks to arrange, group, customize, pin, sort, or filter their sessions. It does not rename, open, or delete sessions.
 
 Call readSessionsList first: operations take its header IDs and session IDs. Operations run in order, and later operations can refer to a group created earlier in the same call by its "key". The call stops at the first failing operation; the result reports each operation that ran.
 
@@ -302,11 +308,13 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 				const parent = optionalString(operation, 'parent');
 				const sessions = optionalStringArray(operation, 'sessions');
 				const key = optionalString(operation, 'key');
+				const appearance = readGroupAppearance(operation);
 				if (key !== undefined && keys.has(key)) {
 					throw new SessionsListToolInputError(`Key "${key}" already names a group created in this call.`);
 				}
 				const group = list.addGroup(name, parent === undefined ? undefined : this.resolveHeader(parent, keys));
 				const headerId = getSessionGroupSectionId(group.id);
+				list.setGroupAppearance(headerId, appearance);
 				if (key !== undefined) {
 					keys.set(key, headerId);
 				}
@@ -318,6 +326,14 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 			case 'renameGroup':
 				list.renameGroup(this.resolveHeader(requiredString(operation, 'id'), keys), readName(operation));
 				return undefined;
+			case 'setGroupAppearance': {
+				const appearance = readGroupAppearance(operation);
+				if (appearance.icon === undefined && appearance.color === undefined) {
+					throw new SessionsListToolInputError('Provide "icon" or "color".');
+				}
+				list.setGroupAppearance(this.resolveHeader(requiredString(operation, 'id'), keys), appearance);
+				return undefined;
+			}
 			case 'deleteGroup':
 				await list.deleteGroup(this.resolveHeader(requiredString(operation, 'id'), keys));
 				return undefined;
@@ -479,6 +495,17 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 	}
 }
 
+function readGroupAppearance(operation: Record<string, unknown>): { icon?: string | null; color?: string | null } {
+	const { icon, color } = operation;
+	if (icon !== undefined && icon !== null && (typeof icon !== 'string' || getIconRegistry().getIcon(icon)?.id !== icon)) {
+		throw new SessionsListToolInputError('"icon" must be a registered icon ID or null.');
+	}
+	if (color !== undefined && color !== null && (typeof color !== 'string' || (!/^#[0-9a-f]{6}$/i.test(color) && !Object.hasOwn(ansiColorMap, color) && !getColorRegistry().getColors().some(entry => entry.id === color)))) {
+		throw new SessionsListToolInputError('"color" must be a registered theme color ID, a #rrggbb color, or null.');
+	}
+	return { icon, color };
+}
+
 const organizeInputSchema: IJSONSchema & { type: 'object' } = {
 	type: 'object',
 	properties: {
@@ -494,16 +521,19 @@ const organizeInputSchema: IJSONSchema & { type: 'object' } = {
 						enum: [...sessionsListActions],
 						description: [
 							'setView: change any of grouping, separateGroupsAndWorkspaces, sorting, filters, resetFilters, showArchived, sessionsPerSection, compact, externalSection.',
-							'createGroup: create a group named "name", optionally nested first in "parent" and holding "sessions"; returns its ID. "key" lets later operations refer to it.',
+							'createGroup: create a group named "name", optionally with "icon" and "color", nested first in "parent" and holding "sessions"; returns its ID. "key" lets later operations refer to it.',
 							'renameGroup: rename group "id" to "name".',
+							'setGroupAppearance: set a custom group icon and/or color; null restores the default.',
 							'deleteGroup: delete group "id".',
 							'moveSessions: move "sessions" to "to", optionally positioned with "before"/"after" (a session ID in the destination) or "position". Without "to", the sessions join the placement of the "before"/"after" session, which also reorders them.',
 							'moveHeader: move group or workspace/repository/environment section "id" into group "parent" (null for the top level), optionally next to sibling header "before"/"after". Without "parent", it joins the parent of its "before"/"after" sibling. Nested without a sibling, it becomes the first child.',
 							'setCollapsed: collapse or expand section or group "id".',
 						].join('\n'),
 					},
-					id: { type: 'string', description: 'Header ID of the group or section the action changes (renameGroup, deleteGroup, moveHeader, setCollapsed).' },
+					id: { type: 'string', description: 'Header ID of the group or section the action changes (renameGroup, setGroupAppearance, deleteGroup, moveHeader, setCollapsed).' },
 					name: { type: 'string', description: 'Group name (createGroup, renameGroup).' },
+					icon: { type: ['string', 'null'], description: 'Registered icon ID, such as "rocket", or null to reset (createGroup, setGroupAppearance).' },
+					color: { type: ['string', 'null'], description: 'Registered theme color ID or #rrggbb, or null to reset (createGroup, setGroupAppearance).' },
 					key: { type: 'string', description: 'Name for the group createGroup creates, which later operations of this call can use instead of its ID.' },
 					parent: { type: ['string', 'null'], description: 'Group to nest in (createGroup, moveHeader); null moves a header to the top level.' },
 					sessions: { type: 'array', items: { type: 'string' }, description: 'Session IDs (createGroup, moveSessions), moved in their current list order.' },
@@ -627,7 +657,7 @@ function findHeaderParent(nodes: readonly SessionsListSnapshotNode[], headerId: 
 	return undefined;
 }
 
-function toNodeOutput(node: SessionsListSnapshotNode, currentSessionId: string | undefined, maxSessions: number | undefined): SessionsListNodeOutput {
+function toNodeOutput(node: SessionsListSnapshotNode, currentSessionId: string | undefined, maxSessions: number | undefined, groups: ISessionGroupsService): SessionsListNodeOutput {
 	if (node.type === 'session') {
 		const session = node.session;
 		const workspace = session.workspace.get()?.label;
@@ -640,7 +670,7 @@ function toNodeOutput(node: SessionsListSnapshotNode, currentSessionId: string |
 			...(!session.isRead.get() ? { unread: true } : {}),
 			...(session.sessionId === currentSessionId ? { current: true } : {}),
 			...(node.hidden ? { hidden: true } : {}),
-			...(node.children ? { children: node.children.map(child => toNodeOutput(child, currentSessionId, maxSessions)) } : {}),
+			...(node.children ? { children: node.children.map(child => toNodeOutput(child, currentSessionId, maxSessions, groups)) } : {}),
 		};
 	}
 	let sessionCount = 0;
@@ -654,8 +684,10 @@ function toNodeOutput(node: SessionsListSnapshotNode, currentSessionId: string |
 		if (child.type === 'session') {
 			sessionCount++;
 		}
-		children.push(toNodeOutput(child, currentSessionId, maxSessions));
+		children.push(toNodeOutput(child, currentSessionId, maxSessions, groups));
 	}
+	const groupId = node.type === 'group' ? getSessionGroupIdOfSection(node.id) : undefined;
+	const group = groupId === undefined ? undefined : groups.getGroup(groupId);
 	return {
 		type: node.type,
 		id: node.id,
@@ -663,6 +695,8 @@ function toNodeOutput(node: SessionsListSnapshotNode, currentSessionId: string |
 		collapsed: node.collapsed,
 		...(node.hidden ? { hidden: true } : {}),
 		...(node.comparison ? { comparison: true } : {}),
+		...(group?.icon ? { icon: group.icon } : {}),
+		...(group?.color ? { color: group.color } : {}),
 		children,
 		...(omittedSessions > 0 ? { omittedSessions } : {}),
 	};
