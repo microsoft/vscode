@@ -62,6 +62,7 @@ export class NotebookProviderInfoStore extends Disposable {
 	private readonly _memento: Memento<NotebookProviderInfoStoreMemento>;
 	private _handled: boolean = false;
 
+	private readonly _untitledEditors = new ResourceMap<NotebookEditorInput>();
 	private readonly _contributedEditors = new Map<string, NotebookProviderInfo>();
 	private readonly _contributedEditorDisposables = this._register(new DisposableStore());
 
@@ -264,13 +265,28 @@ export class NotebookProviderInfoStore extends Disposable {
 			const notebookUntitledEditorFactory: UntitledEditorInputFactoryFunction = async ({ resource, options }) => {
 				const ref = await this._notebookEditorModelResolverService.resolve({ untitledResource: resource }, notebookProviderInfo.id);
 
+				const { notebook, resource: notebookResource } = ref.object;
+
+				const existingEditor = this._untitledEditors.get(notebookResource);
+				if (existingEditor) {
+					// the editor group would drop a second input without disposing it
+					ref.dispose();
+					return { editor: existingEditor, options };
+				}
+
+				const editor = NotebookEditorInput.getOrCreate(this._instantiationService, notebookResource, undefined, notebookProviderInfo.id);
+				this._untitledEditors.set(notebookResource, editor);
+				Event.once(Event.any(notebook.onWillDispose, editor.onWillDispose))(() => this._untitledEditors.delete(notebookResource));
+
 				// untitled notebooks are disposed when they get saved. we should not hold a reference
 				// to such a disposed notebook and therefore dispose the reference as well
-				Event.once(ref.object.notebook.onWillDispose)(() => {
+				// the same applies when the editor is closed, unless that would drop unsaved changes
+				const onDidCloseWithoutChanges = Event.filter(editor.onWillDispose, () => !ref.object.isDirty());
+				Event.once(Event.any(notebook.onWillDispose, onDidCloseWithoutChanges))(() => {
 					ref.dispose();
 				});
 
-				return { editor: NotebookEditorInput.getOrCreate(this._instantiationService, ref.object.resource, undefined, notebookProviderInfo.id), options };
+				return { editor, options };
 			};
 			const notebookDiffEditorInputFactory: DiffEditorInputFactoryFunction = (diffEditorInput: IResourceDiffEditorInput, group: IEditorGroup) => {
 				const { modified, original, label, description } = diffEditorInput;
