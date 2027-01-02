@@ -9,40 +9,119 @@ import { MoveOperations } from './cursorMoveOperations.js';
 import { WordOperations } from './cursorWordOperations.js';
 import { IPosition, Position } from '../core/position.js';
 import { Range } from '../core/range.js';
+import { Selection } from '../core/selection.js';
 import { ICommandMetadata } from '../../../platform/commands/common/commands.js';
 import { IViewModel } from '../viewModel.js';
 import { TextDirection } from '../model.js';
 
+interface CursorCandidate {
+	readonly index: number;
+	state: PartialCursorState;
+	selection: Selection;
+	hasOriginal: boolean;
+}
+
 export class CursorMoveCommands {
 
 	public static addCursorDown(viewModel: IViewModel, cursors: CursorState[], useLogicalLine: boolean): PartialCursorState[] {
-		const result: PartialCursorState[] = [];
-		let resultLen = 0;
-		for (let i = 0, len = cursors.length; i < len; i++) {
+		return this._addCursor(viewModel, cursors, useLogicalLine, MoveOperations.translateDown);
+	}
+
+	public static addCursorUp(viewModel: IViewModel, cursors: CursorState[], useLogicalLine: boolean): PartialCursorState[] {
+		return this._addCursor(viewModel, cursors, useLogicalLine, MoveOperations.translateUp);
+	}
+
+	private static _addCursor(viewModel: IViewModel, cursors: CursorState[], useLogicalLine: boolean, translate: typeof MoveOperations.translateDown): PartialCursorState[] {
+		const config = viewModel.cursorConfig;
+		const model = useLogicalLine ? viewModel.model : viewModel;
+		const merge = config.multiCursorMergeOverlapping;
+		// Distinct cursors inside a fold can share a view position. Compare in model space.
+		const key = (state: SingleCursorState, selection = state.selection) => merge ? selection.toString() : state.getSelectionKey(selection);
+		const originalKeys = cursors.map(cursor => key(cursor.modelState));
+		const existing = new Set(originalKeys);
+		const emitted = new Set<string>();
+		let candidates: CursorCandidate[] = [];
+
+		for (let i = 0; i < cursors.length; i++) {
 			const cursor = cursors[i];
-			result[resultLen++] = new CursorState(cursor.modelState, cursor.viewState);
-			if (useLogicalLine) {
-				result[resultLen++] = CursorState.fromModelState(MoveOperations.translateDown(viewModel.cursorConfig, viewModel.model, cursor.modelState));
-			} else {
-				result[resultLen++] = CursorState.fromViewState(MoveOperations.translateDown(viewModel.cursorConfig, viewModel, cursor.viewState));
+			// When merging, the first occurrence wins, including its preferred columns.
+			// Otherwise keep all original cursors, even coincident ones.
+			if (!merge || !emitted.has(originalKeys[i])) {
+				candidates.push({ index: candidates.length, state: cursor, selection: cursor.modelState.selection, hasOriginal: true });
+				emitted.add(originalKeys[i]);
 			}
+
+			const source = useLogicalLine ? cursor.modelState : cursor.viewState;
+			const target = translate(config, model, source);
+			if (target.selection.equalsSelection(source.selection)) {
+				continue;
+			}
+			const selection = useLogicalLine ? target.selection : Selection.fromRange(
+				viewModel.coordinatesConverter.convertViewRangeToModelRange(target.selection), target.selection.getDirection()
+			);
+			const targetKey = key(target, selection);
+			const hasOriginal = existing.has(targetKey);
+			if (emitted.has(targetKey) || (!merge && hasOriginal)) {
+				continue;
+			}
+			emitted.add(targetKey);
+			const state = useLogicalLine ? CursorState.fromModelState(target) : CursorState.fromViewState(target);
+			candidates.push({ index: candidates.length, state, selection, hasOriginal });
+		}
+
+		// setStates truncates before normalizing. Only pre-merge when we might lose cursors.
+		if (candidates.length <= config.multiCursorLimit) {
+			return candidates.map(candidate => candidate.state);
+		}
+		if (merge) {
+			candidates = this._mergeCursorCandidates(candidates);
+		}
+		let remaining = config.multiCursorLimit - candidates.filter(candidate => candidate.hasOriginal).length;
+		const result: PartialCursorState[] = [];
+		let overflow: PartialCursorState | undefined;
+		for (const candidate of candidates) {
+			if (candidate.hasOriginal || remaining-- > 0) {
+				result.push(candidate.state);
+			} else {
+				overflow ??= candidate.state;
+			}
+		}
+
+		// Let setStates report the limit without truncating any of the original cursors.
+		if (overflow) {
+			result.push(overflow);
 		}
 		return result;
 	}
 
-	public static addCursorUp(viewModel: IViewModel, cursors: CursorState[], useLogicalLine: boolean): PartialCursorState[] {
-		const result: PartialCursorState[] = [];
-		let resultLen = 0;
-		for (let i = 0, len = cursors.length; i < len; i++) {
-			const cursor = cursors[i];
-			result[resultLen++] = new CursorState(cursor.modelState, cursor.viewState);
-			if (useLogicalLine) {
-				result[resultLen++] = CursorState.fromModelState(MoveOperations.translateUp(viewModel.cursorConfig, viewModel.model, cursor.modelState));
-			} else {
-				result[resultLen++] = CursorState.fromViewState(MoveOperations.translateUp(viewModel.cursorConfig, viewModel, cursor.viewState));
+	private static _mergeCursorCandidates(candidates: CursorCandidate[]): CursorCandidate[] {
+		let lastAdded = candidates[candidates.length - 1];
+		candidates.sort((a, b) => Range.compareRangesUsingStarts(a.selection, b.selection));
+		const groups: CursorCandidate[] = [];
+		for (const candidate of candidates) {
+			const previous = groups[groups.length - 1];
+			// Match CursorCollection.normalize: touching selections merge only if one is empty.
+			const overlaps = previous && (previous.selection.isEmpty() || candidate.selection.isEmpty()
+				? Range.areIntersectingOrTouching(previous.selection, candidate.selection)
+				: Range.areIntersecting(previous.selection, candidate.selection));
+			if (!overlaps) {
+				groups.push(candidate);
+				continue;
 			}
+
+			// Preserve insertion order, but let the last added cursor determine direction.
+			const winner = previous.index < candidate.index ? previous : candidate;
+			const includesLast = previous === lastAdded || candidate === lastAdded;
+			const direction = (includesLast ? lastAdded : winner).selection.getDirection();
+			if (includesLast) {
+				lastAdded = winner;
+			}
+			winner.hasOriginal = previous.hasOriginal || candidate.hasOriginal;
+			winner.selection = Selection.fromRange(previous.selection.plusRange(candidate.selection), direction);
+			winner.state = CursorState.fromModelSelection(winner.selection);
+			groups[groups.length - 1] = winner;
 		}
-		return result;
+		return groups.sort((a, b) => a.index - b.index);
 	}
 
 	public static moveToBeginningOfLine(viewModel: IViewModel, cursors: CursorState[], inSelectionMode: boolean): PartialCursorState[] {
