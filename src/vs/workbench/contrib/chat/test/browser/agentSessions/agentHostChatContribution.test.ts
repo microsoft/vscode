@@ -23103,6 +23103,29 @@ suite('AgentHostChatContribution', () => {
 			);
 		}));
 
+		test('restores a denied subagent call in an active turn ahead of the text that follows it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { sessionHandler, agentHostService } = createContribution(disposables);
+			const backend = AgentSession.uri('copilot', 'denied-reconnect');
+			const state = makeSessionStateWithActiveTurn(backend.toString(), { streamingText: 'The hook blocked that.' });
+			state.activeTurn!.responseParts.unshift({
+				kind: ResponsePartKind.ToolCall,
+				toolCall: {
+					toolCallId: 'denied', toolName: 'task', displayName: 'Task', invocationMessage: 'Delegating', pastTenseMessage: '"Task" failed',
+					status: ToolCallStatus.Completed, confirmed: ToolCallConfirmationReason.NotNeeded, success: false, content: [],
+					error: { message: 'Denied by preToolUse hook: no', code: 'denied' },
+					_meta: { toolKind: 'subagent', 'vscode.deniedByHook': { hookType: 'preToolUse' } },
+				},
+			});
+			agentHostService.sessionStates.set(backend.toString(), state);
+			const session = await sessionHandler.provideChatSessionContent(URI.parse('agent-host-copilot:/denied-reconnect'), CancellationToken.None);
+			disposables.add(toDisposable(() => session.dispose()));
+			await timeout(0);
+
+			assert.deepStrictEqual(session.progressObs?.get().flatMap(part => part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized'
+				? [part.toolCallId]
+				: part.kind === 'markdownContent' ? [part.content.value] : []), ['denied', 'The hook blocked that.']);
+		}));
+
 		for (const clientId of [undefined, 'test-window-1', 'other-window']) {
 			test(`restores a failed launch with a catalog child in an active turn (${clientId ?? 'server'})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 				const toolData = { id: 'task', toolReferenceName: 'task', source: ToolDataSource.Internal, displayName: 'Task', modelDescription: 'Delegate work' };
@@ -28458,6 +28481,56 @@ suite('AgentHostChatContribution', () => {
 				children: [{ toolCallId: 'tc-child-1', parentToolCallId }],
 			});
 		}));
+
+		for (const ending of ['hook denial', 'failure', 'turn cancellation'] as const) {
+			test(`shows a subagent call that ends before it starts (${ending})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+				const { turnPromise, collected, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables);
+				const parentSession = mintedTestChatOwner(session);
+				assert.ok(parentSession);
+				const toolCallId = 'tc-unstarted-task';
+				const _meta = { toolKind: 'subagent', subagentDescription: 'Review changes', subagentChatUri: buildSubagentChatUri(parentSession, toolCallId) };
+				const calls = () => collected.flat().filter((part): part is IChatToolInvocation => part.kind === 'toolInvocation');
+
+				fire(chatToolCallStart(turnId, toolCallId, 'task', 'Task', { _meta }));
+				fire(chatToolCallReady(turnId, toolCallId, 'Delegating work', { confirmed: ToolCallConfirmationReason.NotNeeded }));
+				await timeout(0);
+				const beforeEnd = calls().length;
+
+				if (ending === 'turn cancellation') {
+					fire({ type: ActionType.ChatTurnCancelled, turnId, duration: 1000 });
+				} else {
+					fire({
+						...chatToolCallComplete(turnId, toolCallId, {
+							success: false,
+							pastTenseMessage: '"Task" failed',
+							error: { message: 'Denied by preToolUse hook: no', code: ending === 'hook denial' ? 'denied' : 'failure' },
+						}),
+						_meta: ending === 'hook denial' ? { ..._meta, 'vscode.deniedByHook': { hookType: 'preToolUse' } } : _meta,
+					});
+				}
+				await timeout(0);
+				const afterEnd = calls().map(part => ({
+					id: part.toolCallId,
+					complete: IChatToolInvocation.isComplete(part),
+					active: part.toolSpecificData?.kind === 'subagent' ? part.toolSpecificData.isActive : undefined,
+					summary: part.summary?.kind,
+				}));
+				if (ending !== 'turn cancellation') {
+					fire(chatTurnComplete(turnId, 1000));
+				}
+				await turnPromise;
+
+				assert.deepStrictEqual({ beforeEnd, afterEnd, total: calls().length }, {
+					beforeEnd: 0,
+					afterEnd: [{
+						id: toolCallId, complete: true, active: false,
+						summary: ending === 'hook denial' ? 'blockedByHook' : ending === 'failure' ? 'failed' : 'skipped',
+					}],
+					total: 1,
+				});
+			}));
+		}
 
 		test('failed subagent tool calls release child chat subscriptions', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);

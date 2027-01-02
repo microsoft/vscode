@@ -5,13 +5,26 @@
 
 import { Disposable, DisposableMap, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../base/common/observable.js';
-import { IChatProgress, IChatToolInvocation } from '../../../common/chatService/chatService.js';
+import { IChatProgress, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../common/chatService/chatService.js';
+import { getToolInvocationSummary } from '../../../common/tools/toolInvocationSummary.js';
 
 function needsInput(part: IChatProgress): boolean {
 	const state = part.kind === 'toolInvocation' ? part.state.get().type : undefined;
 	return state === IChatToolInvocation.StateKind.WaitingForConfirmation
 		|| state === IChatToolInvocation.StateKind.WaitingForAuthentication
 		|| state === IChatToolInvocation.StateKind.WaitingForPostApproval;
+}
+
+function endedUnsuccessfully(part: IChatToolInvocation | IChatToolInvocationSerialized): boolean {
+	switch (getToolInvocationSummary(part)?.kind) {
+		case 'blockedByHook':
+		case 'denied':
+		case 'failed':
+		case 'skipped':
+			return true;
+	}
+	const confirmation = IChatToolInvocation.executionConfirmedOrDenied(part)?.type;
+	return confirmation === ToolConfirmKind.Denied || confirmation === ToolConfirmKind.Skipped || !!IChatToolInvocation.resultError(part);
 }
 
 export function isUnstartedSubagent(part: IChatProgress): boolean {
@@ -21,10 +34,10 @@ export function isUnstartedSubagent(part: IChatProgress): boolean {
 		|| part.toolSpecificData.hasStarted !== false) {
 		return false;
 	}
-	return !needsInput(part);
+	return !needsInput(part) && !endedUnsuccessfully(part);
 }
 
-/** Publishes subagents when they start or become openable settled chats, without reserving earlier stream positions. */
+/** Publishes subagents when they start, end without starting, or become openable settled chats, without reserving earlier stream positions. */
 export class AgentHostSubagentProgress extends Disposable {
 	private readonly pending = this._register(new DisposableMap<IChatToolInvocation>());
 
@@ -46,7 +59,7 @@ export class AgentHostSubagentProgress extends Disposable {
 					const data = part.toolSpecificData;
 					const hasStarted = data?.kind === 'subagent' && data.hasStarted === true;
 					const isSettledAndOpenable = data?.kind === 'subagent' && data.hasStarted === undefined && data.isChatAvailable === true && data.isActive === false;
-					if (!published && (hasStarted || isSettledAndOpenable || needsInput(part))) {
+					if (!published && (hasStarted || isSettledAndOpenable || needsInput(part) || endedUnsuccessfully(part))) {
 						published = true;
 						this.sink([part]);
 						queueMicrotask(() => this.pending.deleteAndDispose(part));

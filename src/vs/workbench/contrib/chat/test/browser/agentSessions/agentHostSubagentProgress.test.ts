@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { AgentHostSubagentProgress } from '../../../browser/agentSessions/agentHost/agentHostSubagentProgress.js';
-import { IChatProgress } from '../../../common/chatService/chatService.js';
+import { IChatProgress, ToolConfirmKind } from '../../../common/chatService/chatService.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { ToolDataSource } from '../../../common/tools/languageModelToolsService.js';
 
@@ -31,6 +31,56 @@ suite('AgentHostSubagentProgress', () => {
 
 		assert.deepStrictEqual({ beforeStart, received }, { beforeStart: 0, received: [invocation] });
 	});
+
+	const endings: Record<string, { readonly published: boolean; end(invocation: ChatToolInvocation): unknown }> = {
+		'blocked by a hook': {
+			published: true,
+			end: invocation => {
+				invocation.summary = { kind: 'blockedByHook' };
+				return invocation.didExecuteTool({ content: [], toolResultError: 'Denied by preToolUse hook: no' });
+			},
+		},
+		'failed without a summary': { published: true, end: invocation => invocation.didExecuteTool({ content: [], toolResultError: true }) },
+		'denied': { published: true, end: invocation => invocation.didCancelTool({ type: ToolConfirmKind.Denied }) },
+		'skipped without a reason': {
+			published: true,
+			end: invocation => {
+				invocation.summary = { kind: 'skipped' };
+				return invocation.didExecuteTool({ content: [] });
+			},
+		},
+		'launched in the background': {
+			published: false,
+			end: invocation => {
+				invocation.summary = { kind: 'unknown' };
+				return invocation.didExecuteTool({ content: [{ kind: 'text', value: 'Agent started in background.' }] });
+			},
+		},
+		'settled without an outcome': { published: false, end: invocation => invocation.didExecuteTool(undefined) },
+	};
+	for (const [name, { published, end }] of Object.entries(endings)) {
+		test(`${published ? 'publishes' : 'holds'} an unstarted subagent that was ${name}, live and restored`, async () => {
+			const live: IChatProgress[] = [];
+			const publisher = store.add(new AgentHostSubagentProgress(parts => live.push(...parts)));
+			const invocation = new ChatToolInvocation({
+				toolSpecificData: { kind: 'subagent', hasStarted: false },
+			}, toolData, 'task', undefined, {});
+			publisher.publish([invocation]);
+			const beforeEnd = live.length;
+			await end(invocation);
+			invocation.notifyToolSpecificDataChanged();
+
+			const restored: IChatProgress[] = [];
+			const serialized = invocation.toJSON();
+			store.add(new AgentHostSubagentProgress(parts => restored.push(...parts))).publish([serialized]);
+
+			assert.deepStrictEqual({ beforeEnd, live, restored }, {
+				beforeEnd: 0,
+				live: published ? [invocation] : [],
+				restored: published ? [serialized] : [],
+			});
+		});
+	}
 
 	test('does not publish an unstarted subagent after disposal', () => {
 		const received: IChatProgress[] = [];
