@@ -107,3 +107,45 @@ it('takes the direction of the preview root from its content', async () => {
 		await browser.close();
 	}
 });
+
+it('shows the full diff tooltip over a short code block and copies only the code', async () => {
+	const browser = await chromium.launch();
+	try {
+		const page = await browser.newPage();
+		await page.setContent(await previewHtml('<div class="markdown-body"></div>'));
+		await page.addStyleTag({ path: path.join(extensionDir, 'media', 'markdown.css') });
+		const code = 'const value = 2;\n';
+		const content = `<div class="markdown-body"><h2 class="code-line" data-line="0">Example</h2><pre><code class="code-line" data-line="2">${code}</code></pre></div>`;
+		await page.evaluate(({ source, content, code }) => {
+			Object.defineProperty(navigator, 'clipboard', {
+				value: { writeText: async (text: string) => { document.body.dataset.copied = text; } },
+			});
+			const changeIndicators = [{
+				type: 'modification', modifiedLine: 0, modifiedLineCount: 5, originalLineCount: 5,
+				originalContent: 'const value = 1;', modifiedContent: code,
+			}];
+			window.postMessage({ type: 'updateContent', source, content, lineChanges: { changeIndicators } }, '*');
+		}, { source, content, code });
+
+		await page.locator('pre .diff-modification-gutter').hover();
+		const tooltip = page.locator('pre .diff-change-indicator-tooltip');
+		await tooltip.waitFor({ state: 'visible' });
+		// A clipped tooltip still has a layout box. Check that its bottom edge is reachable.
+		assert.ok(await tooltip.evaluate(element => {
+			const rect = element.getBoundingClientRect();
+			return element.contains(document.elementFromPoint(rect.left + 5, rect.bottom - 5));
+		}));
+		await page.locator('.code-block-copy-button').click();
+		assert.strictEqual(await page.evaluate(() => document.body.dataset.copied), code);
+
+		// The code block must still scroll horizontally for long lines.
+		const scrollLeft = await page.locator('.markdown-body > pre').evaluate(pre => {
+			pre.querySelector('code')!.prepend('x'.repeat(500));
+			pre.scrollLeft = 100;
+			return pre.scrollLeft;
+		});
+		assert.ok(scrollLeft > 0);
+	} finally {
+		await browser.close();
+	}
+});

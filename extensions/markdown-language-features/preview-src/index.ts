@@ -285,9 +285,15 @@ function addCodeBlockCopyButtons() {
 			button.addEventListener('click', async (e) => {
 				e.preventDefault();
 				e.stopPropagation();
-				const text = code.textContent ?? '';
+				const range = document.createRange();
+				range.selectNodeContents(code);
+				// The diff gutter is appended after the code and may contain both versions of the text.
+				const gutter = code.querySelector(':scope > .diff-modification-gutter');
+				if (gutter) {
+					range.setEndBefore(gutter);
+				}
 				try {
-					await navigator.clipboard.writeText(text);
+					await navigator.clipboard.writeText(range.toString());
 					button.replaceChildren(createCheckIcon());
 					button.classList.add('copied');
 					setTimeout(() => {
@@ -298,8 +304,6 @@ function addCodeBlockCopyButtons() {
 					const selection = window.getSelection();
 					if (selection) {
 						selection.removeAllRanges();
-						const range = document.createRange();
-						range.selectNodeContents(code);
 						selection.addRange(range);
 						document.execCommand('copy');
 						selection.removeAllRanges();
@@ -505,11 +509,11 @@ function applyChangeIndicators(lineChanges: MarkdownPreviewLineChanges | undefin
 			continue;
 		}
 
-		let isFirst = true;
+		// Share one tooltip across the rendered elements of a single change.
+		const tooltip = createDiffTooltip(block.indicator);
 		for (const element of block.elements) {
 			element.classList.add('code-line-diff-modified');
-			addModificationGutterBar(element, isFirst ? block.indicator : undefined);
-			isFirst = false;
+			addModificationGutterBar(element, tooltip);
 		}
 	}
 }
@@ -568,14 +572,13 @@ function createChangeIndicatorElement(indicator: MarkdownPreviewChangeIndicator)
 	return wrapper;
 }
 
-function addModificationGutterBar(element: HTMLElement, indicator?: MarkdownPreviewChangeIndicator): void {
+function addModificationGutterBar(element: HTMLElement, tooltip: HTMLElement): void {
 	const gutter = document.createElement('div');
 	gutter.className = 'diff-modification-gutter';
 
-	if (indicator) {
-		const tooltip = createDiffTooltip(indicator);
+	gutter.addEventListener('mouseenter', () => {
 		gutter.appendChild(tooltip);
-	}
+	});
 
 	element.style.position = 'relative';
 	element.appendChild(gutter);
