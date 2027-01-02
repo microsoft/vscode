@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
-import { isSafari } from '../../../../../base/browser/browser.js';
+import { isSafari, isWebkitWebView } from '../../../../../base/browser/browser.js';
 import { $, addDisposableListener, append, registerWindow } from '../../../../../base/browser/dom.js';
 import { Orientation, Sash } from '../../../../../base/browser/ui/sash/sash.js';
 import { ensureCodeWindow, mainWindow } from '../../../../../base/browser/window.js';
@@ -250,6 +250,13 @@ suite('WebviewElement', () => {
 		await drained.p;
 
 		assert.deepStrictEqual(visibility, [true, 'still open', false]);
+	});
+
+	test('opts only browser-hosted WebKit into the worker Blob check', async () => {
+		const browser = await createWebview();
+		const electron = await createWebview(undefined, 'electron');
+		const flags = [browser, electron].map(({ setSource }) => new URL(setSource.lastCall.args[1]).searchParams.get('isWebKit'));
+		assert.deepStrictEqual(flags, [isSafari || isWebkitWebView ? 'true' : null, null]);
 	});
 
 	test('assigns the isolated shell URL before attaching or remounting its iframe', async () => {

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isFirefox } from '../../../../base/browser/browser.js';
+import { isChrome, isFirefox, isWebKit } from '../../../../base/browser/browser.js';
 import { addDisposableListener, EventType, getWindow, getWindowById } from '../../../../base/browser/dom.js';
 import { parentOriginHash } from '../../../../base/browser/iframe.js';
 import { IMouseWheelEvent } from '../../../../base/browser/mouseEvent.js';
@@ -483,6 +483,8 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 
 		if (this._options.disableServiceWorker) {
 			params.disableServiceWorker = 'true';
+		} else if (this.platform === 'browser' && isWebKit && !isChrome) {
+			params.isWebKit = 'true';
 		}
 
 		if (this._environmentService.remoteAuthority) {

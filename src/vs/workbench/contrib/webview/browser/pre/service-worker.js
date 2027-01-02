@@ -24,6 +24,22 @@ const searchParams = new URL(location.toString()).searchParams;
 const remoteAuthority = searchParams.get('remoteAuthority');
 const shouldLimitHostResourceResponseBodies = searchParams.get('platform') === 'electron';
 
+/** @type {boolean | undefined} */
+let canReadBlobResponses;
+if (searchParams.get('isWebKit') === 'true') {
+	// Cross-site WebKit workers can create Blobs but fail to read them back.
+	void (async () => {
+		try {
+			await new Response(new Blob(['x'])).arrayBuffer();
+			canReadBlobResponses = true;
+		} catch {
+			canReadBlobResponses = false;
+		}
+	})();
+} else {
+	canReadBlobResponses = true;
+}
+
 /**
  * Origin used for resources
  */
@@ -335,9 +351,10 @@ async function cacheResource(request, headers, stream, releaseBody) {
 		}
 	}));
 	try {
-		const body = await new Response(limitedStream).blob().finally(releaseBody);
+		const response = new Response(limitedStream);
+		const body = await (canReadBlobResponses ? response.blob() : response.arrayBuffer()).finally(releaseBody);
 		if (fits) {
-			await putCacheEntry(request, headers, body);
+			await putCacheEntry(request, headers, body, bytes);
 		}
 	} finally {
 		pendingResourceCacheBytes -= bytes;
@@ -347,9 +364,10 @@ async function cacheResource(request, headers, stream, releaseBody) {
 /**
  * @param {Request} request
  * @param {Record<string, string>} headers
- * @param {Blob} body
+ * @param {Blob | ArrayBuffer} body
+ * @param {number} bodySize
  */
-async function putCacheEntry(request, headers, body) {
+async function putCacheEntry(request, headers, body, bodySize) {
 	const release = await resourceCacheWriter.acquire();
 	try {
 		// Different worker scopes can share this origin. Never wait for another scope or frame.
@@ -360,7 +378,7 @@ async function putCacheEntry(request, headers, body) {
 			const cache = await caches.open(resourceCacheName);
 			const [replaced] = await cache.keys(request);
 			const keys = await cache.keys();
-			let bytes = body.size;
+			let bytes = bodySize;
 			let entries = 1;
 			// Cache.keys() is in insertion order. Keep the newest suffix that fits with the new body.
 			for (let i = keys.length - 1; i >= 0; i--) {
@@ -376,7 +394,7 @@ async function putCacheEntry(request, headers, body) {
 			}
 			// A no-cors request's headers cannot be extended; only change the mode of the stored key.
 			const key = new Request(request, request.mode === 'no-cors' ? { mode: 'cors' } : undefined);
-			key.headers.set(resourceCacheSizeHeader, String(body.size));
+			key.headers.set(resourceCacheSizeHeader, String(bodySize));
 			await cache.put(key, new Response(body, { headers }));
 		});
 	} finally {
@@ -710,7 +728,8 @@ async function processResourceRequest(
 				return new Response(trackReadableStreamLifetime(entry.stream, releaseHostResourceResponseBody), { status: 206, headers });
 			}
 
-			if (shouldTryCaching && entry.etag && pendingResourceCacheWrites < resourceCacheLimits.entries) {
+			// An unread tee branch would buffer the whole response outside the byte budget while the Blob check is pending.
+			if (shouldTryCaching && entry.etag && canReadBlobResponses !== undefined && pendingResourceCacheWrites < resourceCacheLimits.entries) {
 				const [responseStream, cacheStream] = entry.stream.tee();
 				const releaseAfterResponseAndCache = createJoinedFinalizer(releaseHostResourceResponseBody, 2);
 				const response = new Response(trackReadableStreamLifetime(responseStream, releaseAfterResponseAndCache), { status: 200, headers });
