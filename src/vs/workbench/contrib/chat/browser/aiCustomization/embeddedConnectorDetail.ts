@@ -242,7 +242,18 @@ export class EmbeddedConnectorDetail extends Disposable {
 		this.appendFact(this.factsEl, localize('connectorVersionFact', "Version"), connector.version);
 		this.appendFact(this.factsEl, localize('connectorAuthorFact', "Author"), this.formatAuthor(connector.author));
 		this.appendLinkFact(this.factsEl, localize('connectorSourceFact', "Source"), copilotConnectorsSourcePageUri, CustomizationMarketplaceSources.CopilotConnectors.displayName);
-		this.appendLinkFact(this.factsEl, localize('connectorHomepageFact', "Homepage"), connector.homepage ?? connector.documentation);
+		this.appendLinkFact(this.factsEl, localize('connectorLearnMoreFact', "Learn More"), connector.documentation ?? connector.homepage);
+		if (connector.endpoints?.kind === 'single') {
+			const value = this.appendFactRow(this.factsEl, localize('connectorEndpointFact', "Endpoint"));
+			DOM.append(value, $('code')).textContent = connector.endpoints.url;
+		} else if (connector.endpoints?.kind === 'regional') {
+			const value = this.appendFactRow(this.factsEl, localize('connectorEndpointsFact', "Endpoints"));
+			for (const { region, url } of connector.endpoints.regions) {
+				const entry = DOM.append(value, $('div'));
+				DOM.append(entry, $('span')).textContent = localize('connectorEndpointRegion', "{0}: ", region);
+				DOM.append(entry, $('code')).textContent = url;
+			}
+		}
 		this.renderContains(connector);
 		let otherInformationCount = 0;
 		otherInformationCount += this.appendLinkFact(this.otherInfoFactsEl, localize('connectorAuthorWebsiteFact', "Author Website"), connector.author?.url) ? 1 : 0;

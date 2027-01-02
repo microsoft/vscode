@@ -441,7 +441,7 @@ suite('CopilotConnectorsService', () => {
 		]);
 	});
 
-	test('projects top-level service metadata and public endpoints', async () => {
+	test('projects top-level service metadata', async () => {
 		const fixture = createFixture([{
 			body: {
 				plugins: [createConnectorPlugin({
@@ -469,7 +469,6 @@ suite('CopilotConnectorsService', () => {
 			description: connector.description,
 			version: connector.version,
 			homepage: connector.homepage,
-			documentation: connector.documentation?.toString(),
 			repository: connector.repository?.toString(),
 			license: connector.license,
 			keywords: connector.keywords,
@@ -480,12 +479,47 @@ suite('CopilotConnectorsService', () => {
 			description: 'Search cloud logs',
 			version: '1.2.3',
 			homepage: 'https://example.com/docs',
-			documentation: 'https://example.com/docs',
 			repository: 'https://github.com/example/connector',
 			license: 'MIT',
 			keywords: ['logs', 'analytics'],
 			author: { name: 'Connector Publisher', email: 'author@example.com', url: 'https://example.com/' },
 		});
+	});
+
+	test('validates documentation and public endpoints without changing MCP server addresses', async () => {
+		const documentation = 'https://example.com/docs/a%2Fb?query=x%26y';
+		const endpoint = 'https://public.example.com/mcp/a%2Fb';
+		const serverUrl = 'https://routing.example.com/mcp';
+		const single = createConnectorPlugin({
+			name: 'single',
+			metadata: { documentation, endpoints: endpoint },
+			mcpServers: { mcpServers: { single: { type: 'http', url: serverUrl } } },
+		});
+		const fixture = createFixture([{
+			body: {
+				plugins: [
+					single,
+					createConnectorPlugin({
+						name: 'regional',
+						metadata: { documentation: 'http://example.com/docs', endpoints: { US: 'https://us.example.com/mcp', EU: endpoint, invalid: 'not a URL' } },
+					}),
+					{ ...single, name: 'malformed', metadata: { ...single.metadata, documentation: 42, endpoints: [endpoint] } },
+					{ ...single, name: 'mixed', metadata: { ...single.metadata, documentation: null, endpoints: { EU: endpoint, US: 42 } } },
+					createConnectorPlugin({ name: 'invalid', metadata: { endpoints: { EU: 'http://example.com/mcp' } } }),
+				],
+			},
+		}]);
+		await fixture.service.refresh(CancellationToken.None);
+
+		assert.deepStrictEqual(fixture.service.connectors.map(connector => [
+			connector.name, connector.documentation, connector.endpoints, connector.name === 'single' ? connector.mcpServers[0]?.url?.toString() : undefined,
+		]), [
+			['single', documentation, { kind: 'single', url: endpoint }, serverUrl],
+			['regional', undefined, { kind: 'regional', regions: [{ region: 'EU', url: endpoint }, { region: 'US', url: 'https://us.example.com/mcp' }] }, undefined],
+			['malformed', undefined, undefined, undefined],
+			['mixed', undefined, { kind: 'regional', regions: [{ region: 'EU', url: endpoint }] }, undefined],
+			['invalid', undefined, undefined, undefined],
+		]);
 	});
 
 	test('ranks top-level keywords locally without inventing unsupported metadata', async () => {

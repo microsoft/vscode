@@ -94,6 +94,10 @@ export interface ConnectorPlugin {
 		readonly tier: string;
 		/** Service-defined release classification, such as `Production`. */
 		readonly releaseTag: string;
+		/** Connector-specific documentation URL. */
+		readonly documentation?: string;
+		/** Display-only public endpoint URL or mapping from region labels to URLs. */
+		readonly endpoints?: string | Readonly<Record<string, string>>;
 		/** Catalog capability labels, such as `actions`, or null when not supplied; not an MCP tool inventory. */
 		readonly capabilities: readonly string[] | null;
 		/** Whether the catalog marks the connector as exportable; independent of plugin tarball availability. */

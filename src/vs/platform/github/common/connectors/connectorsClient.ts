@@ -75,6 +75,19 @@ const parseContent = parse.object<ConnectorPluginContent>({
 	body: parse.string
 });
 
+const parseOptionalString: parse.Parser<string | undefined> = value => typeof value === 'string' ? value : undefined;
+const parseEndpointRegions = parse.dictionary(parseOptionalString);
+
+function parseEndpoints(value: unknown): ConnectorPlugin['metadata']['endpoints'] {
+	if (typeof value === 'string') {
+		return value;
+	}
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		return undefined;
+	}
+	return Object.fromEntries(Object.entries(parseEndpointRegions(value)).filter((entry): entry is [string, string] => entry[1] !== undefined));
+}
+
 const parsePlugin = parse.object<ConnectorPlugin>({
 	name: parse.nonEmptyString,
 	version: parse.string,
@@ -102,6 +115,8 @@ const parsePlugin = parse.object<ConnectorPlugin>({
 		displayName: parse.string,
 		tier: parse.string,
 		releaseTag: parse.string,
+		documentation: parseOptionalString,
+		endpoints: parseEndpoints,
 		capabilities: parse.nullable(parse.strings),
 		isExportSupported: parse.boolean,
 	}),
