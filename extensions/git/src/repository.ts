@@ -58,6 +58,17 @@ export const enum ResourceGroupType {
 	Untracked
 }
 
+/**
+ * Returns the status that a change to a tracked file has in the working tree once it is unstaged.
+ */
+function getWorkingTreeStatus(indexStatus: Status): Status {
+	switch (indexStatus) {
+		case Status.INDEX_MODIFIED: return Status.MODIFIED;
+		case Status.INDEX_DELETED: return Status.DELETED;
+		default: return indexStatus;
+	}
+}
+
 export class Resource implements SourceControlResourceState {
 
 	static getStatusLetter(type: Status): string {
@@ -348,6 +359,13 @@ export class Resource implements SourceControlResourceState {
 
 	clone(resourceGroupType?: ResourceGroupType) {
 		return new Resource(this._commandResolver, resourceGroupType ?? this._resourceGroupType, this._resourceUri, this._type, this._useIcons, this._renameResourceUri, this._repositoryKind);
+	}
+
+	/**
+	 * Returns a resource with another status, for the same file unless a uri is given. It is not a rename or copy.
+	 */
+	withStatus(resourceGroupType: ResourceGroupType, type: Status, resourceUri = this.resourceUri): Resource {
+		return new Resource(this._commandResolver, resourceGroupType, resourceUri, type, this._useIcons, undefined, this._repositoryKind);
 	}
 }
 
@@ -1299,30 +1317,41 @@ export class Repository implements Disposable {
 				const untrackedChanges = config.get<'mixed' | 'separate' | 'hidden'>('untrackedChanges');
 				const untrackedChangesResourceGroupType = untrackedChanges === 'mixed' ? ResourceGroupType.WorkingTree : ResourceGroupType.Untracked;
 
-				const resourcePaths = resources.length === 0 ?
-					this.indexChanges.map(r => r.resourceUri.fsPath) : resources.map(r => r.fsPath);
+				const resourcePaths = new Set(resources.length === 0 ?
+					this.indexChanges.map(r => r.resourceUri.fsPath) : resources.map(r => r.fsPath));
 
-				// Collect removed resources
-				const trackedResources: Resource[] = [];
-				const untrackedResources: Resource[] = [];
-				for (const resource of this.indexChanges) {
-					if (resourcePaths.includes(resource.resourceUri.fsPath)) {
-						if (resource.type === Status.INDEX_ADDED) {
-							untrackedResources.push(resource.clone(untrackedChangesResourceGroupType));
-						} else {
-							trackedResources.push(resource.clone(ResourceGroupType.WorkingTree));
-						}
-					}
-				}
+				const unstagedResources = this.indexChanges.filter(r => resourcePaths.has(r.resourceUri.fsPath));
+				const workingTreeTypes = new Map(this.workingTreeChanges.map(r => [r.resourceUri.fsPath, r.type]));
+
+				// Files that are not in HEAD become untracked, unless they have been deleted since
+				const newResources = unstagedResources.filter(r => r.type === Status.INDEX_ADDED || r.type === Status.INDEX_COPIED || r.type === Status.INDEX_RENAMED);
+				const newResourcePaths = new Set(newResources.map(r => r.resourceUri.fsPath));
+				const untrackedResources = newResources
+					.filter(r => workingTreeTypes.get(r.resourceUri.fsPath) !== Status.DELETED)
+					.map(r => r.withStatus(untrackedChangesResourceGroupType, Status.UNTRACKED));
+
+				// Other files move to the working group, unless they already have a change there
+				const trackedResources = unstagedResources
+					.filter(r => !newResourcePaths.has(r.resourceUri.fsPath) && !workingTreeTypes.has(r.resourceUri.fsPath))
+					.map(r => r.withStatus(ResourceGroupType.WorkingTree, getWorkingTreeStatus(r.type)));
+
+				// The original file of a rename is deleted, which stays staged unless it is unstaged too
+				const renamedResources = newResources.filter(r => r.type === Status.INDEX_RENAMED);
+				const isOriginalUnstaged = (r: Resource) => resources.length === 0 || resourcePaths.has(r.original.fsPath);
 
 				// Remove resource(s) from index group
-				const indexGroup = this.indexChanges
-					.filter(r => !resourcePaths.includes(r.resourceUri.fsPath));
+				const indexGroup = [
+					...this.indexChanges.filter(r => !resourcePaths.has(r.resourceUri.fsPath)),
+					...renamedResources.filter(r => !isOriginalUnstaged(r)).map(r => r.withStatus(ResourceGroupType.Index, Status.INDEX_DELETED, r.original))
+				];
 
-				// Add resource(s) to working group
-				const workingTreeGroup = untrackedChanges === 'mixed' ?
-					[...this.workingTreeChanges, ...trackedResources, ...untrackedResources] :
-					[...this.workingTreeChanges, ...trackedResources];
+				// Add resource(s) to working group, without the previous changes of new files
+				const workingTreeGroup = [
+					...this.workingTreeChanges.filter(r => !newResourcePaths.has(r.resourceUri.fsPath)),
+					...trackedResources,
+					...renamedResources.filter(isOriginalUnstaged).map(r => r.withStatus(ResourceGroupType.WorkingTree, Status.DELETED, r.original)),
+					...(untrackedChanges === 'mixed' ? untrackedResources : [])
+				];
 
 				// Add resource(s) to untracked group
 				const untrackedGroup = untrackedChanges === 'separate' ?

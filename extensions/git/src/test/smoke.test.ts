@@ -18,6 +18,7 @@ import { Git, findGit } from '../git';
 import { GitIgnoreDecorationProvider } from '../decorationProvider';
 import type { GitExtensionImpl } from '../api/extension';
 import type { Model } from '../model';
+import type { Resource } from '../repository';
 import { toGitUri } from '../uri';
 
 suite('git smoke test', function () {
@@ -156,6 +157,81 @@ suite('git smoke test', function () {
 				await config.update('untrackedChanges', previous, ConfigurationTarget.Global);
 				await fs.promises.rm(newFile, { force: true });
 				await repository.status();
+			}
+		});
+	}
+
+	for (const untrackedChanges of ['mixed', 'separate', 'hidden']) {
+		test(`shows the result of unstaging before git status finishes (untrackedChanges: ${untrackedChanges})`, async function () {
+			const model = getModel();
+			const config = workspace.getConfiguration('git');
+			const previous = config.inspect<string>('untrackedChanges')?.globalValue;
+			const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+			const write = (name: string, content: string) => fs.writeFileSync(path.join(root, name), `${name}\n${content}\n`);
+			const remove = (name: string) => fs.rmSync(path.join(root, name));
+			const rename = (from: string, to: string) => fs.renameSync(path.join(root, from), path.join(root, to));
+
+			try {
+				await config.update('untrackedChanges', untrackedChanges, ConfigurationTarget.Global);
+
+				await model.git.init(root, { defaultBranch: 'main' });
+				['modified', 'modified-twice', 'modified-deleted', 'deleted', 'old-1', 'old-2'].forEach(name => write(name, 'committed'));
+				await model.git.exec(root, ['add', '.']);
+				await model.git.exec(root, ['-c', 'user.name=testuser', '-c', 'user.email=test@example.com', 'commit', '--no-gpg-sign', '-m', 'initial']);
+
+				['modified', 'modified-twice', 'modified-deleted', 'added', 'added-modified', 'added-deleted'].forEach(name => write(name, 'staged'));
+				remove('deleted');
+				rename('old-1', 'new-1');
+				rename('old-2', 'new-2');
+				await model.git.exec(root, ['add', '.']);
+
+				['modified-twice', 'added-modified'].forEach(name => write(name, 'modified after staging'));
+				['modified-deleted', 'added-deleted'].forEach(remove);
+
+				const repository = await model.openRepository(root, { openIfParent: true });
+				assert.ok(repository);
+				await repository.status();
+
+				const list = (resources: readonly Resource[]) => resources.map(r => `${path.basename(r.resourceUri.fsPath)}: ${r.decorations.tooltip}`).sort();
+				const unstage = async (names: string[]) => {
+					const states: { index: string[]; workingTree: string[]; untracked: string[] }[] = [];
+					const listener = repository.onDidChangeResources(() => states.push({
+						index: list(repository.indexChanges),
+						workingTree: list(repository.workingTreeChanges),
+						untracked: list(repository.untrackedChanges)
+					}));
+					try {
+						await repository.revert(names.map(name => Uri.file(path.join(root, name))));
+					} finally {
+						listener.dispose();
+					}
+
+					// The first state is shown before git status, the last one is its result
+					assert.ok(states.length > 1);
+					assert.deepStrictEqual(states[0], states.at(-1));
+					return states[0];
+				};
+
+				const renamed = await unstage(['new-1']);
+				const all = await unstage([]);
+
+				const tracked = ['deleted: Deleted', 'modified-deleted: Deleted', 'modified-twice: Modified', 'modified: Modified', 'old-1: Deleted', 'old-2: Deleted'];
+				const untracked = ['added-modified: Untracked', 'added: Untracked', 'new-1: Untracked', 'new-2: Untracked'];
+				assert.deepStrictEqual({ renamed: renamed.index.filter(r => /^(?:old|new)-/.test(r)), all }, {
+					renamed: ['new-2: Index Renamed', 'old-1: Index Deleted'],
+					all: {
+						index: [],
+						workingTree: untrackedChanges === 'mixed' ? [...tracked, ...untracked].sort() : tracked,
+						untracked: untrackedChanges === 'separate' ? untracked : []
+					}
+				});
+			} finally {
+				await config.update('untrackedChanges', previous, ConfigurationTarget.Global);
+				const repository = model.getRepository(root);
+				if (repository) {
+					model.close(repository);
+				}
+				await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 			}
 		});
 	}
