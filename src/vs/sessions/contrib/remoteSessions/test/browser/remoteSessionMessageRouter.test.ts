@@ -22,7 +22,7 @@ import { AgentHostAgentOrchestrationLimitsSettingId, IAgentConnection, IAgentHos
 import { getPendingSteeringMessages } from '../../../../../platform/agentHost/common/agentSessionMessage.js';
 import { readAgentMessageDelegationMeta } from '../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { withRemoteSessionOrigin } from '../../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
-import { buildOpenSessionLinkUri } from '../../../../../platform/agentHost/common/openSessionLink.js';
+import { buildExternalOpenSessionLinkUri, buildOpenSessionLinkUri } from '../../../../../platform/agentHost/common/openSessionLink.js';
 import { IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IAgentSubscription } from '../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ActionEnvelope, ActionType, ChatPendingMessageSetAction } from '../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -31,6 +31,7 @@ import { ChatInteractivity as ProtocolChatInteractivity } from '../../../../../p
 import { chatReducer } from '../../../../../platform/agentHost/common/state/sessionReducers.js';
 import { buildChatUri, buildDefaultChatUri, buildSubagentChatUri, ChatState, ComponentToState, MessageKind, parseChatUri, PendingMessageKind, RootState, SessionState, SessionStatus, StateComponents, withSessionSpawnDepth, withSessionWorkspaceless } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
@@ -298,6 +299,7 @@ suite('RemoteSessionMessageRouter', () => {
 		instantiationService.stub(ISessionsProvidersService, providersService);
 		instantiationService.stub(IAgentHostConnectionsService, connections);
 		instantiationService.stub(IConfigurationService, config);
+		instantiationService.stub(IProductService, { urlProtocol: 'vscode-insiders' });
 		instantiationService.stub(IRemoteSessionChatService, backgroundChats);
 		instantiationService.stub(IWorkspaceTrustManagementService, trustService);
 		store.add(toDisposable(() => assert.deepStrictEqual([local.references, first.references, second.references], [0, 0, 0])));
@@ -1046,6 +1048,97 @@ suite('RemoteSessionMessageRouter', () => {
 		await router.send(source, options, 'uncertain', CancellationToken.None);
 		assert.strictEqual(first.dispatched.length, 2);
 	}));
+
+	test('tool sends to the approved chat from a copied link even if another host later advertises the session', async () => {
+		const { tool, first, second, sessions, connections } = setup();
+		connections.registerSessionResource(backendSession, 'first');
+		const session = buildExternalOpenSessionLinkUri('vscode-insiders', backendSession, 'original-chat');
+		const invocation: IToolInvocation = {
+			callId: 'copy-link', toolId: tool.getToolData().id, context: { sessionResource: sessions[0].resource },
+			parameters: { session, message: 'Ping' },
+		};
+		const prepared = await tool.prepareToolInvocation({
+			toolCallId: invocation.callId, chatSessionResource: sessions[0].resource, parameters: invocation.parameters,
+		}, CancellationToken.None);
+		connections.registerSessionResource(backendSession, 'second');
+		assert.strictEqual(prepared.toolSpecificData, undefined);
+		const result = await tool.invoke(invocation, async () => 0, { report: () => { } }, CancellationToken.None);
+		const target = result.toolSpecificData;
+		assert.ok(target?.kind === 'sessionCreated');
+		assert.ok(result.toolResultMessage && typeof result.toolResultMessage !== 'string');
+		assert.ok(result.toolResultMessage.value.includes(target.openLink));
+		assert.deepStrictEqual([first.dispatched.map(entry => entry.channel), second.dispatched.length],
+			[[buildChatUri(backendSession, 'original-chat').toString()], 0]);
+	});
+
+	test('isolates copied-link approvals with the same call ID in different originating chats', async () => {
+		const { tool, first, second, sessions, connections } = setup();
+		connections.registerSessionResource(backendSession, 'first');
+		const makeInvocation = (sessionResource: URI, message: string): IToolInvocation => ({
+			callId: 'shared-copy-link-id',
+			toolId: tool.getToolData().id,
+			context: { sessionResource },
+			parameters: { session: buildExternalOpenSessionLinkUri('vscode-insiders', backendSession, 'original-chat'), message },
+		});
+		const firstInvocation = makeInvocation(sessions[0].resource, 'First chat');
+		const secondInvocation = makeInvocation(sessions[2].resource, 'Second chat');
+		for (const invocation of [firstInvocation, secondInvocation]) {
+			await tool.prepareToolInvocation({
+				toolCallId: invocation.callId, chatSessionResource: invocation.context?.sessionResource, parameters: invocation.parameters,
+			}, CancellationToken.None);
+		}
+
+		tool.handleConfirmationDenied(secondInvocation);
+		await assert.rejects(tool.invoke(secondInvocation, async () => 0, { report: () => { } }, CancellationToken.None), /no confirmed destination/);
+		await tool.invoke(firstInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
+		assert.deepStrictEqual([first.dispatched.map(entry => entry.action.message.text), second.dispatched.length], [['First chat'], 0]);
+	});
+
+	test('tool accepts a copied frontend link and rejects a mismatched authority', async () => {
+		const { tool, first, second, sessions, connections } = setup();
+		connections.registerSessionResource(backendSession, 'first');
+		connections.registerSessionResource(backendSession, 'second');
+		const makeParameters = (authority?: string) => ({
+			session: buildExternalOpenSessionLinkUri('vscode-insiders', sessions[1].resource, 'original-chat', undefined, authority),
+			message: 'Ping',
+		});
+		const context = { toolCallId: 'frontend-link', chatSessionResource: sessions[0].resource };
+		await assert.rejects(tool.prepareToolInvocation({ ...context, parameters: makeParameters('second') }, CancellationToken.None), /host-qualified/);
+		const parameters = makeParameters();
+		await tool.prepareToolInvocation({ ...context, parameters }, CancellationToken.None);
+		await tool.invoke({
+			callId: context.toolCallId, toolId: tool.getToolData().id, context: { sessionResource: sessions[0].resource }, parameters,
+		}, async () => 0, { report: () => { } }, CancellationToken.None);
+		assert.deepStrictEqual([first.dispatched.length, second.dispatched.length], [1, 0]);
+	});
+
+	test('tool rejects a copied link if its approved connection is replaced', async () => {
+		const { tool, first, second, sessions, connections, changed, hosts } = setup();
+		connections.registerSessionResource(backendSession, 'first');
+		const parameters = { session: buildExternalOpenSessionLinkUri('vscode-insiders', backendSession), message: 'Ping' };
+		const prepared = await tool.prepareToolInvocation({
+			toolCallId: 'replaced-connection', chatSessionResource: sessions[0].resource, parameters,
+		}, CancellationToken.None);
+		assert.strictEqual(prepared.toolSpecificData, undefined);
+
+		hosts.set('first', second);
+		changed.fire();
+		await assert.rejects(tool.invoke({
+			callId: 'replaced-connection', toolId: tool.getToolData().id, context: { sessionResource: sessions[0].resource }, parameters,
+		}, async () => 0, { report: () => { } }, CancellationToken.None), /connection changed/);
+		assert.deepStrictEqual([first.dispatched.length, second.dispatched.length], [0, 0]);
+	});
+
+	test('tool rejects an ambiguous copied link before approval', async () => {
+		const { tool, first, second, sessions, connections } = setup();
+		connections.registerSessionResource(backendSession, 'first');
+		connections.registerSessionResource(backendSession, 'second');
+		await assert.rejects(tool.prepareToolInvocation({
+			toolCallId: 'ambiguous-link', chatSessionResource: sessions[0].resource,
+			parameters: { session: buildExternalOpenSessionLinkUri('vscode-insiders', backendSession), message: 'Ping' },
+		}, CancellationToken.None), /more than one/);
+		assert.deepStrictEqual([first.dispatched.length, second.dispatched.length], [0, 0]);
+	});
 
 	test('tool supports workspace-less calls, gates visibility, and confirms the exact target', async () => {
 		const { tool, first, sessions } = setup();
