@@ -107,9 +107,10 @@ export class TestCoverageService extends Disposable implements ITestCoverageServ
 				} else {
 					this.closeCoverage();
 				}
-			} else if ('removed' in evt && this.selected.get()) {
+			} else if (this.selected.get()) {
 				const taskId = this.selected.get()?.fromTaskId;
-				if (evt.removed.some(e => e.tasks.some(t => t.id === taskId))) {
+				const removed = 'removed' in evt ? evt.removed : evt.evicted ? [evt.evicted] : [];
+				if (removed.some(e => e.tasks.some(t => t.id === taskId))) {
 					this.closeCoverage();
 				}
 			}

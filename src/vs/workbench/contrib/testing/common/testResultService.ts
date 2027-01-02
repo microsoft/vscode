@@ -20,8 +20,9 @@ import { ExtensionRunTestsRequest, ITestRunProfile, ResolvedTestRunRequest, Test
 
 export type ResultChangeEvent =
 	| { completed: LiveTestResult }
-	| { started: LiveTestResult }
-	| { inserted: ITestResult }
+	/** `evicted` is the oldest result, when it was removed to stay within the maximum number of results */
+	| { started: LiveTestResult; evicted?: ITestResult }
+	| { inserted: ITestResult; evicted?: ITestResult }
 	| { removed: ITestResult[] };
 
 export interface ITestResultService {
@@ -200,9 +201,9 @@ export class TestResultService extends Disposable implements ITestResultService 
 
 		if (result instanceof LiveTestResult) {
 			this.isRunning.set(true);
-			this.changeResultEmitter.fire({ started: result });
+			this.changeResultEmitter.fire({ started: result, evicted: removed });
 		} else {
-			this.changeResultEmitter.fire({ inserted: result });
+			this.changeResultEmitter.fire({ inserted: result, evicted: removed });
 			// If this is not a new result, go through each of its tests. For each
 			// test for which the new result is the most recently inserted, fir
 			// a change event so that UI updates.
