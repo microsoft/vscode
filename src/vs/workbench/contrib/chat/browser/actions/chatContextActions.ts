@@ -73,8 +73,8 @@ async function withChatView(accessor: ServicesAccessor): Promise<IChatWidget | u
 	const chatWidgetService = accessor.get(IChatWidgetService);
 
 	const lastFocusedWidget = chatWidgetService.lastFocusedWidget;
-	if (!lastFocusedWidget || lastFocusedWidget.location === ChatAgentLocation.Chat) {
-		return chatWidgetService.revealWidget(); // only show chat view if we either have no chat view or its located in view container
+	if (!lastFocusedWidget || !lastFocusedWidget.visible || lastFocusedWidget.location === ChatAgentLocation.Chat) {
+		return chatWidgetService.revealWidget();
 	}
 	return lastFocusedWidget;
 }
