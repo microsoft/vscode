@@ -14,7 +14,7 @@ import { SessionsListRenderedRows } from './sessionsListRenderedRows.js';
 import { SessionsListStateStorage } from './sessionsListStateStorage.js';
 import { CANVASES_SECTION_ID, SessionItemContextMenuId, SessionItemOrganizeMenuGroup, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_CANVASES_SECTION_SETTING, IsSessionPinnedContext, SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemHasUnreadNestedSessionsContext, SessionChatItemCanRenameContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemHasMoveDestinationContext, SessionItemHasMoveDestinationContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionChatItemCanMoveUpContext, SessionChatItemCanMoveDownContext, SessionsListFocusedChatItemContext, SessionItemInGroupContext, SessionItemInExternalSectionContext, SessionItemCanImportContext, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionTypeContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasRootFolderContext, SessionSectionHasSessionsContext, SessionSectionWorkspaceKindContext, SessionSectionWorkspaceIsLocalContext, SessionSectionOpensLocallyContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionShowMore, ISessionPlaceholder, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem, SessionsListSearchOpenContext, RENAME_SESSION_GROUP_ACTION_ID, NEW_SESSION_IN_GROUP_ACTION_ID, NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID, RENAME_FOCUSED_SESSION_GROUP_COMMAND_ID, SessionsListFocusedGroupContext } from './sessionsListCommon.js';
 import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, getEligibleNestedChats, getChatStatusCategory, isSummarizedNestedStatus, ISessionNestedStatusConfig, NestedStatusCategory, SessionsListNestedStatusEnabledContext, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionListHeaderGuideColor, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, inboxPlacementsEqual, sessionWorkspaceLabel, getListedSessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionLabelWorkspaces, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID, getSessionInboxSectionLabel } from './sessionsListHelpers.js';
-import { buildSessionsListModel, computeInboxPlacements, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, filterSessionsForList, getComparisonSessions, getComparisonSortEntry, getSessionListItemId, IHeaderAliases, IPrecomputedInboxFilter, ISessionsListModelInput, ISessionsListRenderSnapshot, ISessionsListSearchContext, SHOW_MORE_FOLDERS_LABEL, sortingToMode } from './sessionsListModel.js';
+import { buildSessionsListModel, computeInboxPlacements, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, filterSessionsForList, getComparisonSessions, getComparisonSortEntry, getSessionListItemId, IHeaderAliases, IPrecomputedInboxFilter, ISessionsListModelInput, ISessionsListRenderSnapshot, ISessionsListSearchContext, isSessionEligibleForList, SHOW_MORE_FOLDERS_LABEL, sortingToMode } from './sessionsListModel.js';
 import { SESSION_SHORTCUT_SECTION_TEMPLATE_ID, SESSION_HEADER_GAP, SESSION_SHORTCUT_ROW_HEIGHT, EMPTY_GUIDE_SESSION_IDS, isOpenChat, getSessionRowStatus, INSET_ROW_GAP, DEFAULT_APPROVAL_ROW_MAX_LINES, ISessionRowConfig, SessionsTreeDelegate, withSessionsListHoverPresentation, getCreatorHoverData, SessionChatItemRenderer, SessionItemActionRunner, ISessionOnboardingTarget, SessionItemRenderer, getSessionArchiveOnboardingTargetId, getSessionOnboardingTargetId, getWorkspaceSectionOnboardingTargetId, logDefaultSettingExperimentTrigger, ISessionHeaderStatusTrigger, SessionSectionRenderer, SessionShortcutListDelegate, SessionShortcutListRenderer, SessionGroupRenderer, SessionShowMoreRenderer, SessionPlaceholderRenderer, SessionNotificationRenderer, SessionsAccessibilityProvider, getSessionSectionIcon } from './sessionsListRenderers.js';
 import { SessionListPlacement, getPlacementState, getSectionPlacement, isSamePlacement, getPlacementHeader, ISessionDropAnchor, ISessionDropDestination, SessionDropEffect, ISessionDropTargetHeader, IDraggedHeader, SessionHeaderDrop, SessionsListDragAndDrop, isDateSectionPlacement, sectorToPosition, findLastVisible, resolveCanvasDrop } from './sessionsListDragAndDrop.js';
 import * as DOM from '../../../../../base/browser/dom.js';
@@ -25,7 +25,8 @@ import { IListBrowserMouseEvent, NotSelectableGroupId } from '../../../../../bas
 import { IListStyles } from '../../../../../base/browser/ui/list/listWidget.js';
 import { ITreeNode, ITreeRenderer, ITreeContextMenuEvent } from '../../../../../base/browser/ui/tree/tree.js';
 import { equalSets, groupByMap } from '../../../../../base/common/collections.js';
-import { onUnexpectedError } from '../../../../../base/common/errors.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
@@ -3768,7 +3769,13 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 * Move sessions into the destination by applying only the archive, pin, and
 	 * group changes its placement needs, then position them next to the anchor.
 	 */
-	private async moveSessions(sessions: readonly ISession[], destination: ISessionDropDestination): Promise<void> {
+	private async moveSessions(sessions: readonly ISession[], destination: ISessionDropDestination, token = CancellationToken.None): Promise<void> {
+		const throwIfCancelled = () => {
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
+		};
+		throwIfCancelled();
 		const inbox = this.isInboxLayout();
 		// Capture the display order before state changes move the rows.
 		const ordered = this.sortInDisplayOrder(sessions);
@@ -3776,6 +3783,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (state.archived) {
 			const toArchive = ordered.filter(session => !session.isArchived.get());
 			if (toArchive.length > 0) {
+				// Without the token: archiving the session whose agent asked for it stops its request, and so cancels the token
 				await this.commandService.executeCommand(ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, toArchive);
 			}
 			return;
@@ -3785,6 +3793,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		for (const session of ordered) {
 			if (session.isArchived.get()) {
 				await this._sessionsManagementService.unarchiveSession(session);
+				throwIfCancelled();
 			}
 		}
 		if (state.pinned) {
@@ -4661,9 +4670,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 * a custom group or an ungrouped section, and optionally to a position among
 	 * the sessions there. Without a placement, the sessions move to the placement
 	 * of the session they are positioned against.
-	 * @throws when the sessions cannot move there.
+	 * @throws when the sessions cannot move there, or a {@link CancellationError} once `token` is cancelled, before it changes anything more.
 	 */
-	async moveSessionsTo(sessions: readonly ISession[], placementId: string | undefined, position: SessionsListSessionPosition | undefined): Promise<void> {
+	async moveSessionsTo(sessions: readonly ISession[], placementId: string | undefined, position: SessionsListSessionPosition | undefined, token = CancellationToken.None): Promise<void> {
 		const anchorSession = typeof position === 'object' ? position.session : undefined;
 		if (anchorSession && sessions.some(session => session.sessionId === anchorSession.sessionId)) {
 			throw new Error(`Session "${anchorSession.sessionId}" cannot be positioned relative to itself.`);
@@ -4674,7 +4683,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (placementId === SESSIONS_LIST_UNGROUPED_PLACEMENT && !anchorSession) {
 			// Each session has its own ungrouped section.
 			for (const [sectionId, sectionSessions] of groupByMap([...sessions], session => this.getUngroupedSectionId(session))) {
-				await this.moveSessionsToPlacement(sectionSessions, { kind: 'section', sectionId }, position);
+				await this.moveSessionsToPlacement(sectionSessions, { kind: 'section', sectionId }, position, token);
 			}
 			return;
 		}
@@ -4690,10 +4699,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (anchorSession && !isSamePlacement(this.getSessionPlacement(anchorSession), placement)) {
 			throw new Error(`Session "${anchorSession.sessionId}" is not in "${placementId}".`);
 		}
-		await this.moveSessionsToPlacement(sessions, placement, position);
+		await this.moveSessionsToPlacement(sessions, placement, position, token);
 	}
 
-	private async moveSessionsToPlacement(sessions: readonly ISession[], placement: SessionListPlacement, position: SessionsListSessionPosition | undefined): Promise<void> {
+	private async moveSessionsToPlacement(sessions: readonly ISession[], placement: SessionListPlacement, position: SessionsListSessionPosition | undefined, token: CancellationToken): Promise<void> {
 		// Archived sessions keep a fixed order.
 		const anchor = placement.kind === 'archived' || position === undefined ? undefined
 			: typeof position === 'object' ? { session: position.session, position: position.position, staysInSection: isDateSectionPlacement(placement) }
@@ -4706,7 +4715,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			const target = placement.kind === 'group' ? getSessionGroupSectionId(placement.groupId) : getPlacementHeader(placement).id;
 			throw new Error(`The sessions cannot move to "${target}"${anchor ? ' at that position' : ''}: comparison groups own their membership, an ungrouped section only takes the sessions that render in it, and date sections only take sessions that their sort order places there.`);
 		}
-		await this.moveSessions(sessions, destination);
+		await this.moveSessions(sessions, destination, token);
 	}
 
 	/** The section a session renders in when it is neither archived, pinned, nor grouped. */
@@ -5719,6 +5728,30 @@ export class SessionsList extends Disposable implements ISessionsList {
 	isSessionInScope(session: ISession, reader?: IReader): boolean {
 		return this.isSessionInInventory(session, reader)
 			&& (!this.appliesScopeFilters(reader) || this.filters.matchesInboxScope(session, reader, this.workspacesService));
+	}
+
+	/**
+	 * Whether the list lists the session at all, and what is picked to narrow it has it, by its scope bar, as in Inbox, and by
+	 * the host picker, which leaves the active and onboarding sessions: the sessions that the list can show, before its source
+	 * filters apply.
+	 */
+	isSessionInPickedScope(session: ISession): boolean {
+		const activeSession = this._mainWindowShown.get()?.session;
+		const onboardingSession = this.onboardingTarget.get()?.session;
+		const eligible = isSessionEligibleForList(session, {
+			isSessionInScope: session => this.isSessionInScope(session),
+			listsQuickChats: this.options.listsQuickChats?.get() ?? true,
+			windowChats: this.options.windowChats?.get(),
+			grouping: this.options.grouping(),
+			activeSession,
+			onboardingSession,
+		});
+		if (!eligible || (this.appliesScopeBarPick() && !this.filters.matchesInboxScope(session, undefined, this.workspacesService))) {
+			return false;
+		}
+		const providerIds = this._agentHostFilterService.selectedHost?.providerIds;
+		return !providerIds || providerIds.includes(session.providerId)
+			|| session.sessionId === activeSession?.sessionId || session.sessionId === onboardingSession?.sessionId;
 	}
 
 	private appliesScopeFilters(reader?: IReader): boolean {

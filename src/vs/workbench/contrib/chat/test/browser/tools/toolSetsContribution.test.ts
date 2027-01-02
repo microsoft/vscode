@@ -92,7 +92,7 @@ suite('ToolSetsContribution', () => {
 		});
 	});
 
-	test('ClientToolSetsContribution exposes Sessions List tools only in the Sessions window', () => {
+	test('ClientToolSetsContribution exposes Sessions List tools in the Sessions window and in editor windows', () => {
 		const createContribution = (isSessionsWindow: boolean) => {
 			const toolsService = createToolsService();
 			for (const name of ['readSessionsList', 'organizeSessionsList']) {
@@ -107,10 +107,10 @@ suite('ToolSetsContribution', () => {
 
 		assert.deepStrictEqual({
 			sessionsMembers: Array.from(createContribution(true).getToolSet('vscode-sessions-list')?.getTools() ?? [], tool => tool.toolReferenceName),
-			coreHasSet: !!createContribution(false).getToolSet('vscode-sessions-list'),
+			coreMembers: Array.from(createContribution(false).getToolSet('vscode-sessions-list')?.getTools() ?? [], tool => tool.toolReferenceName),
 		}, {
 			sessionsMembers: ['readSessionsList', 'organizeSessionsList'],
-			coreHasSet: false,
+			coreMembers: ['readSessionsList', 'organizeSessionsList'],
 		});
 	});
 

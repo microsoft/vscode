@@ -449,7 +449,7 @@ export class PromptsService extends Disposable implements IPromptsService {
 	}
 
 	private async getBuiltinPromptFiles(type: PromptsType, token: CancellationToken): Promise<readonly IBuiltinPromptPath[]> {
-		return type === PromptsType.skill ? this.agenticSkills.getSkills(token) : [];
+		return type === PromptsType.skill && this.agenticSkills.offeredToLocalHarness ? this.agenticSkills.getSkills(token) : [];
 	}
 
 	public async getSourceFolders(type: PromptsType): Promise<readonly IPromptPath[]> {

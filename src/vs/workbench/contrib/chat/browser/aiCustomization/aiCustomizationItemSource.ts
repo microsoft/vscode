@@ -475,7 +475,7 @@ export class ItemProviderItemSource extends Disposable implements IAICustomizati
 	}
 
 	/**
-	 * Merges built-in skills (bundled with the app under `vs/sessions/skills/`)
+	 * Merges built-in skills (bundled with the app under `vs/workbench/contrib/chat/skills/`)
 	 * into the provider's items. The provider may re-discover the bundled
 	 * copies when scanning disk — those duplicates are dropped (deduped by
 	 * URI) and replaced with the authoritative built-in entry tagged

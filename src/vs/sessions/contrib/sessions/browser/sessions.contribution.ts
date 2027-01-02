@@ -27,7 +27,7 @@ import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurati
 import { SessionsListStateMigrationContribution } from '../../../../workbench/contrib/sessions/browser/views/sessionsListStateStorage.js';
 import { SESSIONS_LIST_CANVASES_SECTION_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionsMouseNavigationContribution } from './sessionsMouseNavigation.js';
-import { SessionsListToolsContribution } from './sessionsListTools.js';
+import { SessionsListToolsContribution } from '../../../../workbench/contrib/sessions/browser/views/sessionsListTools.js';
 import './sessionDetailsAction.js';
 import './updateSessionFoldersAction.js';
 import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../platform/chat/common/sessionArchiveActions.js';
@@ -104,13 +104,7 @@ export const sessionsConfiguration = {
 		[SESSIONS_LIST_NEEDS_YOU_SETTING]: sessionsListConfigurationProperties[SESSIONS_LIST_NEEDS_YOU_SETTING],
 		[SESSIONS_LIST_INBOX_PRIORITIES_SETTING]: sessionsListConfigurationProperties[SESSIONS_LIST_INBOX_PRIORITIES_SETTING],
 		[SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING]: sessionsListConfigurationProperties[SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING],
-		[SESSIONS_LIST_AGENT_TOOLS_SETTING]: {
-			type: 'boolean',
-			tags: ['preview'],
-			description: localize('sessions.list.agentTools.enabled', "Controls whether agents can read and organize the Sessions list: create, nest, and reorder custom groups, move, pin, and archive sessions, and change the list's grouping, sorting, and filters. This only applies to the Sessions list of the Agents window."),
-			default: true,
-			experiment: { mode: 'auto' }
-		},
+		[SESSIONS_LIST_AGENT_TOOLS_SETTING]: sessionsListConfigurationProperties[SESSIONS_LIST_AGENT_TOOLS_SETTING],
 		[SESSIONS_LIST_NESTED_STATUS_SETTING]: {
 			type: 'boolean',
 			tags: ['experimental'],

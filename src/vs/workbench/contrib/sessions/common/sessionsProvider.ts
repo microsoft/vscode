@@ -517,6 +517,12 @@ export interface ISessionsProvider {
 	getAllSessions?(): ISession[];
 
 	/**
+	 * Resolves once the provider listed its sessions, or could not, such as while it cannot connect: until then it may know
+	 * none of them, or only those it remembers. Without it, the provider knows its sessions as it registers.
+	 */
+	whenSessionsListed?(): Promise<void>;
+
+	/**
 	 * The session of {@link getAllSessions} that `resource` names, by its {@link ISession.resource} or one of its
 	 * {@link ISession.previousIdentities}, looked up without listing every session.
 	 */

@@ -36,7 +36,7 @@ suite('Copilot skill telemetry', () => {
 			classify('other-sdk-skill', 'other-sdk-skill', 'sdk'),
 			classify('relative', 'skills/relative/SKILL.md', 'custom'),
 			classify('commit', URI.joinPath(syncedPlugin, 'skills/commit/SKILL.md').fsPath, 'plugin'),
-			classify('create-pr', URI.joinPath(appRoot, 'out/vs/sessions/skills/create-pr/SKILL.md').fsPath, 'custom'),
+			classify('create-pr', URI.joinPath(appRoot, 'out/vs/workbench/contrib/chat/skills/create-pr/SKILL.md').fsPath, 'custom'),
 			classify('private-project', URI.joinPath(runtimePlugin, '.github/skills/private-project/SKILL.md').fsPath, 'project'),
 			classify('mcp-skill', '', 'mcp'),
 		], [
