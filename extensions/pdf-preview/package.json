@@ -85,8 +85,28 @@
 				"command": "pdfPreview.findPrevious",
 				"title": "%command.findPrevious%",
 				"category": "%command.category%"
+			},
+			{
+				"command": "pdfPreview.invertColors",
+				"title": "%command.invertColors%",
+				"category": "%command.category%"
+			},
+			{
+				"command": "pdfPreview.restoreColors",
+				"title": "%command.restoreColors%",
+				"category": "%command.category%"
 			}
 		],
+		"configuration": {
+			"title": "%displayName%",
+			"properties": {
+				"pdfPreview.invertColors": {
+					"type": "boolean",
+					"default": false,
+					"markdownDescription": "%configuration.invertColors%"
+				}
+			}
+		},
 		"menus": {
 			"commandPalette": [
 				{
@@ -120,6 +140,14 @@
 				{
 					"command": "pdfPreview.findPrevious",
 					"when": "activeCustomEditorId == 'vscode.pdfPreview'"
+				},
+				{
+					"command": "pdfPreview.invertColors",
+					"when": "activeCustomEditorId == 'vscode.pdfPreview' && !config.pdfPreview.invertColors && !pdfPreview.highContrast"
+				},
+				{
+					"command": "pdfPreview.restoreColors",
+					"when": "activeCustomEditorId == 'vscode.pdfPreview' && config.pdfPreview.invertColors && !pdfPreview.highContrast"
 				}
 			],
 			"editor/title": [

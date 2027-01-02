@@ -15,7 +15,8 @@ type ExtensionMessage =
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'focusPage' }
 	| { readonly type: 'goToSection'; readonly index: number; readonly load: number; readonly preserveFocus: boolean }
-	| { readonly type: 'find'; readonly query: string; readonly previous?: boolean };
+	| { readonly type: 'find'; readonly query: string; readonly previous?: boolean }
+	| { readonly type: 'colors'; readonly inverted: boolean };
 
 type Destination = string | unknown[];
 
@@ -531,6 +532,10 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			pendingFocusPage = false;
 			findInput.focus();
 			findInput.select();
+			break;
+		case 'colors':
+			// The styles ignore this in high contrast themes, whose colors the pages already have
+			container.classList.toggle('inverted', data.inverted);
 			break;
 	}
 });
