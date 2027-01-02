@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { safeIntl } from '../../../../base/common/date.js';
 import { formatTokenCount } from '../../../../base/common/numbers.js';
 import { localize } from '../../../../nls.js';
 import { getReasoningEffortLabel } from '../../../../platform/agentHost/common/reasoningEffort.js';
@@ -15,6 +16,8 @@ import { IChatAutoModeResolutionPart } from './chatService/chatService.js';
  * sessions, so one assignment moves both harnesses together.
  */
 export const HIDE_AUTO_EXPLAINABILITY_TREATMENT = 'copilotchat.hideAutoExplainability';
+
+const routingReasonSegmenter = safeIntl.Segmenter(undefined, { granularity: 'sentence' });
 
 /**
  * The row label. Once the router has picked a model, its explanation is
@@ -50,9 +53,15 @@ export function autoModeRoutingTitle(part: IChatAutoModeResolutionPart): string 
 	if (!part.resolved) {
 		return localize('autoMode.routing', "Auto routing task");
 	}
-	return part.resolved.reason ?? (part.fusion
+	const reason = part.resolved.reason;
+	if (reason !== undefined) {
+		return /[^.!?]\.$/.test(reason) && [...routingReasonSegmenter.value.segment(reason)].length === 1
+			? reason.slice(0, -1)
+			: reason;
+	}
+	return part.fusion
 		? localize('autoMode.fusionRoutedTo', "Copilot Fusion routed task to {0}", part.resolved.name)
-		: localize('autoMode.routedTo', "Auto routed task to {0}", part.resolved.name));
+		: localize('autoMode.routedTo', "Auto routed task to {0}", part.resolved.name);
 }
 
 /** The routing line for a chat that stayed on its model at another effort. A turn without an effort ran on the model's default. */

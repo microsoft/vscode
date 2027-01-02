@@ -260,23 +260,39 @@ suite('ChatResponseAccessibleView', () => {
 		]);
 	});
 
-	test('reads an Auto routing row as its selection reason when the router supplies one, naming Copilot Fusion when Auto is presented that way', () => {
-		const reason = 'Auto selected gpt-5.4-mini to prioritize cost efficiency, alongside model fit for this task.';
+	test('reads Auto and Copilot Fusion routing labels without a single sentence-ending period', () => {
+		const sol = { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' };
+		const mini = { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini' };
+		const fusionLabel = 'Copilot Fusion selected GPT-6.2 Sol';
+		const autoLabel = 'Auto selected GPT-5.4 mini to prioritize cost efficiency';
+		const fallbackReason = 'Auto routed task to GPT-5 mini. The on-device model was unavailable, so a cloud model was used.';
 		const item = upcastPartial<IChatResponseViewModel>({
-			isComplete: true,
+			isComplete: false,
 			response: upcastPartial<IResponse>({
 				value: [
-					{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason } },
-					{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.5', name: 'GPT-5.5' } },
-					{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.5', name: 'GPT-5.5' }, fusion: true },
+					{ kind: 'autoModeResolution', resolved: { ...sol, reason: `${fusionLabel}.` }, fusion: true },
+					{ kind: 'autoModeResolution', resolved: { ...mini, reason: `${autoLabel}.` } },
+					{ kind: 'autoModeResolution', resolved: { ...sol, reason: fusionLabel }, fusion: true },
+					{ kind: 'autoModeResolution', resolved: { ...sol, reason: `${fusionLabel}...` }, fusion: true },
+					{ kind: 'autoModeResolution', resolved: { ...mini, reason: `${autoLabel}!` } },
+					{ kind: 'autoModeResolution', resolved: { id: 'gpt-5-mini', name: 'GPT-5 mini', reason: fallbackReason } },
+					{ kind: 'autoModeResolution', resolved: sol },
+					{ kind: 'autoModeResolution', resolved: sol, fusion: true },
+					{ kind: 'autoModeResolution' },
 				],
 			}),
 		});
 
 		assert.deepStrictEqual(getChatResponsePlaintextParts(item, true), [
-			{ partIndex: 0, text: reason },
-			{ partIndex: 1, text: 'Auto routed task to GPT-5.5' },
-			{ partIndex: 2, text: 'Copilot Fusion routed task to GPT-5.5' },
+			{ partIndex: 0, text: fusionLabel },
+			{ partIndex: 1, text: autoLabel },
+			{ partIndex: 2, text: fusionLabel },
+			{ partIndex: 3, text: `${fusionLabel}...` },
+			{ partIndex: 4, text: `${autoLabel}!` },
+			{ partIndex: 5, text: fallbackReason },
+			{ partIndex: 6, text: 'Auto routed task to GPT-6.2 Sol' },
+			{ partIndex: 7, text: 'Copilot Fusion routed task to GPT-6.2 Sol' },
+			{ partIndex: 8, text: 'Auto routing task' },
 		]);
 	});
 
