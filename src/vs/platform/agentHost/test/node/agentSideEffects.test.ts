@@ -4720,6 +4720,21 @@ suite('AgentSideEffects', () => {
 
 	suite('handleAction — chat/turnStarted agent selection', () => {
 
+		for (const selection of [{ uri: 'file:///agents/reviewer.md' }, undefined]) {
+			test(`does not send a turn under the previous agent when ${selection ? 'selection' : 'deselection'} fails`, async () => {
+				setupSession();
+				agent.chats.changeAgent = async () => { throw new Error('Agent unavailable'); };
+				const turn = {
+					...chatTurnStarted('turn-1', 'hello', '2025-01-01T00:00:00.000Z'),
+					message: { text: 'hello', origin: { kind: MessageKind.User }, agent: selection },
+				} as const;
+				stateManager.dispatchServerAction(defaultChatUri, turn);
+				sideEffects.handleAction(defaultChatUri, turn);
+				await waitForState(stateManager, () => stateManager.getChatState(defaultChatUri)?.turns.at(-1)?.state === TurnState.Error || undefined);
+				assert.strictEqual(agent.sendMessageCalls.length, 0);
+			});
+		}
+
 		test('calls changeAgent on the agent for the session default chat before sending the message', async () => {
 			setupSession();
 			sideEffects.handleAction(defaultChatUri, {

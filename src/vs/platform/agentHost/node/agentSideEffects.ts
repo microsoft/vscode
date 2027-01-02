@@ -2405,9 +2405,8 @@ export class AgentSideEffects extends Disposable {
 				failureStage = 'modelSelection';
 				selectionUpdates.push(agent.chats.changeModel(chatUri, model, clientOperationContext));
 			}
-			selectionUpdates.push(agent.chats.changeAgent(chatUri, message.agent, clientOperationContext).catch(err => {
-				this._logService.error('[AgentSideEffects] changeAgent failed', err);
-			}));
+			// Neither a failed selection nor a failed deselection may run the turn as the previous agent.
+			selectionUpdates.push(agent.chats.changeAgent(chatUri, message.agent, clientOperationContext));
 
 			await Promise.all(selectionUpdates);
 			if (this._cancelledTurnIds.get(turnChannel)?.has(turnId)) {

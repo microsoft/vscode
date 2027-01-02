@@ -6644,14 +6644,37 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return resolved ? { agent: { uri: resolved.uri }, name: resolved.name } : undefined;
 	}
 
-	private _assertTurnAgentReady(context: IResolvedCopilotChatContext, entry: CopilotAgentSession): void {
-		const agent = this._chatBackings.get(context.chatKey)?.agent;
-		const controller = this._activeClients.get(context.ownerSession)?.pluginController;
-		if (agent && controller?.hasLoadingClientPlugins()
-			&& !this._resolveAgentName(entry.appliedSnapshot, agent, true)
-			&& !findRelocatedAgentName(entry.appliedSnapshot.plugins, controller.currentAppliedCustomizations().plugins, agent.uri)) {
-			throw new Error(localize('copilotAgent.selectedAgentLoading', "The selected agent is unavailable while plugins are syncing. Try again when syncing finishes or choose another agent."));
+	private _resolveRuntimeAgent(context: IResolvedCopilotChatContext, entry: CopilotAgentSession, agent: AgentSelection): { agent: AgentSelection; name: string | undefined } {
+		const name = this._resolveAgentName(entry.appliedSnapshot, agent, true);
+		if (name) {
+			return { agent, name };
 		}
+		// A turn queued before worktree creation can still carry the repository's agent URI.
+		const folder = entry.workingDirectory;
+		const repository = folder && getRepositoryRootFromWorktree(folder);
+		if (folder && repository) {
+			const translated = rebaseUnder(URI.parse(agent.uri), repository, folder);
+			const resolved = translated && this._resolveAgentSelection(entry.appliedSnapshot, { uri: translated.toString() });
+			if (resolved) {
+				return resolved;
+			}
+		}
+		const published = this._activeClients.get(context.ownerSession)?.pluginController.currentAppliedCustomizations();
+		return { agent, name: published && findRelocatedAgentName(entry.appliedSnapshot.plugins, published.plugins, agent.uri) };
+	}
+
+	private async _ensureTurnAgentReady(context: IResolvedCopilotChatContext, entry: CopilotAgentSession): Promise<void> {
+		const backing = this._chatBackings.get(context.chatKey);
+		if (!backing || !Object.hasOwn(backing, 'agent')) {
+			return;
+		}
+
+		// A sync may have finished since launch, and a history-only resume may have dropped the selection.
+		const name = backing.agent && this._resolveRuntimeAgent(context, entry, backing.agent).name;
+		if (backing.agent && !name) {
+			throw new Error(localize('copilotAgent.selectedAgentUnavailable', "The selected agent is unavailable. Try again after plugins finish syncing or choose another agent."));
+		}
+		await entry.setAgent(name);
 	}
 
 	private _updateRestoredAgentBacking(chat: URI, sdkSessionId: string, previous: AgentSelection, agent: AgentSelection): void {
@@ -8346,9 +8369,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (credential) {
 				entry.assertScopedCredential(credential);
 			}
-			this._assertTurnAgentReady(current, entry);
+			await this._ensureTurnAgentReady(current, entry);
 			// A turn that ended because its model source was unavailable resumes on the same model, once it's available again.
 			await this._reselectUnavailableModelSource(current, entry, token);
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
 			await entry.resume(turnId, this._resolveSdkMode(current.ownerSession, current.chat), senderClientId, clientType, clientTelemetryContext, !URI.isUri(operationContext) && operationContext.agentMergeTurn === true, stageRecorder);
 			if (!token.isCancellationRequested) {
 				this._deliverPendingSteering(chat, entry);
@@ -10519,9 +10545,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 				entry.assertScopedCredential(credential);
 			}
 
-			this._assertTurnAgentReady(current, entry);
+			await this._ensureTurnAgentReady(current, entry);
 			await this._applyPendingModelSelection(current, entry, token);
 			await this._reselectUnavailableModelSource(current, entry, token);
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
 			if (turnId) {
 				entry.resetTurnState(turnId, senderClientId, clientType, clientTelemetryContext);
 				let claimed: CopilotAgentSession | undefined;
@@ -10613,12 +10642,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 			throw new Error(`[Copilot] Couldn't reload session ${sdkSessionId} to take it over`);
 		}
 		const resumed = await this._afterGitHubReconcile(current, reloaded, token, turn.workingDirectories, turn.stageRecorder, turn.operationContext);
-		this._assertTurnAgentReady(current, resumed);
+		await this._ensureTurnAgentReady(current, resumed);
 		if (selection) {
 			await this._applyModelSelection(current, resumed, selection, token);
 		}
 		// Read before this turn runs: the host keeps the running turn, which the reloaded turns would list under another id.
 		this._onDidChangeChatHistory.fire({ chat: current.chat, turns: await resumed.getMessages(), replace: true });
+		if (token.isCancellationRequested) {
+			throw new CancellationError();
+		}
 		resumed.resetTurnState(turn.turnId, turn.senderClientId, turn.clientType, turn.clientTelemetryContext);
 		return resumed;
 	}
@@ -12198,11 +12230,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 				current = this._resolveChatContext(chat, operationContext);
 				const entry = current.target ?? await this._ensureResolvedChatSession(current, undefined, undefined, token);
 				if (entry) {
-					const published = this._activeClients.get(current.ownerSession)?.pluginController.currentAppliedCustomizations();
-					const resolvedAgentName = agent
-						? this._resolveAgentName(entry.appliedSnapshot, agent, true) ?? (published && findRelocatedAgentName(entry.appliedSnapshot.plugins, published.plugins, agent.uri))
-						: undefined;
-					await entry.setAgent(resolvedAgentName);
+					const resolved = agent && this._resolveRuntimeAgent(current, entry, agent);
+					agent = resolved?.agent;
+					// A timed-out RPC requires a replacement runtime. Apply the choice there, not on the stuck one.
+					if (!entry.requiresControlPlaneResync) {
+						await entry.setAgent(resolved?.name);
+					}
 				}
 			}
 			const backing = this._chatBackings.get(current.chatKey);
@@ -14755,7 +14788,7 @@ class SessionPluginController extends Disposable {
 		});
 		const current = client.customizations = customizations.map((customization): IResolvedCustomization => {
 			const previous = previousByUri.get(customization.uri);
-			if (!previous?.plugin || !previous.input) {
+			if (!previous?.plugin || !previous.input?.nonce || !customization.nonce) {
 				return loading(customization);
 			}
 			if (equals(previous.input, customization)) {
@@ -14765,7 +14798,7 @@ class SessionPluginController extends Disposable {
 					: previous;
 			}
 			// Nonces have separate directories. Never carry over a changed enablement decision.
-			if (previous.input.nonce && customization.nonce && equals({ ...previous.input, nonce: customization.nonce }, customization)) {
+			if (equals({ ...previous.input, nonce: customization.nonce }, customization)) {
 				return { ...previous, customization: { ...previous.customization, load: { kind: CustomizationLoadStatus.Loading } } };
 			}
 			return loading(customization);
