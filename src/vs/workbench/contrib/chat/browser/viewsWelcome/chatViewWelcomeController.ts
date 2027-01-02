@@ -136,6 +136,8 @@ export interface IChatViewWelcomeRenderOptions {
 }
 
 export class ChatViewWelcomePart extends Disposable {
+	private static readonly iconRules = new Set</* icon id */ string>();
+
 	public readonly element: HTMLElement;
 
 	constructor(
@@ -167,11 +169,15 @@ export class ChatViewWelcomePart extends Disposable {
 					const iconId = `chat-welcome-icon-${hash.digest()}`;
 					const iconClass = `.chat-welcome-view-icon.${iconId}`;
 
-					createCSSRule(iconClass, `
+					// Add the rule only once, it stays in the shared stylesheet when the view is closed
+					if (!ChatViewWelcomePart.iconRules.has(iconId)) {
+						ChatViewWelcomePart.iconRules.add(iconId);
+						createCSSRule(iconClass, `
 					mask: ${cssUrl} no-repeat 50% 50%;
 					-webkit-mask: ${cssUrl} no-repeat 50% 50%;
 					background-color: var(--vscode-icon-foreground);
 				`);
+					}
 					icon.classList.add(iconId, 'custom-icon');
 				}
 			}
