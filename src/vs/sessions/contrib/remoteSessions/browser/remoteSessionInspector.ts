@@ -14,21 +14,25 @@ import { localize } from '../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { agentHostAuthority } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { buildOpenSessionLinkUri } from '../../../../platform/agentHost/common/openSessionLink.js';
+import { IProductService } from '../../../../platform/product/common/productService.js';
 import { ChatInteractivity, ChatOriginKind, DEFAULT_CHAT_ID, getAgentHostChatId, getSessionChatResource, StateComponents } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IAgentHostSessionsProvider, isAgentHostProvider } from '../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IRemoteSessionInspectionResult, remoteSessionSnapshot } from '../common/remoteSessionInspection.js';
 import { areRemoteSessionToolsEnabled } from '../common/remoteSessions.js';
-import { readRemoteSessionState, resolveRemoteSessionReference } from './remoteSessionSource.js';
+import { readRemoteSessionState, resolveRemoteSessionInspectionReference } from './remoteSessionSource.js';
 
 export class RemoteSessionInspector {
 	constructor(
 		@IAgentHostConnectionsService private readonly connectionsService: IAgentHostConnectionsService,
+		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@ISessionsProvidersService private readonly providersService: ISessionsProvidersService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ILogService private readonly logService: ILogService,
+		@IProductService private readonly productService: IProductService,
 	) { }
 
 	async inspect(reference: string, token: CancellationToken): Promise<IRemoteSessionInspectionResult> {
@@ -36,7 +40,13 @@ export class RemoteSessionInspector {
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
-		const { resource, identity } = await resolveRemoteSessionReference(reference, this.connectionsService);
+		const { resource, identity } = await resolveRemoteSessionInspectionReference(
+			reference,
+			this.connectionsService,
+			this.sessionsManagementService,
+			this.productService.urlProtocol,
+			this.providersService.getProviders({ includeSessionBackends: true }).filter(isAgentHostProvider),
+		);
 		const findProvider = (): IAgentHostSessionsProvider | undefined => {
 			for (const owner of this.providersService.getProviders({ includeSessionBackends: true })) {
 				if (isAgentHostProvider(owner) && owner.remoteAddress !== undefined && agentHostAuthority(owner.remoteAddress) === identity.connectionAuthority) {
