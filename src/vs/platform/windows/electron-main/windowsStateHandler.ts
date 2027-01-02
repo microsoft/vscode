@@ -70,8 +70,8 @@ function isExactRestoreState(value: unknown): value is IExactRestoreState {
 
 export class WindowsStateHandler extends Disposable {
 
-	private static readonly windowsStateStorageKey = 'windowsState';
-	private static readonly exactRestoreStorageKey = 'windowsExactRestore';
+	static readonly windowsStateStorageKey = 'windowsState';
+	static readonly exactRestoreStorageKey = 'windowsExactRestore';
 
 	get state() { return this._state; }
 	private readonly _state: IWindowsState;
@@ -220,8 +220,8 @@ export class WindowsStateHandler extends Disposable {
 		// 1.) Find a last active window (pick any other first window otherwise)
 		if (!currentWindowsState.lastActiveWindow) {
 			let activeWindow = this.windowsMainService.getLastActiveWindow();
-			if (!activeWindow || activeWindow.isExtensionDevelopmentHost) {
-				activeWindow = this.windowsMainService.getWindows().find(window => !window.isExtensionDevelopmentHost);
+			if (!activeWindow || activeWindow.isExtensionDevelopmentHost || activeWindow.config?.isSessionsWindow) {
+				activeWindow = this.windowsMainService.getWindows().find(window => !window.isExtensionDevelopmentHost && !window.config?.isSessionsWindow);
 			}
 
 			if (activeWindow) {
@@ -309,8 +309,11 @@ export class WindowsStateHandler extends Disposable {
 		// before quitting, we need to remember the UI state of this window to be able to persist it.
 		// On macOS we keep the last closed window state ready in case the user wants to quit right after or
 		// wants to open another window, in which case we use this state over the persisted one.
-		if (this.windowsMainService.getWindowCount() === 1) {
-			this.lastClosedState = state;
+		if (!window.config?.isSessionsWindow && !window.isExtensionDevelopmentHost) {
+			const nonSessionsWindows = this.windowsMainService.getWindows().filter(w => !w.config?.isSessionsWindow && !w.isExtensionDevelopmentHost);
+			if (nonSessionsWindows.length <= 1) {
+				this.lastClosedState = state;
+			}
 		}
 	}
 
