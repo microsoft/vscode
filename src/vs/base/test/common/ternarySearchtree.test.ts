@@ -88,8 +88,8 @@ suite('Ternary Search Tree', () => {
 		iter.next();
 
 		// authority
-		assert.strictEqual(iter.value(), 'share');
-		assert.strictEqual(iter.cmp('SHARe'), 0);
+		assert.strictEqual(iter.value(), '//share');
+		assert.strictEqual(iter.cmp('//SHARe'), 0);
 		assert.strictEqual(iter.hasNext(), true);
 		iter.next();
 
@@ -109,9 +109,9 @@ suite('Ternary Search Tree', () => {
 		iter.next();
 
 		// query
-		assert.strictEqual(iter.value(), 'foo');
-		assert.strictEqual(iter.cmp('z') > 0, true);
-		assert.strictEqual(iter.cmp('a') < 0, true);
+		assert.strictEqual(iter.value(), '/?foo');
+		assert.strictEqual(iter.cmp('/?z') > 0, true);
+		assert.strictEqual(iter.cmp('/?a') < 0, true);
 		assert.strictEqual(iter.hasNext(), false);
 	});
 
@@ -147,8 +147,8 @@ suite('Ternary Search Tree', () => {
 		iter.next();
 
 		// authority
-		assert.strictEqual(iter.value(), 'share');
-		assert.strictEqual(iter.cmp('SHARe'), 0);
+		assert.strictEqual(iter.value(), '//share');
+		assert.strictEqual(iter.cmp('//SHARe'), 0);
 		assert.strictEqual(iter.hasNext(), true);
 		iter.next();
 
@@ -798,6 +798,112 @@ suite('Ternary Search Tree', () => {
 
 		map.set(URI.parse('foo://foo.bar/user/foo/bar'), 1);
 		assert.strictEqual(map.get(URI.parse('foo://foo.bar/USER/foo/bar')), undefined);
+	});
+
+	test('TernarySearchTree (URI) - query and fragment with ignorePathCasing', function () {
+
+		// Regression test: when ignorePathCasing is true, Path segments are compared case-insensitively
+		// (folding a-z to A-Z) while Query/Fragment segments are compared case-sensitively.
+		// Without separating their namespaces, a folder URI with a query/fragment (e.g. ?_ah=... or ?FOO)
+		// and child file URIs share a BST level with a non-antisymmetric comparator, causing AVL rotations
+		// to hide sibling entries.
+		const tst = TernarySearchTree.forUris<number>(() => true);
+		const folder = URI.parse('vscode-agent-host://host/repo/src?_ah=eyJzY2hlbWUiOiJmaWxlIn0');
+		const fileA = URI.parse('vscode-agent-host://host/repo/src/a.ts?_ah=eyJzY2hlbWUiOiJmaWxlIn0');
+		const fileB = URI.parse('vscode-agent-host://host/repo/src/b.ts?_ah=eyJzY2hlbWUiOiJmaWxlIn0');
+
+		tst.set(fileB, 1);
+		tst.set(folder, 2);
+		tst.set(fileA, 3);
+
+		assert.strictEqual(tst.get(fileB), 1);
+		assert.strictEqual(tst.get(folder), 2);
+		assert.strictEqual(tst.get(fileA), 3);
+		assert.strictEqual(tst.hasElementOrSubtree(fileB), true);
+		assert.strictEqual(tst.hasElementOrSubtree(folder), true);
+		assert.strictEqual(tst.hasElementOrSubtree(fileA), true);
+		assert.ok(tst._isBalanced());
+
+		// Also cover uppercase/lowercase/dotfile/non-ASCII path segments alongside query and fragment segments
+		const mixed: [URI, number][] = [
+			[URI.parse('vscode-agent-host://host/repo/src?_ah=1'), 1],
+			[URI.parse('vscode-agent-host://host/repo/src?FOO=1'), 2],
+			[URI.parse('vscode-agent-host://host/repo/src?foo=1'), 3],
+			[URI.parse('vscode-agent-host://host/repo/src#_frag'), 4],
+			[URI.parse('vscode-agent-host://host/repo/src#FRAG'), 5],
+			[URI.parse('vscode-agent-host://host/repo/src/.gitignore?_ah=1'), 6],
+			[URI.parse('vscode-agent-host://host/repo/src/README.md?_ah=1'), 7],
+			[URI.parse('vscode-agent-host://host/repo/src/a.ts?_ah=1'), 8],
+			[URI.parse('vscode-agent-host://host/repo/src/b.ts?_ah=1'), 9],
+			[URI.parse('vscode-agent-host://host/repo/src/_underscore.ts?_ah=1'), 10],
+			[URI.parse('vscode-agent-host://host/repo/src/ä.ts?_ah=1'), 11],
+		];
+
+		for (const ignorePathCasing of [true, false]) {
+			const tree = TernarySearchTree.forUris<number>(() => ignorePathCasing);
+			for (const [uri, value] of mixed) {
+				tree.set(uri, value);
+			}
+			assert.ok(tree._isBalanced());
+			for (const [uri, value] of mixed) {
+				assert.strictEqual(tree.get(uri), value, `ignorePathCasing=${ignorePathCasing}, uri=${uri.toString()}`);
+				assert.strictEqual(tree.hasElementOrSubtree(uri), true, `ignorePathCasing=${ignorePathCasing}, uri=${uri.toString()}`);
+			}
+			for (const [uri] of mixed) {
+				tree.delete(uri);
+				assert.strictEqual(tree.get(uri), undefined);
+			}
+			assert.ok(tree._isBalanced());
+		}
+	});
+
+	test('TernarySearchTree (URI) - distinct authority, path, query, and fragment segments', function () {
+
+		for (const ignorePathCasing of [false, true]) {
+			const map = TernarySearchTree.forUris<number>(() => ignorePathCasing);
+
+			const pathUri = URI.parse('http://foo.bar/user/foo/query');
+			const queryUri = URI.parse('http://foo.bar/user/foo?query');
+			const upperQueryUri = URI.parse('http://foo.bar/user/foo?QUERY');
+			const fragmentUri = URI.parse('http://foo.bar/user/foo#query');
+
+			map.set(pathUri, 1);
+			map.set(queryUri, 2);
+			map.set(upperQueryUri, 3);
+			map.set(fragmentUri, 4);
+
+			assert.strictEqual(map.get(pathUri), 1);
+			assert.strictEqual(map.get(queryUri), 2);
+			assert.strictEqual(map.get(upperQueryUri), 3);
+			assert.strictEqual(map.get(fragmentUri), 4);
+			assert.strictEqual(map.get(URI.parse('http://foo.bar/user/foo?Query')), undefined);
+
+			// A query URI must not match as a prefix of a child path with the same name
+			const queryOnly = TernarySearchTree.forUris<number>(() => ignorePathCasing);
+			queryOnly.set(queryUri, 2);
+			assert.strictEqual(queryOnly.findSubstr(URI.parse('http://foo.bar/user/foo/query/child')), undefined);
+
+			// Authority vs path at the same level must neither collide nor break BST ordering
+			const authVsPath = TernarySearchTree.forUris<number>(() => ignorePathCasing);
+			const localA = URI.parse('file:///a/x');
+			const hostUnderscore = URI.parse('file://_host/x');
+			const localB = URI.parse('file:///b/x');
+			const localUsr = URI.parse('file:///usr/bin');
+			const hostUsr = URI.parse('file://usr/bin');
+
+			authVsPath.set(localA, 1);
+			authVsPath.set(hostUnderscore, 2);
+			authVsPath.set(localB, 3);
+			authVsPath.set(localUsr, 4);
+			authVsPath.set(hostUsr, 5);
+
+			assert.strictEqual(authVsPath.get(localA), 1);
+			assert.strictEqual(authVsPath.get(hostUnderscore), 2);
+			assert.strictEqual(authVsPath.get(localB), 3);
+			assert.strictEqual(authVsPath.get(localUsr), 4);
+			assert.strictEqual(authVsPath.get(hostUsr), 5);
+			assert.ok(authVsPath._isBalanced());
+		}
 	});
 
 	test('TernarySearchTree (URI) - superstr', function () {

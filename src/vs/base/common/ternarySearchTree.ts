@@ -6,7 +6,7 @@
 import { shuffle } from './arrays.js';
 import { assert } from './assert.js';
 import { CharCode } from './charCode.js';
-import { compare, compareIgnoreCase, compareSubstring, compareSubstringIgnoreCase } from './strings.js';
+import { compareIgnoreCase, compareSubstring, compareSubstringIgnoreCase } from './strings.js';
 import { URI } from './uri.js';
 
 export interface IKeyIterator<K> {
@@ -222,13 +222,13 @@ export class UriIterator implements IKeyIterator<URI> {
 		if (this._states[this._stateIdx] === UriIteratorState.Scheme) {
 			return compareIgnoreCase(a, this._value.scheme);
 		} else if (this._states[this._stateIdx] === UriIteratorState.Authority) {
-			return compareIgnoreCase(a, this._value.authority);
+			return UriIterator._cmpPrefixed(a, CharCode.Slash, this._value.authority, true);
 		} else if (this._states[this._stateIdx] === UriIteratorState.Path) {
 			return this._pathIterator.cmp(a);
 		} else if (this._states[this._stateIdx] === UriIteratorState.Query) {
-			return compare(a, this._value.query);
+			return UriIterator._cmpPrefixed(a, CharCode.QuestionMark, this._value.query, false);
 		} else if (this._states[this._stateIdx] === UriIteratorState.Fragment) {
-			return compare(a, this._value.fragment);
+			return UriIterator._cmpPrefixed(a, CharCode.Hash, this._value.fragment, false);
 		}
 		throw new Error();
 	}
@@ -237,15 +237,42 @@ export class UriIterator implements IKeyIterator<URI> {
 		if (this._states[this._stateIdx] === UriIteratorState.Scheme) {
 			return this._value.scheme;
 		} else if (this._states[this._stateIdx] === UriIteratorState.Authority) {
-			return this._value.authority;
+			return '//' + this._value.authority;
 		} else if (this._states[this._stateIdx] === UriIteratorState.Path) {
 			return this._pathIterator.value();
 		} else if (this._states[this._stateIdx] === UriIteratorState.Query) {
-			return this._value.query;
+			return '/?' + this._value.query;
 		} else if (this._states[this._stateIdx] === UriIteratorState.Fragment) {
-			return this._value.fragment;
+			return '/#' + this._value.fragment;
 		}
 		throw new Error();
+	}
+
+	/**
+	 * Compares `a` against a segment prefixed with `'/'` and `tag` (one of `'/'`, `'?'`, `'#'`).
+	 * Because `PathIterator` splits on `'/'`, no path segment can start with `'/'`, and because
+	 * `'/'` (47), `'#'` (35), and `'?'` (63) all sort strictly below ASCII letters (65-90, 97-122),
+	 * case-sensitive and case-insensitive comparisons always agree on their relative order against
+	 * path segments and against each other.
+	 */
+	private static _cmpPrefixed(a: string, tag: number, value: string, ignoreCase: boolean): number {
+		if (a.length === 0) {
+			return -1;
+		}
+		const code0 = a.charCodeAt(0);
+		if (code0 !== CharCode.Slash) {
+			return code0 - CharCode.Slash;
+		}
+		if (a.length === 1) {
+			return -1;
+		}
+		const code1 = a.charCodeAt(1);
+		if (code1 !== tag) {
+			return code1 - tag;
+		}
+		return ignoreCase
+			? compareSubstringIgnoreCase(a, value, 2, a.length, 0, value.length)
+			: compareSubstring(a, value, 2, a.length, 0, value.length);
 	}
 }
 
