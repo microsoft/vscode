@@ -88,6 +88,18 @@
 	justify-content: center;
 }
 
+.monaco-editor .diff-hidden-lines .numbers-on-right {
+	.first {
+		order: 1;
+		margin-left: auto;
+	}
+
+	.content-row {
+		min-width: 0;
+		overflow: hidden;
+	}
+}
+
 .monaco-editor .diff-hidden-lines .center span.codicon {
 	vertical-align: middle;
 }
@@ -153,8 +165,7 @@
 	border-radius: inherit;
 }
 
-.monaco-editor .diff-hidden-lines-disclosure .disclosure-toggle:focus-visible,
-.monaco-editor .diff-hidden-lines-disclosure .breadcrumb-item:focus-visible {
+.monaco-editor .diff-hidden-lines :is(.default-control, .disclosure-toggle, .breadcrumb-item):focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
@@ -282,6 +293,12 @@
 
 .monaco-editor .fold-unchanged {
 	cursor: pointer;
+}
+
+.monaco-editor .margin-view-overlays .cldr.fold-unchanged {
+	display: flex;
+	align-items: center;
+	justify-content: center;
 }
 
 .monaco-diff-editor .diff-moved-code-block {
@@ -427,12 +444,12 @@
 	background-color: var(--vscode-diffEditorGutter-removedLineBackground, var(--vscode-diffEditor-removedLineBackground), var(--vscode-diffEditor-removedTextBackground));
 }
 
-.monaco-diff-editor.side-by-side .editor.modified {
+.monaco-diff-editor.side-by-side:not(.with-curved-connectors) .editor.modified {
 	box-shadow: -6px 0 5px -5px var(--vscode-scrollbar-shadow);
 	border-left: 1px solid var(--vscode-diffEditor-border);
 }
 
-.monaco-diff-editor.side-by-side .editor.original {
+.monaco-diff-editor.side-by-side:not(.with-curved-connectors) .editor.original {
 	box-shadow: 6px 0 5px -5px var(--vscode-scrollbar-shadow);
 	border-right: 1px solid var(--vscode-diffEditor-border);
 }
@@ -460,7 +477,8 @@
 	background-size: 8px 8px;
 }
 
-.monaco-diff-editor .gutter {
+.monaco-diff-editor .gutter,
+.monaco-diff-editor > .curved-connectors {
 	position: relative;
 	overflow: hidden;
 	flex-shrink: 0;

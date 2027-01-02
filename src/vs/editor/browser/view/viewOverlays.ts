@@ -265,17 +265,13 @@ export class ContentViewOverlays extends ViewOverlays {
 
 export class MarginViewOverlays extends ViewOverlays {
 
-	private _contentLeft: number;
-
 	constructor(context: ViewContext) {
 		super(context);
 
 		const options = this._context.configuration.options;
-		const layoutInfo = options.get(EditorOption.layoutInfo);
-		this._contentLeft = layoutInfo.contentLeft;
 
 		this.domNode.setClassName('margin-view-overlays');
-		this.domNode.setWidth(1);
+		this.domNode.setWidth('100%');
 
 		applyFontInfo(this.domNode, options.get(EditorOption.fontInfo));
 	}
@@ -283,8 +279,6 @@ export class MarginViewOverlays extends ViewOverlays {
 	public override onConfigurationChanged(e: viewEvents.ViewConfigurationChangedEvent): boolean {
 		const options = this._context.configuration.options;
 		applyFontInfo(this.domNode, options.get(EditorOption.fontInfo));
-		const layoutInfo = options.get(EditorOption.layoutInfo);
-		this._contentLeft = layoutInfo.contentLeft;
 		return super.onConfigurationChanged(e) || true;
 	}
 
@@ -296,6 +290,5 @@ export class MarginViewOverlays extends ViewOverlays {
 		super._viewOverlaysRender(ctx);
 		const height = Math.min(ctx.scrollHeight, 1000000);
 		this.domNode.setHeight(height);
-		this.domNode.setWidth(this._contentLeft);
 	}
 }

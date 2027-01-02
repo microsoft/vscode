@@ -87,6 +87,18 @@ export class DiffEditorOptions {
 		this.hideUnchangedRegionsContextLineCount = derived(this, reader => this._options.read(reader).hideUnchangedRegions.contextLineCount!);
 		this.hideUnchangedRegionsMinimumLineCount = derived(this, reader => this._options.read(reader).hideUnchangedRegions.minimumLineCount!);
 		this._model = observableValue<DiffEditorViewModel | undefined>(this, undefined);
+		this.curvedConnectors = derived(this, reader =>
+			this._options.read(reader).curvedConnectors && !this._options.read(reader).alignChanges
+			&& this.renderSideBySide.read(reader)
+			&& !this._model.read(reader)?.movedTextToCompare.read(reader)
+		);
+		this.synchronizeScrolling = derived(this, reader =>
+			!this.curvedConnectors.read(reader) || this._options.read(reader).synchronizeScrolling
+		);
+		this.leftLineNumbersOnRight = derived(this, reader =>
+			this.curvedConnectors.read(reader) && this._options.read(reader).leftLineNumbersOnRight
+			&& this._options.read(reader).lineNumbers !== 'off'
+		);
 		this.shouldRenderInlineViewInSmartMode = this._model
 			.map(this, model => derivedConstOnceDefined(this, reader => {
 				const diffs = model?.diff.read(reader);
@@ -117,6 +129,9 @@ export class DiffEditorOptions {
 	public readonly ignoreTrimWhitespace;
 	public readonly maxComputationTimeMs;
 	public readonly showMoves;
+	public readonly curvedConnectors;
+	public readonly synchronizeScrolling;
+	public readonly leftLineNumbersOnRight;
 	public readonly isInEmbeddedEditor;
 	public readonly diffWordWrap;
 	public readonly originalEditable;
@@ -215,6 +230,10 @@ function validateDiffEditorOptions(options: Readonly<IDiffEditorOptions>, defaul
 		diffWordWrap: validateStringSetOption<'off' | 'on' | 'inherit'>(options.diffWordWrap, defaults.diffWordWrap, ['off', 'on', 'inherit']),
 		diffAlgorithm: validateStringSetOption(options.diffAlgorithm, defaults.diffAlgorithm, ['legacy', 'advanced', 'advanced-external', 'advanced-wasm'], { 'smart': 'legacy', 'experimental': 'advanced' }),
 		accessibilityVerbose: validateBooleanOption(options.accessibilityVerbose, defaults.accessibilityVerbose),
+		curvedConnectors: validateBooleanOption(options.curvedConnectors, defaults.curvedConnectors),
+		alignChanges: validateBooleanOption(options.alignChanges, defaults.alignChanges),
+		synchronizeScrolling: validateBooleanOption(options.synchronizeScrolling, defaults.synchronizeScrolling),
+		leftLineNumbersOnRight: validateBooleanOption(options.leftLineNumbersOnRight, defaults.leftLineNumbersOnRight),
 		experimental: {
 			showMoves: validateBooleanOption(options.experimental?.showMoves, defaults.experimental.showMoves!),
 			showEmptyDecorations: validateBooleanOption(options.experimental?.showEmptyDecorations, defaults.experimental.showEmptyDecorations!),

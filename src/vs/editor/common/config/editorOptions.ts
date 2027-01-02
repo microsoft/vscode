@@ -1010,6 +1010,18 @@ export interface IDiffEditorBaseOptions {
 	 */
 	accessibilityVerbose?: boolean;
 
+	/** Connect side-by-side changes without vertically padding either editor. */
+	curvedConnectors?: boolean;
+
+	/** Align changes with whitespace instead of drawing curved connectors. */
+	alignChanges?: boolean;
+
+	/** Synchronize scrolling when showing curved connectors. */
+	synchronizeScrolling?: boolean;
+
+	/** Show the original line numbers next to the curved connectors. */
+	leftLineNumbersOnRight?: boolean;
+
 	experimental?: {
 		/**
 		 * Defaults to false.
@@ -1093,6 +1105,8 @@ export interface IEnvironmentalOptions {
 	readonly isDominatedByLongLines: boolean;
 	readonly viewLineCount: number;
 	readonly lineNumbersDigitCount: number;
+	readonly rightLineNumbersInset?: number;
+	readonly scrollbarOnLeft?: boolean;
 	readonly emptySelectionClipboard: boolean;
 	readonly pixelRatio: number;
 	readonly tabFocusMode: boolean;
@@ -2747,6 +2761,8 @@ export interface EditorLayoutInfoComputerEnv {
 	readonly lineHeight: number;
 	readonly viewLineCount: number;
 	readonly lineNumbersDigitCount: number;
+	readonly rightLineNumbersInset?: number;
+	readonly scrollbarOnLeft?: boolean;
 	readonly typicalHalfwidthCharacterWidth: number;
 	readonly maxDigitWidth: number;
 	readonly pixelRatio: number;
@@ -2853,6 +2869,8 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 			lineHeight: env.fontInfo.lineHeight,
 			viewLineCount: env.viewLineCount,
 			lineNumbersDigitCount: env.lineNumbersDigitCount,
+			rightLineNumbersInset: env.rightLineNumbersInset,
+			scrollbarOnLeft: env.scrollbarOnLeft,
 			typicalHalfwidthCharacterWidth: env.fontInfo.typicalHalfwidthCharacterWidth,
 			maxDigitWidth: env.fontInfo.maxDigitWidth,
 			pixelRatio: env.pixelRatio,
@@ -3120,12 +3138,20 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 			glyphMarginWidth = lineHeight * env.glyphMarginDecorationLaneCount;
 		}
 
-		let glyphMarginLeft = 0;
+		// Keep comparison actions and line numbers at the inner edge, leaving
+		// glyphs and the fold controls clear of the outer scrollbar.
+		const numbersOnRight = env.rightLineNumbersInset !== undefined && showLineNumbers && !minimap.enabled;
+		const numberPadding = numbersOnRight ? 7 : 0;
+
+		// An outer scrollbar already has its own space before the glyph margin.
+		const contentScrollbarWidth = env.scrollbarOnLeft ? 0 : verticalScrollbarWidth;
+		let glyphMarginLeft = env.scrollbarOnLeft ? verticalScrollbarWidth : 0;
 		let lineNumbersLeft = glyphMarginLeft + glyphMarginWidth;
-		let decorationsLeft = lineNumbersLeft + lineNumbersWidth;
+		let decorationsLeft = lineNumbersLeft + (numbersOnRight ? 0 : lineNumbersWidth);
 		let contentLeft = decorationsLeft + lineDecorationsWidth;
 
-		const remainingWidth = outerWidth - glyphMarginWidth - lineNumbersWidth - lineDecorationsWidth;
+		const remainingWidth = outerWidth - glyphMarginLeft - glyphMarginWidth - lineNumbersWidth - lineDecorationsWidth
+			- (numbersOnRight ? env.rightLineNumbersInset! + 2 * numberPadding : 0);
 
 		let isWordWrapMinified = false;
 		let isViewportWrapping = false;
@@ -3151,7 +3177,7 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 			paddingTop: padding.top,
 			paddingBottom: padding.bottom,
 			minimap: minimap,
-			verticalScrollbarWidth: verticalScrollbarWidth,
+			verticalScrollbarWidth: contentScrollbarWidth,
 			viewLineCount: viewLineCount,
 			remainingWidth: remainingWidth,
 			isViewportWrapping: isViewportWrapping,
@@ -3165,9 +3191,15 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 			contentLeft += minimapLayout.minimapWidth;
 		}
 		const contentWidth = remainingWidth - minimapLayout.minimapWidth;
+		if (numbersOnRight) {
+			lineNumbersLeft = Math.max(contentLeft, outerWidth - lineNumbersWidth - numberPadding);
+			// Unchanged lines can use the comparison action column for refolding.
+			decorationsLeft = contentLeft + contentWidth;
+			lineDecorationsWidth = env.rightLineNumbersInset!;
+		}
 
 		// (leaving 2px for the cursor to have space after the last character)
-		const viewportColumn = Math.max(1, Math.floor((contentWidth - verticalScrollbarWidth - 2) / typicalHalfwidthCharacterWidth));
+		const viewportColumn = Math.max(1, Math.floor((contentWidth - contentScrollbarWidth - 2) / typicalHalfwidthCharacterWidth));
 
 		const verticalArrowSize = (verticalScrollbarHasArrows ? scrollbarArrowSize : 0);
 

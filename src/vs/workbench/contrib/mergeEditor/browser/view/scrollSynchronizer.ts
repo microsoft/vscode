@@ -37,6 +37,7 @@ export class ScrollSynchronizer extends Disposable {
 		private readonly baseView: IObservable<BaseCodeEditorView | undefined>,
 		private readonly inputResultView: ResultCodeEditorView,
 		private readonly layout: IObservable<IMergeEditorLayout>,
+		private readonly curvedConnectors: IObservable<boolean>,
 	) {
 		super();
 
@@ -54,7 +55,7 @@ export class ScrollSynchronizer extends Disposable {
 							}
 						}
 					}
-					if (updateScrollTop) {
+					if (updateScrollTop && !this.curvedConnectors.read(undefined)) {
 						const scrollTop = source.editor.getScrollTop();
 						for (const editorView of editors) {
 							if (editorView !== source) {

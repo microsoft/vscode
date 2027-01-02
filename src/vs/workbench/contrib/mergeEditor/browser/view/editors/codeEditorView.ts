@@ -3,16 +3,22 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { h } from '../../../../../../base/browser/dom.js';
+import { $, h } from '../../../../../../base/browser/dom.js';
+import { ActionBar } from '../../../../../../base/browser/ui/actionbar/actionbar.js';
 import { IView, IViewSize } from '../../../../../../base/browser/ui/grid/grid.js';
+import { IBoundarySashes } from '../../../../../../base/browser/ui/sash/sash.js';
+import { Action } from '../../../../../../base/common/actions.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
-import { IObservable, autorun, derived, observableFromEvent } from '../../../../../../base/common/observable.js';
+import { Disposable, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { IObservable, IReader, autorun, derived, observableFromEvent, observableValue } from '../../../../../../base/common/observable.js';
+import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { EditorExtensionsRegistry, IEditorContributionDescription } from '../../../../../../editor/browser/editorExtensions.js';
 import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
+import { connectorPadding } from '../../../../../../editor/browser/widget/diffEditor/features/curvedConnectors.js';
 import { IEditorOptions } from '../../../../../../editor/common/config/editorOptions.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { Selection } from '../../../../../../editor/common/core/selection.js';
+import { IModelDecorationOptions, MinimapPosition, OverviewRulerLane } from '../../../../../../editor/common/model.js';
 import { CodeLensContribution } from '../../../../../../editor/contrib/codelens/browser/codelensController.js';
 import { FoldingController } from '../../../../../../editor/contrib/folding/browser/folding.js';
 import { MenuWorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
@@ -20,6 +26,8 @@ import { MenuId } from '../../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { DEFAULT_EDITOR_MAX_DIMENSIONS, DEFAULT_EDITOR_MIN_DIMENSIONS } from '../../../../../browser/parts/editor/editor.js';
+import { minimapGutterDeletedBackground, minimapGutterModifiedBackground, overviewRulerDeletedForeground } from '../../../../scm/common/quickDiff.js';
+import { handledConflictMinimapOverViewRulerColor, unhandledConflictMinimapOverViewRulerColor } from '../colors.js';
 import { setStyle } from '../../utils.js';
 import { observableConfigValue } from '../../../../../../platform/observable/common/platformObservableUtils.js';
 import { MergeEditorViewModel } from '../viewModel.js';
@@ -32,10 +40,12 @@ export abstract class CodeEditorView extends Disposable {
 	private readonly _onDidViewChange;
 
 	public readonly view: IView;
+	public readonly boundarySashes = observableValue<IBoundarySashes>(this, {});
 
 	protected readonly checkboxesVisible;
 	protected readonly showDeletionMarkers;
 	protected readonly useSimplifiedDecorations;
+	protected readonly connectorPadding;
 
 	public readonly editor;
 
@@ -78,6 +88,7 @@ export abstract class CodeEditorView extends Disposable {
 			minimumHeight: DEFAULT_EDITOR_MIN_DIMENSIONS.height,
 			maximumHeight: DEFAULT_EDITOR_MAX_DIMENSIONS.height,
 			onDidChange: this._onDidViewChange.event,
+			setBoundarySashes: sashes => this.boundarySashes.set(sashes, undefined),
 			layout: (width: number, height: number, top: number, left: number) => {
 				setStyle(this.htmlElements.root, { width, height, top, left });
 				this.editor.layout({
@@ -101,6 +112,7 @@ export abstract class CodeEditorView extends Disposable {
 				contributions: this.getEditorContributions(),
 			}
 		);
+		this.connectorPadding = observableFromEvent(this, this.editor.onDidLayoutChange, () => connectorPadding(this.editor.getLayoutInfo()));
 		this.isFocused = observableFromEvent(this,
 			Event.any(this.editor.onDidBlurEditorWidget, this.editor.onDidFocusEditorWidget),
 			() => /** @description editor.hasWidgetFocus */ this.editor.hasWidgetFocus()
@@ -115,6 +127,46 @@ export abstract class CodeEditorView extends Disposable {
 		);
 		this.cursorLineNumber = this.cursorPosition.map(p => /** @description cursorPosition.lineNumber */ p?.lineNumber);
 
+	}
+
+	protected addReviewAction(
+		id: string, icon: ThemeIcon, label: string,
+		enabled: (vm: MergeEditorViewModel, reader: IReader) => boolean | undefined,
+		run: (vm: MergeEditorViewModel) => void,
+	): void {
+		this._register(autorun(reader => {
+			const vm = this.viewModel.read(reader);
+			if (!vm?.curvedConnectors.read(reader)) { return; }
+			const target = $('div.review-action');
+			this.htmlElements.toolbar.prepend(target);
+			reader.store.add(toDisposable(() => target.remove()));
+			const bar = reader.store.add(new ActionBar(target));
+			const action = reader.store.add(new Action(id, label, ThemeIcon.asClassName(icon), false, async () => {
+				vm.resultCodeEditorView.editor.focus();
+				run(vm);
+			}));
+			bar.push(action, { icon: true, label: false });
+			reader.store.add(autorun(reader => {
+				const available = enabled(vm, reader);
+				target.hidden = available === undefined;
+				action.enabled = !!available;
+			}));
+		}));
+	}
+
+	protected getChangeMarkers(handled: boolean, conflicting: boolean, curved: boolean): Pick<IModelDecorationOptions, 'minimap' | 'overviewRuler'> {
+		const color = handled ? handledConflictMinimapOverViewRulerColor : unhandledConflictMinimapOverViewRulerColor;
+		const pending = curved && !handled;
+		return {
+			minimap: {
+				position: MinimapPosition.Gutter,
+				color: { id: pending ? (conflicting ? minimapGutterDeletedBackground : minimapGutterModifiedBackground) : color },
+			},
+			overviewRuler: conflicting ? {
+				position: OverviewRulerLane.Center,
+				color: { id: pending ? overviewRulerDeletedForeground : color },
+			} : undefined
+		};
 	}
 
 	protected getEditorContributions(): IEditorContributionDescription[] {

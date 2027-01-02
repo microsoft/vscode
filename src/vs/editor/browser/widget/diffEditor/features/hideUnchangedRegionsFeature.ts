@@ -7,7 +7,7 @@ import { $, addDisposableListener, EventType, getWindow, h, reset } from '../../
 import { renderIcon, renderLabelWithIcons } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
-import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { combinedDisposable, Disposable, DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { IObservable, IReader, autorun, derived, derivedDisposable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../base/common/types.js';
@@ -15,9 +15,8 @@ import { localize } from '../../../../../nls.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { EditorOption } from '../../../../common/config/editorOptions.js';
-import { LineRange } from '../../../../common/core/ranges/lineRange.js';
-import { Position } from '../../../../common/core/position.js';
 import { Range } from '../../../../common/core/range.js';
+import { LineRange } from '../../../../common/core/ranges/lineRange.js';
 import { CursorChangeReason } from '../../../../common/cursorEvents.js';
 import { SymbolKind, SymbolKinds } from '../../../../common/languages.js';
 import { IModelDecorationOptions, IModelDeltaDecoration, ITextModel } from '../../../../common/model.js';
@@ -26,7 +25,7 @@ import { observableCodeEditor } from '../../../observableCodeEditor.js';
 import { DiffEditorEditors } from '../components/diffEditorEditors.js';
 import { DiffEditorOptions, DiffEditorVariant } from '../diffEditorOptions.js';
 import { DiffEditorViewModel, RevealPreference, UnchangedRegion } from '../diffEditorViewModel.js';
-import { IObservableViewZone, PlaceholderViewZone, ViewZoneOverlayWidget, applyObservableDecorations, applyStyle } from '../utils.js';
+import { PlaceholderViewZone, ViewZoneOverlayWidget, applyObservableDecorations, setEditorControlInert } from '../utils.js';
 
 /**
  * Make sure to add the view zones to the editor!
@@ -52,8 +51,8 @@ export class HideUnchangedRegionsFeature extends Disposable {
 	});
 
 	public readonly viewZones: IObservable<{
-		origViewZones: IObservableViewZone[];
-		modViewZones: IObservableViewZone[];
+		origViewZones: PlaceholderViewZone[];
+		modViewZones: PlaceholderViewZone[];
 	}>;
 
 	private _isUpdatingHiddenAreas = false;
@@ -105,8 +104,8 @@ export class HideUnchangedRegionsFeature extends Disposable {
 			const modifiedOutlineSource = this._modifiedOutlineSource.read(reader);
 			if (!modifiedOutlineSource) { return { origViewZones: [], modViewZones: [] }; }
 
-			const origViewZones: IObservableViewZone[] = [];
-			const modViewZones: IObservableViewZone[] = [];
+			const origViewZones: PlaceholderViewZone[] = [];
+			const modViewZones: PlaceholderViewZone[] = [];
 			const sideBySide = this._options.renderSideBySide.read(reader);
 
 			const compactControl = this._variant === 'compact';
@@ -148,7 +147,7 @@ export class HideUnchangedRegionsFeature extends Disposable {
 				} else {
 					{
 						const d = derived(this, reader => /** @description hiddenOriginalRangeStart */ r.getHiddenOriginalRange(reader).startLineNumber - 1);
-						const origVz = new PlaceholderViewZone(d, compactControl ? 40 : 24);
+						const origVz = new PlaceholderViewZone(d, compactControl ? 40 : CollapsedCodeOverlayWidget.height);
 						origViewZones.push(origVz);
 						reader.store.add(this._instantiationService.createInstance(CollapsedCodeOverlayWidget,
 							this._editors.original,
@@ -158,14 +157,14 @@ export class HideUnchangedRegionsFeature extends Disposable {
 							!sideBySide,
 							modifiedOutlineSource,
 							l => this._diffModel.get()!.ensureModifiedLineIsVisible(l, RevealPreference.FromBottom, undefined),
-							this._options,
+							this._options.hideUnchangedRegionsRevealLineCount,
 							this._runWithOriginalEditorScrollAnchor,
 							compactControl,
 						));
 					}
 					{
 						const d = derived(this, reader => /** @description hiddenModifiedRangeStart */ r.getHiddenModifiedRange(reader).startLineNumber - 1);
-						const modViewZone = new PlaceholderViewZone(d, compactControl ? 40 : 24);
+						const modViewZone = new PlaceholderViewZone(d, compactControl ? 40 : CollapsedCodeOverlayWidget.height);
 						modViewZones.push(modViewZone);
 						reader.store.add(this._instantiationService.createInstance(CollapsedCodeOverlayWidget,
 							this._editors.modified,
@@ -175,7 +174,7 @@ export class HideUnchangedRegionsFeature extends Disposable {
 							false,
 							modifiedOutlineSource,
 							l => this._diffModel.get()!.ensureModifiedLineIsVisible(l, RevealPreference.FromBottom, undefined),
-							this._options,
+							this._options.hideUnchangedRegionsRevealLineCount,
 							this._runWithModifiedEditorScrollAnchor,
 							compactControl,
 						));
@@ -186,55 +185,10 @@ export class HideUnchangedRegionsFeature extends Disposable {
 			return { origViewZones, modViewZones, };
 		});
 
-
-		const unchangedLinesDecoration: IModelDecorationOptions = {
-			description: 'unchanged lines',
-			className: 'diff-unchanged-lines',
-			isWholeLine: true,
-		};
-		const unchangedLinesDecorationShow: IModelDecorationOptions = {
-			description: 'Fold Unchanged',
-			glyphMarginHoverMessage: new MarkdownString(undefined, { isTrusted: true, supportThemeIcons: true })
-				.appendMarkdown(localize('foldUnchanged', 'Fold Unchanged Region')),
-			glyphMarginClassName: 'fold-unchanged ' + ThemeIcon.asClassName(Codicon.fold),
-			zIndex: 10001,
-		};
-
-		this._register(applyObservableDecorations(this._editors.original, derived(this, reader => {
-			/** @description decorations */
-			const curUnchangedRegions = unchangedRegions.read(reader);
-			const result = curUnchangedRegions.map<IModelDeltaDecoration>(r => ({
-				range: r.originalUnchangedRange.toInclusiveRange()!,
-				options: unchangedLinesDecoration,
-			}));
-			for (const r of curUnchangedRegions) {
-				if (this._variant !== 'compact' && r.shouldHideControls(reader)) {
-					result.push({
-						range: Range.fromPositions(new Position(r.originalLineNumber, 1)),
-						options: unchangedLinesDecorationShow,
-					});
-				}
-			}
-			return result;
-		})));
-
-		this._register(applyObservableDecorations(this._editors.modified, derived(this, reader => {
-			/** @description decorations */
-			const curUnchangedRegions = unchangedRegions.read(reader);
-			const result = curUnchangedRegions.map<IModelDeltaDecoration>(r => ({
-				range: r.modifiedUnchangedRange.toInclusiveRange()!,
-				options: unchangedLinesDecoration,
-			}));
-			for (const r of curUnchangedRegions) {
-				if (this._variant !== 'compact' && r.shouldHideControls(reader)) {
-					result.push({
-						range: LineRange.ofLength(r.modifiedLineNumber, 1).toInclusiveRange()!,
-						options: unchangedLinesDecorationShow,
-					});
-				}
-			}
-			return result;
-		})));
+		this._register(bindUnchangedRegionControls(this._editors.original,
+			unchangedRegions.map(regions => regions.map(region => ({ region, range: region.originalUnchangedRange }))), this._options.curvedConnectors, this._variant === 'compact'));
+		this._register(bindUnchangedRegionControls(this._editors.modified,
+			unchangedRegions.map(regions => regions.map(region => ({ region, range: region.modifiedUnchangedRange }))), this._options.curvedConnectors, this._variant === 'compact'));
 
 		this._register(autorun((reader) => {
 			/** @description update folded unchanged regions */
@@ -247,33 +201,62 @@ export class HideUnchangedRegionsFeature extends Disposable {
 				this._isUpdatingHiddenAreas = false;
 			}
 		}));
-
-		this._register(this._editors.modified.onMouseUp(event => {
-			if (!event.event.rightButton && event.target.position && event.target.element?.className.includes('fold-unchanged')) {
-				const lineNumber = event.target.position.lineNumber;
-				const model = this._diffModel.get();
-				if (!model) { return; }
-				const region = model.unchangedRegions.get().find(r => r.modifiedUnchangedRange.contains(lineNumber));
-				if (!region) { return; }
-				region.collapseAll(undefined);
-				event.event.stopPropagation();
-				event.event.preventDefault();
-			}
-		}));
-
-		this._register(this._editors.original.onMouseUp(event => {
-			if (!event.event.rightButton && event.target.position && event.target.element?.className.includes('fold-unchanged')) {
-				const lineNumber = event.target.position.lineNumber;
-				const model = this._diffModel.get();
-				if (!model) { return; }
-				const region = model.unchangedRegions.get().find(r => r.originalUnchangedRange.contains(lineNumber));
-				if (!region) { return; }
-				region.collapseAll(undefined);
-				event.event.stopPropagation();
-				event.event.preventDefault();
-			}
-		}));
 	}
+}
+
+/** Use the same line decoration and refold affordance for each projection of an unchanged region. */
+export function bindUnchangedRegionControls(
+	editor: ICodeEditor,
+	regions: IObservable<readonly { region: UnchangedRegion; range: LineRange }[]>,
+	useLineDecorations: IObservable<boolean>,
+	compactControl = false,
+): IDisposable {
+	const store = new DisposableStore();
+	const unchangedLinesDecoration: IModelDecorationOptions = {
+		description: 'unchanged lines',
+		className: 'diff-unchanged-lines',
+		isWholeLine: true,
+	};
+	const foldIcon = 'fold-unchanged ' + ThemeIcon.asClassName(Codicon.fold);
+	const foldLabel = localize('foldUnchanged', 'Fold Unchanged Region');
+	const foldGlyph: IModelDecorationOptions = {
+		description: 'Fold Unchanged',
+		glyphMarginHoverMessage: new MarkdownString().appendText(foldLabel),
+		glyphMarginClassName: foldIcon,
+		zIndex: 10001,
+	};
+	// The action column is free on unchanged lines. Reuse it instead of
+	// reserving an additional glyph margin just for the refold control.
+	const foldDecoration: IModelDecorationOptions = {
+		description: 'Fold Unchanged',
+		linesDecorationsTooltip: foldLabel,
+		firstLineDecorationClassName: foldIcon,
+		zIndex: 10001,
+	};
+
+	store.add(applyObservableDecorations(editor, derived(reader => {
+		const fold = useLineDecorations.read(reader) ? foldDecoration : foldGlyph;
+		const decorations: IModelDeltaDecoration[] = [];
+		for (const { region, range } of regions.read(reader)) {
+			decorations.push({ range: range.toInclusiveRange()!, options: unchangedLinesDecoration });
+			if (!compactControl && region.shouldHideControls(reader)) {
+				// A whole-line glyph would repeat on every wrapped segment.
+				decorations.push({ range: new Range(range.startLineNumber, 1, range.startLineNumber, 1), options: fold });
+			}
+		}
+		return decorations;
+	})));
+	store.add(editor.onMouseUp(event => {
+		if (!event.event.rightButton && event.target.position && event.target.element?.classList.contains('fold-unchanged')) {
+			const lineNumber = event.target.position.lineNumber;
+			const item = regions.get().find(r => r.range.contains(lineNumber));
+			if (!item) { return; }
+			item.region.collapseAll(undefined);
+			event.event.stopPropagation();
+			event.event.preventDefault();
+		}
+	}));
+	return store;
 }
 
 class CompactCollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
@@ -309,7 +292,9 @@ class CompactCollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 	}
 }
 
-class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
+export class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
+	public static readonly height = 24;
+
 	private readonly _nodes = h('div.diff-hidden-lines', [
 		h('div.top@top', { title: localize('diff.hiddenLines.top', 'Click or drag to show more above') }),
 		h('div.center@content', { style: { display: 'flex' } }, [
@@ -317,8 +302,7 @@ class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 			h('div.first@first', { style: { display: 'flex', alignItems: 'center', flexShrink: '0' } },
 				[
 					h('span.line-number-control@lineNumberControl', { 'aria-hidden': 'true' }),
-					$('a.default-control', { title: localize('showUnchangedRegion', 'Show Unchanged Region'), role: 'button', onclick: () => { this._unchangedRegion.showAll(undefined); } },
-						...renderLabelWithIcons('$(unfold)'))]
+					h('a.default-control@defaultControl', [renderIcon(Codicon.unfold)])]
 			),
 			h('div.content-row@others', { style: { display: 'flex', justifyContent: 'center', alignItems: 'center' } }),
 		]),
@@ -333,7 +317,7 @@ class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 		private readonly _hide: boolean,
 		private readonly _modifiedOutlineSource: IDiffEditorBreadcrumbsSource,
 		private readonly _revealModifiedHiddenLine: (lineNumber: number) => void,
-		private readonly _options: DiffEditorOptions,
+		private readonly _revealLineCount: IObservable<number>,
 		private readonly _runWithScrollAnchor: ((anchorLineNumber: number, update: () => void) => void) | undefined,
 		private readonly _compactControl: boolean,
 		@IHoverService private readonly _hoverService: IHoverService,
@@ -343,49 +327,55 @@ class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 		root.root.appendChild(this._nodes.root);
 		this._nodes.root.classList.toggle('diff-hidden-lines-disclosure', this._compactControl);
 
+		const toggle = this._compactControl ? this._nodes.toggle : this._nodes.defaultControl;
 		if (!this._hide) {
 			const editorLayout = observableCodeEditor(this._editor);
-			this._register(applyStyle(this._nodes.first, { width: editorLayout.layoutInfoContentLeft }));
-			if (this._compactControl) {
-				this._register(autorun(reader => {
-					const layoutInfo = editorLayout.layoutInfo.read(reader);
-					this._nodes.lineNumberControl.style.left = `${layoutInfo.lineNumbersLeft}px`;
-					this._nodes.lineNumberControl.style.width = `${layoutInfo.lineNumbersWidth}px`;
-				}));
-			}
-		} else {
-			reset(this._nodes.first);
-		}
-
-		if (this._compactControl && !this._hide) {
-			this._nodes.toggle.tabIndex = 0;
-			this._nodes.toggle.setAttribute('role', 'button');
-			this._register(this._hoverService.setupDelayedHover(this._nodes.toggle, () => ({
-				content: this._nodes.toggle.getAttribute('aria-label')!,
-			})));
-			this._register(addDisposableListener(this._nodes.toggle, EventType.CLICK, () => this._toggleAll()));
-			this._register(addDisposableListener(this._nodes.toggle, EventType.KEY_DOWN, e => {
-				if (e.key === 'Enter' || e.key === ' ') {
-					e.preventDefault();
-					e.stopPropagation();
-					if (!e.repeat) {
-						this._toggleAll();
-					}
+			this._register(autorun(reader => {
+				const { contentLeft, lineNumbersLeft, lineNumbersWidth, width } = editorLayout.layoutInfo.read(reader);
+				const onRight = !this._compactControl && lineNumbersLeft > contentLeft;
+				this._nodes.content.classList.toggle('numbers-on-right', onRight);
+				this._nodes.first.style.width = `${onRight ? lineNumbersWidth : contentLeft}px`;
+				this._nodes.first.style.marginRight = onRight ? `${width - lineNumbersLeft - lineNumbersWidth}px` : '';
+				this._nodes.others.style.marginLeft = onRight ? `${contentLeft}px` : '';
+				if (this._compactControl) {
+					this._nodes.lineNumberControl.style.left = `${lineNumbersLeft}px`;
+					this._nodes.lineNumberControl.style.width = `${lineNumbersWidth}px`;
 				}
 			}));
+			this._register(autorun(reader => {
+				const top = _viewZone.actualTop.read(reader);
+				// Offscreen view zones are parked outside the viewport, but still in the DOM.
+				const outside = top !== undefined && (top + _viewZone.heightInPx <= 0 || top >= editorLayout.layoutInfo.read(reader).height);
+				setEditorControlInert(root.root, outside, this._editor);
+			}));
+			this._register(this._hoverService.setupDelayedHover(toggle, () => ({
+				content: toggle.getAttribute('aria-label')!,
+			})));
+			this._register(bindDisclosureButton(toggle, keyboard => {
+				const firstHidden = this._unchangedRegion.getHiddenModifiedRange(undefined).startLineNumber;
+				this._toggleAll();
+				if (keyboard && !this._compactControl) {
+					// The standard disclosure disappears when the region opens.
+					this._focusRevealedLine(firstHidden);
+				}
+			}));
+		} else {
+			reset(this._nodes.first);
 		}
 
 		this._register(autorun(reader => {
 			/** @description Update CollapsedCodeOverlayWidget canMove* css classes */
 			const isFullyRevealed = this._unchangedRegion.visibleLineCountTop.read(reader) + this._unchangedRegion.visibleLineCountBottom.read(reader) === this._unchangedRegion.lineCount;
 
-			if (this._compactControl && !this._hide) {
+			if (!this._hide) {
 				const actionLabel = isFullyRevealed
 					? localize('diff.hiddenLines.collapse', 'Collapse unchanged lines')
 					: localize('diff.hiddenLines.expand', 'Show {0} hidden lines', this._unchangedRegion.getHiddenModifiedRange(reader).length);
-				this._nodes.toggle.setAttribute('aria-expanded', String(isFullyRevealed));
-				this._nodes.toggle.setAttribute('aria-label', actionLabel);
-				reset(this._nodes.lineNumberControl, ...renderLabelWithIcons(isFullyRevealed ? '$(fold)' : '$(unfold)'));
+				toggle.setAttribute('aria-expanded', String(isFullyRevealed));
+				toggle.setAttribute('aria-label', actionLabel);
+				if (this._compactControl) {
+					reset(this._nodes.lineNumberControl, ...renderLabelWithIcons(isFullyRevealed ? '$(fold)' : '$(unfold)'));
+				}
 			}
 			this._nodes.bottom.classList.toggle('canMoveTop', !isFullyRevealed);
 			this._nodes.bottom.classList.toggle('canMoveBottom', this._unchangedRegion.visibleLineCountBottom.read(reader) > 0);
@@ -438,7 +428,7 @@ class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 					if (this._compactControl && this._isFullyRevealed()) {
 						this._unchangedRegion.collapseAll(undefined);
 					} else {
-						this._unchangedRegion.showMoreAbove(this._options.hideUnchangedRegionsRevealLineCount.get(), undefined);
+						this._unchangedRegion.showMoreAbove(this._revealLineCount.get(), undefined);
 					}
 				}
 				this._nodes.top.classList.toggle('dragging', false);
@@ -482,7 +472,7 @@ class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 					if (this._compactControl && this._isFullyRevealed()) {
 						this._unchangedRegion.collapseAll(undefined);
 					} else {
-						this._runWithLowerScrollAnchor(() => this._unchangedRegion.showMoreBelow(this._options.hideUnchangedRegionsRevealLineCount.get(), undefined));
+						this._runWithLowerScrollAnchor(() => this._unchangedRegion.showMoreBelow(this._revealLineCount.get(), undefined));
 					}
 				}
 				this._nodes.bottom.classList.toggle('dragging', false);
@@ -532,24 +522,15 @@ class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 							)
 						]).root;
 						children.push(divItem);
-						const revealBreadcrumb = (event: Event) => {
-							event.stopPropagation();
+						const label = localize('diff.hiddenLines.breadcrumb', 'Go to {0}', item.name);
+						divItem.setAttribute('aria-label', label);
+						reader.store.add(this._hoverService.setupDelayedHover(divItem, { content: label }));
+						reader.store.add(bindDisclosureButton(divItem, keyboard => {
 							this._revealModifiedHiddenLine(item.startLineNumber);
-						};
-						reader.store.add(addDisposableListener(divItem, EventType.CLICK, revealBreadcrumb));
-						if (this._compactControl) {
-							const label = localize('diff.hiddenLines.breadcrumb', 'Go to {0}', item.name);
-							divItem.tabIndex = 0;
-							divItem.setAttribute('role', 'button');
-							divItem.setAttribute('aria-label', label);
-							reader.store.add(this._hoverService.setupDelayedHover(divItem, { content: label }));
-							reader.store.add(addDisposableListener(divItem, EventType.KEY_DOWN, e => {
-								if (e.key === 'Enter' || e.key === ' ') {
-									e.preventDefault();
-									revealBreadcrumb(e);
-								}
-							}));
-						}
+							if (keyboard) {
+								this._focusRevealedLine(item.startLineNumber);
+							}
+						}));
 					}
 				}
 			}
@@ -562,6 +543,13 @@ class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 				reset(this._nodes.others, ...children);
 			}
 		}));
+	}
+
+	private _focusRevealedLine(modifiedLine: number): void {
+		const lineNumber = modifiedLine + this._unchangedRegionRange.startLineNumber - this._unchangedRegion.modifiedLineNumber;
+		this._editor.setPosition({ lineNumber, column: 1 });
+		this._editor.revealLine(lineNumber);
+		this._editor.focus();
 	}
 
 	private _toggleAll(): void {
@@ -596,6 +584,24 @@ class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 			? this._editor.getContentHeight()
 			: this._editor.getTopForLineNumber(lineNumber);
 	}
+}
+
+function bindDisclosureButton(element: HTMLElement, activate: (keyboard: boolean) => void): IDisposable {
+	element.tabIndex = 0;
+	element.setAttribute('role', 'button');
+	return combinedDisposable(
+		addDisposableListener(element, EventType.CLICK, e => {
+			e.stopPropagation();
+			activate(false);
+		}),
+		addDisposableListener(element, EventType.KEY_DOWN, e => {
+			if (e.key === 'Enter' || e.key === ' ') {
+				e.preventDefault();
+				e.stopPropagation();
+				if (!e.repeat) { activate(true); }
+			}
+		}),
+	);
 }
 
 export interface IDiffEditorBreadcrumbsSource extends IDisposable {

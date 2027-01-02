@@ -11,22 +11,26 @@ import { Color } from '../../../../../base/common/color.js';
 import { BugIndicatingError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, thenIfNotDisposed, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, autorunWithStore, IObservable, IReader, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { autorun, autorunWithStore, derived, IObservable, IReader, observableFromEvent, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import './media/mergeEditor.css';
 import { ICodeEditor, IViewZoneChangeAccessor } from '../../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../../editor/browser/services/codeEditorService.js';
+import { StableEditorScrollState } from '../../../../../editor/browser/stableEditorScroll.js';
+import { connectorTextGap } from '../../../../../editor/browser/widget/diffEditor/features/curvedConnectors.js';
 import { IEditorOptions as ICodeEditorOptions } from '../../../../../editor/common/config/editorOptions.js';
 import { ICodeEditorViewState, ScrollType } from '../../../../../editor/common/editorCommon.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { ITextResourceConfigurationService } from '../../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../../nls.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IEditorOptions, ITextEditorOptions, ITextResourceEditorInput } from '../../../../../platform/editor/common/editor.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
@@ -37,13 +41,15 @@ import { applyTextEditorOptions } from '../../../../common/editor/editorOptions.
 import { readTransientState, writeTransientState } from '../../../codeEditor/browser/toggleWordWrap.js';
 import { MergeEditorInput } from '../mergeEditorInput.js';
 import { IMergeEditorInputModel } from '../mergeEditorInputModel.js';
-import { MergeEditorModel } from '../model/mergeEditorModel.js';
+import { MergeEditorModel, MergeReviewState } from '../model/mergeEditorModel.js';
 import { deepMerge, PersistentStore } from '../utils.js';
 import { BaseCodeEditorView } from './editors/baseCodeEditorView.js';
+import { inputActionsWidth, MergeEditorConnectors, resultActionsWidth } from './mergeEditorConnectors.js';
+import { MergeEditorUnchangedRegions } from './mergeEditorUnchangedRegions.js';
 import { ScrollSynchronizer } from './scrollSynchronizer.js';
 import { MergeEditorViewModel } from './viewModel.js';
 import { ViewZoneComputer } from './viewZones.js';
-import { ctxIsMergeEditor, ctxMergeBaseUri, ctxMergeEditorLayout, ctxMergeEditorShowBase, ctxMergeEditorShowBaseAtTop, ctxMergeEditorShowNonConflictingChanges, ctxMergeResultUri, MergeEditorLayoutKind } from '../../common/mergeEditor.js';
+import { ctxIsMergeEditor, ctxMergeBaseUri, ctxMergeEditorInput2OnLeft, ctxMergeEditorLayout, ctxMergeEditorShowBase, ctxMergeEditorShowBaseAtTop, ctxMergeEditorShowNonConflictingChanges, ctxMergeResultUri, MergeEditorLayoutKind, usesCurvedMergeLayout } from '../../common/mergeEditor.js';
 import { settingsSashBorder } from '../../../preferences/common/settingsEditorColorRegistry.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorResolverService, MergeEditorInputFactoryFunction, RegisteredEditorPriority } from '../../../../services/editor/common/editorResolverService.js';
@@ -64,6 +70,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 	}
 
 	private rootHtmlElement: HTMLElement | undefined;
+	private readonly editorOptions = observableValue<ICodeEditorOptions>(this, {});
 	private readonly _grid;
 	private readonly input1View;
 	private readonly baseView;
@@ -75,6 +82,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 	private readonly _layoutModeObs;
 	private readonly _ctxIsMergeEditor: IContextKey<boolean>;
 	private readonly _ctxUsesColumnLayout: IContextKey<string>;
+	private readonly _ctxInput2OnLeft;
 	private readonly _ctxShowBase: IContextKey<boolean>;
 	private readonly _ctxShowBaseAtTop;
 	private readonly _ctxResultUri: IContextKey<string>;
@@ -91,6 +99,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 	private readonly viewZoneComputer;
 
 	private readonly scrollSynchronizer;
+	private readonly curvedConnectors;
 
 	constructor(
 		group: IEditorGroup,
@@ -103,6 +112,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 		@IEditorService editorService: IEditorService,
 		@IEditorGroupsService editorGroupService: IEditorGroupsService,
 		@IFileService fileService: IFileService,
+		@IConfigurationService configurationService: IConfigurationService,
 		@ICodeEditorService private readonly _codeEditorService: ICodeEditorService
 	) {
 		super(MergeEditor.ID, group, telemetryService, instantiation, storageService, textResourceConfigurationService, themeService, editorService, editorGroupService, fileService);
@@ -118,6 +128,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 		this._layoutModeObs = observableValue(this, this._layoutMode.value);
 		this._ctxIsMergeEditor = ctxIsMergeEditor.bindTo(this.contextKeyService);
 		this._ctxUsesColumnLayout = ctxMergeEditorLayout.bindTo(this.contextKeyService);
+		this._ctxInput2OnLeft = ctxMergeEditorInput2OnLeft.bindTo(this.contextKeyService);
 		this._ctxShowBase = ctxMergeEditorShowBase.bindTo(this.contextKeyService);
 		this._ctxShowBaseAtTop = ctxMergeEditorShowBaseAtTop.bindTo(this.contextKeyService);
 		this._ctxResultUri = ctxMergeResultUri.bindTo(this.contextKeyService);
@@ -129,18 +140,50 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 			this.input2View.editor,
 			this.inputResultView.editor,
 		);
-		this.scrollSynchronizer = this._register(new ScrollSynchronizer(this._viewModel, this.input1View, this.input2View, this.baseView, this.inputResultView, this._layoutModeObs));
+		this.curvedConnectors = observableFromEvent(this, configurationService.onDidChangeConfiguration, () => usesCurvedMergeLayout(configurationService));
+		const leftLineNumbersOnRight = observableConfigValue('mergeEditor.leftLineNumbersOnRight', true, configurationService);
+		const hideUnchanged = observableConfigValue('diffEditor.hideUnchangedRegions.enabled', false, configurationService);
+		this._register(autorun(reader => {
+			const options = this.editorOptions.read(reader);
+			const curved = this.curvedConnectors.read(reader);
+			const left = curved ? this._viewModel.read(reader)?.leftInput : undefined;
+			const common = deepMerge<ICodeEditorOptions>(options, {
+				minimap: { enabled: false },
+				glyphMargin: false,
+				folding: curved ? false : options.folding,
+				lineNumbersMinChars: curved ? 3 : 2,
+			});
+			const readOnly = { ...common, readOnly: true, readOnlyMessage: undefined };
+			for (const input of [this.input1View, this.input2View]) {
+				const innerNumbers = input === left && options.lineNumbers !== 'off' && leftLineNumbersOnRight.read(reader);
+				input.editor.setComparisonLayout(input === left, innerNumbers ? inputActionsWidth : undefined);
+				input.updateOptions({
+					...readOnly,
+					lineDecorationsWidth: curved ? (innerNumbers ? connectorTextGap : inputActionsWidth + connectorTextGap) : options.lineDecorationsWidth,
+				});
+			}
+			this.inputResultView.updateOptions({
+				...common,
+				lineDecorationsWidth: curved ? resultActionsWidth + connectorTextGap : options.lineDecorationsWidth,
+				overviewRulerBorder: curved ? false : options.overviewRulerBorder,
+			});
+			this.baseViewOptions.set({ ...readOnly, glyphMargin: curved && hideUnchanged.read(reader) }, undefined);
+		}));
+		this.scrollSynchronizer = this._register(new ScrollSynchronizer(this._viewModel, this.input1View, this.input2View, this.baseView, this.inputResultView, this._layoutModeObs, this.curvedConnectors));
 		this._onDidChangeSizeConstraints = this._register(new Emitter<void>());
 		this.onDidChangeSizeConstraints = this._onDidChangeSizeConstraints.event;
 		this.baseViewDisposables = this._register(new DisposableStore());
 		this.showNonConflictingChangesStore = this.instantiationService.createInstance(PersistentStore<boolean>, 'mergeEditor/showNonConflictingChanges');
-		this.showNonConflictingChanges = observableValue(this, this.showNonConflictingChangesStore.get() ?? false);
+		this.showNonConflictingChangesPreference = observableValue(this, this.showNonConflictingChangesStore.get());
+		this.showNonConflictingChanges = derived(this, reader => this.showNonConflictingChangesPreference.read(reader) ?? this.curvedConnectors.read(reader));
+		this._register(autorun(reader => this._ctxShowNonConflictingChanges.set(this.showNonConflictingChanges.read(reader))));
 	}
 
 	override dispose(): void {
 		this._sessionDisposables.dispose();
 		this._ctxIsMergeEditor.reset();
 		this._ctxUsesColumnLayout.reset();
+		this._ctxInput2OnLeft.reset();
 		this._ctxShowNonConflictingChanges.reset();
 		super.dispose();
 	}
@@ -151,7 +194,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 	override readonly onDidChangeSizeConstraints: Event<void>;
 
 	override get minimumWidth() {
-		return this._layoutMode.value.kind === 'mixed'
+		return this._layoutModeObs.get().kind === 'mixed'
 			? this.input1View.view.minimumWidth + this.input2View.view.minimumWidth
 			: this.input1View.view.minimumWidth + this.input2View.view.minimumWidth + this.inputResultView.view.minimumWidth;
 	}
@@ -169,30 +212,28 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 	protected createEditorControl(parent: HTMLElement, initialOptions: ICodeEditorOptions): void {
 		this.rootHtmlElement = parent;
 		parent.classList.add('merge-editor');
-		this.applyLayout(this._layoutMode.value);
-		this.applyOptions(initialOptions);
+		this._register(autorun(reader => {
+			const enabled = this.curvedConnectors.read(reader);
+			const viewModel = enabled ? this._viewModel.read(reader) : undefined;
+			const result = this.inputResultView.editor;
+			const active = viewModel?.activeModifiedBaseRange.read(undefined);
+			const line = active && viewModel?.model.getLineRangeInResult(active.baseRange).startLineNumber;
+			const reveal = line && result.getVisibleRanges().some(r => r.startLineNumber <= line && line <= r.endLineNumber);
+			parent.classList.toggle('with-curved-connectors', enabled);
+			this.applyLayout(this._layoutMode.value);
+			if (viewModel) {
+				const regions = reader.store.add(this.instantiationService.createInstance(MergeEditorUnchangedRegions, viewModel));
+				reader.store.add(this.instantiationService.createInstance(MergeEditorConnectors, viewModel, regions));
+				if (line && reveal) {
+					result.revealLineInCenter(line, ScrollType.Immediate);
+				}
+			}
+		}));
+		this.editorOptions.set(initialOptions, undefined);
 	}
 
 	protected updateEditorControlOptions(options: ICodeEditorOptions): void {
-		this.applyOptions(options);
-	}
-
-	private applyOptions(options: ICodeEditorOptions): void {
-		const inputOptions: ICodeEditorOptions = deepMerge<ICodeEditorOptions>(options, {
-			minimap: { enabled: false },
-			glyphMargin: false,
-			lineNumbersMinChars: 2
-		});
-
-		const readOnlyInputOptions: ICodeEditorOptions = deepMerge<ICodeEditorOptions>(inputOptions, {
-			readOnly: true,
-			readOnlyMessage: undefined
-		});
-
-		this.input1View.updateOptions(readOnlyInputOptions);
-		this.input2View.updateOptions(readOnlyInputOptions);
-		this.baseViewOptions.set({ ...this.input2View.editor.getRawOptions() }, undefined);
-		this.inputResultView.updateOptions(inputOptions);
+		this.editorOptions.set(deepMerge(this.editorOptions.get(), options), undefined);
 	}
 
 	protected getMainControl(): ICodeEditor | undefined {
@@ -209,11 +250,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 		}
 		await super.setInput(input, options, context, token);
 
-		this._sessionDisposables.clear();
-		transaction(tx => {
-			this._viewModel.set(undefined, tx);
-			this._inputModel.set(undefined, tx);
-		});
+		this.clearSession();
 
 		const inputModel = await input.resolve();
 		const model = inputModel.model;
@@ -226,6 +263,8 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 			this.inputResultView,
 			this.baseView,
 			this.showNonConflictingChanges,
+			this.curvedConnectors,
+			input.input2.isCurrent ? 2 : 1,
 		);
 
 		model.telemetry.reportMergeEditorOpened({
@@ -272,9 +311,16 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 			const baseView = this.baseView.read(reader);
 
 			const resultScrollTop = this.inputResultView.editor.getScrollTop();
+			const curved = this.curvedConnectors.read(reader);
+			const scrollState = curved ? StableEditorScrollState.capture(this.inputResultView.editor) : undefined;
 			this.scrollSynchronizer.stopSync();
 
 			viewZoneRegistrationStore.clear();
+			if (scrollState) {
+				scrollState.restore(this.inputResultView.editor);
+				this.scrollSynchronizer.startSync();
+				return;
+			}
 
 			this.inputResultView.editor.changeViewZones(resultViewZoneAccessor => {
 				const layout = this._layoutModeObs.read(reader);
@@ -326,6 +372,10 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 
 		const viewState = this.loadEditorViewState(input, context);
 		if (viewState) {
+			// The model also checks for fresh markers, even if the result is a clean temporary file.
+			if (viewState.review && !inputModel.isDirty.get()) {
+				model.restoreReviewState(viewState.review);
+			}
 			this._applyViewState(viewState);
 		} else {
 			this._sessionDisposables.add(thenIfNotDisposed(model.onInitialized, () => {
@@ -333,7 +383,11 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 				if (!firstConflict) {
 					return;
 				}
-				this.input1View.editor.revealLineInCenter(firstConflict.input1Range.startLineNumber);
+				if (this.curvedConnectors.get()) {
+					this.inputResultView.editor.revealLineInCenter(model.getLineRangeInResult(firstConflict.baseRange).startLineNumber);
+				} else {
+					this.input1View.editor.revealLineInCenter(firstConflict.input1Range.startLineNumber);
+				}
 				transaction(tx => {
 					/** @description setActiveModifiedBaseRange */
 					viewModel.setActiveModifiedBaseRange(firstConflict, tx);
@@ -480,10 +534,19 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 		}
 	}
 
+	private clearSession(): void {
+		this._sessionDisposables.clear();
+		// Layout can run before the next setInput. Stop observing the old
+		// models before the editor releases its references to them.
+		transaction(tx => {
+			this._viewModel.set(undefined, tx);
+			this._inputModel.set(undefined, tx);
+		});
+	}
+
 	override clearInput(): void {
 		super.clearInput();
-
-		this._sessionDisposables.clear();
+		this.clearSession();
 
 		for (const { editor } of [this.input1View, this.input2View, this.inputResultView]) {
 			editor.setModel(null);
@@ -574,12 +637,23 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 			baseVisible: newLayout.showBase,
 			isColumnView: newLayout.kind === 'columns',
 		});
+		this._layoutMode.value = newLayout;
 		this.applyLayout(newLayout);
 	}
 
 	private readonly baseViewDisposables;
 
 	private applyLayout(layout: IMergeEditorLayout): void {
+		// Keep the user's saved layout intact while the experiment is active.
+		const curved = this.curvedConnectors.get();
+		if (curved) {
+			layout = { ...layout, kind: 'columns', showBaseAtTop: true };
+		}
+		const left = this._viewModel.get()?.leftInput ?? this.input1View;
+		const right = this._viewModel.get()?.rightInput ?? this.input2View;
+		this._ctxInput2OnLeft.set(left === this.input2View);
+		left.view.element.classList.toggle('left-input', curved);
+		right.view.element.classList.remove('left-input');
 		transaction(tx => {
 			/** @description applyLayout */
 
@@ -631,12 +705,11 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 					} : undefined,
 					{
 						size: 60,
-						groups: [{ data: this.input1View.view }, { data: this.inputResultView.view }, { data: this.input2View.view }]
+						groups: [{ data: left.view }, { data: this.inputResultView.view }, { data: right.view }]
 					},
 				].filter(isDefined));
 			}
 
-			this._layoutMode.value = layout;
 			this._ctxUsesColumnLayout.set(layout.kind);
 			this._ctxShowBase.set(layout.showBase);
 			this._ctxShowBaseAtTop.set(layout.showBaseAtTop);
@@ -657,7 +730,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 			size: 100,
 			groups: descriptor,
 		}, {
-			styles: { separatorBorder: this.theme.getColor(settingsSashBorder) ?? Color.transparent },
+			styles: this.curvedConnectors.get() ? undefined : { separatorBorder: this.theme.getColor(settingsSashBorder) ?? Color.transparent },
 			proportionalLayout: true
 		});
 
@@ -696,21 +769,26 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 		const input1State = this.input1View.editor.saveViewState() ?? undefined;
 		const input2State = this.input2View.editor.saveViewState() ?? undefined;
 		const focusIndex = [this.input1View.editor, this.input2View.editor, this.inputResultView.editor].findIndex(editor => editor.hasWidgetFocus());
-		return { ...result, input1State, input2State, focusIndex };
+		const review = this.inputModel.get()?.model.saveReviewState();
+		return { ...result, input1State, input2State, focusIndex, review };
 	}
 
+	protected override tracksDisposedEditorViewState(): boolean {
+		return this.model?.isReviewing ?? false;
+	}
 
 	protected tracksEditorViewState(input: EditorInput): boolean {
 		return input instanceof MergeEditorInput;
 	}
 
 	private readonly showNonConflictingChangesStore;
+	private readonly showNonConflictingChangesPreference;
 	private readonly showNonConflictingChanges;
 
 	public toggleShowNonConflictingChanges(): void {
-		this.showNonConflictingChanges.set(!this.showNonConflictingChanges.get(), undefined);
-		this.showNonConflictingChangesStore.set(this.showNonConflictingChanges.get());
-		this._ctxShowNonConflictingChanges.set(this.showNonConflictingChanges.get());
+		const value = !this.showNonConflictingChanges.get();
+		this.showNonConflictingChangesPreference.set(value, undefined);
+		this.showNonConflictingChangesStore.set(value);
 	}
 }
 
@@ -804,13 +882,15 @@ export class MergeEditorResolverContribution extends Disposable {
 						uri: mergeEditor.input1.resource,
 						title: mergeEditor.input1.label ?? basename(mergeEditor.input1.resource),
 						description: mergeEditor.input1.description ?? '',
-						detail: mergeEditor.input1.detail
+						detail: mergeEditor.input1.detail,
+						isCurrent: mergeEditor.input1.isCurrent
 					},
 					{
 						uri: mergeEditor.input2.resource,
 						title: mergeEditor.input2.label ?? basename(mergeEditor.input2.resource),
 						description: mergeEditor.input2.description ?? '',
-						detail: mergeEditor.input2.detail
+						detail: mergeEditor.input2.detail,
+						isCurrent: mergeEditor.input2.isCurrent
 					},
 					mergeEditor.result.resource
 				)
@@ -834,6 +914,7 @@ export class MergeEditorResolverContribution extends Disposable {
 }
 
 type IMergeEditorViewState = ICodeEditorViewState & {
+	readonly review?: MergeReviewState;
 	readonly input1State?: ICodeEditorViewState;
 	readonly input2State?: ICodeEditorViewState;
 	readonly focusIndex: number;

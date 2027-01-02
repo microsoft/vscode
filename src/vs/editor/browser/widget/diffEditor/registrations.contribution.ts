@@ -61,6 +61,13 @@ export const diffLineDeleteDecorationBackground = ModelDecorationOptions.registe
 	marginClassName: 'gutter-delete',
 });
 
+export const diffLineModifyDecorationBackground = ModelDecorationOptions.register({
+	className: 'line-modify',
+	description: 'line-modify',
+	isWholeLine: true,
+	marginClassName: 'gutter-modify',
+});
+
 export const diffAddDecoration = ModelDecorationOptions.register({
 	className: 'char-insert',
 	description: 'char-insert',

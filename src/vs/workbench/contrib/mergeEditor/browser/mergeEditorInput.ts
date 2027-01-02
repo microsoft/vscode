@@ -26,6 +26,7 @@ import { ILanguageSupport, ITextFileSaveOptions, ITextFileService } from '../../
 import { alert } from '../../../../base/browser/ui/aria/aria.js';
 import { MergeEditorType } from './view/viewModel.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { usesCurvedMergeLayout } from '../common/mergeEditor.js';
 
 export class MergeEditorInputData {
 	constructor(
@@ -33,6 +34,7 @@ export class MergeEditorInputData {
 		readonly title: string | undefined,
 		readonly detail: string | undefined,
 		readonly description: string | undefined,
+		readonly isCurrent?: boolean,
 	) { }
 }
 
@@ -142,8 +144,8 @@ export class MergeEditorInput extends AbstractTextResourceEditorInput implements
 
 	override toUntyped(): IResourceMergeEditorInput {
 		return {
-			input1: { resource: this.input1.uri, label: this.input1.title, description: this.input1.description, detail: this.input1.detail },
-			input2: { resource: this.input2.uri, label: this.input2.title, description: this.input2.description, detail: this.input2.detail },
+			input1: { resource: this.input1.uri, label: this.input1.title, description: this.input1.description, detail: this.input1.detail, isCurrent: this.input1.isCurrent },
+			input2: { resource: this.input2.uri, label: this.input2.title, description: this.input2.description, detail: this.input2.detail, isCurrent: this.input2.isCurrent },
 			base: { resource: this.base },
 			result: { resource: this.result },
 			options: {
@@ -194,7 +196,13 @@ export class MergeEditorInput extends AbstractTextResourceEditorInput implements
 		if (this._focusedEditor !== editor) {
 			this._focusedEditor = editor;
 			this.logService.trace('alertFocusedEditor', editor);
-			alertFocusedEditor(editor);
+			if (usesCurvedMergeLayout(this.configurationService) && (editor === 'input1' || editor === 'input2')) {
+				const left = (editor === 'input2') === !!this.input2.isCurrent;
+				const title = (editor === 'input1' ? this.input1 : this.input2).title;
+				alert(left ? localize('mergeEditor.left', "{0}, Left Input", title ?? '') : localize('mergeEditor.right', "{0}, Right Input", title ?? ''));
+			} else {
+				alertFocusedEditor(editor);
+			}
 		}
 	}
 

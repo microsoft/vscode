@@ -14,7 +14,8 @@ import { autorun, autorunOpts, derived, derivedOpts, IObservable, ISettableObser
 import { noBreakWhitespace } from '../../../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../../base/common/types.js';
-import { IModelDeltaDecoration, MinimapPosition, OverviewRulerLane } from '../../../../../../editor/common/model.js';
+import { addConnectorLineStarts } from '../../../../../../editor/browser/widget/diffEditor/features/curvedConnectors.js';
+import { IModelDeltaDecoration } from '../../../../../../editor/common/model.js';
 import { localize } from '../../../../../../nls.js';
 import { MenuId } from '../../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -23,13 +24,16 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { defaultToggleStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
 import { InputState, ModifiedBaseRange, ModifiedBaseRangeState } from '../../model/modifiedBaseRange.js';
 import { applyObservableDecorations, setFields } from '../../utils.js';
-import { handledConflictMinimapOverViewRulerColor, unhandledConflictMinimapOverViewRulerColor } from '../colors.js';
 import { MergeEditorViewModel } from '../viewModel.js';
 import { EditorGutter, IGutterItemInfo, IGutterItemView } from '../editorGutter.js';
 import { CodeEditorView, createSelectionsAutorun, TitleMenu } from './codeEditorView.js';
 
 export class InputCodeEditorView extends CodeEditorView {
-	public readonly otherInputNumber;
+	public readonly otherInputNumber: 1 | 2;
+
+	public get gutter(): HTMLElement {
+		return this.htmlElements.gutterDiv;
+	}
 
 	constructor(
 		public readonly inputNumber: 1 | 2,
@@ -62,7 +66,8 @@ export class InputCodeEditorView extends CodeEditorView {
 
 			const activeModifiedBaseRange = viewModel.activeModifiedBaseRange.read(reader);
 
-			const result = new Array<IModelDeltaDecoration>();
+			const result: IModelDeltaDecoration[] = [];
+			const curved = viewModel.curvedConnectors.read(reader);
 
 			const showNonConflictingChanges = viewModel.showNonConflictingChanges.read(reader);
 			const showDeletionMarkers = this.showDeletionMarkers.read(reader);
@@ -76,6 +81,7 @@ export class InputCodeEditorView extends CodeEditorView {
 				}
 
 				const blockClassNames = ['merge-editor-block'];
+				if (curved && !modifiedBaseRange.getInputDiffs(this.inputNumber).length) { continue; }
 				let blockPadding: [top: number, right: number, bottom: number, left: number] = [0, 0, 0, 0];
 				const isHandled = model.isInputHandled(modifiedBaseRange, this.inputNumber).read(reader);
 				if (isHandled) {
@@ -85,18 +91,22 @@ export class InputCodeEditorView extends CodeEditorView {
 					blockClassNames.push('focused');
 					blockPadding = [0, 2, 0, 2];
 				}
-				if (modifiedBaseRange.isConflicting) {
+				const conflicting = curved ? !modifiedBaseRange.isNonConflicting : modifiedBaseRange.isConflicting;
+				if (conflicting) {
 					blockClassNames.push('conflicting');
 				}
 				const inputClassName = this.inputNumber === 1 ? 'input i1' : 'input i2';
 				blockClassNames.push(inputClassName);
 
-				if (!modifiedBaseRange.isConflicting && !showNonConflictingChanges && isHandled) {
+				if (!conflicting && !showNonConflictingChanges && isHandled) {
 					continue;
 				}
 
 				if (useSimplifiedDecorations && !isHandled) {
 					blockClassNames.push('use-simplified-decorations');
+				}
+				if (curved && range.isEmpty) {
+					blockClassNames.push('empty');
 				}
 
 				result.push({
@@ -104,21 +114,16 @@ export class InputCodeEditorView extends CodeEditorView {
 					options: {
 						showIfCollapsed: true,
 						blockClassName: blockClassNames.join(' '),
-						blockPadding,
+						blockDoesNotCollapse: curved && !range.isEmpty,
+						blockPadding: curved ? this.connectorPadding.read(reader) : blockPadding,
 						blockIsAfterEnd: range.startLineNumber > textModel.getLineCount(),
 						description: 'Merge Editor',
-						minimap: {
-							position: MinimapPosition.Gutter,
-							color: { id: isHandled ? handledConflictMinimapOverViewRulerColor : unhandledConflictMinimapOverViewRulerColor },
-						},
-						overviewRuler: modifiedBaseRange.isConflicting ? {
-							position: OverviewRulerLane.Center,
-							color: { id: isHandled ? handledConflictMinimapOverViewRulerColor : unhandledConflictMinimapOverViewRulerColor },
-						} : undefined
+						...this.getChangeMarkers(isHandled, conflicting, curved),
 					}
 				});
 
-				if (!useSimplifiedDecorations && (modifiedBaseRange.isConflicting || !model.isHandled(modifiedBaseRange).read(reader))) {
+				if (!useSimplifiedDecorations && (curved ? !isHandled : modifiedBaseRange.isConflicting || !model.isHandled(modifiedBaseRange).read(reader))) {
+					const wordClass = curved && conflicting ? ' conflicting' : '';
 					const inputDiffs = modifiedBaseRange.getInputDiffs(this.inputNumber);
 					for (const diff of inputDiffs) {
 						const range = diff.outputRange.toInclusiveRange();
@@ -136,10 +141,13 @@ export class InputCodeEditorView extends CodeEditorView {
 						if (diff.rangeMappings) {
 							for (const d of diff.rangeMappings) {
 								if (showDeletionMarkers || !d.outputRange.isEmpty()) {
+									if (curved && viewModel.rightInput === this) {
+										addConnectorLineStarts(result, d.outputRange, wordClass);
+									}
 									result.push({
 										range: d.outputRange,
 										options: {
-											className: d.outputRange.isEmpty() ? `merge-editor-diff-empty-word ${inputClassName}` : `merge-editor-diff-word ${inputClassName}`,
+											className: d.outputRange.isEmpty() ? `merge-editor-diff-empty-word ${inputClassName}${wordClass}` : `merge-editor-diff-word ${inputClassName}${wordClass}`,
 											description: 'Merge Editor',
 											showIfCollapsed: true,
 										}
@@ -154,11 +162,14 @@ export class InputCodeEditorView extends CodeEditorView {
 		});
 
 		this.htmlElements.root.classList.add(`input`);
+		this.addReviewAction('mergeEditor.acceptNonConflicting', Codicon.check, localize('acceptNonConflicting', "Accept Non-Conflicting"),
+			(vm, reader) => vm.model.modifiedBaseRanges.read(reader).some(r => r.isNonConflicting && vm.model.canAcceptInput(r, inputNumber, reader)),
+			vm => vm.acceptAll(inputNumber, true));
 
 		this._register(
 			new EditorGutter(this.editor, this.htmlElements.gutterDiv, {
 				getIntersectingGutterItems: (range, reader) => {
-					if (this.checkboxesVisible.read(reader)) {
+					if (this.checkboxesVisible.read(reader) && !this.viewModel.read(reader)?.curvedConnectors.read(reader)) {
 						return this.modifiedBaseRangeGutterItemInfos.read(reader);
 					} else {
 						return [];
@@ -204,7 +215,8 @@ export class InputCodeEditorView extends CodeEditorView {
 
 			reset(this.htmlElements.title, ...renderLabelWithIcons(title));
 			reset(this.htmlElements.description, ...(description ? renderLabelWithIcons(description) : []));
-			reset(this.htmlElements.detail, ...(detail ? renderLabelWithIcons(detail) : []));
+			const displayDetail = vm.curvedConnectors.read(reader) ? detail?.trim().replace(/\brefs\/heads\//g, '') : detail;
+			reset(this.htmlElements.detail, ...(displayDetail ? renderLabelWithIcons(displayDetail) : []));
 		}));
 
 

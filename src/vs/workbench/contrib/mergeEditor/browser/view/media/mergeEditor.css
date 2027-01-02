@@ -89,7 +89,8 @@
 	background-color: var(--vscode-mergeEditor-change-background);
 }
 
-.monaco-workbench .merge-editor .merge-editor-diff-word {
+.monaco-workbench .merge-editor .merge-editor-diff-word,
+.monaco-workbench .merge-editor .connector-line-start {
 	background-color: var(--vscode-mergeEditor-change-word-background);
 }
 
@@ -295,4 +296,207 @@
 
 .merge-editor-diff.base {
 	background-color: var(--vscode-mergeEditor-changeBase-background);
+}
+
+/* Leave the dots at full strength in high contrast themes. */
+.monaco-workbench:is(.vs, .vs-dark) .merge-editor.with-curved-connectors {
+	.curved-connectors .handled + .connector-edges,
+	.code-view:is(.input, .result) .merge-editor-block.handled {
+		opacity: 0.65;
+	}
+}
+
+.monaco-workbench .merge-editor.with-curved-connectors {
+	--merge-editor-dot-size: 2px;
+
+	.code-view.input > .container > .gutter {
+		width: 34px;
+	}
+
+	.monaco-split-view2.horizontal > .sash-container > .monaco-sash.vertical::before {
+		display: none;
+	}
+
+	.code-view.input.left-input > .container > .gutter {
+		order: 1;
+	}
+
+	.code-view.result > .container > .gutter {
+		display: none;
+	}
+
+	:is(.before-connector, .after-connector) {
+		position: relative;
+	}
+
+	.merge-connector-margin {
+		position: absolute;
+		inset-block: 0;
+		overflow: hidden;
+		pointer-events: none;
+	}
+
+	.code-view.result > .header {
+		.detail .action-label.codicon {
+			width: auto;
+			font-family: inherit;
+			gap: var(--vscode-spacing-size20);
+
+			&::before {
+				font-family: codicon;
+			}
+		}
+
+		> .toolbar {
+			container-type: inline-size;
+			flex-basis: 48px;
+		}
+	}
+
+	.code-view > .header > .toolbar {
+		flex: 1 0 72px;
+		display: flex;
+		justify-content: flex-end;
+		align-items: center;
+
+		.review-action .action-label {
+			color: var(--vscode-icon-foreground);
+			width: auto;
+			padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
+		}
+	}
+
+	/* Only the result wand gains a label when there is room beside the counts. */
+	@container (min-width: 220px) {
+		.code-view.result .review-action .action-label::after {
+			content: attr(aria-label);
+			margin-inline-start: var(--vscode-spacing-size40);
+			font: var(--vscode-fontSize-label1) system-ui, sans-serif;
+		}
+	}
+
+	.curved-connectors .merge-change,
+	.code-view:is(.input, .result) .merge-editor-block {
+		color: var(--diff-connector-modified);
+		--merge-editor-state-color: var(--diff-connector-modified-color);
+
+		&.conflicting {
+			color: var(--diff-connector-removed);
+			--merge-editor-state-color: var(--vscode-editorGutter-deletedBackground);
+		}
+
+		&.handled {
+			color: transparent;
+		}
+	}
+
+	.curved-connectors {
+		.merge-change {
+			fill: currentColor;
+		}
+
+		.handled + .connector-edges {
+			stroke: var(--diff-connector-modified-color);
+			/* The mark and the gap are each one stroke wide. Start with a gap
+			   so the first dot stays distinct from the one on the pane. */
+			stroke-width: var(--merge-editor-dot-size);
+			stroke-dasharray: var(--merge-editor-dot-size);
+			stroke-dashoffset: var(--merge-editor-dot-size);
+		}
+
+		.conflicting.handled + .connector-edges {
+			stroke: var(--vscode-editorGutter-deletedBackground);
+		}
+	}
+
+	.code-view:is(.input, .result) {
+		.merge-editor-block {
+			background-color: currentColor;
+			border: none;
+			border-block: 1px solid var(--vscode-contrastBorder);
+			min-height: 2px;
+
+			&.handled {
+				border-block: var(--merge-editor-dot-size) dotted var(--merge-editor-state-color);
+				/* Native dotted borders can switch from squares to circles with
+				   display scale. Match the SVG's square dots at every scale. */
+				border-image: repeating-linear-gradient(to right,
+					var(--merge-editor-state-color) 0 var(--merge-editor-dot-size),
+					transparent 0 calc(2 * var(--merge-editor-dot-size))) 50% 0;
+
+				&.empty {
+					border-bottom: none;
+				}
+			}
+		}
+
+		.merge-editor-diff {
+			background: transparent;
+		}
+
+		.merge-editor-diff-word, .connector-line-start {
+			background-color: color-mix(in srgb, var(--diff-connector-modified-color) 22%, transparent);
+
+			&.conflicting {
+				background-color: var(--vscode-diffEditor-removedTextBackground);
+			}
+		}
+
+		/* In high contrast themes, outline the changed text without boxing the gutter. */
+		.merge-editor-diff-word.conflicting {
+			box-sizing: border-box;
+			border: 1px dashed var(--vscode-diffEditor-removedTextBorder);
+		}
+
+		.merge-editor-diff-empty-word {
+			border-color: var(--diff-connector-modified-color);
+
+			&.conflicting {
+				border-color: var(--vscode-editorGutter-deletedBackground);
+			}
+		}
+	}
+
+	.connector-actions {
+		.action-label.codicon {
+			color: var(--vscode-editor-foreground);
+			padding: 2px;
+			font-size: var(--vscode-codiconFontSize);
+		}
+
+		.action-item:not(.disabled) .action-label:hover {
+			background-color: var(--vscode-toolbar-hoverBackground);
+		}
+
+		.action-label.codicon-discard {
+			opacity: 0;
+		}
+
+		&:hover, &:focus-within {
+			.action-label.codicon-discard {
+				opacity: 1;
+			}
+		}
+
+		/* Two nested corners point down towards the insertion after the first choice. */
+		.action-label.codicon-newline {
+			position: relative;
+
+			&::before, &::after {
+				content: '';
+				position: absolute;
+				inset: 5px 7px 7px 5px;
+				border-right: var(--vscode-strokeThickness) solid currentColor;
+				border-bottom: var(--vscode-strokeThickness) solid currentColor;
+			}
+
+			&::after {
+				transform: translate(3px, 3px);
+			}
+		}
+	}
+
+	.code-view.input:not(.left-input) .connector-actions .codicon-newline {
+		transform: scaleX(-1);
+	}
 }

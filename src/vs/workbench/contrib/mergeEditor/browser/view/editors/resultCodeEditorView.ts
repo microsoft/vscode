@@ -7,10 +7,13 @@ import { reset } from '../../../../../../base/browser/dom.js';
 import { ActionBar } from '../../../../../../base/browser/ui/actionbar/actionbar.js';
 import { renderLabelWithIcons } from '../../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { CompareResult } from '../../../../../../base/common/arrays.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
 import { BugIndicatingError } from '../../../../../../base/common/errors.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, autorunWithStore, derived, IObservable } from '../../../../../../base/common/observable.js';
-import { IModelDeltaDecoration, MinimapPosition, OverviewRulerLane } from '../../../../../../editor/common/model.js';
+import { autorun, autorunWithStore, derived, IObservable, observableFromEvent } from '../../../../../../base/common/observable.js';
+import { ThemeIcon } from '../../../../../../base/common/themables.js';
+import { addConnectorLineStarts } from '../../../../../../editor/browser/widget/diffEditor/features/curvedConnectors.js';
+import { IModelDeltaDecoration } from '../../../../../../editor/common/model.js';
 import { localize } from '../../../../../../nls.js';
 import { MenuId } from '../../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -19,7 +22,6 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { MergeEditorLineRange } from '../../model/lineRange.js';
 import { applyObservableDecorations, join } from '../../utils.js';
-import { handledConflictMinimapOverViewRulerColor, unhandledConflictMinimapOverViewRulerColor } from '../colors.js';
 import { EditorGutter } from '../editorGutter.js';
 import { MergeEditorViewModel } from '../viewModel.js';
 import { ctxIsMergeResultEditor } from '../../../common/mergeEditor.js';
@@ -67,8 +69,14 @@ export class ResultCodeEditorView extends CodeEditorView {
 			reset(this.htmlElements.description, ...renderLabelWithIcons(this._labelService.getUriLabel(vm.model.resultTextModel.uri, { relative: true })));
 		}));
 
+		this.addReviewAction('mergeEditor.resolveSimpleConflicts', Codicon.wand, localize('resolveSimple', "Resolve Simple Conflicts"),
+			(vm, reader) => {
+				const ranges = vm.model.modifiedBaseRanges.read(reader);
+				return ranges.some(r => r.isSimpleConflict) ? ranges.some(r => vm.model.canResolveSimpleConflict(r, reader)) : undefined;
+			}, vm => vm.resolveSimpleConflicts());
 
 		const remainingConflictsActionBar = this._register(new ActionBar(this.htmlElements.detail));
+		const narrow = observableFromEvent(this, this.editor.onDidLayoutChange, () => this.editor.getLayoutInfo().width < 350);
 
 		this._register(autorun(reader => {
 			/** @description update remainingConflicts label */
@@ -81,7 +89,9 @@ export class ResultCodeEditorView extends CodeEditorView {
 			if (!model) {
 				return;
 			}
+			const pending = model.pendingChangesCount.read(reader);
 			const count = model.unhandledConflictsCount.read(reader);
+			const compact = vm.curvedConnectors.read(reader) && narrow.read(reader);
 
 			const text = count === 1
 				? localize(
@@ -96,19 +106,30 @@ export class ResultCodeEditorView extends CodeEditorView {
 				);
 
 			remainingConflictsActionBar.clear();
+			if (pending) {
+				const changes = pending === 1 ? localize('oneChange', "1 Change") : localize('changes', "{0} Changes", pending);
+				remainingConflictsActionBar.push({
+					class: compact ? ThemeIcon.asClassName(Codicon.diffModified) : undefined,
+					enabled: true,
+					id: 'nextChange',
+					label: compact ? String(pending) : changes,
+					tooltip: localize('nextChange', "{0} — Go to Next Non-Conflicting Change", changes),
+					run: () => vm.goToNextModifiedBaseRange(r => r.isNonConflicting && !model.isHandled(r).read(undefined))
+				}, { icon: compact, label: true });
+			}
 			remainingConflictsActionBar.push({
-				class: undefined,
+				class: compact ? ThemeIcon.asClassName(Codicon.gitMerge) : undefined,
 				enabled: count > 0,
 				id: 'nextConflict',
-				label: text,
+				label: compact ? String(count) : text,
 				run() {
 					vm.model.telemetry.reportConflictCounterClicked();
-					vm.goToNextModifiedBaseRange(m => !model.isHandled(m).read(undefined));
+					vm.goToNextModifiedBaseRange(m => vm.isPendingConflict(m));
 				},
 				tooltip: count > 0
-					? localize('goToNextConflict', 'Go to next conflict')
-					: localize('allConflictHandled', 'All conflicts handled, the merge can be completed now.'),
-			});
+					? compact ? localize('nextCompactConflict', "{0} — Go to Next Conflict", text.trim()) : localize('goToNextConflict', 'Go to next conflict')
+					: pending ? localize('pending', "Review the remaining non-conflicting changes.") : localize('allConflictHandled', 'All conflicts handled, the merge can be completed now.'),
+			}, { icon: compact, label: true });
 		}));
 
 
@@ -136,7 +157,8 @@ export class ResultCodeEditorView extends CodeEditorView {
 		}
 		const model = viewModel.model;
 		const textModel = model.resultTextModel;
-		const result = new Array<IModelDeltaDecoration>();
+		const result: IModelDeltaDecoration[] = [];
+		const curved = viewModel.curvedConnectors.read(reader);
 
 		const baseRangeWithStoreAndTouchingDiffs = join(
 			model.modifiedBaseRanges.read(reader),
@@ -167,37 +189,36 @@ export class ResultCodeEditorView extends CodeEditorView {
 					blockClassNames.push('focused');
 					blockPadding = [0, 2, 0, 2];
 				}
-				if (modifiedBaseRange.isConflicting) {
+				const conflicting = curved ? !modifiedBaseRange.isNonConflicting : modifiedBaseRange.isConflicting;
+				if (conflicting) {
 					blockClassNames.push('conflicting');
 				}
 				blockClassNames.push('result');
 
-				if (!modifiedBaseRange.isConflicting && !showNonConflictingChanges && isHandled) {
+				if (!conflicting && !showNonConflictingChanges && isHandled) {
 					continue;
 				}
 
 				const range = model.getLineRangeInResult(modifiedBaseRange.baseRange, reader);
+				if (curved && range.isEmpty) {
+					blockClassNames.push('empty');
+				}
 				result.push({
 					range: range.toInclusiveRangeOrEmpty(),
 					options: {
 						showIfCollapsed: true,
 						blockClassName: blockClassNames.join(' '),
-						blockPadding,
+						blockDoesNotCollapse: curved && !range.isEmpty,
+						blockPadding: curved ? this.connectorPadding.read(reader) : blockPadding,
 						blockIsAfterEnd: range.startLineNumber > textModel.getLineCount(),
 						description: 'Result Diff',
-						minimap: {
-							position: MinimapPosition.Gutter,
-							color: { id: isHandled ? handledConflictMinimapOverViewRulerColor : unhandledConflictMinimapOverViewRulerColor },
-						},
-						overviewRuler: modifiedBaseRange.isConflicting ? {
-							position: OverviewRulerLane.Center,
-							color: { id: isHandled ? handledConflictMinimapOverViewRulerColor : unhandledConflictMinimapOverViewRulerColor },
-						} : undefined
+						...this.getChangeMarkers(isHandled, conflicting, curved),
 					}
 				});
 			}
 
-			if (!modifiedBaseRange || modifiedBaseRange.isConflicting) {
+			if (curved ? modifiedBaseRange && !model.isHandled(modifiedBaseRange).read(reader) && !model.hasEditsAcrossBoundary(modifiedBaseRange, reader) : !modifiedBaseRange || modifiedBaseRange.isConflicting) {
+				const wordClass = curved && !modifiedBaseRange?.isNonConflicting ? ' conflicting' : '';
 				for (const diff of m.rights) {
 					const range = diff.outputRange.toInclusiveRange();
 					if (range) {
@@ -213,10 +234,13 @@ export class ResultCodeEditorView extends CodeEditorView {
 
 					if (diff.rangeMappings) {
 						for (const d of diff.rangeMappings) {
+							if (curved) {
+								addConnectorLineStarts(result, d.outputRange, wordClass);
+							}
 							result.push({
 								range: d.outputRange,
 								options: {
-									className: `merge-editor-diff-word result`,
+									className: `merge-editor-diff-word result${wordClass}`,
 									description: 'Merge Editor'
 								}
 							});

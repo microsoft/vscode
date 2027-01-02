@@ -59,6 +59,7 @@ export class SashLayout {
 
 export class DiffEditorSash extends Disposable {
 	private readonly _sash;
+	public get sash(): Sash { return this._sash; }
 
 	private _startSashPosition: number | undefined;
 

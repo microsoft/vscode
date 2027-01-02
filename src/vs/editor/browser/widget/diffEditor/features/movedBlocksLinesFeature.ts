@@ -38,6 +38,7 @@ export class MovedBlocksLinesFeature extends Disposable {
 		private readonly _originalEditorLayoutInfo: IObservable<EditorLayoutInfo | null>,
 		private readonly _modifiedEditorLayoutInfo: IObservable<EditorLayoutInfo | null>,
 		private readonly _editors: DiffEditorEditors,
+		private readonly _connectorWidth: IObservable<number>,
 	) {
 		super();
 		this._originalScrollTop = observableFromEvent(this, this._editors.original.onDidScrollChange, () => this._editors.original.getScrollTop());
@@ -100,7 +101,8 @@ export class MovedBlocksLinesFeature extends Disposable {
 			const padding = 10;
 			const lineAreaLeft = infoOrig.verticalScrollbarWidth;
 			const lineAreaWidth = (layout.getTrackCount() - 1) * 10 + padding * 2;
-			const width = lineAreaLeft + lineAreaWidth + (infoMod.contentLeft - MovedBlocksLinesFeature.movedCodeBlockPadding);
+			const connectorWidth = this._connectorWidth.read(reader);
+			const width = lineAreaLeft + lineAreaWidth + (connectorWidth || infoMod.contentLeft - MovedBlocksLinesFeature.movedCodeBlockPadding);
 
 			let idx = 0;
 			for (const line of lines) {
@@ -119,13 +121,15 @@ export class MovedBlocksLinesFeature extends Disposable {
 				rect.setAttribute('y', `${line.to - rectHeight / 2}`);
 				rect.setAttribute('width', `${rectWidth}`);
 				rect.setAttribute('height', `${rectHeight}`);
-				this._element.appendChild(rect);
+				if (!connectorWidth) {
+					this._element.appendChild(rect);
+				}
 
 				const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
 
 				const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
 
-				path.setAttribute('d', `M ${0} ${line.from} L ${verticalY} ${line.from} L ${verticalY} ${line.to} L ${right - arrowWidth} ${line.to}`);
+				path.setAttribute('d', `M ${connectorWidth ? lineAreaLeft : 0} ${line.from} L ${verticalY} ${line.from} L ${verticalY} ${line.to} L ${right - arrowWidth} ${line.to}`);
 				path.setAttribute('fill', 'none');
 				g.appendChild(path);
 
@@ -172,7 +176,8 @@ export class MovedBlocksLinesFeature extends Disposable {
 
 			this._element.style.left = `${info.width - info.verticalScrollbarWidth}px`;
 			this._element.style.height = `${info.height}px`;
-			this._element.style.width = `${info.verticalScrollbarWidth + info.contentLeft - MovedBlocksLinesFeature.movedCodeBlockPadding + this.width.read(reader)}px`;
+			const end = this._connectorWidth.read(reader) || info.contentLeft - MovedBlocksLinesFeature.movedCodeBlockPadding;
+			this._element.style.width = `${info.verticalScrollbarWidth + end + this.width.read(reader)}px`;
 		}));
 
 		this._register(recomputeInitiallyAndOnChange(this._state));
@@ -194,8 +199,8 @@ export class MovedBlocksLinesFeature extends Disposable {
 		this._register(autorunWithStore((reader, store) => {
 			const blocks = movedBlockViewZones.read(reader);
 			for (const b of blocks) {
-				store.add(new MovedBlockOverlayWidget(this._editors.original, b.original, b.move, 'original', this._diffModel.get()!));
-				store.add(new MovedBlockOverlayWidget(this._editors.modified, b.modified, b.move, 'modified', this._diffModel.get()!));
+				store.add(new MovedBlockOverlayWidget(this._editors.original, b.original, b.move, 'original', this._diffModel.get()!, this._connectorWidth));
+				store.add(new MovedBlockOverlayWidget(this._editors.modified, b.modified, b.move, 'modified', this._diffModel.get()!, this._connectorWidth));
 			}
 		}));
 
@@ -306,6 +311,7 @@ class MovedBlockOverlayWidget extends ViewZoneOverlayWidget {
 		private readonly _move: MovedText,
 		private readonly _kind: 'original' | 'modified',
 		private readonly _diffModel: DiffEditorViewModel,
+		connectorWidth: IObservable<number>,
 	) {
 		const root = h('div.diff-hidden-lines-widget');
 		super(_editor, _viewZone, root.root);
@@ -314,7 +320,7 @@ class MovedBlockOverlayWidget extends ViewZoneOverlayWidget {
 		const editorLayout = observableFromEvent(this._editor.onDidLayoutChange, () => this._editor.getLayoutInfo());
 
 		this._register(applyStyle(this._nodes.root, {
-			paddingRight: editorLayout.map(l => l.verticalScrollbarWidth)
+			paddingRight: editorLayout.map(l => l.verticalScrollbarWidth + l.width - l.contentLeft - l.contentWidth)
 		}));
 
 		let text: string;
@@ -363,6 +369,12 @@ class MovedBlockOverlayWidget extends ViewZoneOverlayWidget {
 			ThemeIcon.asClassName(Codicon.compareChanges),
 			true,
 			() => {
+				// Switching to the aligned comparison also transfers focus. Anchor
+				// that focus inside the move so the cursor listener keeps it open.
+				const range = this._move.lineRangeMapping[this._kind];
+				if (connectorWidth.get() && !range.contains(this._editor.getPosition()!.lineNumber)) {
+					this._editor.setPosition({ lineNumber: range.startLineNumber, column: 1 });
+				}
 				this._editor.focus();
 				this._diffModel.movedTextToCompare.set(this._diffModel.movedTextToCompare.get() === _move ? undefined : this._move, undefined);
 			},

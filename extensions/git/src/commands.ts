@@ -865,7 +865,7 @@ export class CommandCenter {
 
 		const isRebasing = Boolean(repo.rebaseCommit);
 
-		type InputData = { uri: Uri; title?: string; detail?: string; description?: string };
+		type InputData = { uri: Uri; title?: string; detail?: string; description?: string; isCurrent?: boolean };
 		const mergeUris = toMergeUris(uri);
 
 		let isStashConflict = false;
@@ -878,7 +878,7 @@ export class CommandCenter {
 			console.error(error);
 		}
 
-		const current: InputData = { uri: mergeUris.ours, title: l10n.t('Current') };
+		const current: InputData = { uri: mergeUris.ours, title: l10n.t('Current'), isCurrent: true };
 		const incoming: InputData = { uri: mergeUris.theirs, title: l10n.t('Incoming') };
 
 		if (isStashConflict) {
@@ -886,11 +886,12 @@ export class CommandCenter {
 		}
 
 		try {
+			const otherHead = isRebasing ? 'REBASE_HEAD' : repo.cherryPickInProgress ? 'CHERRY_PICK_HEAD' : 'MERGE_HEAD';
 			const [head, rebaseOrMergeHead, oursDiff, theirsDiff] = await Promise.all([
 				repo.getCommit('HEAD'),
-				isRebasing ? repo.getCommit('REBASE_HEAD') : repo.getCommit('MERGE_HEAD'),
-				await repo.diffBetween(isRebasing ? 'REBASE_HEAD' : 'MERGE_HEAD', 'HEAD'),
-				await repo.diffBetween('HEAD', isRebasing ? 'REBASE_HEAD' : 'MERGE_HEAD')
+				repo.getCommit(otherHead),
+				repo.diffBetween(otherHead, 'HEAD'),
+				repo.diffBetween('HEAD', otherHead)
 			]);
 
 			const oursDiffFile = oursDiff?.find(diff => diff.uri.fsPath === uri.fsPath);
@@ -932,7 +933,7 @@ export class CommandCenter {
 
 		} catch (error) {
 			// not so bad, can continue with just uris
-			console.error('FAILED to read HEAD, MERGE_HEAD commits');
+			console.error('FAILED to read merge input commits');
 			console.error(error);
 		}
 
@@ -1894,9 +1895,11 @@ export class CommandCenter {
 			return;
 		}
 
-		const result = await commands.executeCommand('mergeEditor.acceptMerge') as { successful: boolean };
+		const result = await commands.executeCommand('mergeEditor.acceptMerge') as { successful: boolean; shouldStage?: boolean };
 		if (result.successful) {
-			await repository.add([uri]);
+			if (result.shouldStage !== false) {
+				await repository.add([uri]);
+			}
 			await commands.executeCommand('workbench.view.scm');
 		}
 

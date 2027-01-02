@@ -21,6 +21,10 @@ export const diffEditorDefaultOptions = {
 	diffWordWrap: 'inherit',
 	diffAlgorithm: 'advanced-wasm',
 	accessibilityVerbose: false,
+	curvedConnectors: false,
+	alignChanges: false,
+	synchronizeScrolling: true,
+	leftLineNumbersOnRight: true,
 	experimental: {
 		showMoves: false,
 		showEmptyDecorations: true,

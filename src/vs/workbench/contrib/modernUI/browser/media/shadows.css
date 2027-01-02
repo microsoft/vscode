@@ -47,6 +47,6 @@
 	box-shadow: var(--vscode-shadow-lg);
 }
 
-.modern-ui.monaco-workbench .monaco-diff-editor.side-by-side .editor.modified {
+.modern-ui.monaco-workbench .monaco-diff-editor.side-by-side:not(.with-curved-connectors) .editor.modified {
 	border-left: 1px solid var(--vscode-surface-border);
 }

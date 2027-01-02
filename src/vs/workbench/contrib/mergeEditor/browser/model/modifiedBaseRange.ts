@@ -82,6 +82,10 @@ export class ModifiedBaseRange {
 		return inputNumber === 1 ? this.input1Range : this.input2Range;
 	}
 
+	public getInputLines(inputNumber: 1 | 2): string[] {
+		return this.getInputRange(inputNumber).getLines(inputNumber === 1 ? this.input1TextModel : this.input2TextModel);
+	}
+
 	public getInputCombinedDiff(inputNumber: 1 | 2): DetailedLineRangeMapping | undefined {
 		return inputNumber === 1 ? this.input1CombinedDiff : this.input2CombinedDiff;
 	}
@@ -92,6 +96,15 @@ export class ModifiedBaseRange {
 
 	public get isConflicting(): boolean {
 		return this.input1Diffs.length > 0 && this.input2Diffs.length > 0;
+	}
+
+	public get isNonConflicting(): boolean {
+		return !this.isConflicting || this.isEqualChange;
+	}
+
+	/** Resolving without asking for an order must yield the same text either way. */
+	public get isSimpleConflict(): boolean {
+		return !this.isNonConflicting && this.canBeCombined && !this.isOrderRelevant;
 	}
 
 	public get canBeCombined(): boolean {
@@ -190,8 +203,8 @@ export class ModifiedBaseRange {
 			return this.dumbInput2LineRangeEdit;
 		}
 
-		let input1Lines = this.input1Range.getLines(this.input1TextModel);
-		let input2Lines = this.input2Range.getLines(this.input2TextModel);
+		let input1Lines = this.getInputLines(1);
+		let input2Lines = this.getInputLines(2);
 		if (firstInput === 2) {
 			[input1Lines, input2Lines] = [input2Lines, input1Lines];
 		}

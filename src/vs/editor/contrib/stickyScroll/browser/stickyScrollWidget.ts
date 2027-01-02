@@ -187,10 +187,12 @@ export class StickyScrollWidget extends Disposable implements IOverlayWidget {
 
 	private _updateWidgetWidth(): void {
 		const layoutInfo = this._editor.getLayoutInfo();
+		const numbersOnRight = layoutInfo.lineNumbersLeft > layoutInfo.contentLeft;
 		const lineNumbersWidth = layoutInfo.contentLeft;
 		this._lineNumbersDomNode.style.width = `${lineNumbersWidth}px`;
-		this._linesDomNodeScrollable.style.setProperty('--vscode-editorStickyScroll-scrollableWidth', `${this._editor.getScrollWidth() - layoutInfo.verticalScrollbarWidth}px`);
-		this._rootDomNode.style.width = `${layoutInfo.width - layoutInfo.verticalScrollbarWidth}px`;
+		this._linesDomNodeScrollable.style.setProperty('--vscode-editorStickyScroll-scrollableWidth', `${this._editor.getScrollWidth() - (numbersOnRight ? 0 : layoutInfo.verticalScrollbarWidth)}px`);
+		this._linesDomNodeScrollable.style.maxWidth = numbersOnRight ? `${layoutInfo.contentWidth}px` : '';
+		this._rootDomNode.style.width = `${numbersOnRight ? layoutInfo.width : layoutInfo.width - layoutInfo.verticalScrollbarWidth}px`;
 	}
 
 	private _useFoldingOpacityTransition(requireTransitions: boolean) {
@@ -511,12 +513,15 @@ class RenderedStickyLine {
 		innerLineNumberHTML.className = 'sticky-line-number-inner';
 		innerLineNumberHTML.style.width = `${layoutInfo.lineNumbersWidth}px`;
 		innerLineNumberHTML.style.paddingLeft = `${layoutInfo.lineNumbersLeft}px`;
+		if (layoutInfo.lineNumbersLeft > layoutInfo.contentLeft) {
+			lineNumberHTMLNode.style.width = `${layoutInfo.width}px`;
+		}
 
 		lineNumberHTMLNode.appendChild(innerLineNumberHTML);
 		this.foldingIcon = this._renderFoldingIconForLine(editor, foldingModel, lineNumber, lineHeight, isOnGlyphMargin);
 		if (this.foldingIcon) {
 			lineNumberHTMLNode.appendChild(this.foldingIcon.domNode);
-			this.foldingIcon.domNode.style.left = `${layoutInfo.lineNumbersWidth + layoutInfo.lineNumbersLeft}px`;
+			this.foldingIcon.domNode.style.left = `${layoutInfo.decorationsLeft}px`;
 			this.foldingIcon.domNode.style.lineHeight = `${lineHeight}px`;
 		}
 

@@ -53,6 +53,8 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 	private _isDominatedByLongLines: boolean = false;
 	private _viewLineCount: number = 1;
 	private _lineNumbersDigitCount: number = 1;
+	private _rightLineNumbersInset: number | undefined;
+	private _scrollbarOnLeft = false;
 	private _reservedHeight: number = 0;
 	private _glyphMarginDecorationLaneCount: number = 1;
 	private _targetWindowId: number;
@@ -133,6 +135,8 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 			isDominatedByLongLines: this._isDominatedByLongLines,
 			viewLineCount: this._viewLineCount,
 			lineNumbersDigitCount: this._lineNumbersDigitCount,
+			rightLineNumbersInset: this._rightLineNumbersInset,
+			scrollbarOnLeft: this._scrollbarOnLeft,
 			emptySelectionClipboard: partialEnv.emptySelectionClipboard,
 			pixelRatio: partialEnv.pixelRatio,
 			tabFocusMode: this._validatedOptions.get(EditorOption.tabFocusMode) || TabFocus.getTabFocusMode(),
@@ -206,6 +210,14 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 		}
 		this._lineNumbersDigitCount = lineNumbersDigitCount;
 		this._recomputeOptions();
+	}
+
+	public setComparisonLayout(scrollbarOnLeft: boolean, rightLineNumbersInset?: number): void {
+		if (this._scrollbarOnLeft !== scrollbarOnLeft || this._rightLineNumbersInset !== rightLineNumbersInset) {
+			this._scrollbarOnLeft = scrollbarOnLeft;
+			this._rightLineNumbersInset = rightLineNumbersInset;
+			this._recomputeOptions();
+		}
 	}
 
 	public setViewLineCount(viewLineCount: number): void {
