@@ -42,7 +42,8 @@ export class BracketTokens {
 				TokenKind.ClosingBracket,
 				getId(closingBrackets[0]),
 				bracketIds,
-				BracketAstNode.create(length, closingBracket, bracketIds)
+				BracketAstNode.create(length, closingBracket, bracketIds),
+				closingBracket.isColorizedOnly
 			));
 		}
 

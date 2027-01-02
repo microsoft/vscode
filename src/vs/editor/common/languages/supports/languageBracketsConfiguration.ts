@@ -32,10 +32,12 @@ export class LanguageBracketsConfiguration {
 		const closingBracketInfos = new CachedFunction((bracket: string) => {
 			const opening = new Set<OpeningBracketKind>();
 			const openingColorized = new Set<OpeningBracketKind>();
+			const openingFromBrackets = new Set<OpeningBracketKind>();
 			return {
-				info: new ClosingBracketKind(this, bracket, opening, openingColorized),
+				info: new ClosingBracketKind(this, bracket, opening, openingColorized, openingFromBrackets),
 				opening,
 				openingColorized,
+				openingFromBrackets,
 			};
 		});
 
@@ -45,6 +47,7 @@ export class LanguageBracketsConfiguration {
 
 			opening.closing.add(closing.info);
 			closing.opening.add(opening.info);
+			closing.openingFromBrackets.add(opening.info)
 		}
 
 		// Treat colorized brackets as brackets, and mark them as colorized.
@@ -140,8 +143,17 @@ export class ClosingBracketKind extends BracketKindBase {
 		*/
 		public readonly openingBrackets: ReadonlySet<OpeningBracketKind>,
 		private readonly openingColorizedBrackets: ReadonlySet<OpeningBracketKind>,
+		private readonly openingBracketsFromConfig: ReadonlySet<OpeningBracketKind>,
 	) {
 		super(config, bracketText);
+	}
+
+	/**
+	 * True if this is only a bracket because of `colorizedBracketPairs` (e.g. `>` in TypeScript),
+	 * so it may also be an operator.
+	 */
+	public get isColorizedOnly(): boolean {
+		return this.openingBracketsFromConfig.size === 0;
 	}
 
 	/**
