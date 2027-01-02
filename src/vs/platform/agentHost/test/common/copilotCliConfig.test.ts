@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { CopilotCliConfigKey, copilotCliConfigSchema, normalizeCopilotPolicyHelperConfig, normalizeCopilotPolicyHelperFailureMode, normalizeModelFamilyAlias, normalizeSkillCharBudget, resolveModelCapabilityOverrideField, type CopilotCliModelCapabilityOverrides } from '../../common/copilotCliConfig.js';
+import { CopilotCliConfigKey, copilotCliConfigSchema, normalizeBackgroundCompactionThreshold, normalizeCopilotPolicyHelperConfig, normalizeCopilotPolicyHelperFailureMode, normalizeModelFamilyAlias, normalizeSkillCharBudget, resolveModelCapabilityOverrideField, toBackgroundCompactionRatio, type CopilotCliModelCapabilityOverrides } from '../../common/copilotCliConfig.js';
 import { reasoningEffortLevels } from '../../common/reasoningEffort.js';
 
 suite('copilotCliConfig', () => {
@@ -51,6 +51,28 @@ suite('copilotCliConfig', () => {
 		assert.deepStrictEqual(
 			[15_000.9, 1, 0.5, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, undefined].map(normalizeSkillCharBudget),
 			[15_000, 1, 30_000, 30_000, 30_000, 30_000, 30_000, 30_000]
+		);
+	});
+
+	test('normalizeBackgroundCompactionThreshold keeps ratios and absolute token counts', () => {
+		assert.deepStrictEqual(
+			[0.3, 0.8, 1, 0, -0.5, 1.5, 60_000, 100, 99, Number.NaN, Number.POSITIVE_INFINITY, '0.8', null, undefined].map(normalizeBackgroundCompactionThreshold),
+			[0.3, 0.8, 1, undefined, undefined, undefined, 60_000, 100, undefined, undefined, undefined, undefined, undefined, undefined]
+		);
+	});
+
+	test('toBackgroundCompactionRatio passes ratios and resolves absolute counts against the window', () => {
+		assert.deepStrictEqual(
+			[
+				toBackgroundCompactionRatio(0.3, 200_000),
+				toBackgroundCompactionRatio(1, 200_000),
+				toBackgroundCompactionRatio(60_000, 200_000),
+				toBackgroundCompactionRatio(200_000, 200_000),
+				toBackgroundCompactionRatio(300_000, 200_000),
+				toBackgroundCompactionRatio(60_000, undefined),
+				toBackgroundCompactionRatio(undefined, 200_000),
+			],
+			[0.3, 1, 0.3, 1, 1, undefined, undefined]
 		);
 	});
 

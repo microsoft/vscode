@@ -27,6 +27,11 @@ function getManagedModelId(policy: CopilotManagedModelPolicy): string | undefine
 	return normalizeManagedModelId(policy.values?.model);
 }
 
+/** Whether managed model options are scoped to the selected concrete model. */
+export function isCopilotManagedConcreteModel(model: ModelSelection | undefined, policy: CopilotManagedModelPolicy): boolean {
+	return !!model && !!policy.values && getManagedModelId(policy) === model.id && model.id !== 'auto';
+}
+
 const fusionTierKey = 'fusionTier';
 
 /**
@@ -185,7 +190,7 @@ export function omitCopilotManagedModelDefaults(model: ModelSelection | undefine
 		return model;
 	}
 	const values = policy.values;
-	const concreteModel = !!values && getManagedModelId(policy) === model.id && model.id !== 'auto';
+	const concreteModel = !!values && isCopilotManagedConcreteModel(model, policy);
 	const options = [
 		['thinkingLevel', concreteModel && values.effortLevel !== undefined],
 		['contextSize', concreteModel && values.contextTier !== undefined],
