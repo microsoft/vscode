@@ -4196,6 +4196,13 @@ declare namespace monaco.editor {
 		 */
 		insertSpace?: boolean;
 		/**
+		 * The character inserted after the line comment token when `insertSpace` is enabled:
+		 * always a space, or the file's indentation character (a tab when indenting with tabs).
+		 * Block comments always use a space.
+		 * Defaults to 'space'.
+		 */
+		lineCommentSpaceCharacter?: 'space' | 'indentation';
+		/**
 		 * Ignore empty lines when inserting line comments.
 		 * Defaults to true.
 		 */

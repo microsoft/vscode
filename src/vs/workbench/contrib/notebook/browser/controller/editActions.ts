@@ -701,7 +701,8 @@ registerAction2(class CommentSelectedCellsAction extends NotebookMultiCellAction
 				Type.Toggle,
 				commentsOptions.insertSpace ?? true,
 				commentsOptions.ignoreEmptyLines ?? true,
-				false
+				false,
+				commentsOptions.lineCommentSpaceCharacter ?? 'space'
 			);
 
 			// store any selections that are in the cell, allows them to be shifted by comments and preserved
