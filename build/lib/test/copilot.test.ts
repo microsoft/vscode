@@ -38,7 +38,7 @@ suite('copilot', () => {
 			'!node_modules/@microsoft/copilot-sdk-linux-x64/foundry-local-sdk/**',
 			'!node_modules/@microsoft/copilot-sdk-linux-x64/pvrecorder/**',
 			'!node_modules/@microsoft/copilot-sdk-linux-x64/webview/**',
-			'!node_modules/@microsoft/copilot-sdk-linux-x64/plugins/computer-use/**',
+			'!node_modules/@microsoft/copilot-sdk-linux-x64/plugins/**',
 			'!node_modules/@microsoft/copilot-sdk-linux-x64/prebuilds/*/computer.node',
 			'!node_modules/@microsoft/copilot-sdk-linux-x64/prebuilds/*/keytar.node',
 			'!node_modules/@microsoft/copilot-sdk-linux-x64/prebuilds/*/mediaremote-adapter/**',
@@ -66,7 +66,7 @@ suite('copilot', () => {
 			'!node_modules/@microsoft/copilot-sdk-linuxmusl-x64/foundry-local-sdk/**',
 			'!node_modules/@microsoft/copilot-sdk-linuxmusl-x64/pvrecorder/**',
 			'!node_modules/@microsoft/copilot-sdk-linuxmusl-x64/webview/**',
-			'!node_modules/@microsoft/copilot-sdk-linuxmusl-x64/plugins/computer-use/**',
+			'!node_modules/@microsoft/copilot-sdk-linuxmusl-x64/plugins/**',
 			'!node_modules/@microsoft/copilot-sdk-linuxmusl-x64/prebuilds/*/computer.node',
 			'!node_modules/@microsoft/copilot-sdk-linuxmusl-x64/prebuilds/*/keytar.node',
 			'!node_modules/@microsoft/copilot-sdk-linuxmusl-x64/prebuilds/*/mediaremote-adapter/**',
@@ -88,7 +88,7 @@ suite('copilot', () => {
 			'!node_modules/@microsoft/copilot-sdk-win32-x64/foundry-local-sdk/**',
 			'!node_modules/@microsoft/copilot-sdk-win32-x64/pvrecorder/**',
 			'!node_modules/@microsoft/copilot-sdk-win32-x64/webview/**',
-			'!node_modules/@microsoft/copilot-sdk-win32-x64/plugins/computer-use/**',
+			'!node_modules/@microsoft/copilot-sdk-win32-x64/plugins/**',
 			'!node_modules/@microsoft/copilot-sdk-win32-x64/prebuilds/*/computer.node',
 			'!node_modules/@microsoft/copilot-sdk-win32-x64/prebuilds/*/keytar.node',
 			'!node_modules/@microsoft/copilot-sdk-win32-x64/prebuilds/*/mediaremote-adapter/**',
@@ -418,7 +418,8 @@ function assertOptionalCopilotNativeDependenciesExcluded(patterns: string[], pac
 		assert(patterns.includes(`!${packageDir}/${dir}/**`), dir);
 		assert(!matchesGlob(`${packageDir}/${dir}/index.js`, patterns), dir);
 	}
-	assert(patterns.includes(`!${packageDir}/plugins/computer-use/**`), 'plugins/computer-use');
+	assert(patterns.includes(`!${packageDir}/plugins/**`), 'plugins');
+	assert(!matchesGlob(`${packageDir}/plugins/browser-use/dist/browser-mcp.cjs`, patterns), 'plugins/browser-use');
 	assert(!matchesGlob(`${packageDir}/plugins/computer-use/computer-use-mcp.exe`, patterns), 'plugins/computer-use-mcp.exe');
 	assert(!matchesGlob(`${packageDir}/plugins/computer-use/CopilotComputerUse.exe`, patterns), 'plugins/CopilotComputerUse.exe');
 	assert(!matchesGlob(`${packageDir}/plugins/computer-use/Copilot Computer Use.app/Contents/MacOS/Copilot Computer Use`, patterns), 'plugins/Copilot Computer Use.app');
