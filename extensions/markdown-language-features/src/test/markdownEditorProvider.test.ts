@@ -190,6 +190,8 @@ suite('Markdown editor initial state', () => {
 			zoomPercent: 120,
 			documentReadonly: false,
 			readonlyMessage: 'Cannot edit in read-only editor',
+			pasteCaretMessage: 'Place the caret before pasting.',
+			pasteReadonlyMessage: 'Switch to editing mode before pasting.',
 			linkPresentationRules: [],
 		};
 		const encoded = encodeWebviewInitialState(state);

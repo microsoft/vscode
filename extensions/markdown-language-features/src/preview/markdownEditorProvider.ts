@@ -1412,6 +1412,8 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 			content: text,
 			readonly,
 			readonlyMessage: vscode.l10n.t("Cannot edit in read-only editor"),
+			pasteCaretMessage: vscode.l10n.t("Place the caret before pasting."),
+			pasteReadonlyMessage: vscode.l10n.t("Switch to editing mode before pasting."),
 			richLinksEnabled: vscode.workspace.getConfiguration('markdown').get<boolean>('experimental.richLinks.enabled', true),
 			linkPresentationRules: vscode.window.linkPresentationRules.map(rule => ({
 				id: rule.id,

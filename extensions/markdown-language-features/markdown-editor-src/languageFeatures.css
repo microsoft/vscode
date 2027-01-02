@@ -33,6 +33,11 @@
 	background: var(--vscode-editorWidget-background);
 }
 
+.md-paste-warning {
+	position: static;
+	overflow-wrap: anywhere;
+}
+
 .md-completion-overlay {
 	position: absolute;
 	z-index: 100;
