@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, dispose, IDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { IRange } from '../../../../editor/common/core/range.js';
 import { CommentThread, CommentThreadCollapsibleState } from '../../../../editor/common/languages.js';
@@ -37,7 +37,7 @@ export class CommentThreadRangeDecorator extends Disposable {
 	private decorationIds: string[] = [];
 	private activeDecorationIds: string[] = [];
 	private editor: ICodeEditor | undefined;
-	private threadCollapseStateListeners: IDisposable[] = [];
+	private readonly threadCollapseStateListeners = this._register(new DisposableStore());
 	private currentThreadCollapseStateListener: IDisposable | undefined;
 
 	/**
@@ -97,7 +97,7 @@ export class CommentThreadRangeDecorator extends Disposable {
 		if (!editor || !model) {
 			return;
 		}
-		dispose(this.threadCollapseStateListeners);
+		this.threadCollapseStateListeners.clear();
 		this.editor = editor;
 
 		const commentThreadRangeDecorations: CommentThreadRangeDecoration[] = [];
@@ -115,7 +115,7 @@ export class CommentThreadRangeDecorator extends Disposable {
 					return;
 				}
 
-				this.threadCollapseStateListeners.push(thread.onDidChangeCollapsibleState(() => {
+				this.threadCollapseStateListeners.add(thread.onDidChangeCollapsibleState(() => {
 					this.update(editor, commentInfos);
 				}));
 
@@ -134,7 +134,6 @@ export class CommentThreadRangeDecorator extends Disposable {
 	}
 
 	override dispose() {
-		dispose(this.threadCollapseStateListeners);
 		this.currentThreadCollapseStateListener?.dispose();
 		super.dispose();
 	}
