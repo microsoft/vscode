@@ -20,6 +20,7 @@ export interface IPartOptions {
 	readonly hasTitle?: boolean;
 	readonly borderWidth?: () => number;
 	readonly titleHeight?: () => number | undefined;
+	readonly headerHeight?: () => number | undefined;
 }
 
 export interface ILayoutContentResult {
@@ -342,7 +343,7 @@ export abstract class Part<MementoType extends object = object> extends Componen
 		}
 	}
 
-	private relayout() {
+	protected relayout(): void {
 		const dimension = this.getRelayoutDimension();
 		if (dimension && this.contentPosition) {
 			this.layout(dimension.width, dimension.height, this.contentPosition.top, this.contentPosition.left);
@@ -425,7 +426,7 @@ class PartLayout {
 		// Header Size: Width (Fill), Height (Variable)
 		let headerSize: Dimension;
 		if (this.headerVisible) {
-			const headerHeight = this.layoutService.isFloatingPanelsEnabled() ? PartLayout.AREA_HEIGHT_MODERN_UI : PartLayout.HEADER_HEIGHT;
+			const headerHeight = this.options.headerHeight?.() ?? (this.layoutService.isFloatingPanelsEnabled() ? PartLayout.AREA_HEIGHT_MODERN_UI : PartLayout.HEADER_HEIGHT);
 			headerSize = new Dimension(width, Math.min(height, headerHeight));
 		} else {
 			headerSize = Dimension.None;

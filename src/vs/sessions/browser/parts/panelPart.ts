@@ -29,6 +29,7 @@ import { getContextMenuActions } from '../../../platform/actions/browser/menuEnt
 import { AgentsWindowMenus } from '../agentsWindowMenus.js';
 import { AbstractPaneCompositePart, CompositeBarPosition } from '../../../workbench/browser/parts/paneCompositePart.js';
 import { Part } from '../../../workbench/browser/part.js';
+import { Dimension } from '../../../base/browser/dom.js';
 import { IPaneCompositeBarOptions } from '../../../workbench/browser/parts/paneCompositeBar.js';
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
@@ -262,6 +263,11 @@ export class PanelPart extends AbstractPaneCompositePart {
 
 		// Restore the full grid-allocated dimensions so that Part.relayout() works correctly.
 		Part.prototype.layout.call(this, width, height, top, left);
+	}
+
+	protected override getRelayoutDimension(): Dimension | undefined {
+		// Relayout from the full grid allocation restored in `layout()`, not the reduced one
+		return this.dimension;
 	}
 
 	private relayoutForInsets(): void {

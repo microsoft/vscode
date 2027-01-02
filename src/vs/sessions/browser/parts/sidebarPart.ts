@@ -32,7 +32,7 @@ import { Separator } from '../../../base/common/actions.js';
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { Extensions } from '../../../workbench/browser/panecomposite.js';
 import { AgentsWindowMenus } from '../agentsWindowMenus.js';
-import { $, append, getWindowId, prepend } from '../../../base/browser/dom.js';
+import { $, append, Dimension, getWindowId, prepend } from '../../../base/browser/dom.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../platform/actions/browser/toolbar.js';
 import { isFullscreen, onDidChangeFullscreen } from '../../../base/browser/browser.js';
 import { mainWindow } from '../../../base/browser/window.js';
@@ -260,6 +260,11 @@ export class SidebarPart extends AbstractPaneCompositePart {
 
 		// Restore the full grid-allocated dimensions so that Part.relayout() works correctly.
 		Part.prototype.layout.call(this, width, height, top, left);
+	}
+
+	protected override getRelayoutDimension(): Dimension | undefined {
+		// Relayout from the full grid allocation restored in `layout()`, not the reduced one
+		return this.dimension;
 	}
 
 	protected override getTitleAreaDropDownAnchorAlignment(): AnchorAlignment {

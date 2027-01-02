@@ -32,6 +32,9 @@ export const DEFAULT_EDITOR_MAX_DIMENSIONS = new Dimension(Number.POSITIVE_INFIN
 export const CONNECTED_EDITOR_TABS_CLASS = 'modern-ui-connected-editor-tabs';
 export const CONNECTED_EDITOR_TABS_SELECTOR = `.${CONNECTED_EDITOR_TABS_CLASS}`;
 
+/** Set with {@link CONNECTED_EDITOR_TABS_CLASS} while editor tabs are compact, so that pane titles line up with them. */
+export const COMPACT_CONNECTED_EDITOR_TABS_CLASS = 'modern-ui-compact-connected-editor-tabs';
+
 export const DEFAULT_EDITOR_PART_OPTIONS: IEditorPartOptions = {
 	showTabs: 'multiple',
 	highlightModifiedTabs: false,
