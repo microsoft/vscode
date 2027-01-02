@@ -150,9 +150,8 @@ export function resolveClaudeSessionTransport(inputs: {
  * from the order here. (Making that choice explicit rather than emergent needs a
  * default/sticky model preference, which does not exist yet.)
  *
- * Every other field is passed through untouched. Either list may be empty — one
- * source failing to fetch contributes nothing but must never blank the other —
- * so merging an empty side just yields the other side's qualified models.
+ * Every other field is passed through untouched. Either list may be empty, so
+ * merging an empty side just yields the other side's qualified models.
  */
 export function mergeClaudeModelCatalogs(proxy: readonly IAgentModelInfo[], native: readonly IAgentModelInfo[]): IAgentModelInfo[] {
 	return [
