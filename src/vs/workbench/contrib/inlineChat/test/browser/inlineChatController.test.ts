@@ -4,16 +4,27 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { mainWindow } from '../../../../../base/browser/window.js';
+import { timeout } from '../../../../../base/common/async.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { constObservable, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
+import { ICodeEditorService } from '../../../../../editor/browser/services/codeEditorService.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { Selection } from '../../../../../editor/common/core/selection.js';
 import { IResourceEditorInputIdentifier } from '../../../../../platform/editor/common/editor.js';
 import { isLocation } from '../../../../../editor/common/languages.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
+import { IMarkerDecorationsService } from '../../../../../editor/common/services/markerDecorations.js';
+import { createTestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { ISharedWebContentExtractorService } from '../../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { IEditorIdentifier, IUntypedEditorInput } from '../../../../common/editor.js';
@@ -21,7 +32,15 @@ import { IEditorService, ISaveEditorsResult } from '../../../../services/editor/
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ChatAttachmentModel } from '../../../chat/browser/attachments/chatAttachmentModel.js';
 import { IChatAttachmentResolveService } from '../../../chat/browser/attachments/chatAttachmentResolveService.js';
-import { getAgentHostAttachmentRange, InlineChatUntitledSaveHandler } from '../../browser/inlineChatController.js';
+import { ChatWidget } from '../../../chat/browser/widget/chatWidget.js';
+import { IChatService } from '../../../chat/common/chatService/chatService.js';
+import { IChatEditingService, IChatEditReviewSession, IModifiedFileEntry, ModifiedFileEntryState } from '../../../chat/common/editing/chatEditingService.js';
+import { ILanguageModelsService } from '../../../chat/common/languageModels.js';
+import { INotebookEditorService } from '../../../notebook/browser/services/notebookEditorService.js';
+import { getAgentHostAttachmentRange, InlineChatController, InlineChatUntitledSaveHandler } from '../../browser/inlineChatController.js';
+import { IInlineChatSession, IInlineChatSessionService } from '../../browser/inlineChatSessionService.js';
+import { InlineChatZoneWidget } from '../../browser/inlineChatZoneWidget.js';
+import { InlineChatConfigKeys } from '../../common/inlineChat.js';
 
 suite('InlineChatController', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -154,5 +173,86 @@ suite('InlineChatController', () => {
 		const handled = await handler.handle(source, 'Add a test');
 
 		assert.deepStrictEqual({ handled, saves }, { handled: false, saves: [] });
+	});
+
+	test('run finishes when the file is edited or the session is closed', async () => {
+		const run = async (event: 'edited' | 'closed' | 'closedBeforeSending', resolveOnResponse = true) => {
+			// Has a listener as long as the run observes the selected model
+			const modelChanges = store.add(new Emitter<void>());
+			const onDidDispose = store.add(new Emitter<void>());
+			const entry = observableValue<IModifiedFileEntry | undefined>('entry', undefined);
+			let sent = false;
+			const zone = upcastPartial<InlineChatZoneWidget>({
+				widget: upcastPartial<InlineChatZoneWidget['widget']>({
+					chatWidget: upcastPartial<ChatWidget>({
+						attachmentModel,
+						input: upcastPartial<ChatWidget['input']>({
+							selectedLanguageModel: observableFromEvent(modelChanges.event, () => undefined),
+							switchModelByQualifiedName: () => {
+								if (event === 'closedBeforeSending') {
+									onDidDispose.fire();
+								}
+								return true;
+							},
+						}),
+						setInput: () => { },
+						acceptInput: async () => {
+							sent = true;
+							return undefined;
+						},
+					}),
+					focus: () => { },
+				}),
+				domNode: mainWindow.document.createElement('div'),
+				show: () => { },
+				dispose: () => { },
+			});
+			const controller = store.add(new InlineChatController(
+				store.add(createTestCodeEditor(model)),
+				upcastPartial<IInstantiationService>({ createInstance: (ctor: unknown) => ctor === InlineChatZoneWidget ? zone : Disposable.None }),
+				upcastPartial<INotebookEditorService>({ getNotebookForPossibleCell: () => undefined }),
+				upcastPartial<IInlineChatSessionService>({
+					onDidChangeSessions: Event.None,
+					getSessionByTextModel: () => undefined,
+					createSession: async () => upcastPartial<IInlineChatSession>({
+						editingSession: upcastPartial<IChatEditReviewSession>({ onDidDispose: onDidDispose.event, getEntry: () => entry.get(), readEntry: (_uri, reader) => entry.read(reader) }),
+					}),
+				}),
+				upcastPartial<ICodeEditorService>({}),
+				store.add(new MockContextKeyService()),
+				new TestConfigurationService({ [InlineChatConfigKeys.DefaultModel]: 'test-model' }),
+				upcastPartial<IEditorService>({ visibleEditorPanes: [] }),
+				upcastPartial<IMarkerDecorationsService>({}),
+				upcastPartial<ILanguageModelsService>({}),
+				upcastPartial<ILogService>({}),
+				upcastPartial<IChatEditingService>({ editingSessionsObs: constObservable([]) }),
+				upcastPartial<IChatService>({}),
+			));
+			let result: boolean | undefined;
+			void controller.run({ message: 'question', autoSend: true, resolveOnResponse, attachDiagnostics: false }).then(value => result = value);
+			await timeout(0);
+			const waiting = modelChanges.hasListeners();
+			if (event === 'edited') {
+				entry.set(upcastPartial<IModifiedFileEntry>({ state: constObservable(ModifiedFileEntryState.Modified), isCurrentlyBeingModifiedBy: constObservable(undefined) }), undefined);
+			} else if (event === 'closed') {
+				onDidDispose.fire();
+			}
+			await timeout(0);
+			return { sent, waiting, result, listening: modelChanges.hasListeners() };
+		};
+
+		assert.deepStrictEqual({
+			edited: await run('edited'),
+			closed: await run('closed'),
+			closedBeforeSending: await run('closedBeforeSending'),
+			closedByDefault: await run('closed', false),
+			closedBeforeSendingByDefault: await run('closedBeforeSending', false),
+		}, {
+			edited: { sent: true, waiting: true, result: true, listening: false },
+			closed: { sent: true, waiting: true, result: false, listening: false },
+			closedBeforeSending: { sent: false, waiting: false, result: false, listening: false },
+			closedByDefault: { sent: true, waiting: true, result: true, listening: false },
+			closedBeforeSendingByDefault: { sent: false, waiting: false, result: true, listening: false },
+		});
 	});
 });

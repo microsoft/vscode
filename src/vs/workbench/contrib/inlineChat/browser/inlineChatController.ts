@@ -770,6 +770,10 @@ export class InlineChatController implements IEditorContribution {
 		const sessionStore = new DisposableStore();
 
 		try {
+			// The session can be closed during every await below, so listen before the first one
+			const isClosed = observableValue(this, false);
+			sessionStore.add(session.editingSession.onDidDispose(() => isClosed.set(true, undefined)));
+
 			await this.#applyModelDefaults(session, sessionStore);
 
 			if (arg) {
@@ -821,7 +825,7 @@ export class InlineChatController implements IEditorContribution {
 					}
 					this.#zone.value.widget.chatWidget.input.setCurrentLanguageModel({ metadata: model, identifier: id }, true);
 				}
-				if (arg.message) {
+				if (arg.message && !isClosed.get()) {
 					this.#zone.value.widget.chatWidget.setInput(arg.message);
 					if (arg.autoSend) {
 						await this.#zone.value.widget.chatWidget.acceptInput();
@@ -831,18 +835,18 @@ export class InlineChatController implements IEditorContribution {
 
 			if (!arg?.resolveOnResponse) {
 				// DEFAULT: wait for the session to be accepted or rejected
-				await Event.toPromise(session.editingSession.onDidDispose);
+				await waitForState(isClosed, closed => closed);
 				const rejected = session.editingSession.getEntry(uri)?.state.get() === ModifiedFileEntryState.Rejected;
 				return !rejected;
 
 			} else {
-				// resolveOnResponse: ONLY wait for the file to be modified
+				// resolveOnResponse: ONLY wait for the file to be modified, or for the session to be closed without any edit, e.g. when the response is only text
 				const modifiedObs = derived(r => {
 					const entry = session.editingSession.readEntry(uri, r);
-					return entry?.state.read(r) === ModifiedFileEntryState.Modified && !entry?.isCurrentlyBeingModifiedBy.read(r);
+					const isModified = entry?.state.read(r) === ModifiedFileEntryState.Modified && !entry.isCurrentlyBeingModifiedBy.read(r);
+					return isModified || isClosed.read(r) ? isModified : undefined;
 				});
-				await waitForState(modifiedObs, state => state === true);
-				return true;
+				return await waitForState(modifiedObs);
 			}
 		} finally {
 			sessionStore.dispose();
