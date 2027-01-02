@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -146,6 +146,39 @@ suite('TerminalVoiceSession', () => {
 		await session.start();
 
 		assert.strictEqual(providerStarts, 1);
+		session.dispose();
+	});
+
+	test('leaves nothing behind when dictation stops before a word is recognized', async () => {
+		let hovers = 0;
+		instantiationService.stub(IHoverService, 'setupManagedHover', () => {
+			hovers++;
+			return toDisposable(() => hovers--);
+		});
+		stubBuiltinEngine(store.add(new Emitter<IChatDictationTranscript>()), store.add(new Emitter<ChatSpeechToTextState>()), async () => undefined);
+		const disposable = { dispose: () => { } };
+		Object.assign(instantiationService.get(ITerminalService).activeInstance!, {
+			registerMarker: () => disposable,
+			xterm: {
+				raw: {
+					buffer: { active: { cursorX: 0, cursorY: 0 } },
+					registerDecoration: () => ({
+						...disposable,
+						onRender: (listener: (element: HTMLElement) => void) => listener(document.createElement('div')),
+					}),
+				},
+			},
+		});
+		const session = TerminalVoiceSession.getInstance(instantiationService);
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Inspect session-owned registrations without exposing test-only API.
+		const registrations = session['_store']['_toDispose'];
+		const initialRegistrations = registrations.size;
+
+		await session.start();
+		const hoversWhileDictating = hovers;
+		session.stop();
+
+		assert.deepStrictEqual({ hoversWhileDictating, hovers, registrations: registrations.size }, { hoversWhileDictating: 1, hovers: 0, registrations: initialRegistrations });
 		session.dispose();
 	});
 });

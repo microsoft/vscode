@@ -127,6 +127,7 @@ export class TerminalVoiceSession extends Disposable {
 		super();
 		this._disposables = this._register(new DisposableStore());
 		this._decorationDisposables = this._register(new DisposableStore());
+		this._register(toDisposable(() => this._cancellationTokenSource?.dispose(true)));
 		this._terminalDictationInProgress = TerminalContextKeys.terminalDictationInProgress.bindTo(contextKeyService);
 	}
 
@@ -165,7 +166,6 @@ export class TerminalVoiceSession extends Disposable {
 			this.stop();
 		}, voiceTimeout));
 		this._cancellationTokenSource = new CancellationTokenSource();
-		this._register(toDisposable(() => this._cancellationTokenSource?.dispose(true)));
 
 		// Prefer the built-in on-device engine (private, in-box) when configured,
 		// falling back to the speech extension's provider otherwise.
@@ -343,6 +343,7 @@ export class TerminalVoiceSession extends Disposable {
 			this._sendText();
 		}
 		this._ghostText = undefined;
+		this._decorationDisposables.clear();
 		this._decoration?.dispose();
 		this._decoration = undefined;
 		this._marker?.dispose();
