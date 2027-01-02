@@ -139,6 +139,12 @@ export class ExtHostChatContext extends Disposable implements ExtHostChatContext
 		return this._doResolve(provider.resolveChatTabContext?.bind(provider), context, extItem, token);
 	}
 
+	$releaseResourceChatContext(handle: number, itemHandle: number): void {
+		if (this._providerItems.get(handle)?.delete(itemHandle)) {
+			this._globalItems.delete(itemHandle);
+		}
+	}
+
 	// Command execution
 
 	async $executeChatContextItemCommand(itemHandle: number): Promise<void> {
@@ -301,6 +307,7 @@ export class ExtHostChatContext extends Disposable implements ExtHostChatContext
 		}
 		const provideWorkspaceContext = async () => {
 			const workspaceContexts = await provider.provideWorkspaceChatContext?.(CancellationToken.None);
+			this._clearProviderItems(handle);
 			const resolvedContexts = this._convertItems(handle, workspaceContexts ?? []);
 			return this._proxy.$updateWorkspaceContextItems(handle, resolvedContexts);
 		};

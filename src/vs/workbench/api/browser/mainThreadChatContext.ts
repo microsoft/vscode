@@ -73,7 +73,8 @@ export class MainThreadChatContext extends Disposable implements MainThreadChatC
 			resolveChatContext: async (context: IChatContextItem, token: CancellationToken) => {
 				const result = await this._proxy.$resolveResourceChatContext(handle, context, token);
 				return reviveContextItem(result);
-			}
+			},
+			releaseChatContext: (context: IChatContextItem) => this._proxy.$releaseResourceChatContext(handle, context.handle)
 		});
 	}
 
