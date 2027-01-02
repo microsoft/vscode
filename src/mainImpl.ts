@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { configurePortable } from './bootstrap-node.js';
 import { bootstrapESM } from './bootstrap-esm.js';
-import { app, protocol, crashReporter, Menu, contentTracing } from 'electron';
+import { app, protocol, crashReporter, Menu, contentTracing, session } from 'electron';
 import minimist from 'minimist';
 import { product } from './bootstrap-meta.js';
 import { parse } from './vs/base/common/jsonc.js';
@@ -177,6 +177,12 @@ if (process.platform === 'win32' || process.platform === 'linux') {
 perf.mark('code/willWaitForAppReady');
 app.once('ready', function () {
 	perf.mark('code/didWaitForAppReady');
+
+	// Clear languages before Electron starts downloading dictionaries, even though workbench windows disable spellcheck.
+	if (process.platform === 'linux') {
+		session.defaultSession.setSpellCheckerLanguages([]);
+	}
+
 	if (args.trace) {
 		let traceOptions: Electron.TraceConfig | Electron.TraceCategoriesAndOptions;
 		if (args['trace-memory-infra']) {
