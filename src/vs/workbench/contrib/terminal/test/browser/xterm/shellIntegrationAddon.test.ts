@@ -297,6 +297,11 @@ suite('ShellIntegrationAddon', () => {
 			await writeP(xterm, '\x1b]633;SetMark;\x07');
 			strictEqual(capabilities.has(TerminalCapability.BufferMarkDetection), true);
 		});
+		test('unknown property should not set a mark', async () => {
+			await writeP(xterm, '\x1b]633;P;Foo=bar\x07');
+			await writeP(xterm, '\x1b]633;P;=bar\x07');
+			strictEqual(capabilities.has(TerminalCapability.BufferMarkDetection), false);
+		});
 		test('SetMark - ID', async () => {
 			strictEqual(capabilities.has(TerminalCapability.BufferMarkDetection), false);
 			await writeP(xterm, 'foo');
