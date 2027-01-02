@@ -107,35 +107,87 @@ suite('Sessions - Workbench', () => {
 		}, { mainEditor: false, mainEditorWithoutWindow: false, chatWindowEditor: true, chatWindowPanel: false, editorWindowEditor: false });
 	});
 
-	test('leaves native resize to the host window while retaining iOS and phone viewport listeners', () => {
+	test('leaves native resize to the host window while retaining iOS and mobile viewport listeners', () => {
 		const viewport = mainWindow.visualViewport;
 		assert.ok(viewport);
 		const results = [false, true].map(isIOSWindow => {
 			const listeners = store.add(new DisposableStore());
 			let layouts = 0;
-			let phone = false;
+			let viewportClass: 'phone' | 'tablet' | 'desktop' = 'desktop';
 			const workbench: { registerLayoutListeners(isIOSWindow: boolean): void } = Object.assign(Object.create(Workbench.prototype), {
 				parent: document.createElement('div'),
 				_register: <T extends IDisposable>(disposable: T) => listeners.add(disposable),
 				layout: () => layouts++,
-				layoutPolicy: { viewportClass: { get: () => phone ? 'phone' : 'desktop' } },
+				layoutPolicy: { viewportClass: { get: () => viewportClass } },
 			});
 			workbench.registerLayoutListeners(isIOSWindow);
 			mainWindow.dispatchEvent(new Event('resize'));
 			const native = layouts;
 			viewport.dispatchEvent(new Event('resize'));
 			const desktopVisual = layouts;
-			phone = true;
+			viewportClass = 'phone';
 			viewport.dispatchEvent(new Event('resize'));
 			const phoneVisual = layouts;
+			viewportClass = 'tablet';
+			viewport.dispatchEvent(new Event('resize'));
+			const tabletVisual = layouts;
 			listeners.dispose();
 			mainWindow.dispatchEvent(new Event('resize'));
 			viewport.dispatchEvent(new Event('resize'));
-			return { isIOSWindow, native, desktopVisual, phoneVisual, afterDisposal: layouts };
+			return { isIOSWindow, native, desktopVisual, phoneVisual, tabletVisual, afterDisposal: layouts };
 		});
 		assert.deepStrictEqual(results, [
-			{ isIOSWindow: false, native: 0, desktopVisual: 0, phoneVisual: 1, afterDisposal: 1 },
-			{ isIOSWindow: true, native: 1, desktopVisual: 1, phoneVisual: 1, afterDisposal: 1 },
+			{ isIOSWindow: false, native: 0, desktopVisual: 0, phoneVisual: 1, tabletVisual: 2, afterDisposal: 2 },
+			{ isIOSWindow: true, native: 1, desktopVisual: 1, phoneVisual: 1, tabletVisual: 1, afterDisposal: 1 },
+		]);
+	});
+
+	test('constrains main container height to the visual viewport for phone and tablet classes only', () => {
+		const viewportClasses: readonly ('phone' | 'tablet' | 'desktop')[] = ['phone', 'tablet', 'desktop'];
+		const results = viewportClasses.map(viewportClass => {
+			const fakeWindow: { document: { body: object }; visualViewport: { height: number }; window?: object } = {
+				document: { body: {} },
+				visualViewport: { height: 860 },
+			};
+			fakeWindow.window = fakeWindow;
+			const mainContainer = document.createElement('div');
+			let laidOutDimension: { width: number; height: number } | undefined;
+			const workbench: { layout(): void } = Object.assign(Object.create(Workbench.prototype), {
+				parent: {
+					clientWidth: 800,
+					clientHeight: 1280,
+					ownerDocument: { defaultView: fakeWindow },
+				},
+				mainContainer,
+				mainWindowFullscreen: false,
+				_previousViewportClass: viewportClass,
+				layoutPolicy: {
+					update: () => { },
+					viewportClass: { get: () => viewportClass },
+				},
+				isModernUICompact: () => false,
+				logService: { trace: () => { } },
+				_layoutGrid: () => { },
+				_attachSidePane: () => { },
+				_layoutSidePane: () => { },
+				layoutMobileSidebar: () => { },
+				handleContainerDidLayout: (_container: HTMLElement, dimension: { width: number; height: number }) => {
+					laidOutDimension = { width: dimension.width, height: dimension.height };
+				},
+			});
+			workbench.layout();
+			return {
+				viewportClass,
+				width: laidOutDimension?.width,
+				height: laidOutDimension?.height,
+				styleHeight: mainContainer.style.height,
+				phoneLayout: mainContainer.classList.contains('phone-layout'),
+			};
+		});
+		assert.deepStrictEqual(results, [
+			{ viewportClass: 'phone', width: 800, height: 860, styleHeight: '860px', phoneLayout: true },
+			{ viewportClass: 'tablet', width: 800, height: 860, styleHeight: '860px', phoneLayout: false },
+			{ viewportClass: 'desktop', width: 800, height: 1280, styleHeight: '1280px', phoneLayout: false },
 		]);
 	});
 
