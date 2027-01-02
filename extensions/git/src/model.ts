@@ -540,24 +540,36 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			const possibleRepositoryFolders = added
 				.filter(folder => !this.getOpenRepository(folder.uri));
 
-			const activeRepositoriesList = window.visibleTextEditors
-				.map(editor => this.getRepository(editor.document.uri))
-				.filter(repository => !!repository) as Repository[];
-
-			const activeRepositories = new Set<Repository>(activeRepositoriesList);
-			const openRepositoriesToDispose = removed
-				.map(folder => this.getOpenRepository(folder.uri))
-				.filter(r => !!r)
-				.filter(r => !activeRepositories.has(r!.repository))
-				.filter(r => !(workspace.workspaceFolders || []).some(f => isDescendant(f.uri.fsPath, r!.repository.root))) as OpenRepository[];
-
-			openRepositoriesToDispose.forEach(r => r.dispose());
+			this.disposeRepositoriesOfRemovedFolders(removed);
 			this.logger.trace(`[Model][onDidChangeWorkspaceFolders] Workspace folders: [${possibleRepositoryFolders.map(p => p.uri.fsPath).join(', ')}]`);
 			await Promise.all(possibleRepositoryFolders.map(p => this.openRepository(p.uri.fsPath)));
+
+			// A folder that was removed while its repository was still being opened had nothing to dispose at that time
+			this.disposeRepositoriesOfRemovedFolders(possibleRepositoryFolders
+				.filter(p => !workspace.workspaceFolders?.some(f => f.uri.toString() === p.uri.toString())));
 		}
 		catch (err) {
 			this.logger.warn(`[Model][onDidChangeWorkspaceFolders] Error: ${err}`);
 		}
+	}
+
+	/**
+	 * Disposes the open repositories of the removed workspace folders, unless a visible editor or another
+	 * workspace folder still uses them.
+	 */
+	private disposeRepositoriesOfRemovedFolders(removed: readonly WorkspaceFolder[]): void {
+		const activeRepositoriesList = window.visibleTextEditors
+			.map(editor => this.getRepository(editor.document.uri))
+			.filter(repository => !!repository) as Repository[];
+
+		const activeRepositories = new Set<Repository>(activeRepositoriesList);
+		const openRepositoriesToDispose = removed
+			.map(folder => this.getOpenRepository(folder.uri))
+			.filter(r => !!r)
+			.filter(r => !activeRepositories.has(r!.repository))
+			.filter(r => !(workspace.workspaceFolders || []).some(f => isDescendant(f.uri.fsPath, r!.repository.root))) as OpenRepository[];
+
+		openRepositoriesToDispose.forEach(r => r.dispose());
 	}
 
 	private async onDidChangeWorkspaceFolderLocations(): Promise<void> {
