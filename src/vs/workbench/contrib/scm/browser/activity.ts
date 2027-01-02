@@ -212,10 +212,13 @@ export class SCMActiveResourceContextKeyController extends Disposable implements
 
 		this._register(autorun((reader) => {
 			for (const repository of this._repositories.read(reader)) {
-				reader.store.add(Event.runAndSubscribe(repository.provider.onDidChangeResources, () => {
+				reader.store.add(repository.provider.onDidChangeResources(() => {
 					this._onDidRepositoryChange.fire();
 				}));
 			}
+
+			// Fire once, not per repository: each event looks the active editor up in all repositories
+			this._onDidRepositoryChange.fire();
 		}));
 
 		// Create context key providers which will update the context keys based on each groups active editor

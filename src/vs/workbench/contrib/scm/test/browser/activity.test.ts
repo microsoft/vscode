@@ -4,19 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../base/common/observable.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyValue } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IActivity, IActivityService, NumberBadge } from '../../../../services/activity/common/activity.js';
 import { IStatusbarService } from '../../../../services/statusbar/browser/statusbar.js';
+import { IEditorGroupContextKeyProvider, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { ITitleService } from '../../../../services/title/browser/titleService.js';
-import { SCMActiveRepositoryController } from '../../browser/activity.js';
+import { SCMActiveRepositoryController, SCMActiveResourceContextKeyController } from '../../browser/activity.js';
 import { ISCMHistoryProvider } from '../../common/history.js';
-import { ISCMProvider, ISCMRepository, ISCMResource, ISCMResourceGroup, ISCMViewService } from '../../common/scm.js';
+import { ISCMProvider, ISCMRepository, ISCMResource, ISCMResourceGroup, ISCMService, ISCMViewService } from '../../common/scm.js';
 
 suite('SCMActiveRepositoryController', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -107,5 +110,63 @@ suite('SCMActiveRepositoryController', () => {
 		));
 
 		assert.deepStrictEqual(badges, [3]);
+	});
+});
+
+suite('SCMActiveResourceContextKeyController', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('updates the context keys once per change, however many repositories there are', () => {
+		const onDidAddRepository = disposables.add(new Emitter<ISCMRepository>());
+		const onDidRemoveRepository = disposables.add(new Emitter<ISCMRepository>());
+		const repositories = new Set<ISCMRepository>();
+		const scmService = new class extends mock<ISCMService>() {
+			override readonly onDidAddRepository = onDidAddRepository.event;
+			override readonly onDidRemoveRepository = onDidRemoveRepository.event;
+			override get repositories() { return repositories.values(); }
+		}();
+
+		const updates = new Map<string, number>();
+		const editorGroupsService = new class extends mock<IEditorGroupsService>() {
+			override registerContextKeyProvider<T extends ContextKeyValue>(provider: IEditorGroupContextKeyProvider<T>): IDisposable {
+				const key = provider.contextKey.key;
+				updates.set(key, 0);
+				return provider.onDidChange!(() => updates.set(key, updates.get(key)! + 1));
+			}
+		}();
+		const takeUpdates = () => {
+			const result = Object.fromEntries(updates);
+			updates.forEach((_, key) => updates.set(key, 0));
+			return result;
+		};
+
+		disposables.add(new SCMActiveResourceContextKeyController(editorGroupsService, scmService, new class extends mock<IUriIdentityService>() { }()));
+
+		const addRepository = () => {
+			const onDidChangeResources = disposables.add(new Emitter<void>());
+			const repository = new class extends mock<ISCMRepository>() {
+				override readonly provider = new class extends mock<ISCMProvider>() {
+					override readonly onDidChangeResources = onDidChangeResources.event;
+				}();
+			}();
+			repositories.add(repository);
+			onDidAddRepository.fire(repository);
+			return { repository, onDidChangeResources };
+		};
+
+		const once = { scmActiveResourceHasChanges: 1, scmActiveResourceRepository: 1 };
+		const first = addRepository();
+		assert.deepStrictEqual(takeUpdates(), once);
+		addRepository();
+		assert.deepStrictEqual(takeUpdates(), once);
+		addRepository();
+		assert.deepStrictEqual(takeUpdates(), once);
+
+		first.onDidChangeResources.fire();
+		assert.deepStrictEqual(takeUpdates(), once);
+
+		repositories.delete(first.repository);
+		onDidRemoveRepository.fire(first.repository);
+		assert.deepStrictEqual(takeUpdates(), once);
 	});
 });
