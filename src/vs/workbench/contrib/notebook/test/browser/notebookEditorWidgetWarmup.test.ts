@@ -610,6 +610,22 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 		});
 	});
 
+	test('BackLayerWebView only forgets a hidden output when it is removed', () => {
+		const { backLayer } = createBackLayer();
+		const [removed, other] = ['removed', 'other'].map(outputId => {
+			const source = new class extends mock<IDisplayOutputViewModel>() {
+				override model = disposables.add(new NotebookCellOutputTextModel({ outputId, outputs: [] }));
+			};
+			backLayer.createOutput({ cellId: 'cell', cellHandle: 0, cellUri: URI.parse('test://cell') }, { type: RenderOutputType.Html, source, htmlContent: '' }, 0, 0);
+			backLayer.hideInset(source);
+			return source;
+		});
+		backLayer.removeInsets([removed]);
+
+		const { hiddenInsetMapping } = backLayer as unknown as { hiddenInsetMapping: Set<IDisplayOutputViewModel> };
+		assert.deepStrictEqual(Array.from(hiddenInsetMapping, output => output.model.outputId), [other.model.outputId]);
+	});
+
 	test('propagates webview creation failure during warmup before timeout', async () => {
 		const recorded = createFakeBackLayerWebView(disposables);
 		widget.webviewFactory = () => recorded.webview;
