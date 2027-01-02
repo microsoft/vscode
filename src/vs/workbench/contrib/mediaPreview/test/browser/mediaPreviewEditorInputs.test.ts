@@ -32,7 +32,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { IOpenerService, OpenOptions } from '../../../../../platform/opener/common/opener.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IEditorGroup, IEditorGroupsService, IModalEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroup, IEditorGroupsService, IEditorPart, IModalEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService, MODAL_GROUP, PreferredGroup, USE_MODAL_EDITOR_SETTING } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IOverlayWebview, IWebviewService, WebviewMessageReceivedEvent } from '../../../webview/browser/webview.js';
@@ -254,6 +254,22 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 		]);
 	});
 
+	test('Escape asks the host to restore rather than toggle fullscreen', async () => {
+		const webview = await createMediaPlayer(store.add(new DisposableStore()), 'video', URI.file('/media/clip.webm'), []);
+		const document = new mainWindow.DOMParser().parseFromString(webview.html, 'text/html');
+		document.querySelector('video')!.setAttribute('data-fullscreen-dialog', '');
+		const player = new EventTarget();
+		const messages: object[] = [];
+		new Function('acquireVsCodeApi', 'document', 'window', document.querySelector('script')!.textContent!)(
+			() => ({ postMessage: (message: object) => messages.push(message) }), document, player,
+		);
+		messages.length = 0;
+		player.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+		player.dispatchEvent(new MessageEvent('message', { data: { type: 'fullscreen', expanded: true } }));
+		player.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+		assert.deepStrictEqual(messages, [{ type: 'restore-fullscreen' }]);
+	});
+
 	test('reveals the player after cancelling the native fullscreen handoff', async () => {
 		const webview = await createMediaPlayer(store.add(new DisposableStore()), 'video', URI.file('/media/clip.webm'), []);
 		webview.onMessage.fire({ message: { type: 'prepare-fullscreen' } });
@@ -262,7 +278,7 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 		webview.onMessage.fire({ message: { type: 'cancel-fullscreen' } });
 		const layout = await webview.message.p;
 		const awaitingLayout = webview.container.classList.contains('media-player-transition');
-		webview.onMessage.fire({ message: { type: 'video-layout', id: 1, width: 0, height: 0 } });
+		webview.onMessage.fire({ message: { type: 'video-layout', id: 1 } });
 		assert.deepStrictEqual({
 			prepared, awaitingLayout, layout,
 			revealed: !webview.container.classList.contains('media-player-transition'),
@@ -290,47 +306,54 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 		});
 	});
 
-	test('offers dialog fullscreen for desktop video in both window types when modal editors are enabled', async () => {
+	function configureFullscreen(instantiationService: TestInstantiationService, inPlace: boolean, useModal: 'some' | 'off'): void {
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [USE_MODAL_EDITOR_SETTING]: useModal }));
+		if (inPlace) {
+			const part = upcastPartial<IEditorPart>({
+				areaMaximization: { onDidChange: Event.None, isMaximized: () => false, toggle: async () => { } },
+			});
+			instantiationService.stub(IEditorGroupsService, { mainPart: part, getPart: () => part });
+		}
+	}
+
+	const fullscreenCases = [
+		['video', true, 'some'],
+		['video', false, 'some'],
+		['audio', true, 'some'],
+		['video', true, 'off'],
+		['video', false, 'off'],
+	] as const;
+
+	test('offers in-place video fullscreen even when modal editors are disabled', async () => {
 		const results = [];
-		for (const [kind, sessionsWindow, useModal] of [
-			['video', true, 'some'],
-			['video', false, 'some'],
-			['audio', true, 'some'],
-			['video', true, 'off'],
-		] as const) {
+		for (const [kind, inPlace, useModal] of fullscreenCases) {
 			const webview = await createMediaPlayer(store.add(new DisposableStore()), kind, URI.file('/media/clip.webm'), [], 0, instantiationService => {
-				instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: sessionsWindow });
-				instantiationService.stub(IConfigurationService, new TestConfigurationService({ [USE_MODAL_EDITOR_SETTING]: useModal }));
+				configureFullscreen(instantiationService, inPlace, useModal);
 			});
 			const document = new mainWindow.DOMParser().parseFromString(webview.html, 'text/html');
 			const video = document.querySelector('video');
 			results.push({
-				kind, sessionsWindow, useModal,
+				kind, inPlace, useModal,
 				addedButtons: document.querySelectorAll('button').length,
 				dialog: video?.hasAttribute('data-fullscreen-dialog') ?? false,
 				nativeFullscreenHidden: !!video?.getAttribute('controlslist') || webview.html.includes('::-webkit-media-controls-fullscreen-button'),
 			});
 		}
 		assert.deepStrictEqual(results, [
-			{ kind: 'video', sessionsWindow: true, useModal: 'some', addedButtons: 0, dialog: isNative, nativeFullscreenHidden: false },
-			{ kind: 'video', sessionsWindow: false, useModal: 'some', addedButtons: 0, dialog: isNative, nativeFullscreenHidden: false },
-			{ kind: 'audio', sessionsWindow: true, useModal: 'some', addedButtons: 0, dialog: false, nativeFullscreenHidden: false },
-			{ kind: 'video', sessionsWindow: true, useModal: 'off', addedButtons: 0, dialog: false, nativeFullscreenHidden: false },
+			{ kind: 'video', inPlace: true, useModal: 'some', addedButtons: 0, dialog: isNative, nativeFullscreenHidden: false },
+			{ kind: 'video', inPlace: false, useModal: 'some', addedButtons: 0, dialog: isNative, nativeFullscreenHidden: false },
+			{ kind: 'audio', inPlace: true, useModal: 'some', addedButtons: 0, dialog: false, nativeFullscreenHidden: false },
+			{ kind: 'video', inPlace: true, useModal: 'off', addedButtons: 0, dialog: isNative, nativeFullscreenHidden: false },
+			{ kind: 'video', inPlace: false, useModal: 'off', addedButtons: 0, dialog: false, nativeFullscreenHidden: false },
 		]);
 	});
 
 	test('enables the native player fullscreen control only for supported desktop video previews', () => {
 		const results: { fullscreen: boolean; suppressesNativeFullscreenPaint: boolean }[] = [];
-		for (const [kind, sessionsWindow, useModal] of [
-			['video', true, 'some'],
-			['video', false, 'some'],
-			['audio', true, 'some'],
-			['video', true, 'off'],
-		] as const) {
+		for (const [kind, inPlace, useModal] of fullscreenCases) {
 			const disposables = store.add(new DisposableStore());
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
-			instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: sessionsWindow });
-			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [USE_MODAL_EDITOR_SETTING]: useModal }));
+			configureFullscreen(instantiationService, inPlace, useModal);
 			instantiationService.stub(IWebviewService, {
 				createWebviewOverlay: info => {
 					results.push({
@@ -349,13 +372,15 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 			{ fullscreen: isNative, suppressesNativeFullscreenPaint: isNative },
 			{ fullscreen: isNative, suppressesNativeFullscreenPaint: isNative },
 			{ fullscreen: false, suppressesNativeFullscreenPaint: false },
+			{ fullscreen: isNative, suppressesNativeFullscreenPaint: isNative },
 			{ fullscreen: false, suppressesNativeFullscreenPaint: false },
 		]);
 	});
 
-	test('disables dialog fullscreen in detached windows and restores it when moved back', () => {
+	test('disables in-place fullscreen in detached windows and restores it when moved back', () => {
 		const disposables = store.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		configureFullscreen(instantiationService, true, 'off');
 		const claims: boolean[] = [];
 		const webview = new class extends mock<IOverlayWebview>() {
 			override readonly onMessage = Event.None;
@@ -370,6 +395,85 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 		input.claim(owner, detachedWindow, undefined);
 		input.claim(owner, mainWindow, undefined);
 		assert.deepStrictEqual(claims, [isNative, false, isNative]);
+	});
+
+	(isNative ? test : test.skip)('expands the video in place and tracks editor area changes made outside the player', async () => {
+		const disposables = store.add(new DisposableStore());
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [USE_MODAL_EDITOR_SETTING]: 'off' }));
+		const container = append(mainWindow.document.body, $('.part'));
+		disposables.add(toDisposable(() => container.remove()));
+		const anchor = append(container, $('.video-anchor'));
+		const overlay = disposables.add(new OverlayLayoutElement());
+		append(container, overlay.root);
+		overlay.setAnchorElement(anchor);
+		const onDidChange = disposables.add(new Emitter<void>());
+		let maximized = false;
+		const part = upcastPartial<IEditorPart>({
+			areaMaximization: {
+				onDidChange: onDidChange.event,
+				isMaximized: () => maximized,
+				toggle: async () => {
+					maximized = !maximized;
+					onDidChange.fire();
+				},
+			},
+		});
+		instantiationService.stub(IEditorGroupsService, { mainPart: part, getPart: () => part });
+		const onMessage = disposables.add(new Emitter<WebviewMessageReceivedEvent>());
+		const messages: object[] = [];
+		let focused = new DeferredPromise<void>();
+		let focusOwner = 'editor';
+		instantiationService.stub(IEditorService, { get visibleEditorPanes() { return [source]; } });
+		const input = disposables.add(instantiationService.createInstance(MediaPlayerEditorInput, 'video', URI.file('/media/clip.webm'), new class extends mock<IOverlayWebview>() {
+			override readonly container = overlay.content;
+			override readonly onMessage = onMessage.event;
+			override async postMessage(message: { type: string }) {
+				messages.push(message);
+				if (message.type === 'focus-video') {
+					focused.complete();
+				}
+				return true;
+			}
+			override dispose() { }
+		}));
+		const source = upcastPartial<IVisibleEditorPane>({
+			input, group: upcastPartial<IEditorGroup>({ id: 1 }), isVisible: () => true,
+			focus: () => { focusOwner = 'editor'; },
+		});
+		onDidChange.fire();
+		assert.deepStrictEqual(messages, []);
+		onMessage.fire({ message: { type: 'get-fullscreen' } });
+		onMessage.fire({ message: { type: 'get-fullscreen' } });
+		onMessage.fire({ message: { type: 'prepare-fullscreen' } });
+		onMessage.fire({ message: { type: 'toggle-fullscreen' } });
+		await focused.p;
+		focused = new DeferredPromise<void>();
+		onMessage.fire({ message: { type: 'restore-fullscreen' } });
+		focusOwner = 'terminal';
+		await focused.p;
+		const playerRestoreFocus = focusOwner;
+		maximized = true;
+		onDidChange.fire();
+		maximized = false;
+		focusOwner = 'terminal';
+		onDidChange.fire();
+		onMessage.fire({ message: { type: 'restore-fullscreen' } });
+		assert.deepStrictEqual({ messages, maximized, playerRestoreFocus, headerRestoreFocus: focusOwner, visible: !overlay.content.classList.contains('media-player-transition') }, {
+			messages: [
+				{ type: 'fullscreen', expanded: false },
+				{ type: 'fullscreen', expanded: false },
+				{ type: 'exit-native-fullscreen' },
+				{ type: 'fullscreen', expanded: true },
+				{ type: 'focus-video' },
+				{ type: 'fullscreen', expanded: false },
+				{ type: 'focus-video' },
+				{ type: 'fullscreen', expanded: true },
+				{ type: 'fullscreen', expanded: false },
+			],
+			maximized: false, playerRestoreFocus: 'editor', headerRestoreFocus: 'terminal',
+			visible: true,
+		});
 	});
 
 	(isNative ? test : test.skip)('closes the containing modal diff and reveals the player if closing is vetoed', async () => {
@@ -413,12 +517,7 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 		onMessage.fire({ message: { type: 'prepare-fullscreen' } });
 		onMessage.fire({ message: { type: 'toggle-fullscreen' } });
 		await layoutRequested.p;
-		onMessage.fire({
-			message: {
-				type: 'video-layout', id: 1,
-				width: overlay.content.clientWidth, height: overlay.content.clientHeight,
-			}
-		});
+		onMessage.fire({ message: { type: 'video-layout', id: 1 } });
 		assert.deepStrictEqual({
 			closedContainingDiff: closedInput === diffInput,
 			revealed: !overlay.content.classList.contains('media-player-transition'),
@@ -441,7 +540,9 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 		const modalAnchor = append(modalElement, $('.modal-anchor'));
 		modalAnchor.style.cssText = 'width: 640px; height: 360px;';
 		let headerFocused = false;
+		const mainPart = upcastPartial<IEditorPart>({});
 		instantiationService.stub(IEditorGroupsService, {
+			mainPart, getPart: () => mainPart,
 			activeModalEditorPart: upcastPartial<IModalEditorPart>({ focusToolbar: () => { headerFocused = true; } }),
 		});
 		const overlay = disposables.add(new OverlayLayoutElement());
@@ -511,19 +612,20 @@ suite('Media Preview - MediaPlayerEditorInput', () => {
 		await opened.p;
 		const transitionOpacity = () => mainWindow.getComputedStyle(overlay.content).opacity;
 		const transitionStates = [transitionOpacity()];
-		onMessage.fire({ message: { type: 'video-layout', id: 0, width: 640, height: 360 } });
+		onMessage.fire({ message: { type: 'video-layout', id: 0 } });
 		transitionStates.push(transitionOpacity());
-		onMessage.fire({ message: { type: 'video-layout', id: 1, width: 640, height: 360 } });
+		onMessage.fire({ message: { type: 'video-layout', id: 1 } });
 		transitionStates.push(transitionOpacity());
 		modalAnchor.querySelector<HTMLElement>('[tabindex="0"]')!.dispatchEvent(new FocusEvent('focus'));
 		overlay.content.querySelector<HTMLElement>('span[tabindex="0"]')!.dispatchEvent(new FocusEvent('focus'));
 		onMessage.fire({ message: { type: 'toggle-fullscreen' } });
 		transitionStates.push(transitionOpacity());
-		onMessage.fire({ message: { type: 'video-layout', id: 1, width: 320, height: 180 } });
+		onMessage.fire({ message: { type: 'video-layout', id: 1 } });
 		transitionStates.push(transitionOpacity());
-		onMessage.fire({ message: { type: 'video-layout', id: 2, width: 319, height: 180 } });
+		anchor.style.width = '319px';
+		onMessage.fire({ message: { type: 'video-layout', id: 2 } });
 		transitionStates.push(transitionOpacity());
-		onMessage.fire({ message: { type: 'video-layout', id: 3, width: 320, height: 180 } });
+		onMessage.fire({ message: { type: 'video-layout', id: 3 } });
 		transitionStates.push(transitionOpacity());
 		assert.deepStrictEqual({
 			openCount, messages, transitionStates, restoredOwner: claims[0] === source,

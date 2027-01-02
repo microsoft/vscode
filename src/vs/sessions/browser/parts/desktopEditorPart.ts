@@ -9,6 +9,7 @@ import { DisposableMap, IDisposable, MutableDisposable } from '../../../base/com
 import { Event } from '../../../base/common/event.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
 import { localize } from '../../../nls.js';
+import { ICommandService } from '../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
@@ -29,6 +30,7 @@ import { EmptyFileEditorInput } from '../../../workbench/contrib/sessions/browse
 import { DockedAuxiliaryBarController } from '../dockedAuxiliaryBarController.js';
 import { CHANGES_VIEW_CONTAINER_ID } from '../../../workbench/contrib/sessions/common/changes.js';
 import { Menus } from '../../../workbench/contrib/sessions/browser/menus.js';
+import { MAXIMIZE_EDITOR_AREA_COMMAND_ID, RESTORE_EDITOR_AREA_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { AgentsWindowMenus } from '../agentsWindowMenus.js';
 import { FloatingAuxiliaryBarController } from '../floatingAuxiliaryBarController.js';
 import { IAgentWorkbenchLayoutService } from '../workbench.js';
@@ -51,6 +53,8 @@ import { EmptyEditorGroupAddTab } from '../../../workbench/browser/parts/session
  * reposition the auxiliary bar below that header, or below the tab row otherwise.
  */
 export class DesktopMainEditorPart extends MainEditorPart {
+
+	readonly areaMaximization;
 
 	private _auxiliaryBar: DesktopAuxiliaryBarPart | undefined;
 	private _dockedAuxBar: DockedAuxiliaryBarController | undefined;
@@ -132,8 +136,15 @@ export class DesktopMainEditorPart extends MainEditorPart {
 		@IAgentWorkbenchLayoutService private readonly agentWorkbenchLayoutService: IAgentWorkbenchLayoutService,
 		@IHostService hostService: IHostService,
 		@IContextKeyService contextKeyService: IContextKeyService,
+		@ICommandService commandService: ICommandService,
 	) {
 		super(editorPartsView, _instantiationService, themeService, configurationService, _storageService, agentWorkbenchLayoutService, hostService, contextKeyService);
+
+		this.areaMaximization = {
+			onDidChange: agentWorkbenchLayoutService.onDidChangeEditorMaximized,
+			isMaximized: () => agentWorkbenchLayoutService.isEditorMaximized(),
+			toggle: () => commandService.executeCommand<void>(agentWorkbenchLayoutService.isEditorMaximized() ? RESTORE_EDITOR_AREA_COMMAND_ID : MAXIMIZE_EDITOR_AREA_COMMAND_ID),
+		};
 
 		this._register(configurationService.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('workbench.editor.showTabs')) {
