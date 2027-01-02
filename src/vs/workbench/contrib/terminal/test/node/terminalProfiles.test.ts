@@ -220,6 +220,26 @@ suite('Workbench - TerminalProfiles', () => {
 				];
 				profilesEqual(profiles, expected);
 			});
+			test('should keep auto detected shells from /etc/shells that share a name', async () => {
+				const config = ({
+					profiles: { windows: {}, osx: {}, linux: {} },
+					useWslProfiles: false
+				} as ITestTerminalConfig) as ITerminalConfiguration;
+				const fsProvider = createFsProvider([
+					'/etc/shells',
+					'/bin/bash',
+					'/usr/bin/bash',
+					'/usr/local/bin/bash'
+				], '/bin/bash\n/usr/bin/bash\n/usr/local/bin/bash');
+				const configurationService = new TestConfigurationService({ terminal: { integrated: config } });
+				const profiles = await detectAvailableProfiles(undefined, undefined, true, configurationService, process.env, fsProvider, undefined, undefined, undefined);
+				const expected: ITerminalProfile[] = [
+					{ profileName: 'bash', path: '/bin/bash', isAutoDetected: true, isDefault: false },
+					{ profileName: 'bash (2)', path: '/usr/bin/bash', isAutoDetected: true, isDefault: false },
+					{ profileName: 'bash (3)', path: '/usr/local/bin/bash', isAutoDetected: true, isDefault: false }
+				];
+				profilesEqual(profiles, expected);
+			});
 			test('should find a bare-name profile at the login shell path when it is not on PATH', async () => {
 				const config = ({
 					profiles: {

@@ -437,10 +437,10 @@ async function detectAvailableUnixProfiles(
 			let profileName = basename(profile);
 			let count = counts.get(profileName) || 0;
 			count++;
+			counts.set(profileName, count);
 			if (count > 1) {
 				profileName = `${profileName} (${count})`;
 			}
-			counts.set(profileName, count);
 			detectedProfiles.set(profileName, { path: profile, isAutoDetected: true });
 		}
 	}
