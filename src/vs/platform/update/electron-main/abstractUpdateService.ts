@@ -158,6 +158,14 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 		return this._state.state;
 	}
 
+	protected get updatesDisabledByEnvironment(): boolean {
+		return this.environmentMainService.disableUpdates;
+	}
+
+	protected get supportsUpdateOverwrite(): boolean {
+		return this._supportsUpdateOverwrite;
+	}
+
 	protected setState(state: State, options?: { deferred?: boolean }): void {
 		if (state.type === StateType.Updating) {
 			this.logService.trace('update#setState', state.type);
@@ -174,12 +182,10 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 		}
 
 		// Schedule 5-minute checks when in Ready state and overwrite is supported
-		if (this.supportsUpdateOverwrite) {
-			if (state.type === StateType.Ready) {
-				this.overwriteUpdatesCheckInterval.cancelAndSet(() => this.checkForOverwriteUpdates(), 5 * 60 * 1000);
-			} else {
-				this.overwriteUpdatesCheckInterval.cancel();
-			}
+		if (state.type === StateType.Ready && this.supportsUpdateOverwrite) {
+			this.overwriteUpdatesCheckInterval.cancelAndSet(() => this.checkForOverwriteUpdates(), 5 * 60 * 1000);
+		} else {
+			this.overwriteUpdatesCheckInterval.cancel();
 		}
 	}
 
@@ -199,7 +205,7 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 		@ITelemetryService protected readonly telemetryService: ITelemetryService,
 		@IApplicationStorageMainService protected readonly applicationStorageMainService: IApplicationStorageMainService,
 		@IMeteredConnectionService protected readonly meteredConnectionService: IMeteredConnectionService,
-		protected readonly supportsUpdateOverwrite: boolean,
+		private readonly _supportsUpdateOverwrite: boolean,
 	) {
 		super();
 
@@ -226,7 +232,7 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 
 		await this.trackVersionChange();
 
-		if (this.environmentMainService.disableUpdates) {
+		if (this.updatesDisabledByEnvironment) {
 			this.setDisabledPermanently(DisablementReason.DisabledByEnvironment);
 			this.logService.info('update#ctor - updates are disabled by the environment');
 			return;
@@ -339,6 +345,10 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 		this.setState(State.Disabled(reason));
 	}
 
+	private get waitingForElevation(): boolean {
+		return this.state.type === StateType.AvailableForDownload && !!this.state.requiresElevation;
+	}
+
 	private scheduleAccordingToMode(updateMode: 'none' | 'manual' | 'start' | 'default'): void {
 		this.scheduler.clear();
 
@@ -352,7 +362,7 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 			return;
 		}
 
-		if (this.state.type !== StateType.Idle) {
+		if (this.state.type !== StateType.Idle && !this.waitingForElevation) {
 			return;
 		}
 		this.setDeferred(false);
@@ -380,7 +390,11 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 
 		if (this.state.type === StateType.AvailableForDownload) {
 			if (this._state.deferred) {
-				this.resumeDeferredDownload();
+				if (this.waitingForElevation) {
+					void this.checkForUpdates(false);
+				} else {
+					this.resumeDeferredDownload();
+				}
 			}
 			return;
 		}
@@ -477,12 +491,13 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 
 	private scheduleCheckForUpdates(delay = 60 * 60 * 1000, repeat = true): void {
 		const promise: CancelablePromise<void> = timeout(delay);
-		this.scheduler.value = toDisposable(() => promise.cancel());
+		const scheduled = toDisposable(() => promise.cancel());
+		this.scheduler.value = scheduled;
 
 		promise
 			.then(() => this.checkForUpdates(false))
 			.then(() => {
-				if (repeat) {
+				if (repeat && this.scheduler.value === scheduled) {
 					// Check again after 1 hour
 					this.scheduleCheckForUpdates(60 * 60 * 1000, true);
 				}
@@ -497,7 +512,7 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 	async checkForUpdates(explicit: boolean): Promise<void> {
 		this.logService.trace('update#checkForUpdates, state = ', this.state.type);
 
-		if (this.state.type !== StateType.Idle) {
+		if (this.state.type !== StateType.Idle && (explicit || !this.waitingForElevation)) {
 			return;
 		}
 
@@ -508,13 +523,18 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 		}
 
 		this.setDeferred(false);
-		this.doCheckForUpdates(explicit);
+		return this.doCheckForUpdates(explicit);
 	}
 
 	async downloadUpdate(explicit: boolean): Promise<void> {
 		this.logService.trace('update#downloadUpdate, state = ', this.state.type);
 
 		if (this.state.type !== StateType.AvailableForDownload) {
+			return;
+		}
+
+		if (!explicit && this.state.requiresElevation) {
+			this.logService.info('update#downloadUpdate - skipping automatic download because installing requires administrator privileges');
 			return;
 		}
 
@@ -569,10 +589,14 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 
 		if (this.supportsUpdateOverwrite && !this._hasCheckedForOverwriteOnQuit) {
 			this._hasCheckedForOverwriteOnQuit = true;
+			const ready = this.state;
 			const didOverwrite = await this.checkForOverwriteUpdates(!options?.unattended);
 
 			if (didOverwrite) {
 				this.logService.info('update#quitAndInstall(): overwrite update detected, postponing quitAndInstall');
+				return;
+			}
+			if (this.state !== ready) {
 				return;
 			}
 		}
@@ -613,7 +637,8 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 		}
 
 		this.setDeferred(false);
-		const pendingUpdateCommit = this.state.update.version;
+		const ready = this.state;
+		const pendingUpdateCommit = ready.update.version;
 
 		if (!pendingUpdateCommit || pendingUpdateCommit === 'unknown') {
 			return false;
@@ -633,8 +658,8 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 			cts.dispose(true);
 		}
 
-		if (isLatest === false && this.state.type === StateType.Ready) {
-			if (this.deferOverwriteCheckIfMetered(explicit)) {
+		if (isLatest === false && this.state === ready) {
+			if (!await this.canOverwriteUpdate() || this.state !== ready || this.deferOverwriteCheckIfMetered(explicit)) {
 				return false;
 			}
 
@@ -648,13 +673,13 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 				return false;
 			}
 
-			if (this.deferOverwriteCheckIfMetered(explicit)) {
+			if (this.state !== ready || this.deferOverwriteCheckIfMetered(explicit)) {
 				return false;
 			}
 
 			this._overwrite = true;
 			this.setState(State.Overwriting(this.state.update, explicit));
-			this.doCheckForUpdates(explicit, pendingUpdateCommit);
+			await this.doCheckForUpdates(explicit, pendingUpdateCommit);
 			return true;
 		}
 
@@ -747,6 +772,10 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 		// noop
 	}
 
+	protected async canOverwriteUpdate(): Promise<boolean> {
+		return true;
+	}
+
 	protected async cancelPendingUpdate(): Promise<void> {
 		// noop
 	}
@@ -764,5 +793,5 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 	}
 
 	protected abstract buildUpdateFeedUrl(quality: string, commit: string, options?: IUpdateURLOptions): string | undefined;
-	protected abstract doCheckForUpdates(explicit: boolean, pendingCommit?: string): void;
+	protected abstract doCheckForUpdates(explicit: boolean, pendingCommit?: string): void | Promise<void>;
 }
