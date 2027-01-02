@@ -5,9 +5,32 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { TestConfigurationService } from '../../../../platform/configuration/test/common/testConfigurationService.js';
 import { StandardTokenType } from '../../../common/encodedTokenAttributes.js';
 import { StandardAutoClosingPairConditional } from '../../../common/languages/languageConfiguration.js';
+import { LanguageConfigurationService } from '../../../common/languages/languageConfigurationRegistry.js';
+import { PLAINTEXT_LANGUAGE_ID } from '../../../common/languages/modesRegistry.js';
+import { LanguageService } from '../../../common/services/languageService.js';
 import { TestLanguageConfigurationService } from './testLanguageConfigurationService.js';
+
+suite('LanguageConfigurationService', () => {
+
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const key of ['brackets', 'colorizedBracketPairs'] as const) {
+		test(`ignores pairs with non-string entries in editor.language.${key}`, () => {
+			const configuration = new TestConfigurationService({
+				[`editor.language.${key}`]: [['<', ['>']], ['begin', 'end'], [['${'], '}']]
+			});
+			const languageService = disposables.add(new LanguageService());
+			const service = disposables.add(new LanguageConfigurationService(configuration, languageService));
+			const config = service.getLanguageConfiguration(PLAINTEXT_LANGUAGE_ID);
+
+			assert.ok(config.bracketsNew.getBracketRegExp().test('begin'));
+			assert.deepStrictEqual(config.underlyingConfig[key], [['begin', 'end']]);
+		});
+	}
+});
 
 suite('StandardAutoClosingPairConditional', () => {
 
