@@ -2016,6 +2016,7 @@ export class ModifierKeyEmitter extends event.Emitter<IModifierKeyStatus> {
 	// tracked, so the store has to be marked to keep it out of leak detection.
 	private readonly _subscriptions = markAsSingleton(new DisposableStore());
 	private _keyStatus: IModifierKeyStatus;
+	private _lastKeyEventWindow: Window | undefined;
 	private static instance: ModifierKeyEmitter | undefined;
 
 	private constructor() {
@@ -2058,6 +2059,8 @@ export class ModifierKeyEmitter extends event.Emitter<IModifierKeyStatus> {
 				return;
 			}
 
+			this._lastKeyEventWindow = window;
+
 			this._keyStatus.altKey = e.altKey;
 			this._keyStatus.ctrlKey = e.ctrlKey;
 			this._keyStatus.metaKey = e.metaKey;
@@ -2072,6 +2075,8 @@ export class ModifierKeyEmitter extends event.Emitter<IModifierKeyStatus> {
 			if (e.defaultPrevented) {
 				return;
 			}
+
+			this._lastKeyEventWindow = window;
 
 			if (!e.altKey && this._keyStatus.altKey) {
 				this._keyStatus.lastKeyReleased = 'alt';
@@ -2114,7 +2119,7 @@ export class ModifierKeyEmitter extends event.Emitter<IModifierKeyStatus> {
 		}, true));
 
 		disposables.add(addDisposableListener(window, 'blur', () => {
-			this.resetKeyStatus();
+			this.resetKeyStatusForWindow(window);
 		}));
 	}
 
@@ -2147,6 +2152,17 @@ export class ModifierKeyEmitter extends event.Emitter<IModifierKeyStatus> {
 	resetKeyStatus(): void {
 		this.doResetKeyStatus();
 		this.fire(this._keyStatus);
+	}
+
+	/**
+	 * Resets the shared key status only when the given window owns the current
+	 * modifier gesture. A stale blur from an auxiliary window must not clear a
+	 * newer Alt press that started in the main window (#349680).
+	 */
+	resetKeyStatusForWindow(window: Window): void {
+		if (this._lastKeyEventWindow === undefined || this._lastKeyEventWindow === window) {
+			this.resetKeyStatus();
+		}
 	}
 
 	private doResetKeyStatus(): void {

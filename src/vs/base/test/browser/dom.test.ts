@@ -851,6 +851,25 @@ suite('dom', () => {
 
 			assert.deepStrictEqual({ received, retained: emitter.keyStatus.event }, { received: ['keydown', 'keyup'], retained: undefined });
 		});
+
+		test('does not reset key status when a window that does not own it blurs', () => {
+			const emitter = ModifierKeyEmitter.getInstance();
+			const auxiliaryWindow = {} as unknown as Window;
+
+			emitter.resetKeyStatus();
+			try {
+				mainWindow.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt', altKey: true, code: 'AltLeft' }));
+				assert.strictEqual(emitter.keyStatus.altKey, true);
+
+				emitter.resetKeyStatusForWindow(auxiliaryWindow);
+				assert.strictEqual(emitter.keyStatus.altKey, true, 'auxiliary window blur must not clear the main window Alt press');
+
+				emitter.resetKeyStatusForWindow(mainWindow);
+				assert.strictEqual(emitter.keyStatus.altKey, false, 'owner window blur must reset the key status');
+			} finally {
+				emitter.resetKeyStatus();
+			}
+		});
 	});
 
 	suite('alignToDevicePixels', () => {
