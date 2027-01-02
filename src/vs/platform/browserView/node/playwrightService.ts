@@ -580,7 +580,7 @@ class PlaywrightSession extends Disposable {
 
 	private async _compileFunction(fnDef: string): Promise<(page: Page, args: unknown[]) => unknown> {
 		const vm = await import('vm');
-		return vm.compileFunction(`return (${fnDef})(page, ...args)`, ['page', 'args'], { parsingContext: vm.createContext() }) as (page: Page, args: unknown[]) => unknown;
+		return vm.compileFunction(`return (${fnDef})(page, ...args)`, ['page', 'args'], { parsingContext: vm.createContext({ URL, URLSearchParams }) }) as (page: Page, args: unknown[]) => unknown;
 	}
 
 	// --- Private: page matching (view ↔ page pairing) ---
