@@ -2116,6 +2116,12 @@
             "description": "%markdown.preview.typographer%",
             "scope": "resource"
           },
+          "markdown.preview.githubAlerts": {
+            "type": "boolean",
+            "default": false,
+            "markdownDescription": "%markdown.preview.githubAlerts.desc%",
+            "scope": "resource"
+          },
           "markdown.preview.fontFamily": {
             "type": "string",
             "default": "-apple-system, BlinkMacSystemFont, 'Segoe WPC', 'Segoe UI', system-ui, 'Ubuntu', 'Droid Sans', sans-serif",
