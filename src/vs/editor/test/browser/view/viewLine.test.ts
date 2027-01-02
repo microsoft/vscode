@@ -87,6 +87,53 @@ suite('ViewLine', () => {
 		return result!;
 	}
 
+	for (const { name, text, disableMonospaceOptimizations, hasVisibleWidth } of [
+		{ name: 'short line with monospace optimizations disabled', text: 'the quick brown fox', disableMonospaceOptimizations: true, hasVisibleWidth: true },
+		{ name: 'long line with monospace optimizations enabled', text: 'the quick brown fox '.repeat(20), disableMonospaceOptimizations: false, hasVisibleWidth: true },
+		{ name: 'zero-width line', text: '\u200b', disableMonospaceOptimizations: true, hasVisibleWidth: false },
+	]) {
+		test(`remeasures a ${name} after its container becomes visible`, () => {
+			const container = mainWindow.document.createElement('div');
+			container.style.position = 'absolute';
+			container.style.display = 'none';
+			container.style.width = '500px';
+			mainWindow.document.body.appendChild(container);
+			try {
+				testViewModel([text], { lineHeight: 19, disableMonospaceOptimizations, renderControlCharacters: false }, (viewModel, _model, configuration) => {
+					const lineHeight = configuration.options.get(EditorOption.lineHeight);
+					const viewportData = new ViewportData([], {
+						bigNumbersDelta: 0,
+						startLineNumber: 1,
+						endLineNumber: 1,
+						relativeVerticalOffset: [0],
+						centeredLineNumber: 1,
+						completelyVisibleStartLineNumber: 1,
+						completelyVisibleEndLineNumber: 1,
+						lineHeight
+					}, [], viewModel);
+					const viewLine = new ViewLine(undefined, new ViewLineOptions(configuration, ColorScheme.LIGHT));
+					const sb = new StringBuilder(1000);
+					viewLine.renderLine(1, 0, lineHeight, viewportData, sb);
+					container.innerHTML = sb.build();
+					const lineDomNode = container.firstChild as HTMLElement;
+					lineDomNode.style.position = 'absolute';
+					viewLine.setDomNode(lineDomNode);
+
+					const hiddenWidth = viewLine.getWidth(null);
+					const cachedWhileHidden = viewLine.getWidthIsFast();
+					container.style.display = '';
+					const actualWidth = (lineDomNode.firstChild as HTMLElement).offsetWidth;
+					assert.deepStrictEqual(
+						{ hiddenWidth, cachedWhileHidden, hasVisibleWidth: actualWidth > 0, width: viewLine.getWidth(null), cachedWhileVisible: viewLine.getWidthIsFast() },
+						{ hiddenWidth: 0, cachedWhileHidden: false, hasVisibleWidth, width: actualWidth, cachedWhileVisible: true }
+					);
+				});
+			} finally {
+				container.remove();
+			}
+		});
+	}
+
 	function decoration(options: { beforeContentClassName?: string; afterContentClassName?: string }): IModelDeltaDecoration {
 		return { range: new Range(1, 1, 1, 1), options: { description: 'test', ...options } };
 	}
