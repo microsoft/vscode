@@ -999,7 +999,7 @@ export class PromptValidator {
 			return;
 		}
 		if (attribute.value.type !== 'sequence' && attribute.value.type !== 'scalar') {
-			report(toMarker(localize('promptValidator.excludeAgentMustBeArray', "The 'excludeAgent' attribute must be an string or array."), attribute.value.range, MarkerSeverity.Error));
+			report(toMarker(localize('promptValidator.excludeAgentMustBeArray', "The 'excludeAgent' attribute must be a string or array."), attribute.value.range, MarkerSeverity.Error));
 			return;
 		}
 	}
