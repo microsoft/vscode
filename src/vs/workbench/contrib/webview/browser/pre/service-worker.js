@@ -25,8 +25,7 @@ const remoteAuthority = searchParams.get('remoteAuthority');
 const shouldLimitHostResourceResponseBodies = searchParams.get('platform') === 'electron';
 
 // Cross-site WebKit workers can create Blobs but fail to read them back. Probe once before consuming a cache stream.
-const isWebKit = searchParams.get('platform') === 'browser' && sw.navigator.userAgent.includes('AppleWebKit') && !sw.navigator.userAgent.includes('Chrome');
-const webKitBlobSupport = isWebKit ? canReadBlobResponse() : undefined;
+const webKitBlobSupport = searchParams.get('isWebKit') === 'true' ? canReadBlobResponse() : undefined;
 
 async function canReadBlobResponse() {
 	try {

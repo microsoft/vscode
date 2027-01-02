@@ -96,15 +96,17 @@ suite('Webview service worker', () => {
 	 * By default runs the whole worker as on Electron, where at most 32 resource requests
 	 * wait for the host at a time.
 	 */
-	function startWorker(cache = createResourceCache(), storage?: Pick<CacheStorage, 'keys' | 'delete'>, byteBudget?: number, environment?: { platform: string; userAgent: string; responseCtor: typeof Response }) {
+	function startWorker(cache = createResourceCache(), storage?: Pick<CacheStorage, 'keys' | 'delete'>, byteBudget?: number, environment?: { isWebKit: boolean; responseCtor: typeof Response }) {
 		const origin = 'vscode-webview://webview-origin';
-		const location = new URL(`${origin}/service-worker.js?vscode-resource-base-authority=vscode-resource.vscode-cdn.net&remoteAuthority=tf-0f55.example.com&platform=${environment?.platform ?? 'electron'}`);
+		const location = new URL(`${origin}/service-worker.js?vscode-resource-base-authority=vscode-resource.vscode-cdn.net&remoteAuthority=tf-0f55.example.com&platform=${environment ? 'browser' : 'electron'}`);
+		if (environment?.isWebKit) {
+			location.searchParams.set('isWebKit', 'true');
+		}
 		const listeners = new Map<string, (event: object) => void>();
 		const clients = new Set<{ readonly id: string; readonly url: string; readonly type: 'window'; postMessage(message: ResourceRequest): void }>();
 		let claims = 0;
 		const self = {
 			location,
-			navigator: { userAgent: environment?.userAgent ?? '' },
 			addEventListener: (type: string, listener: (event: object) => void) => listeners.set(type, listener),
 			clients: {
 				claim: async () => { claims++; },
@@ -250,11 +252,10 @@ suite('Webview service worker', () => {
 		}, { validated: 'complete', denied: 401, range: [206, 'p'], validators: [undefined, 'tag', 'tag', undefined], rangeWrites: 0 });
 	});
 
-	for (const { name, platform, userAgent, brokenBlobs } of [
-		{ name: 'Electron', platform: 'electron', userAgent: 'AppleWebKit/537.36 Chrome/156.0 Electron/45.0', brokenBlobs: false },
-		{ name: 'Chromium', platform: 'browser', userAgent: 'AppleWebKit/537.36 Chrome/149.0 Safari/537.36', brokenBlobs: false },
-		{ name: 'same-site WebKit', platform: 'browser', userAgent: 'AppleWebKit/605.1.15 Safari/605.1.15', brokenBlobs: false },
-		{ name: 'cross-site WebKit', platform: 'browser', userAgent: 'AppleWebKit/605.1.15 Safari/605.1.15', brokenBlobs: true },
+	for (const { name, isWebKit, brokenBlobs } of [
+		{ name: 'Chromium', isWebKit: false, brokenBlobs: false },
+		{ name: 'same-site WebKit', isWebKit: true, brokenBlobs: false },
+		{ name: 'cross-site WebKit', isWebKit: true, brokenBlobs: true },
 	]) {
 		test(`revalidates resources without copying them into ArrayBuffers unless Blob reads fail (${name})`, async () => {
 			const buffers: number[] = [];
@@ -268,7 +269,7 @@ suite('Webview service worker', () => {
 					}
 				}
 			}
-			const worker = startWorker(undefined, undefined, undefined, { platform, userAgent, responseCtor: TestResponse });
+			const worker = startWorker(undefined, undefined, undefined, { isWebKit, responseCtor: TestResponse });
 			const view = worker.addWebview('view', request => worker.answer(request, request.ifNoneMatch ? 304 : 200, { etag: 'tag' }));
 			await (await view.fetch('/script.js')).text();
 			await worker.finishWrites();
