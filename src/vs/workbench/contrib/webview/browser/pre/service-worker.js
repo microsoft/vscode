@@ -628,7 +628,7 @@ async function processResourceRequest(
 		return notFound();
 	}
 
-	const shouldTryCaching = (event.request.method === 'GET' && !event.request.headers.get('range'));
+	let shouldTryCaching = (event.request.method === 'GET' && !event.request.headers.get('range'));
 
 	/**
 	 * @param {RequestStoreResult<ResourceResponse>} result
@@ -728,8 +728,13 @@ async function processResourceRequest(
 	/** @type {Response|undefined} */
 	let cached;
 	if (shouldTryCaching) {
-		const cache = await caches.open(resourceCacheName);
-		cached = await cache.match(event.request);
+		try {
+			const cache = await caches.open(resourceCacheName);
+			cached = await cache.match(event.request);
+		} catch (error) {
+			console.warn('Could not read webview resource cache', error);
+			shouldTryCaching = false;
+		}
 	}
 
 	// Parse range header to forward to the host so it can read only the needed bytes
