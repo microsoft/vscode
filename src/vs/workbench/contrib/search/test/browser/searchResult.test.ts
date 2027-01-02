@@ -29,6 +29,7 @@ import { IEditorGroupsService } from '../../../../services/editor/common/editorG
 import { TestEditorGroupsService, TestEditorService } from '../../../../test/browser/workbenchTestServices.js';
 import { NotebookEditorWidgetService } from '../../../notebook/browser/services/notebookEditorServiceImpl.js';
 import { ICellViewModel } from '../../../notebook/browser/notebookBrowser.js';
+import { NotebookEditorWidget } from '../../../notebook/browser/notebookEditorWidget.js';
 import { CellKind } from '../../../notebook/common/notebookCommon.js';
 import { addToSearchResult, createFileUriFromPathFromRoot, getRootName } from './searchTestCommon.js';
 import { INotebookCellMatchWithModel, INotebookFileMatchWithModel } from '../../browser/notebookSearch/searchNotebookHelpers.js';
@@ -284,6 +285,30 @@ suite('SearchResult', () => {
 		assert.deepStrictEqual(fileMatch1.cellResults[0].webviewResults, (addFileMatch.getCall(0).args[0][0] as INotebookFileMatchWithModel).cellResults[0].webviewResults);
 		assert.deepStrictEqual(fileMatch2.cellResults[0].contentResults, (addFileMatch.getCall(0).args[0][1] as INotebookFileMatchWithModel).cellResults[0].contentResults);
 		assert.deepStrictEqual(fileMatch2.cellResults[0].webviewResults, (addFileMatch.getCall(0).args[0][1] as INotebookFileMatchWithModel).cellResults[0].webviewResults);
+	});
+
+	test('binds and unbinds the notebook editor of a file in a nested folder', async function () {
+		const testObject = aSearchResult();
+		addToSearchResult(testObject, [aRawMatch('/folder/notebook.ipynb', new TextSearchMatch('preview 1', lineOneRange))]);
+		const root = testObject.folderMatches()[0];
+		const [fileMatch] = root.allDownstreamFileMatches() as INotebookFileInstanceMatch[];
+		const bind = sinon.stub(fileMatch, 'bindNotebookEditorWidget');
+		sinon.stub(fileMatch, 'updateMatchesForEditorWidget').resolves();
+		const unbind = sinon.stub(fileMatch, 'unbindNotebookEditorWidget');
+		const editor = {} as NotebookEditorWidget;
+
+		await root.bindNotebookEditorWidget(editor, fileMatch.resource);
+		root.unbindNotebookEditorWidget(editor, fileMatch.resource);
+
+		assert.deepStrictEqual({
+			nested: fileMatch.parent() !== root,
+			bound: bind.args,
+			unbound: unbind.args
+		}, {
+			nested: true,
+			bound: [[editor]],
+			unbound: [[editor]]
+		});
 	});
 
 	test('Dispose disposes matches', function () {
