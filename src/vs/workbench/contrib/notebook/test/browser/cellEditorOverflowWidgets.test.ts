@@ -459,6 +459,24 @@ suite('Notebook cell editor overflow widgets', () => {
 		});
 	});
 
+	test('Markdown: changing the editor options again cancels the previous update', async () => {
+		await withFixture(CellKind.Markup, async (fixture, viewCell, store) => {
+			const cell = viewCell as MarkupCellViewModel;
+			cell.updateEditState(CellEditState.Editing, 'test');
+			const template = ownTemplate(fixture.markupRenderer.renderTemplate(DOM.append(fixture.root, DOM.$('.cell-row'))), store);
+			template.cellParts = template.templateDisposables.add(new CellPartsCollection(mainWindow, [], []));
+			fixture.markupRenderer.renderElement(cell, 0, template, { height: 100 });
+			const model = await cell.resolveTextModel();
+			await timeout(0); // the new editor also updates the options once
+
+			const updateOptions = sinon.spy(model, 'updateOptions');
+			cell.lineNumbers = 'on';
+			cell.lineNumbers = 'off';
+			await timeout(0);
+			assert.strictEqual(updateOptions.callCount, 1);
+		});
+	});
+
 	test('code: collapse cancels pending suggestions', async () => {
 		await runWithFakedTimers({}, async () => {
 			await withFixture(CellKind.Code, async (fixture, viewCell, store) => {
