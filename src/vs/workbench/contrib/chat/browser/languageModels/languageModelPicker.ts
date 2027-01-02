@@ -871,15 +871,15 @@ export class LanguageModelPicker extends Disposable {
 	}
 
 	private _rememberSpeedVariant(modelIdentifier: string): void {
-		const pair = this._speedVariants.get(modelIdentifier);
-		if (pair) {
-			this._preferredSpeedVariants.set(pair.standard.identifier, modelIdentifier);
+		const speedGroup = this._speedVariants.get(modelIdentifier);
+		if (speedGroup) {
+			this._preferredSpeedVariants.set(speedGroup.standard.identifier, modelIdentifier);
 		}
 	}
 
 	private _pinnedVariantIds(modelIdentifier: string, context: ILanguageModelPickerContext): string[] {
-		const pair = this._speedVariants.get(modelIdentifier);
-		return context.pinnedModelIds.filter(id => id === modelIdentifier || id === pair?.standard.identifier || id === pair?.fast.identifier);
+		const speedGroup = this._speedVariants.get(modelIdentifier);
+		return context.pinnedModelIds.filter(id => id === modelIdentifier || (speedGroup && this._speedVariants.get(id) === speedGroup));
 	}
 
 	/**
@@ -976,8 +976,8 @@ export class LanguageModelPicker extends Disposable {
 			currentVSCodeVersion: context.unavailableContext.currentVSCodeVersion,
 			isUBB: context.isUBB,
 		});
-		for (const [id, pair] of sections.speedVariants) {
-			this._speedVariants.set(id, pair);
+		for (const [id, speedGroup] of sections.speedVariants) {
+			this._speedVariants.set(id, speedGroup);
 		}
 		return sections;
 	}
@@ -1011,8 +1011,7 @@ export class LanguageModelPicker extends Disposable {
 		// HydraFusion's tiers share one row, which carries the organization default of either.
 		const hydraFusionTiers = this._hydraFusionTiers(context);
 		return defaultModel && (defaultModel.identifier === model.identifier
-			|| defaultModel.identifier === variants?.standard.identifier
-			|| defaultModel.identifier === variants?.fast.identifier
+			|| (variants && this._speedVariants.get(defaultModel.identifier) === variants)
 			|| (hydraFusionTiers.includes(model) && hydraFusionTiers.includes(defaultModel))) ? organizationDefault : undefined;
 	}
 
@@ -1414,9 +1413,9 @@ export class LanguageModelPicker extends Disposable {
 			if (isAutoModel(next) && this._selectedHydraFusionTier(this._context ?? context)) {
 				return;
 			}
-			const pair = this._speedVariants.get(next.identifier);
-			const selected = pair
-				? getPreferredSpeedVariant(pair, this._context?.selectedModelId, this._preferredSpeedVariants.get(pair.standard.identifier))
+			const speedGroup = this._speedVariants.get(next.identifier);
+			const selected = speedGroup
+				? getPreferredSpeedVariant(speedGroup, this._context?.selectedModelId, this._preferredSpeedVariants.get(speedGroup.standard.identifier))
 				: next;
 			this._applyModelSelection(selected, this._context ?? context);
 		}, section, true);
