@@ -383,8 +383,8 @@ export class RipgrepParser extends EventEmitter {
 		if (parsedLine.type === 'match') {
 			const matchPath = bytesOrTextToString(parsedLine.data.path);
 			const uri = URI.joinPath(this.root, matchPath);
-			const result = this.createTextSearchMatch(parsedLine.data, uri);
-			this.onResult(result);
+			const results = this.createTextSearchMatches(parsedLine.data, uri);
+			results.forEach(r => this.onResult(r));
 
 			if (this.hitLimit) {
 				this.cancel();
@@ -398,9 +398,13 @@ export class RipgrepParser extends EventEmitter {
 		}
 	}
 
-	private createTextSearchMatch(data: IRgMatch, uri: URI): TextSearchMatch2 {
+	private createTextSearchMatches(data: IRgMatch, uri: URI): TextSearchMatch2[] {
 		const lineNumber = data.line_number - 1;
-		const fullText = bytesOrTextToString(data.lines);
+		const rawText = bytesOrTextToString(data.lines);
+		// ripgrep only breaks lines at \n, but text models also break them at a lone \r, so a file with
+		// \r line endings is reported as a single line (#48063). Both are one byte, so turning a lone \r
+		// into \n keeps the byte offsets of the submatches.
+		const fullText = normalizeLoneCarriageReturns(rawText);
 		const fullTextBytes = Buffer.from(fullText);
 
 		let prevMatchEnd = 0;
@@ -429,7 +433,7 @@ export class RipgrepParser extends EventEmitter {
 				this.hitLimit = true;
 			}
 
-			const matchText = bytesOrTextToString(match.match);
+			const matchText = fullTextBytes.slice(match.start, match.end).toString();
 
 			const inBetweenText = fullTextBytes.slice(prevMatchEnd, match.start).toString();
 			const inBetweenStats = getNumLinesAndLastNewlineLength(inBetweenText);
@@ -451,9 +455,38 @@ export class RipgrepParser extends EventEmitter {
 			return new Range(startLineNumber, startCol, endLineNumber, endCol);
 		}));
 
-		const searchRange = mapArrayOrNot(<Range[]>ranges, rangeToSearchRange);
+		if (fullText === rawText) {
+			return [this.toTextSearchMatch(uri, fullText, ranges)];
+		}
 
-		const internalResult = new TextSearchMatch(fullText, searchRange, this.previewOptions);
+		// The submatches can now be on different lines, and the preview of each match starts at its first line,
+		// so report each group of submatches that share lines as its own match.
+		const lines = fullText.split('\n');
+		const results: TextSearchMatch2[] = [];
+		let group: Range[] = [];
+		let groupEndLine = -1;
+		const addGroup = () => {
+			const text = lines.slice(group[0].start.line - lineNumber, groupEndLine - lineNumber + 1).join('\n');
+			results.push(this.toTextSearchMatch(uri, text, group));
+		};
+		for (const range of ranges) {
+			if (group.length && range.start.line > groupEndLine) {
+				addGroup();
+				group = [];
+			}
+			group.push(range);
+			groupEndLine = Math.max(groupEndLine, range.end.line);
+		}
+		if (group.length) {
+			addGroup();
+		}
+		return results;
+	}
+
+	private toTextSearchMatch(uri: URI, text: string, ranges: Range[]): TextSearchMatch2 {
+		const searchRange = mapArrayOrNot(ranges, rangeToSearchRange);
+
+		const internalResult = new TextSearchMatch(text, searchRange, this.previewOptions);
 		return new TextSearchMatch2(
 			uri,
 			internalResult.rangeLocations.map(e => (
@@ -466,7 +499,7 @@ export class RipgrepParser extends EventEmitter {
 	}
 
 	private createTextSearchContexts(data: IRgMatch, uri: URI): TextSearchContext2[] {
-		const text = bytesOrTextToString(data.lines);
+		const text = normalizeLoneCarriageReturns(bytesOrTextToString(data.lines));
 		const startLine = data.line_number;
 		return text
 			.replace(/\r?\n$/, '')
@@ -483,6 +516,10 @@ function bytesOrTextToString(obj: any): string {
 	return obj.bytes ?
 		Buffer.from(obj.bytes, 'base64').toString() :
 		obj.text;
+}
+
+function normalizeLoneCarriageReturns(text: string): string {
+	return text.replace(/\r(?!\n)/g, '\n');
 }
 
 function getNumLinesAndLastNewlineLength(text: string): { numLines: number; lastLineLength: number } {
