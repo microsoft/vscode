@@ -1052,6 +1052,7 @@ suite('WorktreeIsolation', () => {
 			sessionUri,
 			sessionId,
 			workingDirectory: repoRoot,
+			onProgress: activity => operations.push(activity),
 			config: {
 				[SessionConfigKey.Isolation]: 'worktree',
 				[SessionConfigKey.Branch]: 'origin/main',
@@ -1066,8 +1067,15 @@ suite('WorktreeIsolation', () => {
 			warnings: logService.warnings,
 		}, {
 			worktree: URI.joinPath(worktreesRoot, 'my-feature').toString(),
-			operations: ['fetch:origin:refs/remotes/origin/main', 'add:origin/main'],
-			fetchTimeouts: [undefined],
+			operations: [
+				'Creating isolated worktree',
+				'Creating isolated worktree (naming branch)',
+				'Creating isolated worktree (fetching remote branch)',
+				'fetch:origin:refs/remotes/origin/main',
+				'Creating isolated worktree (checking out files)',
+				'add:origin/main',
+			],
+			fetchTimeouts: [5_000],
 			warnings: [`[AgentHost:s1] Failed to fetch remote 'origin' before creating worktree: network unavailable`],
 		});
 	});
