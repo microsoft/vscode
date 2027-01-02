@@ -1295,9 +1295,9 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, arg?: FileLis
 		notificationService.error(toErrorMessage(e, false));
 	} finally {
 		if (pasteShouldMove) {
-			// Cut is done. Make sure to clear cut state.
-			await explorerService.setToCopy([], false);
+			// Cut is done. Make sure to clear cut state, even if clearing its decorations fails.
 			pasteShouldMove = false;
+			await explorerService.setToCopy([], false);
 		}
 	}
 
