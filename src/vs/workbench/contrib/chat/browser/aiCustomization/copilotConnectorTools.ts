@@ -166,7 +166,7 @@ async function loadConnectorCatalog(connectorsService: ICopilotConnectorsService
 			throw error;
 		}
 		if (error instanceof CopilotConnectorsError && error.statusCode === 403) {
-			return { availability: 'unavailable', message: 'Copilot connectors are not available for the signed-in GitHub account.', connectors: [] };
+			return { availability: 'unavailable', message: error.recovery?.kind === 'sso' ? error.message : 'Copilot connectors are not available for the signed-in GitHub account.', connectors: [] };
 		}
 		return { availability: 'error', message: `The connector catalog could not be loaded: ${getErrorMessage(error)}`, connectors: [] };
 	}

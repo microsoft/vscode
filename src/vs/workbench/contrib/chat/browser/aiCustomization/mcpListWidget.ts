@@ -83,7 +83,7 @@ import { WorkbenchObjectTree } from '../../../../../platform/list/browser/listSe
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ExtensionEditorTab, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
 import { ActiveSessionMcpServerMatcher, type AgentHostMcpServer, getRuntimeServerMatchKeys, getUniqueMcpMatchKeys, isMcpServerInUse } from './mcpServerCount.js';
-import { getConnectorActionLabel } from './connectorPresentation.js';
+import { getConnectorActionLabel, notifyConnectorError } from './connectorPresentation.js';
 import { ICopilotConnector, ICopilotConnectorsService, IConnectedCopilotConnectorMcpServer } from './copilotConnectorsService.js';
 import { isCopilotExtension } from './mcpServerProvenance.js';
 import { CustomizationGroupHeaderRenderer, CUSTOMIZATION_GROUP_HEADER_HEIGHT, CUSTOMIZATION_GROUP_HEADER_HEIGHT_WITH_SEPARATOR, getCustomizationGroupAriaLabel, ICustomizationGroupHeaderEntry } from './customizationGroupHeaderRenderer.js';
@@ -3206,7 +3206,7 @@ export class McpListWidget extends Disposable {
 					}
 				} catch (error) {
 					if (!cancellation.token.isCancellationRequested && !isCancellationError(error)) {
-						this.notificationService.error(localize('connectors.actionFailed', "Unable to update {0}: {1}", connector.displayName, getErrorMessage(error)));
+						notifyConnectorError(this.notificationService, error, localize('connectors.actionFailed', "Unable to update {0}: {1}", connector.displayName, getErrorMessage(error)));
 					}
 				} finally {
 					if (this.connectorActionCancellation.value === cancellation) {

@@ -23,15 +23,15 @@ export interface GitHubGraphQLError {
 	};
 }
 
-/** Response headers exposed by the server, which may be unavailable through browser CORS. */
+/** Selected response metadata. Headers may be unavailable through browser CORS. */
 export interface GitHubResponseMetadata {
 	readonly serverDate?: string;
 	readonly requestId?: string;
 	readonly retryAfterSeconds?: number;
+	readonly connectorConflict?: 'connectionChanged' | 'consentInProgress';
+	readonly ssoRequired?: boolean;
 	/**
-	 * The GitHub page where the user authorizes the credential of a refused
-	 * request for an organization that enforces SAML single sign-on, from the
-	 * `X-GitHub-SSO` header. GitHub expires it after an hour.
+	 * The GitHub page where the user authorizes the credential for single sign-on, when supplied.
 	 */
 	readonly ssoAuthorizationUrl?: string;
 }

@@ -6,7 +6,7 @@
 import * as DOM from '../../../../../base/browser/dom.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
-import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { getErrorMessage, isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -18,7 +18,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { renderCustomizationDetailLink } from './aiCustomizationPresentation.js';
-import { ConnectorRowAction, getConnectorActionLabel, getConnectorRowPresentation, isConnectorConnectAction } from './connectorPresentation.js';
+import { ConnectorRowAction, getConnectorActionLabel, getConnectorRowPresentation, isConnectorConnectAction, notifyConnectorError } from './connectorPresentation.js';
 import { copilotConnectorsSourcePageUri, ICopilotConnector, ICopilotConnectorsService } from './copilotConnectorsService.js';
 
 const $ = DOM.$;
@@ -77,6 +77,7 @@ export class EmbeddedConnectorDetail extends Disposable {
 	private readonly otherInfoEl: HTMLElement;
 	private readonly otherInfoFactsEl: HTMLElement;
 	private readonly emptyEl: HTMLElement;
+	private readonly lifetimeToken = cancelOnDispose(this._store);
 	private readonly renderDisposables = this._register(new DisposableStore());
 	private readonly factHoverGroupId = generateUuid();
 	private readonly narrowLayoutUpdate = this._register(new MutableDisposable());
@@ -372,7 +373,15 @@ export class EmbeddedConnectorDetail extends Disposable {
 			}
 		} catch (error) {
 			if (!cancellation.token.isCancellationRequested && !isCancellationError(error)) {
-				this.notificationService.error(localize('connectorDetailActionFailed', "Unable to update {0}: {1}", connector.displayName, error instanceof Error ? error.message : String(error)));
+				const message = localize('connectorDetailActionFailed', "Unable to update {0}: {1}", connector.displayName, error instanceof Error ? error.message : String(error));
+				notifyConnectorError(this.notificationService, error, message, {
+					token: this.lifetimeToken,
+					run: () => {
+						if (this.current?.name === connector.name) {
+							this.connect();
+						}
+					},
+				});
 			}
 		} finally {
 			if (this.actionCancellation.value === cancellation) {
