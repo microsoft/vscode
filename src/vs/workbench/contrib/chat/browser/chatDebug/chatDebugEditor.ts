@@ -254,7 +254,12 @@ export class ChatDebugEditor extends EditorPane {
 			}));
 		}));
 
-		this._register(this.chatService.onDidDisposeSession(() => {
+		this._register(this.chatService.onDidDisposeSession(e => {
+			if (e.reason === 'disposed') {
+				for (const sessionResource of e.sessionResources) {
+					this.modelChangeListeners.deleteAndDispose(sessionResource.toString());
+				}
+			}
 			if (this.viewState === ViewState.Home) {
 				this.homeView?.render();
 			}
