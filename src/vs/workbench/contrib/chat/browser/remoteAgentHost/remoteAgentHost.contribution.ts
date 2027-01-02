@@ -8,6 +8,7 @@ import { PolicyCategory } from '../../../../../base/common/policy.js';
 import { AgentHostOpenOnWebAndMobileSettingId } from '../../../../../platform/agentHost/common/agentService.js';
 import { CloudSandboxAutoConnectOnOpenSettingId, CloudSandboxPortForwardingEnabledSettingId, CloudSandboxSessionFeedEnabledSettingId, ICloudSandboxAgentHostService, ICloudSandboxApiService, ICloudSandboxDraftPreparationService } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { RemoteAgentHostsEnabledSettingId, WorkspaceRemoteAgentHostsSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { SSHRemoteAgentHostProxiesSettingId } from '../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
 import { COPILOT_REMOTE_CONTROL_MODE_KEY } from '../../../../../platform/policy/common/copilotManagedSettings.js';
@@ -59,6 +60,23 @@ registerWorkbenchContribution2(MissionControlContribution.ID, MissionControlCont
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	properties: {
+		[SSHRemoteAgentHostProxiesSettingId]: {
+			type: 'object',
+			default: {},
+			scope: ConfigurationScope.APPLICATION,
+			ignoreSync: true,
+			restricted: true,
+			tags: ['advanced'],
+			description: localize('chat.sshRemoteAgentHostProxies', "HTTP and HTTPS proxy URLs used to download or update the VS Code CLI and start a dedicated agent host over SSH. Use ssh:<alias> for an SSH config host or user@host:port for an explicit connection. The proxy must be reachable from the SSH host."),
+			additionalProperties: {
+				type: 'object',
+				additionalProperties: false,
+				properties: {
+					httpProxy: { type: 'string', description: localize('chat.sshRemoteAgentHostProxies.http', "Proxy URL for HTTP requests.") },
+					httpsProxy: { type: 'string', description: localize('chat.sshRemoteAgentHostProxies.https', "Proxy URL for HTTPS requests.") },
+				},
+			},
+		},
 		[AgentHostRemoteConnectionsSettingId]: {
 			type: 'string',
 			enum: ['devTunnel', 'githubEnvironment'],

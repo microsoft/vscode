@@ -42,6 +42,8 @@ export interface IRemoteAgentHostCliInstallOptions {
 	readonly logService: ILogService;
 	readonly logPrefix?: string;
 	readonly cliCacheDir?: string;
+	/** Executes commands that may need network access to install or update the CLI. */
+	readonly downloadExec?: ISshExec;
 	readonly reportCacheStatus?: (message: string) => void;
 	/** Used when downloading the CLI of a commit on the remote fails. */
 	readonly archiveFallback?: IRemoteAgentHostCliArchiveFallback;
@@ -254,8 +256,9 @@ async function ensureLooseCliInstalled(
 	const logPrefix = options.logPrefix ?? '[RemoteAgentHostCliInstaller]';
 	options.logService.warn(`${logPrefix} Desktop has no product commit; falling back to non-pinned CLI install at ${cliBin}.`);
 
+	const downloadExec = options.downloadExec ?? exec;
 	const updateExitCodeMarker = '__vscode_cli_update_exit_code__:';
-	const { code, stdout } = await exec(`${cliBin} --version && (${cliBin} update; update_code=$?; echo ${updateExitCodeMarker}$update_code; true)`, { ignoreExitCode: true });
+	const { code, stdout } = await downloadExec(`${cliBin} --version && (${cliBin} update; update_code=$?; echo ${updateExitCodeMarker}$update_code; true)`, { ignoreExitCode: true });
 	if (code === 0) {
 		const updateExitCodeLine = stdout.split('\n').find(line => line.startsWith(updateExitCodeMarker));
 		const updateExitCode = updateExitCodeLine === undefined ? undefined : Number.parseInt(updateExitCodeLine.slice(updateExitCodeMarker.length), 10);
@@ -268,7 +271,7 @@ async function ensureLooseCliInstalled(
 
 	options.reportInstalling();
 	const url = buildCLIDownloadUrl(platform.os, platform.arch, options.quality);
-	await exec([
+	await downloadExec([
 		`mkdir -p ${installRoot}`,
 		`curl -fsSL ${shellEscape(url)} | tar xz -C ${installRoot}`,
 		`chmod +x ${cliBin}`,

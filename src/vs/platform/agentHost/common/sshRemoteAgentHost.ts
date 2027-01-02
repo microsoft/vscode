@@ -125,6 +125,8 @@ export function computeSSHConnectionKey(config: { sshConfigHost?: string; userna
 		: `${config.username}@${config.host}:${config.port ?? 22}`;
 }
 
+export const SSHRemoteAgentHostProxiesSettingId = 'chat.sshRemoteAgentHostProxies';
+
 interface ISSHRemoteAuthority {
 	readonly hostName: string;
 	readonly user?: string;
