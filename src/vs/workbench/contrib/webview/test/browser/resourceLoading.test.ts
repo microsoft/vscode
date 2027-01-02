@@ -818,12 +818,19 @@ suite('Webview Resource Loading - agent host resources', () => {
 			['/repo/inner-link', '/repo/docs'],
 			['/linked-repo', '/real-repo'],
 		]);
+		const root = hostFile('/repo');
+		const outsideLink = hostFile('/repo/outside-link/file.pdf');
+		const contentRoot = toAgentHostContentUri(URI.parse('git-blob:/blob'), 'test-host', URI.file('/other'));
 		assert.deepStrictEqual({
-			linkToOutside: await load(hostFile('/repo/outside-link/file.pdf'), [hostFile('/repo')], links),
-			linkToInside: await load(hostFile('/repo/inner-link/file.pdf'), [hostFile('/repo')], links),
+			linkToOutside: await load(outsideLink, [root], links),
+			linkToContentRoot: await load(outsideLink, [root, contentRoot], links),
+			linkToAnotherFileRoot: await load(outsideLink, [root, hostFile('/other')], links),
+			linkToInside: await load(hostFile('/repo/inner-link/file.pdf'), [root], links),
 			linkedRoot: await load(hostFile('/linked-repo/file.pdf'), [hostFile('/linked-repo')], links),
 		}, {
 			linkToOutside: { type: 'AccessDenied', reads: [] },
+			linkToContentRoot: { type: 'AccessDenied', reads: [] },
+			linkToAnotherFileRoot: { type: 'Success', reads: ['file:///repo/outside-link/file.pdf'] },
 			linkToInside: { type: 'Success', reads: ['file:///repo/inner-link/file.pdf'] },
 			linkedRoot: { type: 'Success', reads: ['file:///linked-repo/file.pdf'] },
 		});

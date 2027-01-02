@@ -155,9 +155,8 @@ function toContainmentRequest(requestUri: URI, roots: ReadonlyArray<URI>, remote
 		roots = roots.map(root => root.scheme === Schemas.vscodeRemote ? normalizeRemoteResource(root, remoteOS) : root);
 	}
 	if (isAgentHostFileUri(requestUri)) {
-		// The query of a root that is a plain file on an agent host is only routing metadata: authority and
-		// path identify the file. Other agent host resources can read something else than their path shows.
-		roots = roots.map(root => isAgentHostFileUri(root) ? root.with({ query: '' }) : root);
+		// Link resolution strips queries, so only keep roots whose displayed path identifies the host file.
+		roots = roots.filter(isAgentHostFileUri).map(root => root.with({ query: '' }));
 	}
 	const resource = requestUri.with({ query: '' });
 	if (hasWindowsParentTraversalSegment(resource)) {
