@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -63,8 +62,6 @@ export const IAuthenticationMcpAccessService = createDecorator<IAuthenticationMc
 export interface IAuthenticationMcpAccessService {
 	readonly _serviceBrand: undefined;
 
-	readonly onDidChangeMcpSessionAccess: Event<{ providerId: string; accountName: string }>;
-
 	/**
 	 * Inspect the stored access decision for an MCP server, keyed by id alone. Used by management and
 	 * inspection surfaces (e.g. the "Manage Trusted MCP Servers" UI) that operate on a server id without
@@ -91,15 +88,11 @@ export interface IAuthenticationMcpAccessService {
 	isAccessAllowedForUrl(providerId: string, accountName: string, mcpServerId: string, mcpServerUrl: string): boolean | undefined;
 	readAllowedMcpServers(providerId: string, accountName: string): AllowedMcpServer[];
 	updateAllowedMcpServers(providerId: string, accountName: string, mcpServers: AllowedMcpServer[]): void;
-	removeAllowedMcpServers(providerId: string, accountName: string): void;
 }
 
 // TODO@TylerLeonhardt: Should this class only keep track of allowed things and throw away disallowed ones?
 export class AuthenticationMcpAccessService extends Disposable implements IAuthenticationMcpAccessService {
 	_serviceBrand: undefined;
-
-	private _onDidChangeMcpSessionAccess: Emitter<{ providerId: string; accountName: string }> = this._register(new Emitter<{ providerId: string; accountName: string }>());
-	readonly onDidChangeMcpSessionAccess: Event<{ providerId: string; accountName: string }> = this._onDidChangeMcpSessionAccess.event;
 
 	constructor(
 		@IStorageService private readonly _storageService: IStorageService,
@@ -209,12 +202,6 @@ export class AuthenticationMcpAccessService extends Disposable implements IAuthe
 		// Filter out trusted servers before storing - they should only come from product.json, not user storage
 		const userManagedServers = allowList.filter(server => !server.trusted);
 		this._storageService.store(`mcpserver-${providerId}-${accountName}`, JSON.stringify(userManagedServers), StorageScope.APPLICATION, StorageTarget.USER);
-		this._onDidChangeMcpSessionAccess.fire({ providerId, accountName });
-	}
-
-	removeAllowedMcpServers(providerId: string, accountName: string): void {
-		this._storageService.remove(`mcpserver-${providerId}-${accountName}`, StorageScope.APPLICATION);
-		this._onDidChangeMcpSessionAccess.fire({ providerId, accountName });
 	}
 }
 

@@ -8,13 +8,10 @@ import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IQuickInputHideEvent, IQuickInputService, IQuickPick, IQuickPickItem, QuickInputHideReason } from '../../../../../platform/quickinput/common/quickInput.js';
-import { IActivityService } from '../../../activity/common/activity.js';
 import { TestProductService, TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { AuthenticationMcpService } from '../../browser/authenticationMcpService.js';
 import { IAuthenticationMcpAccessService } from '../../browser/authenticationMcpAccessService.js';
-import { IAuthenticationMcpUsageService } from '../../browser/authenticationMcpUsageService.js';
 import { IAuthenticationProvider, IAuthenticationService } from '../../common/authentication.js';
 
 suite('AuthenticationMcpService', () => {
@@ -36,8 +33,6 @@ suite('AuthenticationMcpService', () => {
 			}
 		}();
 		const authenticationService = new class extends mock<IAuthenticationService>() {
-			override readonly onDidChangeSessions = Event.None;
-			override readonly onDidUnregisterAuthenticationProvider = Event.None;
 			override async getAccounts() { return [{ id: 'account', label: 'Test Account' }]; }
 			override getProvider() {
 				return new class extends mock<IAuthenticationProvider>() {
@@ -46,13 +41,10 @@ suite('AuthenticationMcpService', () => {
 			}
 		}();
 		const service = disposables.add(new AuthenticationMcpService(
-			new class extends mock<IActivityService>() { }(),
 			disposables.add(new TestStorageService()),
-			new class extends mock<IDialogService>() { }(),
 			quickInputService,
 			TestProductService,
 			authenticationService,
-			new class extends mock<IAuthenticationMcpUsageService>() { }(),
 			new class extends mock<IAuthenticationMcpAccessService>() { }(),
 		));
 

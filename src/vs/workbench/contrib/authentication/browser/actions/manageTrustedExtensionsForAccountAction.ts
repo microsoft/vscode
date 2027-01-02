@@ -36,7 +36,6 @@ export class ManageTrustedExtensionsForAccountAction extends Action2 {
 
 interface TrustedExtensionsQuickPickItem extends IQuickPickItem {
 	extension: AllowedExtension;
-	lastUsed?: number;
 }
 
 class ManageTrustedExtensionsForAccountActionImpl {
