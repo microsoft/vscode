@@ -502,10 +502,13 @@ export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTo
 	}
 
 	const title = localize('chat.responseTokenStats.title', "Response details");
+	const directOnlyWarning = directOnly
+		? localize('chat.responseTokenStats.directOnly', "Totals cover this response's own calls only; descendant subagent usage is not included.")
+		: undefined;
 	const markdown = new MarkdownString();
 	markdown.appendMarkdown(`**${escapeMarkdownSyntaxTokens(title)}**\n\n`);
-	if (directOnly) {
-		markdown.appendMarkdown(`${escapeMarkdownSyntaxTokens(localize('chat.responseTokenStats.directOnly', "Totals cover this response's own calls only; descendant subagent usage is not included."))}\n\n`);
+	if (directOnlyWarning) {
+		markdown.appendMarkdown(`${escapeMarkdownSyntaxTokens(directOnlyWarning)}\n\n`);
 	}
 
 	const formatInputTokens = (count: number | string) => localize('chat.responseTokenStats.input', "Input tokens: {0}", count);
@@ -542,8 +545,8 @@ export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTo
 		markdown.appendMarkdown('\n');
 	}
 
-	const footerAriaLabel = [title, ...tokenDetailsAriaParts].join('. ');
-	const markdownNotSupportedFallback = [title, completed, ...tokenDetailsAriaParts].filter(value => value !== undefined).join('. ');
+	const footerAriaLabel = [title, directOnlyWarning, ...tokenDetailsAriaParts].filter(value => value !== undefined).join('. ');
+	const markdownNotSupportedFallback = [title, directOnlyWarning, completed, ...tokenDetailsAriaParts].filter(value => value !== undefined).join('. ');
 	return { markdown, markdownNotSupportedFallback, footerAriaLabel };
 }
 

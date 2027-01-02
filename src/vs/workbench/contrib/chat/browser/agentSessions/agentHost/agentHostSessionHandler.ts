@@ -4853,6 +4853,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					// A subagent's call leaves the parent's own token counts unchanged, so
 					// without comparing the whole-turn totals its contribution never lands.
 					&& equals(lastUsage.modelTotals, usage.modelTotals)
+					&& lastUsage.modelTotalsDirectOnly === usage.modelTotalsDirectOnly
 					&& equals(lastUsage.latestModelCall, usage.latestModelCall)
 					&& equals(lastUsage.contextUsage, usage.contextUsage)
 					&& lastUsage.contextUsageKnown === usage.contextUsageKnown) {

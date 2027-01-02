@@ -37,6 +37,11 @@ export function aggregateChatUsage(usages: readonly (IChatUsage | undefined)[]):
 		const modelTotals = usage.modelTotals?.filter(isValidModelTotal);
 		if (modelTotals?.length) {
 			hasUsage = true;
+			// Direct-only totals exclude descendant subagent usage, so the
+			// aggregate is not a complete whole-turn count.
+			if (usage.modelTotalsDirectOnly) {
+				isComplete = false;
+			}
 			for (const total of modelTotals) {
 				inputTokens += total.inputTokens;
 				cachedTokens += total.cachedTokens;

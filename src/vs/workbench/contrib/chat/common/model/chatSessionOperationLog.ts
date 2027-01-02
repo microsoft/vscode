@@ -177,6 +177,7 @@ const requestSchema = Adapt.object<IChatRequestModel, ISerializableChatRequestDa
 	contextUsageKnown: Adapt.v(m => m.response?.usage?.contextUsageKnown),
 	copilotCredits: Adapt.v(m => m.response?.usage?.copilotCredits),
 	modelTotals: Adapt.v(m => m.response?.usage?.modelTotals, objectsEqual),
+	modelTotalsDirectOnly: Adapt.v(m => m.response?.usage?.modelTotalsDirectOnly),
 	sessionCopilotCredits: Adapt.v(m => m.response?.usage?.sessionCopilotCredits),
 	sessionCopilotCreditsStatus: Adapt.v(m => m.response?.usage?.sessionCopilotCreditsStatus),
 	elapsedMs: Adapt.v(m => m.response?.elapsedMs ?? (m.response?.completionTimestamp ? Math.max(0, m.response.completionTimestamp - m.response.confirmationAdjustedTimestamp.get()) : undefined)),

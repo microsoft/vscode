@@ -3839,13 +3839,12 @@ export class CopilotAgentSession extends Disposable {
 		return this._pendingRootCompactionOwners.length === 1 ? this._pendingRootCompactionOwners[0] : undefined;
 	}
 
-	/** True when pending root compactions span multiple turns, so an id-less
-	 * completion cannot be matched to a single owning turn. */
+	/** True when more than one root compaction attempt is pending, so an
+	 * id-less completion cannot be matched to a single owning attempt — even
+	 * when both attempts belong to the same turn, an id-less completion could
+	 * consume the other attempt's pending records. */
 	private _hasAmbiguousPendingRootCompactionOwners(): boolean {
-		if (this._pendingRootCompactionOwners.length < 2) {
-			return false;
-		}
-		return new Set(this._pendingRootCompactionOwners.map(owner => owner.turnId)).size > 1;
+		return this._pendingRootCompactionOwners.length >= 2;
 	}
 
 	private _takePendingRootCompactionOwner(attemptId?: string): { readonly attemptId?: string; readonly turnId?: string } | undefined {
@@ -4284,7 +4283,13 @@ export class CopilotAgentSession extends Disposable {
 			return;
 		}
 		const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
-		this._currentCompactionAttemptByOwner.set(e.agentId ?? parentToolCallId, attemptId);
+		// Only a start stamps the owner's current attempt. A completion must
+		// not leave its attempt id behind: a later usage report for a compaction
+		// with no identified start would otherwise be tagged with the stale
+		// attempt and become unconsumable by its own completion.
+		if (isStart) {
+			this._currentCompactionAttemptByOwner.set(e.agentId ?? parentToolCallId, attemptId);
+		}
 		if (!this._compactionAccountingTurnIds.has(attemptId)) {
 			const accountingTurn = parentToolCallId ? this._owningRootTurn(parentToolCallId) : this._currentTurn.value;
 			this._compactionAccountingTurnIds.set(attemptId, { turnId: accountingTurn?.id });
@@ -4294,6 +4299,28 @@ export class CopilotAgentSession extends Disposable {
 		// so omit chatSessionId on subagent compactions rather than pairing a subagent chat hash with a root turnId.
 		const chatIdentity = getTelemetryChatIdentity(this._ownerSessionUri, e.agentId ? undefined : this._chatChannelUri);
 		this.compactionTurnCorrelation.record(attemptId, turn?.id, chatIdentity);
+	}
+
+	/**
+	 * Retires the owner's current-attempt stamp after its compaction completes.
+	 * If another attempt for the same owner is still pending (root compactions
+	 * tracked in `_pendingRootCompactionOwners`), restores the stamp to that
+	 * attempt so subsequent usage reports are tagged correctly.
+	 */
+	private _retireCompactionAttemptOwner(agentId: string | undefined, parentToolCallId: string | undefined): void {
+		const ownerKey = agentId ?? parentToolCallId;
+		if (agentId || parentToolCallId) {
+			// Subagent compactions have no pending-attempt tracker; just clear.
+			this._currentCompactionAttemptByOwner.delete(ownerKey);
+			return;
+		}
+		// Root compaction: restore to a still-pending owner, if any.
+		const pending = this._pendingRootCompactionOwners.find(owner => owner.attemptId !== undefined);
+		if (pending?.attemptId) {
+			this._currentCompactionAttemptByOwner.set(ownerKey, pending.attemptId);
+		} else {
+			this._currentCompactionAttemptByOwner.delete(ownerKey);
+		}
 	}
 
 	private _shouldDropUnmappedSubagentEvent(e: { readonly agentId?: string }, eventName: string): boolean {
@@ -4628,7 +4655,7 @@ export class CopilotAgentSession extends Disposable {
 	 * top-level counters and metadata forward. Preserves the parent turn's own
 	 * model/context tokens: a compaction call's tokens describe the summarization
 	 * request, not the conversation, so they must not replace what is shown. */
-	private _emitRootTurnUsage(): void {
+	private _emitRootTurnUsage(trustedRootTurn = false): void {
 		const turnId = this._turnId;
 		const turn = this._currentTurn.value;
 		if (!turnId || !turn) {
@@ -4659,7 +4686,7 @@ export class CopilotAgentSession extends Disposable {
 			type: ActionType.ChatUsage,
 			turnId,
 			usage,
-		});
+		}, undefined, trustedRootTurn);
 	}
 
 	/** Reads the SDK's per-source context-window attribution, or `undefined` when unavailable. */
@@ -5993,6 +6020,13 @@ export class CopilotAgentSession extends Disposable {
 				continue;
 			}
 			this._wrapperDisposables.clear();
+			// A runtime replacement interrupts any in-flight root compaction;
+			// its pending owner and attempt stamps belong to the old runtime and
+			// would only cause spurious ambiguity quarantines on the new one.
+			this._pendingRootCompactionOwners.length = 0;
+			this._rootCompactionOwnerStarts = 0;
+			this._rootCompactionOwnerCompletions = 0;
+			this._currentCompactionAttemptByOwner.clear();
 			this._wrapper = this._wrapperDisposables.add(wrapper);
 			void this._mcpServerLogs.refresh();
 			this._adoptLaunchPermissionMode(wrapper);
@@ -6101,6 +6135,12 @@ export class CopilotAgentSession extends Disposable {
 			await wrapper.disconnect().catch(() => { /* best-effort teardown */ });
 		}
 		this._wrapperDisposables.clear();
+		// The runtime is gone; pending root compaction owners and attempt
+		// stamps from it would only cause spurious ambiguity quarantines.
+		this._pendingRootCompactionOwners.length = 0;
+		this._rootCompactionOwnerStarts = 0;
+		this._rootCompactionOwnerCompletions = 0;
+		this._currentCompactionAttemptByOwner.clear();
 		this._lastAppliedShellInitScripts = undefined;
 		this._registeredShellInitScriptPath = undefined;
 	}
@@ -9755,7 +9795,10 @@ export class CopilotAgentSession extends Disposable {
 		const abortTarget = abortingTurn ?? resumingTurn;
 		this._abortingTurn = abortTarget;
 		if (abortTarget) {
-			this._discardPendingRootCompactionUsage(abortTarget.id);
+			// Fold already-reported compaction usage into the aborting turn
+			// before it is cancelled; discarding here would lose tokens and
+			// credits that the SDK already reported via assistant.usage.
+			this._flushPendingRootCompactionUsage(abortTarget);
 			this._cancelFusionEvents(abortTarget.id);
 		}
 		let droppedBackgroundTaskReads = false;
@@ -14768,6 +14811,7 @@ export class CopilotAgentSession extends Disposable {
 				if (!e.agentId) {
 					this._takePendingRootCompactionOwner(e.data.compactionAttemptId);
 				}
+				this._retireCompactionAttemptOwner(e.agentId, parentToolCallId);
 				await this._refreshSessionUsageMetrics();
 				return;
 			}
@@ -14786,6 +14830,7 @@ export class CopilotAgentSession extends Disposable {
 					this._rootCompactionOwnerCompletions = 0;
 				}
 				this._logService.trace(`[Copilot:${sessionId}] Quarantining root compaction completion without an attempt id while multiple attempts are pending`);
+				this._retireCompactionAttemptOwner(e.agentId, parentToolCallId);
 				await this._refreshSessionUsageMetrics();
 				return;
 			}
@@ -14963,17 +15008,19 @@ export class CopilotAgentSession extends Disposable {
 				}, parentToolCallId);
 			}
 			if (turn) {
-				this._emitRootTurnUsage();
+				this._emitRootTurnUsage(inlineCompactionEvent);
 			}
 			if (e.data.success === false) {
+				this._retireCompactionAttemptOwner(e.agentId, parentToolCallId);
 				return;
 			}
 			// Then pick up the session-wide total, which also covers a compaction billed
 			// while no turn was active, and re-emit so the widget reflects it.
 			const turnIdBeforeRefresh = this._turnId;
 			if (await this._refreshSessionUsageMetrics() && turnIdBeforeRefresh === this._turnId) {
-				this._emitRootTurnUsage();
+				this._emitRootTurnUsage(inlineCompactionEvent);
 			}
+			this._retireCompactionAttemptOwner(e.agentId, parentToolCallId);
 		}));
 
 		store.add(wrapper.onReasoningDelta(e => {
@@ -16910,7 +16957,12 @@ export class CopilotAgentSession extends Disposable {
 		store.add(wrapper.onAbort(e => {
 			this._logService.trace(`[Copilot:${sessionId}] Aborted: ${e.data.reason}`);
 			if (!e.agentId) {
-				this._discardPendingRootCompactionUsage(this._abortingTurn?.id ?? this._currentTurn.value?.id);
+				// Preserve the owning turn long enough to fold already-reported
+				// compaction usage into its totals before cancelling.
+				const abortTurn = this._abortingTurn ?? this._currentTurn.value;
+				if (abortTurn) {
+					this._flushPendingRootCompactionUsage(abortTurn);
+				}
 				this._pendingTaskCompletion = undefined;
 				// A queued turn can start before the runtime acknowledges the abort; the acknowledgement still belongs to the aborted turn.
 				this._cancelFusionEvents(this._abortingTurn?.id);

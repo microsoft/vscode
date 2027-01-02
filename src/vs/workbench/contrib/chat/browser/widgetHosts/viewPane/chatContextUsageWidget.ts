@@ -428,11 +428,25 @@ export class ChatContextUsageWidget extends Disposable {
 			const data = this._currentData.get();
 			if (!data) {
 				this.hide();
-			} else if (data.sessionCost !== response.session.sessionCost && response.session.sessionResource?.toString() === this._dataSessionResource) {
+			} else {
 				// The response may carry only subagent credits and no new context
 				// counters; still refresh the cached cost so the details do not
 				// retain a stale value, keeping the previous context counters.
-				this.render({ ...data, sessionCost: response.session.sessionCost });
+				// When the selected model changed, its context window differs, so
+				// recalculate the denominator and percentage from the cached
+				// token count rather than keeping the old model's window.
+				let updated = data.sessionCost !== response.session.sessionCost && response.session.sessionResource?.toString() === this._dataSessionResource
+					? { ...data, sessionCost: response.session.sessionCost }
+					: data;
+				if (contextWindow && !reportedContext && contextWindow.totalContextWindow !== data.totalContextWindow) {
+					const percentage = (data.usedTokens / contextWindow.totalContextWindow) * 100;
+					const maxOutputTokens = contextWindow.maxOutputTokens;
+					const outputBufferPercentage = maxOutputTokens !== undefined
+						? (Math.max(0, maxOutputTokens - data.completionTokens) / contextWindow.totalContextWindow) * 100
+						: undefined;
+					updated = { ...updated, totalContextWindow: contextWindow.totalContextWindow, percentage, outputBufferPercentage };
+				}
+				this.render(updated);
 			}
 			return;
 		}
