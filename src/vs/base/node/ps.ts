@@ -4,12 +4,47 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { exec } from 'child_process';
+import { promises } from 'fs';
 import { totalmem } from 'os';
 import { FileAccess } from '../common/network.js';
 import { ProcessItem } from '../common/processes.js';
-import { isWindows } from '../common/platform.js';
+import { isLinux, isWindows } from '../common/platform.js';
+import { isDefined } from '../common/types.js';
 
 export const JS_FILENAME_PATTERN = /[a-zA-Z-]+\.js\b/g;
+
+export async function listChildCommands(pid: number): Promise<string[]> {
+	const childPids = isLinux ? await readLinuxChildPids(pid) : undefined;
+	if (!childPids) {
+		return (await listProcesses(pid)).children?.map(child => child.cmd) ?? [];
+	}
+
+	return (await Promise.all(childPids.map(readLinuxCommand))).filter(isDefined);
+}
+
+async function readLinuxCommand(pid: string): Promise<string | undefined> {
+	try {
+		return (await promises.readFile(`/proc/${pid}/cmdline`, 'utf8')).replace(/\0/g, ' ').trimEnd();
+	} catch (error) {
+		if (error.code === 'ENOENT' || error.code === 'ESRCH') {
+			return undefined;
+		}
+		throw error;
+	}
+}
+
+async function readLinuxChildPids(pid: number): Promise<string[] | undefined> {
+	const threads = await promises.readdir(`/proc/${pid}/task`);
+	try {
+		const children = await Promise.all(threads.map(thread => promises.readFile(`/proc/${pid}/task/${thread}/children`, 'utf8')));
+		return children.flatMap(list => list.split(' ').filter(childPid => childPid.length > 0));
+	} catch (error) {
+		if (error.code === 'ENOENT') {
+			return undefined;
+		}
+		throw error;
+	}
+}
 
 export function listProcesses(rootPid: number): Promise<ProcessItem> {
 	return new Promise((resolve, reject) => {
