@@ -11,7 +11,7 @@ import type { ToolKind } from '../../common/meta/agentToolCallMeta.js';
 import { IFileEditRecord, ISessionDatabase } from '../../common/sessionDataService.js';
 import { MessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, type Message, type ResponsePart, type StringOrMarkdown, type ToolCallCompletedState, type ToolResultContent, type Turn } from '../../common/state/sessionState.js';
 import { getInvocationMessage, getPastTenseMessage, getShellLanguage, getSubagentMetadata, getToolDisplayName, getToolInputString, getToolKind, isEditTool, isHiddenTool, synthesizeSkillToolCall } from '../../node/copilot/copilotToolDisplay.js';
-import { buildSessionDbUri } from '../../common/sessionDbUri.js';
+import { toToolResultFileEditContent } from '../../node/fileEditToolResult.js';
 import type { ISessionEvent, ISessionEventMessage, ISessionEventSkillInvoked, ISessionEventSubagentStarted, ISessionEventToolComplete, ISessionEventToolStart } from './copilotTestEvents.js';
 
 // =============================================================================
@@ -509,26 +509,7 @@ export async function mapSessionEventsToHistoryRecords(
 			const edits = storedEdits?.get(d.toolCallId);
 			if (edits) {
 				for (const edit of edits) {
-					const beforeUri = edit.kind === 'rename' && edit.originalPath
-						? URI.file(edit.originalPath).toString()
-						: URI.file(edit.filePath).toString();
-					const afterUri = URI.file(edit.filePath).toString();
-					const hasBefore = edit.kind !== 'create';
-					const hasAfter = edit.kind !== 'delete';
-					content.push({
-						type: ToolResultContentType.FileEdit,
-						before: hasBefore ? {
-							uri: beforeUri,
-							content: { uri: buildSessionDbUri(sessionUriStr, edit.toolCallId, edit.filePath, 'before') },
-						} : undefined,
-						after: hasAfter ? {
-							uri: afterUri,
-							content: { uri: buildSessionDbUri(sessionUriStr, edit.toolCallId, edit.filePath, 'after') },
-						} : undefined,
-						diff: (edit.addedLines !== undefined || edit.removedLines !== undefined)
-							? { added: edit.addedLines, removed: edit.removedLines }
-							: undefined,
-					});
+					content.push(toToolResultFileEditContent(sessionUriStr, edit, path => URI.file(path)));
 				}
 			}
 			result.push({
