@@ -14,7 +14,8 @@
     "Other"
   ],
   "enabledApiProposals": [
-    "terminalQuickFixProvider"
+    "terminalQuickFixProvider",
+    "workspaceTrust"
   ],
   "scripts": {
     "compile": "pnpm exec gulp compile-extension:npm",

@@ -32,6 +32,8 @@ The extension supports running a script as a task from a folder in the Explorer.
 
 The extension fetches data from <https://registry.npmjs.org> and <https://registry.bower.io> to provide auto-completion and information on hover features on npm dependencies.
 
+Dependency lookups run the npm CLI only in trusted package directories, without searching parent directories for npm project configuration. When the CLI is unavailable or skipped, hover and version suggestions can still use the public npm registry if `npm.fetchOnlinePackageInfo` is enabled.
+
 ## Settings
 
 - `npm.autoDetect` - Enable detecting scripts as tasks, the default is `on`.
