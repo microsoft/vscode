@@ -8,6 +8,7 @@ import { ActionViewItem, IActionViewItemOptions } from '../../../../base/browser
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { IAction } from '../../../../base/common/actions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IReader } from '../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -30,6 +31,7 @@ import { resolveSessionCommandTarget } from '../../../../workbench/contrib/sessi
 import { getSessionWorkspaceKind, IChat, ISession, ISessionChangeset, ISessionChangesetOperation, SessionChangesetOperationScope, SessionChangesetOperationStatus, SessionWorkspaceKind, UNCOMMITTED_CHANGES_CHANGESET_ID } from '../../../../workbench/services/sessions/common/session.js';
 import { ISessionInputPickerVisibility } from '../../../../workbench/contrib/sessions/common/sessionPickerVisibility.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { FOCUS_SESSION_SYNC_ACTION_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/sessionCommands.js';
 
 function getSyncChangesOperation(chat: IChat | undefined, reader?: IReader): { changeset: ISessionChangeset; operation: ISessionChangesetOperation } | undefined {
@@ -92,12 +94,21 @@ class SessionSyncChangesAction extends Action2 {
 		const session = context ? context.session : target?.session;
 		const chat = context ? context.chat : target?.chat;
 
+		const notificationService = accessor.get(INotificationService);
 		const sync = getSyncChangesOperation(chat);
 		if (!sync || !isFolderSession(session, chat) || !isSyncChangesEnabled(sync.operation)) {
 			throw new Error(localize('sessions.syncChanges.unavailable', "Sync Changes is no longer available for this session."));
 		}
 
-		await sync.changeset.invokeOperation(sync.operation.id);
+		// The composer toolbar's action runner swallows what an action throws, so report the failure here.
+		try {
+			await sync.changeset.invokeOperation(sync.operation.id);
+		} catch (error) {
+			if (!isCancellationError(error)) {
+				notificationService.error(error);
+			}
+			throw error;
+		}
 	}
 }
 
