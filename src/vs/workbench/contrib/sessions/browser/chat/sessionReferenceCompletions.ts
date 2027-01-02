@@ -13,13 +13,16 @@ import { CompletionItem, CompletionItemKind, CompletionList } from '../../../../
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { localize } from '../../../../../nls.js';
+import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IChatWidget } from '../../../chat/browser/chat.js';
 import { ChatDynamicVariableModel } from '../../../chat/browser/attachments/chatDynamicVariables.js';
-import { getCopilotCliSessionRawId } from '../../../chat/browser/copilotCliEventsUri.js';
 import { IDynamicVariable } from '../../../chat/common/attachments/chatVariables.js';
 import { ChatSessionReferenceVariableId } from '../../../chat/common/attachments/chatVariableEntries.js';
+import { ICopilotHomeService } from '../../../../services/environment/common/copilotHomeService.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { canReferenceSessions, getReferenceableSessions } from './referenceableSessions.js';
 
 const VARIABLE_LEADER = '#';
 const SESSION_TOKEN = 'session';
@@ -40,9 +43,9 @@ export function addSessionReference(args: IAddSessionReferenceArgs): void {
 }
 
 /**
- * Provides `#session` completions in an Agents window composer: one item per
- * Copilot CLI session (active, past or archived) on the host of the composer's
- * session. Accepting an item inserts an inline `#session:<title>` reference,
+ * Provides `#session` completions in an Agents window composer whose session runs
+ * on an Agent Host: one item per Copilot CLI session (active, past or archived) on
+ * the same host. Accepting an item inserts an inline `#session:<title>` reference,
  * which uses the workbench's session-reference attachment path to provide the
  * session's event log independently of the prompt or skill being used.
  */
@@ -53,6 +56,9 @@ export class SessionReferenceCompletions extends Disposable {
 		private readonly _getSession: () => ISession | undefined,
 		@ILanguageFeaturesService languageFeaturesService: ILanguageFeaturesService,
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
+		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
+		@ICopilotHomeService private readonly _copilotHomeService: ICopilotHomeService,
+		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
 	) {
 		super();
 		const inputModel = this._widget.inputEditor.getModel();
@@ -64,8 +70,7 @@ export class SessionReferenceCompletions extends Disposable {
 			triggerCharacters: [VARIABLE_LEADER],
 			provideCompletionItems: (model: ITextModel, position: Position): CompletionList | null => {
 				const sessionResource = this._getSession()?.resource;
-				// Only Copilot CLI sessions have an event log the skill can read.
-				if (model !== this._widget.inputEditor.getModel() || !sessionResource || getCopilotCliSessionRawId(sessionResource) === undefined) {
+				if (model !== this._widget.inputEditor.getModel() || !canReferenceSessions(sessionResource, this._connectionsService)) {
 					return null;
 				}
 				const varWord = getWordAtText(position.column, VARIABLE_WORD_PATTERN, model.getLineContent(position.lineNumber), 0);
@@ -88,14 +93,9 @@ export class SessionReferenceCompletions extends Disposable {
 	}
 
 	private _getSessionItems(currentResource: URI, range: { readonly insert: Range; readonly replace: Range }): CompletionItem[] {
-		// Each host has its own resource scheme, and the skill can only read the
-		// event logs on the host it runs on.
-		const sessions = this._sessionsManagementService.getSessions()
-			.map(session => ({ session, rawId: getCopilotCliSessionRawId(session.resource) }))
-			.filter((entry): entry is { session: ISession; rawId: string } => entry.rawId !== undefined && entry.session.resource.scheme === currentResource.scheme)
-			.sort((a, b) => b.session.updatedAt.get().getTime() - a.session.updatedAt.get().getTime());
+		const sessions = getReferenceableSessions(currentResource, this._sessionsManagementService, this._connectionsService, this._copilotHomeService, this._remoteAgentHostService);
 
-		return sessions.map(({ session }, index): CompletionItem => {
+		return sessions.map((session, index): CompletionItem => {
 			// One line, so the inline reference stays on one line.
 			const title = session.title.get().replace(/\s+/g, ' ').trim() || localize('untitledSession', "Untitled session");
 			const date = session.updatedAt.get().toLocaleString();
