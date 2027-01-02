@@ -10,6 +10,7 @@ import { $, addDisposableListener, EventHelper, EventLike, EventType, getWindow,
 import { StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEvent.js';
 import { BaseActionViewItem, IActionViewItemOptions } from '../../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { createPixelSpinner } from '../../../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
+import { IToolBarOptions, ToolBar } from '../../../../../../base/browser/ui/toolbar/toolbar.js';
 import { Action, IAction } from '../../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
@@ -22,13 +23,13 @@ import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../../nls.js';
 import { IActionViewItemService } from '../../../../../../platform/actions/browser/actionViewItemService.js';
-import { HiddenItemStrategy, IWorkbenchToolBarOptions, WorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
 import { Action2, IMenuService, MenuId, MenuItemAction, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { getAgentHostChatId, isAhpChatChannel } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IAgentRuntimeModelConfiguration } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
 import { getReasoningEffortLabel } from '../../../../../../platform/agentHost/common/reasoningEffort.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IMarkdownRendererService } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
@@ -93,16 +94,17 @@ export interface ISubagentActivity {
 export type SubagentPillContext = Omit<IOpenSubagentChatContext, 'chatResource' | 'isChatAvailable'>;
 
 export class SubagentChatToolbar extends Disposable {
-	private readonly toolbar: WorkbenchToolBar;
+	private readonly toolbar: ToolBar;
 	private context: SubagentPillContext | undefined;
 
 	constructor(
 		container: HTMLElement,
-		actionViewItemProvider: IWorkbenchToolBarOptions['actionViewItemProvider'],
+		actionViewItemProvider: IToolBarOptions['actionViewItemProvider'],
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IActionViewItemService actionViewItemService: IActionViewItemService,
 		@IMenuService menuService: IMenuService,
 		@IContextKeyService contextKeyService: IContextKeyService,
+		@IContextMenuService contextMenuService: IContextMenuService,
 		@ICommandService commandService: ICommandService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 	) {
@@ -118,8 +120,9 @@ export class SubagentChatToolbar extends Disposable {
 			false,
 			context => commandService.executeCommand(CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, context),
 		));
-		this.toolbar = this._register(instantiationService.createInstance(WorkbenchToolBar, container, {
-			hiddenItemStrategy: HiddenItemStrategy.Ignore,
+		this.toolbar = this._register(new ToolBar(container, contextMenuService, {
+			// Let the chat response handle right-click instead of offering customization for a single pill.
+			allowContextMenu: true,
 			actionViewItemProvider: actionViewItemProvider ?? ((item, options) => actionViewItemService.lookUp(MenuId.ChatSubagentContent, CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID)?.(item, options, instantiationService, getWindow(container).vscodeWindowId)
 				?? instantiationService.createInstance(OpenSubagentChatActionViewItem, undefined, item, options, !environmentService.isSessionsWindow && !ChatContextKeys.inSessionsChat.getValue(contextKeyService))),
 		}));
