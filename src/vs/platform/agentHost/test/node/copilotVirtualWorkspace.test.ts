@@ -5,8 +5,10 @@
 
 import assert from 'assert';
 import type { ToolResultObject } from '@microsoft/copilot-sdk';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
+import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileService } from '../../../files/common/fileService.js';
 import { FileSystemProviderCapabilities } from '../../../files/common/files.js';
@@ -178,6 +180,37 @@ suite('Copilot virtual workspace', () => {
 			{ resultType: 'success', textResultForLlm: `${root}/src/a.ts:1:Hello world\nResults truncated.` },
 		]);
 	});
+
+	test('a slow virtual read returns partial grep results and stops the scan', () => runWithFakedTimers({}, async () => {
+		const root = fs.pathMapper.rootSdkPath;
+		const paths = ['a.ts', 'b.ts', 'c.ts'].map(file => `${root}/${file}`);
+		for (const path of paths) {
+			await fs.writeFile(path, 'match');
+		}
+		const readFileBytes = fs.readFileBytes.bind(fs);
+		const slowReadFinished = new DeferredPromise<void>();
+		const reads: string[] = [];
+		fs.readFileBytes = async path => {
+			reads.push(path);
+			if (path === paths[1]) {
+				await timeout(60_000);
+				void slowReadFinished.complete();
+			}
+			return readFileBytes(path);
+		};
+
+		const [grep] = createCopilotVirtualSearchTools(fs);
+		const invoke = { sessionId: 'session', toolCallId: 'tool', toolName: 'grep', arguments: {} };
+		const result = await grep.handler!({ pattern: 'match' }, invoke);
+		assert.strictEqual(slowReadFinished.isSettled, false);
+		assert.deepStrictEqual(result, {
+			resultType: 'success',
+			textResultForLlm: `${paths[0]}\nSearch timed out. Results are incomplete. Narrow the search paths or file glob and try again.`,
+		});
+		await slowReadFinished.p;
+		await timeout(0);
+		assert.deepStrictEqual(reads, paths.slice(0, 2));
+	}));
 
 	test('search honors cancellation and confines explicit paths to the workspace', async () => {
 		const [, glob] = createCopilotVirtualSearchTools(fs);

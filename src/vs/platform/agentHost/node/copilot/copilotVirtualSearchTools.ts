@@ -4,9 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { Tool, ToolResultObject } from '@microsoft/copilot-sdk';
+import { disposableTimeout, raceCancellation } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
-import { getErrorMessage } from '../../../../base/common/errors.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationError, getErrorMessage } from '../../../../base/common/errors.js';
 import { parse } from '../../../../base/common/glob.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { posix } from '../../../../base/common/path.js';
 import type { CopilotVirtualSessionFs } from './copilotVirtualSessionFs.js';
 
@@ -31,6 +34,7 @@ interface IVirtualGrepArgs extends IVirtualGlobArgs {
 const maxResults = 200;
 const maxEntries = 10000;
 const maxFileSize = 1024 * 1024;
+const searchTimeoutMs = 30_000;
 const maxLineLength = 2000;
 const pathsSchema = {
 	anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
@@ -50,11 +54,15 @@ export function createCopilotVirtualSearchTools(fileSystem: CopilotVirtualSessio
 		}
 	};
 
-	const search = async (args: IVirtualGlobArgs, grep: IVirtualGrepArgs | undefined, signal: AbortSignal | undefined): Promise<string> => {
+	const collectResults = async (args: IVirtualGlobArgs, grep: IVirtualGrepArgs | undefined, results: string[], token: CancellationToken): Promise<boolean> => {
+		const checkCancellation = () => {
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
+		};
 		const inputPaths = typeof args.paths === 'string' ? [args.paths] : args.paths ?? [mapper.rootSdkPath];
 		const pending: { path: string; type?: 'file' | 'directory' }[] = inputPaths.map(path => ({ path: mapper.toSdkPath(mapper.toUri(posix.resolve(mapper.rootSdkPath, path))) }));
 		const visited = new Set<string>();
-		const results: string[] = [];
 		// Known limitation: a model-supplied pattern can backtrack catastrophically, and a running
 		// match cannot observe cancellation, so it can block the agent host. A non-backtracking
 		// matcher or a worker with a timeout would remove this risk.
@@ -66,7 +74,7 @@ export function createCopilotVirtualSearchTools(fileSystem: CopilotVirtualSessio
 		let truncated = false;
 
 		while (pending.length > 0 && results.length < limit) {
-			signal?.throwIfAborted();
+			checkCancellation();
 			const entry = pending.pop()!;
 			const { path } = entry;
 			if (visited.has(path)) {
@@ -86,9 +94,10 @@ export function createCopilotVirtualSearchTools(fileSystem: CopilotVirtualSessio
 				const stat = await fileSystem.stat(path);
 				type = stat.isDirectory ? 'directory' : stat.isFile ? 'file' : undefined;
 			}
-			signal?.throwIfAborted();
+			checkCancellation();
 			if (type === 'directory') {
 				const children = await fileSystem.readdirWithTypes(path);
+				checkCancellation();
 				children.sort((a, b) => a.name.localeCompare(b.name));
 				for (const child of children.reverse()) {
 					if (pending.length + entries >= maxEntries) {
@@ -106,11 +115,13 @@ export function createCopilotVirtualSearchTools(fileSystem: CopilotVirtualSessio
 				results.push(path);
 				continue;
 			}
-			if ((await fileSystem.stat(path)).size > maxFileSize) {
+			const stat = await fileSystem.stat(path);
+			checkCancellation();
+			if (stat.size > maxFileSize) {
 				continue;
 			}
 			const bytes = await fileSystem.readFileBytes(path);
-			signal?.throwIfAborted();
+			checkCancellation();
 			if (bytes.length > maxFileSize || bytes.includes(0)) {
 				continue;
 			}
@@ -121,7 +132,7 @@ export function createCopilotVirtualSearchTools(fileSystem: CopilotVirtualSessio
 				let offset = 0;
 				let first = 0;
 				for (const match of text.matchAll(pattern)) {
-					signal?.throwIfAborted();
+					checkCancellation();
 					first += text.slice(offset, match.index).split('\n').length - 1;
 					const last = first + match[0].split('\n').length - 1;
 					for (let line = first; line <= last; line++) {
@@ -132,7 +143,7 @@ export function createCopilotVirtualSearchTools(fileSystem: CopilotVirtualSessio
 				}
 			} else {
 				for (let line = 0; line < lines.length; line++) {
-					signal?.throwIfAborted();
+					checkCancellation();
 					if (pattern.test(lines[line])) {
 						matchingLines.add(line);
 					}
@@ -168,8 +179,25 @@ export function createCopilotVirtualSearchTools(fileSystem: CopilotVirtualSessio
 				}
 			}
 		}
-		truncated ||= pending.length > 0;
-		return `${results.join('\n') || 'No matches found.'}${truncated ? '\nResults truncated.' : ''}`;
+		return truncated || pending.length > 0;
+	};
+
+	const search = async (args: IVirtualGlobArgs, grep: IVirtualGrepArgs | undefined, signal: AbortSignal | undefined): Promise<string> => {
+		signal?.throwIfAborted();
+		const lifetime = new DisposableStore();
+		const cancellation = lifetime.add(new CancellationTokenSource(signal && CancellationToken.fromAbortSignal(signal, lifetime)));
+		disposableTimeout(() => cancellation.cancel(), searchTimeoutMs, lifetime);
+		const results: string[] = [];
+		try {
+			const truncated = await raceCancellation(collectResults(args, grep, results, cancellation.token), cancellation.token);
+			signal?.throwIfAborted();
+			if (truncated === undefined) {
+				return [...results, 'Search timed out. Results are incomplete. Narrow the search paths or file glob and try again.'].join('\n');
+			}
+			return `${results.join('\n') || 'No matches found.'}${truncated ? '\nResults truncated.' : ''}`;
+		} finally {
+			lifetime.dispose();
+		}
 	};
 
 	return [{
