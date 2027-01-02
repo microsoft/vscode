@@ -6,7 +6,7 @@
 import { DisposableStore } from '../../../util/vs/base/common/lifecycle';
 import { CopilotToken } from '../../authentication/common/copilotToken';
 import { ICopilotTokenStore } from '../../authentication/common/copilotTokenStore';
-import { IMSFTTelemetrySender, ITelemetrySender, TelemetryEventMeasurements, TelemetryEventProperties } from './telemetry';
+import { createTrackingIdGetter, IMSFTTelemetrySender, ITelemetrySender, TelemetryEventMeasurements, TelemetryEventProperties } from './telemetry';
 
 // This type aims to mirror the `TelemetryReporter` exposed by `@vscode/extension-telemetry`
 // It has a few more methods than just the base sender
@@ -19,7 +19,7 @@ export class BaseMsftTelemetrySender implements IMSFTTelemetrySender {
 
 	protected readonly _disposables: DisposableStore = new DisposableStore();
 	private _sku: string | undefined;
-	private _tid: string | undefined;
+	private readonly _getTrackingId: () => string | undefined;
 	private _isInternal: boolean = false;
 
 	constructor(
@@ -27,6 +27,8 @@ export class BaseMsftTelemetrySender implements IMSFTTelemetrySender {
 		createTelemetryReporter: (internal: boolean) => ITelemetryReporter
 	) {
 		this._externalTelemetryReporter = createTelemetryReporter(false);
+		// Shared with the GitHub senders and the exposure logger; keeps the last known tid while the token is unavailable.
+		this._getTrackingId = createTrackingIdGetter(copilotTokenStore);
 		this.processToken(copilotTokenStore.copilotToken);
 		this._disposables.add(copilotTokenStore.onDidStoreUpdate(() => this.processToken(copilotTokenStore.copilotToken)));
 	}
@@ -47,7 +49,7 @@ export class BaseMsftTelemetrySender implements IMSFTTelemetrySender {
 		// __GDPR__COMMON__ "common.tid" : { "endPoint": "GoogleAnalyticsId", "classification": "EndUserPseudonymizedInformation", "purpose": "BusinessInsight" }
 		// __GDPR__COMMON__ "common.sku" : { "classification": "SystemMetaData", "purpose": "FeatureInsight" }
 		// __GDPR__COMMON__ "common.internal" : { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true }
-		properties = { ...properties, 'common.tid': this._tid ?? '', 'common.sku': this._sku ?? 'undefined' };
+		properties = { ...properties, 'common.tid': this._getTrackingId() ?? '', 'common.sku': this._sku ?? 'undefined' };
 		if (this._isInternal) {
 			measurements = { ...measurements, 'common.internal': 1 };
 		}
@@ -64,7 +66,7 @@ export class BaseMsftTelemetrySender implements IMSFTTelemetrySender {
 		// __GDPR__COMMON__ "common.tid" : { "endPoint": "GoogleAnalyticsId", "classification": "EndUserPseudonymizedInformation", "purpose": "BusinessInsight" }
 		// __GDPR__COMMON__ "common.sku" : { "classification": "SystemMetaData", "purpose": "FeatureInsight" }
 		// __GDPR__COMMON__ "common.internal" : { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true }
-		properties = { ...properties, 'common.tid': this._tid ?? '', 'common.sku': this._sku ?? 'undefined' };
+		properties = { ...properties, 'common.tid': this._getTrackingId() ?? '', 'common.sku': this._sku ?? 'undefined' };
 		if (this._isInternal) {
 			measurements = { ...measurements, 'common.internal': 1 };
 		}
@@ -76,11 +78,6 @@ export class BaseMsftTelemetrySender implements IMSFTTelemetrySender {
 	}
 
 	private processToken(token: CopilotToken | undefined) {
-		// Only update tid if we have a new valid value - preserve last known tid for error telemetry where token may be undefined
-		const newTid = token?.getTokenValue('tid');
-		if (newTid) {
-			this._tid = newTid;
-		}
 		this._sku = token?.sku;
 		this._isInternal = !!token?.isInternal;
 	}

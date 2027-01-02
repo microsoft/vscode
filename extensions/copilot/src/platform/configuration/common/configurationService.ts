@@ -21,7 +21,7 @@ import { DuplicateAdditionsMode, EarlyDivergenceCancellationMode, LANGUAGE_CONTE
 import { ResponseProcessor } from '../../inlineEdits/common/responseProcessor';
 import { FetcherId } from '../../networking/common/fetcherService';
 import { AlternativeNotebookFormat } from '../../notebook/common/alternativeContentFormat';
-import { IExperimentationService } from '../../telemetry/common/nullExperimentationService';
+import { IExperimentationService, isExposureReportingExperimentationService } from '../../telemetry/common/nullExperimentationService';
 import { IValidator, vBoolean, vEnum, vNumber, vString } from './validator';
 
 export const CopilotConfigPrefix = 'github.copilot';
@@ -310,38 +310,39 @@ export abstract class AbstractConfigurationService extends Disposable implements
 	 * ever been published as, or `undefined` when no experiment assigns it.
 	 */
 	protected _getExperimentTreatment<T extends ExperimentBasedConfigType>(key: ExperimentBasedConfig<T>, experimentationService: IExperimentationService): T | undefined {
+		const names: string[] = [];
 		if (key.experimentName) {
-			const expValue = experimentationService.getTreatmentVariable<Exclude<T, undefined>>(key.experimentName);
-			if (expValue !== undefined) {
-				return expValue;
-			}
+			names.push(key.experimentName);
 		}
-
 		// This is the pattern we've been using for a while now. We need to maintain it for older experiments.
-		const expValue = experimentationService.getTreatmentVariable<Exclude<T, undefined>>(`copilotchat.config.${key.id}`);
-		if (expValue !== undefined) {
-			return expValue;
-		}
-
+		names.push(`copilotchat.config.${key.id}`);
 		// This is the pattern vscode uses for settings using the `onExp` tag. But vscode only supports it for
 		// settings defined in package.json, so this is why we're also reading the value from exp here.
-		const expValue2 = experimentationService.getTreatmentVariable<Exclude<T, undefined>>(`config.${key.fullyQualifiedId}`);
-		if (expValue2 !== undefined) {
-			return expValue2;
-		}
-
+		names.push(`config.${key.fullyQualifiedId}`);
 		if (key.fullyQualifiedOldId) {
-			const oldExpValue = experimentationService.getTreatmentVariable<Exclude<T, undefined>>(`copilotchat.config.${key.oldId}`);
-			if (oldExpValue !== undefined) {
-				return oldExpValue;
-			}
-
-			const oldExpValue2 = experimentationService.getTreatmentVariable<Exclude<T, undefined>>(`config.${key.fullyQualifiedOldId}`);
-			if (oldExpValue2 !== undefined) {
-				return oldExpValue2;
-			}
+			names.push(`copilotchat.config.${key.oldId}`, `config.${key.fullyQualifiedOldId}`);
 		}
 
+		if (!isExposureReportingExperimentationService(experimentationService)) {
+			for (const name of names) {
+				const value = experimentationService.getTreatmentVariable<Exclude<T, undefined>>(name);
+				if (value !== undefined) {
+					return value;
+				}
+			}
+			return undefined;
+		}
+
+		// One exposure per setting, so both arms report the same name: the one that assigned it, else the first name.
+		const report = experimentationService.createExposureReporter();
+		for (const name of names) {
+			const value = experimentationService.peekTreatmentVariable<Exclude<T, undefined>>(name);
+			if (value !== undefined) {
+				report(name, value);
+				return value;
+			}
+		}
+		report(names[0], undefined);
 		return undefined;
 	}
 
