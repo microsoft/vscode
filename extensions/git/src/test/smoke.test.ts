@@ -745,6 +745,7 @@ suite('git smoke test', function () {
 			}
 
 			sandbox.stub(repository, 'whenIdleAndFocused').resolves();
+			sandbox.stub(repository, 'isIdleAndFocused').returns(true);
 			sandbox.stub(repository, 'fetchDefault').callsFake(async () => {
 				changesAtFetch.resolve(repository.workingTreeChanges.map(r => path.basename(r.resourceUri.fsPath)));
 			});

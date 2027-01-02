@@ -5,9 +5,9 @@
 
 import { workspace, WorkspaceFoldersChangeEvent, Uri, window, Event, EventEmitter, QuickPickItem, Disposable, SourceControl, SourceControlResourceGroup, TextEditor, Memento, commands, LogOutputChannel, l10n, ProgressLocation, WorkspaceFolder, ThemeIcon, ResourceTrustRequestOptions, ConfigurationChangeEvent } from 'vscode';
 import TelemetryReporter from '@vscode/extension-telemetry';
-import { IRepositoryResolver, Repository, RepositoryState } from './repository';
+import { IBackgroundLimiters, IRepositoryResolver, Repository, RepositoryState } from './repository';
 import { memoize, sequentialize, debounce } from './decorators';
-import { dispose, anyEvent, filterEvent, isDescendant, Limiter, pathEquals, toDisposable, eventToPromise } from './util';
+import { dispose, anyEvent, filterEvent, isDescendant, pathEquals, PriorityLimiter, toDisposable, eventToPromise } from './util';
 import { Git } from './git';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -216,7 +216,7 @@ class UnsafeRepositoriesManager {
 	}
 }
 
-export class Model implements IRepositoryResolver, IBranchProtectionProviderRegistry, IRemoteSourcePublisherRegistry, IPostCommitCommandsProviderRegistry, IPushErrorHandlerRegistry, ISourceControlHistoryItemDetailsProviderRegistry {
+export class Model implements IRepositoryResolver, IBackgroundLimiters, IBranchProtectionProviderRegistry, IRemoteSourcePublisherRegistry, IPostCommitCommandsProviderRegistry, IPushErrorHandlerRegistry, ISourceControlHistoryItemDetailsProviderRegistry {
 
 	private _onDidOpenRepository = new EventEmitter<Repository>();
 	readonly onDidOpenRepository: Event<Repository> = this._onDidOpenRepository.event;
@@ -333,8 +333,11 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		return this._repositoryCache;
 	}
 
-	// Throttle initial repository.status() across repositories to avoid starving the ext host (#318279).
-	private readonly _initialStatusLimiter = new Limiter<void>(5);
+	// Many repositories can become outdated at once, for example when the window gets the focus after a script updated
+	// all of them. Limit the background work across repositories to avoid starving the ext host (#318279). Fetch has its
+	// own limit, so that slow remotes do not delay `git status`.
+	readonly backgroundStatusLimiter = new PriorityLimiter<Repository>(5, () => this.getActiveRepositories());
+	readonly backgroundFetchLimiter = new PriorityLimiter<Repository>(5, () => this.getActiveRepositories());
 
 	private disposables: Disposable[] = [];
 
@@ -795,7 +798,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			this.logger.info(`[Model][openRepository] Opened repository (kind): ${gitRepository.kind}`);
 
 			// Do not await this, we want SCM to know about the repo asap.
-			this._initialStatusLimiter.queue(() => repository.status()).then(() => {
+			this.backgroundStatusLimiter.queue(repository, () => repository.status()).then(() => {
 				this._repositoryCache.update(repository.remotes, [], repository.root);
 			});
 
@@ -1073,6 +1076,18 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	getRepository(hint: SourceControl | SourceControlResourceGroup | Uri | string): Repository | undefined {
 		const liveRepository = this.getOpenRepository(hint);
 		return liveRepository && liveRepository.repository;
+	}
+
+	/**
+	 * The repositories that the user works with: the one of the active editor, and the one that is selected in the
+	 * Source Control view.
+	 */
+	private getActiveRepositories(): Repository[] {
+		const activeEditor = window.activeTextEditor;
+		return [
+			activeEditor && this.getRepository(activeEditor.document.uri),
+			this.repositories.find(repository => repository.sourceControl.sourceControl.selected)
+		].filter(repository => !!repository) as Repository[];
 	}
 
 	private async getRepositoryExact(repoPath: string): Promise<Repository | undefined> {
