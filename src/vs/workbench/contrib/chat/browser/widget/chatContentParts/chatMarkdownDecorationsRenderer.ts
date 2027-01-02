@@ -36,7 +36,9 @@ import { ChatAgentHover, getChatAgentHoverOptions } from '../chatAgentHover.js';
 import { IChatMarkdownAnchorService } from './chatMarkdownAnchorService.js';
 import { InlineAnchorWidget, renderFileAnchor } from './chatInlineAnchorWidget.js';
 import { ChatRichLinkDecorator } from './chatRichLink.js';
-import { AgentHostCompletionReferenceKind, getAgentHostCompletionReferenceKindFromValue } from '../../../common/attachments/chatVariableEntries.js';
+import { AgentHostCompletionReferenceKind, getAgentHostCompletionReferenceKindFromValue, IChatRequestVariableEntry, PromptFileVariableKind } from '../../../common/attachments/chatVariableEntries.js';
+import { localChatSessionType } from '../../../common/chatSessionsService.js';
+import { getChatSessionType } from '../../../common/model/chatUri.js';
 
 /** For rendering slash commands, variables */
 const decorationRefUrl = `http://_vscodedecoration_`;
@@ -121,12 +123,16 @@ export class ChatMarkdownDecorationsRenderer extends Disposable {
 	 * @param inlineAttachmentParts The indices of the parts whose attachments are
 	 * shown as pills inline with the text, by a {@link ChatInlineAttachmentRenderer}.
 	 */
-	convertParsedRequestToMarkdown(sessionResource: URI, parsedRequest: IParsedChatRequest, inlineAttachmentParts?: ReadonlySet<number>): MarkdownString {
+	convertParsedRequestToMarkdown(sessionResource: URI, parsedRequest: IParsedChatRequest, inlineAttachmentParts?: ReadonlySet<number>, requestContext?: readonly IChatRequestVariableEntry[]): MarkdownString {
 		const markdown = new MarkdownString();
 		let result = '';
 		parsedRequest.parts.forEach((part, index) => {
 			if (part instanceof ChatRequestTextPart) {
 				result += part.text;
+			} else if (part instanceof ChatRequestSlashPromptPart && getChatSessionType(sessionResource) === localChatSessionType
+				&& !requestContext?.some(entry => entry.kind === 'promptFile' && entry.id.startsWith(PromptFileVariableKind.PromptFile))) {
+				// The parser accepts syntactic candidates; only an applied local prompt has a prompt file attachment.
+				result += escapeMarkdownSyntaxTokens(escape(part.text));
 			} else if (part instanceof ChatRequestAgentPart) {
 				result += this.instantiationService.invokeFunction(accessor => agentToMarkdown(part.agent, sessionResource, false, accessor));
 			} else {
