@@ -245,6 +245,24 @@ suite('AgentHostGitService - getRepositoryRoot (real git)', () => {
 		});
 	});
 
+	(hasGit ? test : test.skip)('skips session git probes after a cached checkout is deleted externally', async () => {
+		const directory = URI.file(join(tmpRoot, 'checkout'));
+		mkdirSync(directory.fsPath);
+		const root = initRepository(directory.fsPath);
+		assert.strictEqual((await service.getRepositoryRoot(directory))?.fsPath, root);
+		await rmDirWithRetry(directory.fsPath);
+
+		logService.commands.length = 0;
+		assert.strictEqual(await service.getSessionGitState(directory), undefined);
+		assert.strictEqual(await service.getSessionGitState(directory), undefined);
+		assert.deepStrictEqual(logService.commands.filter(command => command.startsWith('[agentHostGitService] > git ')), []);
+		assert.strictEqual(service.hasGitRoot(directory).get(), undefined);
+
+		mkdirSync(directory.fsPath);
+		initRepository(directory.fsPath);
+		assert.strictEqual((await service.getRepositoryRoot(directory))?.fsPath, root);
+	});
+
 	(hasGit ? test : test.skip)('treats a path below a regular file as missing', async () => {
 		writeFileSync(join(tmpRoot, 'file'), '');
 		const root = await service.getRepositoryRoot(URI.file(join(tmpRoot, 'file', 'nested')), { refreshIfNone: true });
