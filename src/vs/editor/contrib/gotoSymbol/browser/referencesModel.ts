@@ -101,6 +101,7 @@ export class FileReferences implements IDisposable {
 	readonly children: OneReference[] = [];
 
 	private _previews = new ResourceMap<FilePreview>();
+	private _isDisposed = false;
 
 	constructor(
 		readonly parent: ReferencesModel,
@@ -108,6 +109,7 @@ export class FileReferences implements IDisposable {
 	) { }
 
 	dispose(): void {
+		this._isDisposed = true;
 		dispose(this._previews.values());
 		this._previews.clear();
 	}
@@ -135,6 +137,10 @@ export class FileReferences implements IDisposable {
 			}
 			try {
 				const ref = await textModelResolverService.createModelReference(child.uri);
+				if (this._isDisposed) {
+					ref.dispose();
+					return this;
+				}
 				this._previews.set(child.uri, new FilePreview(ref));
 			} catch (err) {
 				onUnexpectedError(err);

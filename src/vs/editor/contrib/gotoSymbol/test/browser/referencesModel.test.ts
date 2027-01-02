@@ -5,9 +5,11 @@
 
 import assert from 'assert';
 import { URI } from '../../../../../base/common/uri.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Position } from '../../../../common/core/position.js';
 import { Range } from '../../../../common/core/range.js';
+import { IResolvedTextEditorModel, ITextModelService } from '../../../../common/services/resolverService.js';
 import { ReferencesModel } from '../../browser/referencesModel.js';
 
 suite('references', function () {
@@ -37,6 +39,21 @@ suite('references', function () {
 
 		ref = model.nearestReference(URI.file('/out/obj/can2222'), new Position(1, 1));
 		assert.strictEqual(ref!.uri.path, '/out/obj/can2');
+	});
+
+	test('releases a text model that loads after the references are disposed', async () => {
+		let disposeCount = 0;
+		const textModelService = new class extends mock<ITextModelService>() {
+			override async createModelReference() {
+				return { object: new class extends mock<IResolvedTextEditorModel>() { }, dispose: () => disposeCount++ };
+			}
+		};
+		const model = new ReferencesModel([{ uri: URI.file('/src/can'), range: new Range(1, 1, 1, 1) }], 'FOO');
+		const resolved = model.groups[0].resolve(textModelService);
+		model.dispose();
+		await resolved;
+
+		assert.strictEqual(disposeCount, 1);
 	});
 
 });
