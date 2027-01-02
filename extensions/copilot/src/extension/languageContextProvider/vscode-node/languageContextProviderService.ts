@@ -4,9 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { type CancellationToken, languages, type TextDocument, type Disposable as VscodeDisposable } from 'vscode';
+import { ConfigKey, IConfigurationService } from '../../../platform/configuration/common/configurationService';
 import { Copilot } from '../../../platform/inlineCompletions/common/api';
 import { ILanguageContextProviderService, ProviderTarget } from '../../../platform/languageContextProvider/common/languageContextProviderService';
-import { ContextItem, ContextKind, KnownSources, SnippetContext, TraitContext } from '../../../platform/languageServer/common/languageContextService';
+import { ContextItem, ContextKind, DiagnosticBagContext, KnownSources, SnippetContext, TraitContext } from '../../../platform/languageServer/common/languageContextService';
+import { IExperimentationService } from '../../../platform/telemetry/common/nullExperimentationService';
 import { filterMap } from '../../../util/common/arrays';
 import { AsyncIterableObject } from '../../../util/vs/base/common/async';
 import { Disposable, toDisposable } from '../../../util/vs/base/common/lifecycle';
@@ -16,6 +18,13 @@ export class LanguageContextProviderService extends Disposable implements ILangu
 	_serviceBrand: undefined;
 
 	private providers: { provider: Copilot.ContextProvider<Copilot.SupportedContextItem>; targets: ProviderTarget[] }[] = [];
+
+	constructor(
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IExperimentationService private readonly experimentationService: IExperimentationService,
+	) {
+		super();
+	}
 
 	public registerContextProvider<T extends Copilot.SupportedContextItem>(provider: Copilot.ContextProvider<T>, targets: ProviderTarget[]): VscodeDisposable {
 		if (targets.length === 0) {
@@ -36,7 +45,17 @@ export class LanguageContextProviderService extends Disposable implements ILangu
 	}
 
 	public getContextProviders(doc: TextDocument, target: ProviderTarget): Copilot.ContextProvider<Copilot.SupportedContextItem>[] {
-		return this.getAllProviders([target]).filter(provider => languages.match(provider.selector, doc));
+		let additionalNesProviderIds: string[] = [];
+		if (target === ProviderTarget.NES) {
+			// NES can also use registered providers named in additionalProviderIds, regardless of their original targets.
+			const configuredIds = this.configurationService.getExperimentBasedConfig(ConfigKey.TeamInternal.InlineEditsXtabLanguageContextAdditionalProviderIds, this.experimentationService);
+			additionalNesProviderIds = configuredIds.split(',').map(id => id.trim()).filter(Boolean);
+		}
+
+		return this.providers
+			.filter(({ provider, targets }) => targets.includes(target) || additionalNesProviderIds.includes(provider.id))
+			.map(({ provider }) => provider)
+			.filter(provider => languages.match(provider.selector, doc));
 	}
 
 	public override dispose(): void {
@@ -76,12 +95,20 @@ export class LanguageContextProviderService extends Disposable implements ILangu
 	}
 
 	private static convertCopilotContextItem(item: Copilot.SupportedContextItem): ContextItem {
-		const isSnippet = item && typeof item === 'object' && (item as any).uri !== undefined;
-		if (isSnippet) {
+		const priority = LanguageContextProviderService.convertImportanceToPriority(item.importance);
+		if ('values' in item) {
+			const ctx = item as Copilot.DiagnosticBag;
+			return {
+				kind: ContextKind.DiagnosticBag,
+				priority,
+				uri: ctx.uri,
+				values: ctx.values,
+			} satisfies DiagnosticBagContext;
+		} else if ('uri' in item) {
 			const ctx = item as Copilot.CodeSnippet;
 			return {
 				kind: ContextKind.Snippet,
-				priority: LanguageContextProviderService.convertImportanceToPriority(ctx.importance),
+				priority,
 				uri: URI.parse(ctx.uri),
 				value: ctx.value,
 				additionalUris: ctx.additionalUris?.map(uri => URI.parse(uri)),
@@ -90,7 +117,7 @@ export class LanguageContextProviderService extends Disposable implements ILangu
 			const ctx = item as Copilot.Trait;
 			return {
 				kind: ContextKind.Trait,
-				priority: LanguageContextProviderService.convertImportanceToPriority(ctx.importance),
+				priority,
 				name: ctx.name,
 				value: ctx.value,
 			} satisfies TraitContext;
