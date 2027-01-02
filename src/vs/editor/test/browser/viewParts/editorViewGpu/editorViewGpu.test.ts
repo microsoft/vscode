@@ -4,8 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { registerTestIframe } from '../../../../../base/test/browser/testWindow.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -15,6 +18,7 @@ import { editorViewFontSmoothing, EditorViewGpu, inlineDecorationMouseCursors } 
 import { EditorViewDecorationResolver } from '../../../../browser/viewParts/editorViewGpu/editorViewDecorations.js';
 import { EditorView, EditorViewModule } from '../../../../browser/viewParts/editorViewGpu/editorViewTypes.js';
 import { Range } from '../../../../common/core/range.js';
+import { ViewScrollChangedEvent } from '../../../../common/viewEvents.js';
 import { InlineDecoration, InlineDecorationType } from '../../../../common/viewModel/inlineDecorations.js';
 import { ViewContext } from '../../../../common/viewModel/viewContext.js';
 import { createTextModel } from '../../../common/testTextModel.js';
@@ -24,14 +28,14 @@ import { createTestCodeEditor } from '../../testCodeEditor.js';
 suite('EditorViewGpu', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function createGpu(backend: string, outerWidth: number, outerHeight: number) {
+	async function createGpu(backend: string, outerWidth: number, outerHeight: number, root = mainWindow.document.createElement('div'), beforeLoad?: () => void) {
 		const editor = store.add(createTestCodeEditor(store.add(createTextModel('hello'))));
 		const configuration = store.add(new TestConfiguration({ envConfig: { outerWidth, outerHeight } }));
 		const context = new ViewContext(configuration, new TestColorTheme(), editor.getViewModel()!);
-		const root = mainWindow.document.createElement('div');
 		const initialized = new DeferredPromise<void>();
 		const calls: string[] = [];
 		const failures: unknown[] = [];
+		let loseRenderer: () => void;
 		const renderer = upcastPartial<EditorView>({
 			backend,
 			setConfig() { },
@@ -44,9 +48,11 @@ suite('EditorViewGpu', () => {
 		});
 		const gpu = store.add(new class extends EditorViewGpu {
 			protected override async _loadEditorViewModule(): Promise<EditorViewModule> {
+				beforeLoad?.();
 				return {
 					EditorView: {
-						create: async (canvas, { width, height }) => {
+						create: async (canvas, { width, height, onRendererLost }) => {
+							loseRenderer = () => onRendererLost!('device lost');
 							calls.push(`create ${width}x${height}`);
 							canvas.width = width;
 							canvas.height = height;
@@ -63,8 +69,145 @@ suite('EditorViewGpu', () => {
 		}(context, root, root, new TestConfigurationService()));
 		store.add(gpu.onDidChangeReady(() => initialized.complete()));
 		await initialized.p;
-		return { gpu, renderer, calls, failures };
+		return { gpu, renderer, calls, failures, loseRenderer: loseRenderer! };
 	}
+
+	test('re-presents unchanged content on visibility restoration and stops listening on disposal', async () => {
+		const { gpu, renderer, calls } = await createGpu('Gl', 100, 100);
+		renderer.presentNextFrame = () => calls.push('force');
+		let state: DocumentVisibilityState = 'hidden';
+		const visibility = sinon.stub(mainWindow.document, 'visibilityState').get(() => state);
+		try {
+			calls.length = 0;
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			assert.deepStrictEqual(calls, []);
+			state = 'visible';
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			gpu.dispose();
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			assert.deepStrictEqual(calls, ['force', 'render', 'dispose']);
+		} finally {
+			visibility.restore();
+		}
+	});
+
+	test('retries an unavailable restored surface once without waiting for input', async () => {
+		const { renderer, calls } = await createGpu('BrowserWebGpu', 100, 100);
+		renderer.presentNextFrame = () => calls.push('force');
+		renderer.render = () => { calls.push('unavailable'); return false; };
+		const visibility = sinon.stub(mainWindow.document, 'visibilityState').get(() => 'visible');
+		try {
+			calls.length = 0;
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			assert.deepStrictEqual(calls, ['force', 'unavailable']);
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => mainWindow.requestAnimationFrame(() => resolve())));
+			assert.deepStrictEqual(calls, ['force', 'unavailable', 'force', 'unavailable']);
+		} finally {
+			visibility.restore();
+		}
+	});
+
+	test('keeps forcing frames after a restore until one shows', async () => {
+		const { gpu, renderer, calls } = await createGpu('BrowserWebGpu', 100, 100);
+		let available = false;
+		renderer.presentNextFrame = () => calls.push('force');
+		renderer.render = () => { calls.push(available ? 'render' : 'unavailable'); return available; };
+		const visibility = sinon.stub(mainWindow.document, 'visibilityState').get(() => 'visible');
+		try {
+			calls.length = 0;
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			available = true;
+			// An ordinary frame before the retry must reach the canvas as well, and then replaces the retry.
+			const frame = upcastPartial<RestrictedRenderingContext>({});
+			gpu.render(frame);
+			gpu.onScrollChanged(upcastPartial<ViewScrollChangedEvent>({ scrollLeftChanged: true }));
+			gpu.render(frame);
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => mainWindow.requestAnimationFrame(() => resolve())));
+			assert.deepStrictEqual(calls, ['force', 'unavailable', 'force', 'render', 'render']);
+		} finally {
+			visibility.restore();
+		}
+	});
+
+	test('tells the auxiliary surfaces to repaint when the window shows again', async () => {
+		const { gpu } = await createGpu('BrowserWebGpu', 100, 100);
+		const events: string[] = [];
+		store.add(gpu.onDidRestore(() => events.push('restore')));
+		store.add(gpu.minimapPainter.onDidChangeCanPaint(() => events.push('minimap')));
+		store.add(gpu.overviewRulerPainter.onDidChangeCanPaint(() => events.push('overviewRuler')));
+		let state: DocumentVisibilityState = 'hidden';
+		const visibility = sinon.stub(mainWindow.document, 'visibilityState').get(() => state);
+		try {
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			assert.deepStrictEqual(events, []);
+			state = 'visible';
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			assert.deepStrictEqual(events.sort(), ['minimap', 'overviewRuler', 'restore']);
+		} finally {
+			visibility.restore();
+		}
+	});
+
+	for (const attached of ['before construction', 'before the renderer loads']) {
+		test(`restores in the auxiliary window it was attached to ${attached}`, async () => {
+			const iframe = mainWindow.document.body.appendChild(mainWindow.document.createElement('iframe'));
+			store.add(toDisposable(() => iframe.remove()));
+			store.add(registerTestIframe(iframe));
+			const auxiliaryDocument = iframe.contentDocument!;
+			// As `AuxiliaryWindowService` does.
+			auxiliaryDocument.createElement = () => { throw new Error('Not allowed to create elements in child window'); };
+			const root = mainWindow.document.createElement('div');
+			const attach = () => { auxiliaryDocument.body.appendChild(root); };
+			if (attached === 'before construction') {
+				attach();
+			}
+			const { renderer, calls } = await createGpu('BrowserWebGpu', 100, 100, root, attach);
+			renderer.presentNextFrame = () => calls.push('force');
+			const mainVisibility = sinon.stub(mainWindow.document, 'visibilityState').get(() => 'visible');
+			const auxiliaryVisibility = sinon.stub(auxiliaryDocument, 'visibilityState').get(() => 'visible');
+			try {
+				calls.length = 0;
+				mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+				assert.deepStrictEqual(calls, []);
+				auxiliaryDocument.dispatchEvent(new mainWindow.Event('visibilitychange'));
+				assert.deepStrictEqual(calls, ['force', 'render']);
+			} finally {
+				mainVisibility.restore();
+				auxiliaryVisibility.restore();
+			}
+		});
+	}
+
+	test('waits for the latest renderer recovery before drawing again', async () => {
+		const { gpu, renderer, calls, loseRenderer } = await createGpu('BrowserWebGpu', 100, 100);
+		const first = new DeferredPromise<void>();
+		const last = new DeferredPromise<void>();
+		renderer.presentNextFrame = () => calls.push('force');
+		renderer.recoverRenderer = () => first.p;
+		calls.length = 0;
+		loseRenderer();
+		renderer.recoverRenderer = () => last.p;
+		loseRenderer();
+		await first.complete();
+		gpu.render(upcastPartial<RestrictedRenderingContext>({}));
+		assert.strictEqual(gpu.editorClassName, '');
+		assert.deepStrictEqual(calls, []);
+		await last.complete();
+		assert.ok(gpu.editorClassName);
+		assert.deepStrictEqual(calls, ['force', 'render']);
+	});
+
+	test('retires a renderer that cannot recover and falls back once', async () => {
+		const { gpu, renderer, calls, loseRenderer } = await createGpu('Gl', 100, 100);
+		const recovery = new DeferredPromise<void>();
+		renderer.recoverRenderer = () => recovery.p;
+		calls.length = 0;
+		loseRenderer();
+		await recovery.error(new Error('recovery failed'));
+		await Promise.resolve();
+		gpu.render(upcastPartial<RestrictedRenderingContext>({}));
+		assert.deepStrictEqual(calls, ['dispose', 'fallback']);
+	});
 
 	test('limits standalone creation and rejects oversized WebGL2 surfaces without limiting WebGPU', async () => {
 		const dpr = mainWindow.devicePixelRatio;
