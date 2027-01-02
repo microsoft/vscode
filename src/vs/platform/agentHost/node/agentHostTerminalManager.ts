@@ -955,6 +955,10 @@ export class AgentHostTerminalManager extends Disposable implements IAgentHostTe
 		}
 		const terminal = this._terminals.get(uri);
 		if (terminal) {
+			if (terminal.lifecycle.status !== TerminalLifecycleStatus.Exited) {
+				// Killing the process below no longer reports its exit, so tell clients that show the terminal.
+				this._stateManager.dispatchServerAction(uri, { type: ActionType.TerminalExited });
+			}
 			this._terminals.delete(uri);
 			terminal.store.dispose();
 			this._broadcastTerminalList();
