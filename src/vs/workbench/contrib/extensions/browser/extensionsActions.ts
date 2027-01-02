@@ -14,7 +14,8 @@ import { DisposableStore, disposeIfDisposable, MutableDisposable } from '../../.
 import { NotificationText } from '../../../../platform/notification/common/notificationMessage.js';
 import { IExtension, ExtensionState, IExtensionsWorkbenchService, IExtensionContainer, TOGGLE_IGNORE_EXTENSION_ACTION_ID, SELECT_INSTALL_VSIX_EXTENSION_COMMAND_ID, THEME_ACTIONS_GROUP, INSTALL_ACTIONS_GROUP, UPDATE_ACTIONS_GROUP, ExtensionEditorTab, ExtensionRuntimeActionType, IExtensionArg, AutoUpdateConfigurationKey } from '../common/extensions.js';
 import { ExtensionsConfigurationInitialContent } from '../common/extensionsFileTemplate.js';
-import { IGalleryExtension, IExtensionGalleryService, IExtensionManagementService, ILocalExtension, InstallOptions, InstallOperation, ExtensionManagementErrorCode, IAllowedExtensionsService, shouldRequireRepositorySignatureFor, ExtensionBlockingOrigin } from '../../../../platform/extensionManagement/common/extensionManagement.js';
+import { IGalleryExtension, IExtensionGalleryService, IExtensionManagementService, ILocalExtension, InstallOptions, InstallOperation, ExtensionGalleryError, ExtensionManagementError, ExtensionManagementErrorCode, IAllowedExtensionsService, shouldRequireRepositorySignatureFor, ExtensionBlockingOrigin } from '../../../../platform/extensionManagement/common/extensionManagement.js';
+import { isOfflineError } from '../../../../base/parts/request/common/request.js';
 import { IWorkbenchExtensionEnablementService, EnablementState, IExtensionManagementServerService, IExtensionManagementServer, IWorkbenchExtensionManagementService } from '../../../services/extensionManagement/common/extensionManagement.js';
 import { ExtensionRecommendationReason, IExtensionIgnoredRecommendationsService, IExtensionRecommendationsService } from '../../../services/extensionRecommendations/common/extensionRecommendations.js';
 import { areSameExtensions, getExtensionBlockedMessage, getExtensionId } from '../../../../platform/extensionManagement/common/extensionManagementUtil.js';
@@ -1207,7 +1208,8 @@ export class MigrateDeprecatedExtensionAction extends ExtensionAction {
 
 	constructor(
 		private readonly small: boolean,
-		@IExtensionsWorkbenchService private extensionsWorkbenchService: IExtensionsWorkbenchService
+		@IExtensionsWorkbenchService private extensionsWorkbenchService: IExtensionsWorkbenchService,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
 	) {
 		super('extensionsAction.migrateDeprecatedExtension', localize('migrateExtension', "Migrate"), MigrateDeprecatedExtensionAction.DisabledClass, false);
 		this.update();
@@ -1242,7 +1244,14 @@ export class MigrateDeprecatedExtensionAction extends ExtensionAction {
 		const local = this.extension.local;
 		await this.extensionsWorkbenchService.uninstall(this.extension);
 		const [extension] = await this.extensionsWorkbenchService.getExtensions([{ id: this.extension.deprecationInfo.extension.id, preRelease: this.extension.deprecationInfo?.extension?.preRelease }], CancellationToken.None);
-		await this.extensionsWorkbenchService.install(extension, { isMachineScoped: local?.isMachineScoped });
+		if (!extension) {
+			return;
+		}
+		try {
+			await this.extensionsWorkbenchService.install(extension, { isMachineScoped: local?.isMachineScoped });
+		} catch (error) {
+			await this.instantiationService.createInstance(PromptExtensionInstallFailureAction, extension, { isMachineScoped: local?.isMachineScoped }, extension.latestVersion, InstallOperation.Install, error).run();
+		}
 	}
 }
 
@@ -3562,7 +3571,9 @@ CommandsRegistry.registerCommand({
 		try {
 			await extensionManagementService.uninstall(extensionToUninstall);
 		} catch (e) {
-			onUnexpectedError(e);
+			if (!isCancellationError(e) && !isOfflineError(e) && !(e instanceof ExtensionManagementError) && !(e instanceof ExtensionGalleryError)) {
+				onUnexpectedError(e);
+			}
 			throw e;
 		}
 	}
