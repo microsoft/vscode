@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { AnchorPosition, IContextViewProvider, IDelegate } from '../../../../browser/ui/contextview/contextview.js';
-import { ISelectOptionItem, unthemedSelectBoxStyles } from '../../../../browser/ui/selectBox/selectBox.js';
+import { ISelectOptionItem, SeparatorSelectOption, unthemedSelectBoxStyles } from '../../../../browser/ui/selectBox/selectBox.js';
 import { SelectBoxList } from '../../../../browser/ui/selectBox/selectBoxCustom.js';
 import { Disposable, IDisposable, MutableDisposable, toDisposable } from '../../../../common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
@@ -190,6 +190,27 @@ suite('SelectBoxList', () => {
 			});
 		});
 	}
+
+	test('does not cut through a row when separators shorten the capped list', () => {
+		const contextViewProvider = disposables.add(new TestContextViewProvider());
+		const container = document.createElement('div');
+		container.style.cssText = 'position: fixed; top: 50%; width: 150px;';
+		document.body.appendChild(container);
+		disposables.add(toDisposable(() => container.remove()));
+		const selectBox = disposables.add(new SelectBoxList(
+			[{ text: 'One' }, { text: 'Two' }, SeparatorSelectOption, { text: 'Three' }, { text: 'Four' }],
+			0,
+			contextViewProvider,
+			unthemedSelectBoxStyles,
+			{ maxVisibleOptions: 3 },
+		));
+		selectBox.render(container);
+		container.querySelector('select')!.click();
+		const list = contextViewProvider.container.querySelector<HTMLElement>('[role="listbox"]')!;
+
+		// Two 22px options and an 11px separator fit in the 66px cap; "Three" would end at 77px
+		assert.strictEqual(list.clientHeight, 55);
+	});
 
 	test('passes the requested context view layer to the dropdown', () => {
 		const contextViewProvider = disposables.add(new TestContextViewProvider());
