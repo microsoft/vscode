@@ -14,6 +14,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { ICodeEditor } from '../../../../../../editor/browser/editorBrowser.js';
 import { EditorContextKeys } from '../../../../../../editor/common/editorContextKeys.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { isISubmenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -24,14 +25,14 @@ import { USLayoutResolvedKeybinding } from '../../../../../../platform/keybindin
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
-import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
+import { IChatAcceptInputOptions, IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { ChatAskInSideChatAction, ChatDiscardSuggestedRequestAction, ChatDismissSuggestedRequestAction, ChatEditSuggestedRequestAction, ChatQueueSuggestedRequestAction, ChatQueueMessageAction, ChatSteerWithMessageAction, ChatTakeSuggestedRequestIntoInputAction, registerChatQueueActions } from '../../../browser/actions/chatQueueActions.js';
 import { ChatSuggestedRequestService } from '../../../browser/sessionObserver/chatSuggestedRequestService.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatSideChatService } from '../../../common/chatSideChatService.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { IChatModel, IChatRequestModel } from '../../../common/model/chatModel.js';
-import { ChatViewModelItem, IChatSuggestedRequestViewModel, IChatViewModel } from '../../../common/model/chatViewModel.js';
+import { ChatViewModelItem, IChatRequestViewModel, IChatSuggestedRequestViewModel, IChatViewModel } from '../../../common/model/chatViewModel.js';
 import { ChatRequestQueueKind } from '../../../common/chatService/chatService.js';
 import { IChatSuggestedRequestService } from '../../../common/sessionObserver/chatSessionObserver.js';
 
@@ -151,6 +152,12 @@ suite('ChatSteerWithMessageAction', () => {
 				}),
 			}),
 		}));
+		// Sent-request edits are routed through the submit command, which carries the queue option.
+		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({
+			executeCommand: async (_command: string, ...args: unknown[]) => {
+				queue = (args[0] as { acceptInputOptions?: IChatAcceptInputOptions } | undefined)?.acceptInputOptions?.queue;
+			},
+		}));
 
 		instantiationService.invokeFunction(accessor => action.run(accessor));
 		return queue;
@@ -172,6 +179,59 @@ suite('ChatSteerWithMessageAction', () => {
 			queue: run(false, true, new ChatQueueMessageAction()),
 		}, { steer: undefined, queue: undefined });
 	});
+
+	for (const [label, createAction, activeOptions] of [
+		['queue', () => new ChatQueueMessageAction(), { queue: ChatRequestQueueKind.Queued }],
+		['steer', () => new ChatSteerWithMessageAction(), { queue: ChatRequestQueueKind.Steering }],
+	] as const) {
+		for (const requestInProgress of [false, true]) {
+			test(`${requestInProgress ? 'active-turn' : 'idle'} ${label} action routes sent edits through submit and keeps pending edits direct`, async () => {
+				for (const pendingKind of [undefined, ChatRequestQueueKind.Queued] as const) {
+					const store = disposables.add(new DisposableStore());
+					const instantiationService = store.add(new TestInstantiationService());
+					const submitted: Array<{ command: string; args: unknown[] }> = [];
+					const accepted: Array<IChatAcceptInputOptions | undefined> = [];
+					const widget = upcastPartial<IChatWidget>({
+						isTranscriptProgressActive: false,
+						getInput: () => 'edited message',
+						acceptInput: async (_query?: string, options?: IChatAcceptInputOptions) => {
+							accepted.push(options);
+							return undefined;
+						},
+						viewModel: upcastPartial<IChatViewModel>({
+							editing: upcastPartial<IChatRequestViewModel>({ id: 'req-1', pendingKind }),
+							model: upcastPartial<IChatModel>({
+								requestInProgress: constObservable(requestInProgress),
+								requestNeedsInput: constObservable(undefined),
+								lastRequest: upcastPartial<IChatRequestModel>({ isHiddenFromTranscript: false }),
+							}),
+						}),
+					});
+					instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ lastFocusedWidget: widget }));
+					instantiationService.stub(ICommandService, upcastPartial<ICommandService>({
+						executeCommand: async (command: string, ...args: unknown[]) => {
+							submitted.push({ command, args });
+						},
+					}));
+
+					await instantiationService.invokeFunction(accessor => createAction().run(accessor));
+
+					const expectedOptions = requestInProgress ? activeOptions : undefined;
+					if (pendingKind === undefined) {
+						assert.deepStrictEqual({ accepted, submitted }, {
+							accepted: [],
+							submitted: [{ command: 'workbench.action.chat.submit', args: [{ widget, acceptInputOptions: expectedOptions }] }],
+						});
+					} else {
+						assert.deepStrictEqual({ accepted, submitted }, {
+							accepted: [expectedOptions],
+							submitted: [],
+						});
+					}
+				}
+			});
+		}
+	}
 });
 
 suite('ChatAskInSideChatAction', () => {

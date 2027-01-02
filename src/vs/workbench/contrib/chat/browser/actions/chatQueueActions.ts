@@ -12,6 +12,7 @@ import { InlineCompletionContextKeys } from '../../../../../editor/contrib/inlin
 import { Context as SuggestContext } from '../../../../../editor/contrib/suggest/browser/suggest.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
@@ -21,7 +22,7 @@ import { ChatRequestQueueKind, IChatService } from '../../common/chatService/cha
 import { IChatSideChatService } from '../../common/chatSideChatService.js';
 import { ChatConfiguration } from '../../common/constants.js';
 import { isSuggestedRequestVM, isRequestVM } from '../../common/model/chatViewModel.js';
-import { ChatSuggestedRequestMenu, IChatWidget, IChatWidgetService, unwrapChatContextMenuActionContext } from '../chat.js';
+import { ChatSuggestedRequestMenu, IChatAcceptInputOptions, IChatWidget, IChatWidgetService, unwrapChatContextMenuActionContext } from '../chat.js';
 import { IChatSuggestedRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { captureSideChatSelection } from '../chatSideChat.js';
@@ -65,6 +66,18 @@ function isRemovePendingRequestContext(context: unknown): context is IChatRemove
 		typeof (context as IChatRemovePendingRequestContext).pendingRequestId === 'string';
 }
 
+function submitOrQueueWidget(accessor: ServicesAccessor, widget: IChatWidget, options?: IChatAcceptInputOptions): Promise<unknown> | void {
+	// Pending (queued/steering) message edits have no host turn and are saved directly.
+	// Sent-request edits must go through submit so a checkpoint restore can truncate the
+	// replaced host turn, even while another turn is still running.
+	if (widget.viewModel?.editing?.pendingKind !== undefined) {
+		void widget.acceptInput(undefined, options);
+		return;
+	}
+	const commandService = accessor.get(ICommandService);
+	return commandService.executeCommand('workbench.action.chat.submit', { widget, acceptInputOptions: options });
+}
+
 export class ChatQueueMessageAction extends Action2 {
 	static readonly ID = 'workbench.action.chat.queueMessage';
 
@@ -98,7 +111,7 @@ export class ChatQueueMessageAction extends Action2 {
 		});
 	}
 
-	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
+	override run(accessor: ServicesAccessor, ...args: unknown[]): Promise<unknown> | void {
 		const widgetService = accessor.get(IChatWidgetService);
 		const widget = widgetService.lastFocusedWidget;
 		if (!widget?.viewModel || widget.isTranscriptProgressActive) {
@@ -112,11 +125,10 @@ export class ChatQueueMessageAction extends Action2 {
 
 		// If no request is active, send as a normal message instead of queuing
 		if (!widget.viewModel.model.requestInProgress.get() && !widget.viewModel.model.requestNeedsInput.get()) {
-			widget.acceptInput();
-			return;
+			return submitOrQueueWidget(accessor, widget);
 		}
 
-		widget.acceptInput(undefined, { queue: ChatRequestQueueKind.Queued });
+		return submitOrQueueWidget(accessor, widget, { queue: ChatRequestQueueKind.Queued });
 	}
 }
 
@@ -152,7 +164,7 @@ export class ChatSteerWithMessageAction extends Action2 {
 		});
 	}
 
-	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
+	override run(accessor: ServicesAccessor, ...args: unknown[]): Promise<unknown> | void {
 		const widgetService = accessor.get(IChatWidgetService);
 		const widget = widgetService.lastFocusedWidget;
 		if (!widget?.viewModel || widget.isTranscriptProgressActive) {
@@ -166,11 +178,10 @@ export class ChatSteerWithMessageAction extends Action2 {
 
 		// If no request is in progress, send as a normal message instead of steering
 		if (!widget.viewModel.model.requestInProgress.get()) {
-			widget.acceptInput();
-			return;
+			return submitOrQueueWidget(accessor, widget);
 		}
 
-		widget.acceptInput(undefined, {
+		return submitOrQueueWidget(accessor, widget, {
 			queue: widget.viewModel.model.lastRequest?.isHiddenFromTranscript
 				? ChatRequestQueueKind.Queued
 				: ChatRequestQueueKind.Steering

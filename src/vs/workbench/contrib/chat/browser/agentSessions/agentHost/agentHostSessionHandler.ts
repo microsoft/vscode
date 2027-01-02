@@ -4179,37 +4179,47 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const chatSubscription = this._ensureChatSubscription(session.toString(), chatURI);
 		const protocolState = chatSubscription.verifiedValue;
 		if (chatModel && protocolState && !(protocolState instanceof Error) && protocolState.turns.length) {
+			const controller = chatModel.editingSession;
+			const disabledRequests = controller instanceof AgentHostSnapshotController ? controller.requestDisablement.get() : [];
+			const disabledIds = new Set(disabledRequests.map(disabled => disabled.requestId));
 			const requests = chatModel.getRequests();
 			const requestIndex = requests.findIndex(i => i.id === request.requestId);
 			const previousRequestIds = new Set(requests.slice(0, Math.max(0, requestIndex)).map(request => request.id));
 			// Failed, unsent requests have no host turn and must not hide a truncation that still needs committing.
 			const seenAtIndex = protocolState.turns.findLastIndex(turn => previousRequestIds.has(turn.id));
-			if (seenAtIndex < protocolState.turns.length - 1) {
-				let keepTurnId = protocolState.turns[seenAtIndex]?.id;
-				if (seenAtIndex < 0) {
-					const controller = chatModel.editingSession;
-					const firstDisabled = controller instanceof AgentHostSnapshotController ? controller.requestDisablement.get()[0]?.requestId : undefined;
-					const boundary = protocolState.turns.findIndex(turn => turn.id === firstDisabled);
-					if (boundary > 0) {
-						keepTurnId = protocolState.turns[boundary - 1].id;
-					} else if (protocolState.turnsNextCursor !== undefined) {
-						// No predecessor in a partial view does not mean "erase the whole chat".
-						if (boundary !== 0 || !this._config.connection.fetchTurns) {
-							throw new Error(localize('agentHost.checkpointHistoryUnavailable', "The checkpoint boundary is not loaded. Load earlier messages before retrying."));
-						}
-						await this._config.connection.fetchTurns(URI.parse(chatURI), protocolState.turnsNextCursor);
-						if (this._isInvocationAbandoned(cancellationToken)) {
-							return;
-						}
-						const refreshed = chatSubscription.verifiedValue;
-						const index = refreshed?.turns.findIndex(turn => turn.id === firstDisabled) ?? -1;
-						if (!refreshed || index <= 0 || refreshed.turns.length !== index + protocolState.turns.length ||
-							!protocolState.turns.every((turn, i) => refreshed.turns[index + i].id === turn.id) ||
-							controller?.requestDisablement.get()[0]?.requestId !== firstDisabled) {
-							throw new Error(localize('agentHost.checkpointHistoryChanged', "The chat history changed before the checkpoint could be restored. Reopen the chat and try again."));
-						}
-						keepTurnId = refreshed.turns[index - 1].id;
+			// Only commit a truncation when a checkpoint restore explicitly disabled requests;
+			// missing requests in an unhydrated or stale chat model must never erase host history.
+			if (disabledRequests.length && seenAtIndex < protocolState.turns.length - 1) {
+				// Resolve against the first disabled checkpoint present on the host so a rejected
+				// local-only checkpoint does not hide the real boundary or block subsequent sends.
+				const boundary = protocolState.turns.findIndex(turn => disabledIds.has(turn.id));
+				const boundaryTurnId = boundary >= 0 ? protocolState.turns[boundary].id : undefined;
+				let keepTurnId: string | undefined;
+				if (boundary > 0) {
+					keepTurnId = protocolState.turns[boundary - 1].id;
+				} else if (boundary !== 0) {
+					throw new Error(localize('agentHost.checkpointHistoryUnavailable', "The checkpoint boundary is not loaded. Load earlier messages before retrying."));
+				} else if (protocolState.turnsNextCursor !== undefined) {
+					// No predecessor in a partial view does not mean "erase the whole chat".
+					if (!this._config.connection.fetchTurns) {
+						throw new Error(localize('agentHost.checkpointHistoryUnavailable', "The checkpoint boundary is not loaded. Load earlier messages before retrying."));
 					}
+					await this._config.connection.fetchTurns(URI.parse(chatURI), protocolState.turnsNextCursor);
+					if (this._isInvocationAbandoned(cancellationToken)) {
+						return;
+					}
+					const refreshed = chatSubscription.verifiedValue;
+					const index = refreshed?.turns.findIndex(turn => turn.id === boundaryTurnId) ?? -1;
+					const refreshedDisabledIds = controller instanceof AgentHostSnapshotController
+						? new Set(controller.requestDisablement.get().map(disabled => disabled.requestId))
+						: new Set<string>();
+					const firstRefreshedDisabled = refreshed?.turns.find(turn => refreshedDisabledIds.has(turn.id))?.id;
+					if (!refreshed || index <= 0 || refreshed.turns.length !== index + protocolState.turns.length ||
+						!protocolState.turns.every((turn, i) => refreshed.turns[index + i].id === turn.id) ||
+						firstRefreshedDisabled !== boundaryTurnId) {
+						throw new Error(localize('agentHost.checkpointHistoryChanged', "The chat history changed before the checkpoint could be restored. Reopen the chat and try again."));
+					}
+					keepTurnId = refreshed.turns[index - 1].id;
 				}
 				const truncateAction: ChatTruncatedAction = {
 					type: ActionType.ChatTruncated,
