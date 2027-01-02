@@ -103,17 +103,45 @@ function clearReadOnlyAttributes(dir: string): void {
 
 /** Initializes a test repository without background Git maintenance that can retain filesystem handles during teardown. */
 export function initTestGitRepo(cwd: string, options?: { readonly bare: boolean }): void {
-	execSync(options?.bare ? 'git init --bare -q' : 'git init', { cwd });
+	runTestGitCommand(options?.bare ? 'git init --bare -q' : 'git init', cwd);
 	const git = options?.bare ? 'git --git-dir=.' : 'git';
-	execSync(`${git} config user.name "Agent Host Test"`, { cwd });
-	execSync(`${git} config user.email "agent-host-test@example.com"`, { cwd });
+	runTestGitCommand(`${git} config user.name "Agent Host Test"`, cwd);
+	runTestGitCommand(`${git} config user.email "agent-host-test@example.com"`, cwd);
 	disableTestGitMaintenance(cwd, options);
 }
 
 export function disableTestGitMaintenance(cwd: string, options?: { readonly bare: boolean }): void {
 	const git = options?.bare ? 'git --git-dir=.' : 'git';
-	execSync(`${git} config gc.auto 0`, { cwd });
-	execSync(`${git} config maintenance.auto false`, { cwd });
+	runTestGitCommand(`${git} config gc.auto 0`, cwd);
+	runTestGitCommand(`${git} config maintenance.auto false`, cwd);
+}
+
+/**
+ * On Windows, another process (such as an antivirus scan of a file the fixture just wrote) can hold a file of a new
+ * repository for a moment, which fails a Git command that locks or replaces it.
+ */
+const windowsFileLockError = /being used by another process|could not lock config file|unable to create '[^']*\.lock'|Permission denied|Device or resource busy/i;
+const TEST_GIT_COMMAND_ATTEMPTS = 3;
+
+/**
+ * Runs a fixture Git command, and reports its exit code and stderr if it fails, since the inherited stderr is lost in
+ * the test log. Retries a command that a transient Windows file lock failed; fixture setup is not the code under test.
+ */
+function runTestGitCommand(command: string, cwd: string): void {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			execSync(command, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+			return;
+		} catch (error) {
+			const { status, signal, stderr } = error as { status?: number | null; signal?: string | null; stderr?: Buffer | string };
+			const detail = String(stderr ?? '').trim().slice(0, 500);
+			if (process.platform === 'win32' && attempt < TEST_GIT_COMMAND_ATTEMPTS && windowsFileLockError.test(detail)) {
+				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250 * attempt);
+				continue;
+			}
+			throw new Error(`Command failed: ${command} (exit ${status ?? signal ?? 'unknown'}, attempt ${attempt})${detail ? `: ${detail}` : ''}`, { cause: error });
+		}
+	}
 }
 
 export async function removeTempDirs(tempDirs: string[]): Promise<void> {
