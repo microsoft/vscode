@@ -6,17 +6,20 @@
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { IMarkdownString } from '../../../../base/common/htmlContent.js';
 import { Disposable, IReference } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { basename } from '../../../../base/common/path.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { localize } from '../../../../nls.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { IRevertOptions, ISaveOptions } from '../../../common/editor.js';
 import { ICustomEditorModel } from './customEditor.js';
 import { IExtensionService } from '../../../../workbench/services/extensions/common/extensions.js';
-import { ITextFileEditorModel, ITextFileService, TextFileEditorModelState } from '../../../services/textfile/common/textfiles.js';
+import { ITextFileEditorModel, ITextFileService, TextFileEditorModelState, TextFileResolveReason } from '../../../services/textfile/common/textfiles.js';
 
 export class CustomTextEditorModel extends Disposable implements ICustomEditorModel {
 
@@ -27,6 +30,17 @@ export class CustomTextEditorModel extends Disposable implements ICustomEditorMo
 	): Promise<CustomTextEditorModel> {
 		return instantiationService.invokeFunction(async accessor => {
 			const textModelResolverService = accessor.get(ITextModelService);
+			const textFileService = accessor.get(ITextFileService);
+			const fileService = accessor.get(IFileService);
+			const configurationService = accessor.get(IConfigurationService);
+
+			// Text models are not created for binary files by default. Allow it when the user
+			// picked this editor for binary files. The reference below reuses the resolved model.
+			const isDefaultBinaryEditor = configurationService.getValue<string | undefined>('workbench.editor.defaultBinaryEditor') === viewType;
+			if (isDefaultBinaryEditor && resource.scheme !== Schemas.untitled && fileService.hasProvider(resource)) {
+				await textFileService.files.resolve(resource, { reason: TextFileResolveReason.REFERENCE, allowBinary: true });
+			}
+
 			const model = await textModelResolverService.createModelReference(resource);
 			return instantiationService.createInstance(CustomTextEditorModel, viewType, resource, model);
 		});
