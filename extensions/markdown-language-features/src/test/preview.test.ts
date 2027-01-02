@@ -8,6 +8,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import type { MarkdownPreviewInnerChange } from '../../types/previewMessaging';
 import { MdDocumentRenderer } from '../preview/documentRenderer';
 import { DynamicMarkdownPreview } from '../preview/preview';
 import { MarkdownPreviewConfigurationManager } from '../preview/previewConfig';
@@ -162,4 +163,54 @@ suite('Markdown preview webview html', () => {
 		assert.ok(await waitFor(() => panel.visible, 5_000), 'panel revealed');
 		assert.ok(await waitFor(() => panel.webview.html.includes('marker-three'), 5_000), 'the scheduled refresh dropped the forced reload');
 	});
+});
+
+suite('Markdown diff preview block rendering', () => {
+	const cases: { name: string; content: string; changes: MarkdownPreviewInnerChange[]; highlighted?: string }[] = [
+		{ name: 'ATX heading', content: '###### Heading ###', changes: [{ line: 0, startColumn: 0, endColumn: 18 }], highlighted: 'Heading' },
+		{ name: 'heading text matching its delimiters', content: '# # #', changes: [{ line: 0, startColumn: 0, endColumn: 5 }], highlighted: '#' },
+		{ name: 'inline code in a heading', content: '# `code`', changes: [{ line: 0, startColumn: 0, endColumn: 8 }], highlighted: '<code>code</code>' },
+		{ name: 'unordered list item', content: '- changed item', changes: [{ line: 0, startColumn: 0, endColumn: 9 }], highlighted: 'changed' },
+		{ name: 'ordered list item', content: '12) changed item', changes: [{ line: 0, startColumn: 0, endColumn: 11 }], highlighted: 'changed' },
+		{ name: 'task list prefix', content: '- [x] changed', changes: [{ line: 0, startColumn: 0, endColumn: 13 }], highlighted: 'changed' },
+		{ name: 'literal checkbox text in a list heading', content: '- # [x] Heading', changes: [{ line: 0, startColumn: 5, endColumn: 6 }], highlighted: 'x' },
+		{ name: 'literal checkbox text in a list blockquote', content: '- > [x] quote', changes: [{ line: 0, startColumn: 5, endColumn: 6 }], highlighted: 'x' },
+		{ name: 'trailing backslash and space', content: 'path\\ ', changes: [{ line: 0, startColumn: 0, endColumn: 6 }], highlighted: 'path\\' },
+		{ name: 'change starting inside a backslash escape', content: 'path\\! end', changes: [{ line: 0, startColumn: 5, endColumn: 6 }], highlighted: '!' },
+		{ name: 'change ending inside a backslash escape', content: 'path\\! end', changes: [{ line: 0, startColumn: 0, endColumn: 5 }], highlighted: 'path!' },
+		{ name: 'change after a pair of backslashes', content: 'path\\\\! end', changes: [{ line: 0, startColumn: 6, endColumn: 7 }], highlighted: '!' },
+		{ name: 'backslash hard line break', content: 'path\\\nnext', changes: [{ line: 0, startColumn: 0, endColumn: 5 }], highlighted: 'path' },
+		{ name: 'blockquote', content: '> changed quote', changes: [{ line: 0, startColumn: 0, endColumn: 9 }], highlighted: 'changed' },
+		{ name: 'empty blockquote line', content: '> first\n>\n> second', changes: [{ line: 1, startColumn: 0, endColumn: 1 }] },
+		{ name: 'nested block prefixes', content: '> > - # changed heading', changes: [{ line: 0, startColumn: 0, endColumn: 15 }], highlighted: 'changed' },
+		{ name: 'prefix-only change', content: '## Heading', changes: [{ line: 0, startColumn: 0, endColumn: 1 }] },
+		{ name: 'setext heading underline', content: 'Heading\n=======', changes: [{ line: 1, startColumn: 2, endColumn: 5 }] },
+		{ name: 'paragraph separation', content: 'First\n  \nSecond', changes: [{ line: 1, startColumn: 0, endColumn: Number.MAX_SAFE_INTEGER }] },
+		{ name: 'thematic break', content: 'Paragraph\n\n* * *', changes: [{ line: 2, startColumn: 2, endColumn: 3 }] },
+		{ name: 'fence delimiters and code', content: '~~~\ncode\n~~~\n\nFollowing paragraph', changes: [
+			{ line: 0, startColumn: 0, endColumn: 1 },
+			{ line: 1, startColumn: 0, endColumn: 2 },
+			{ line: 2, startColumn: 1, endColumn: 2 },
+		] },
+		{ name: 'nested fenced code', content: '> ```\n> code\n> ```', changes: [{ line: 1, startColumn: 2, endColumn: 4 }] },
+		{ name: 'indented code', content: '    code', changes: [{ line: 0, startColumn: 0, endColumn: 6 }] },
+	];
+
+	for (const { name, content, changes, highlighted } of cases) {
+		test(`preserves ${name}`, async () => {
+			const document = await vscode.workspace.openTextDocument({ language: 'markdown', content });
+			const renderer = new MdDocumentRenderer(createNewMarkdownEngine(), { extensionUri: emptyContributions.extensionUri }, strictCsp, emptyContributions, nulLogger);
+			const resourceProvider = { asWebviewUri: (resource: vscode.Uri) => resource, cspSource: '' };
+			const plain = await renderer.renderBody(document, resourceProvider);
+			const diff = await renderer.renderBody(document, resourceProvider, { innerChanges: changes });
+			const start = '<span data-diff-start="0"></span>';
+			const end = '<span data-diff-end="0"></span>';
+			assert.strictEqual(diff.html.replace(start, '').replace(end, ''), plain.html);
+			if (highlighted !== undefined) {
+				assert.ok(diff.html.includes(`${start}${highlighted}${end}`), diff.html);
+			} else {
+				assert.doesNotMatch(diff.html, /data-diff-(start|end)/);
+			}
+		});
+	}
 });
