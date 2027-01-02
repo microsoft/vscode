@@ -377,7 +377,8 @@ export class TestingDecorations extends Disposable implements IEditorContributio
 
 	private readonly errorContentWidgets = this._register(new DisposableMap<ITestMessage, TestErrorContentWidget>());
 	private readonly loggedMessageDecorations = new Map<ITestMessage, {
-		id: string;
+		/** Undefined while the inline output is hidden. The message is still tracked, so that edits of its line invalidate it. */
+		id: string | undefined;
 		line: number;
 		resultItem: TestResultItem | undefined;
 	}>();
@@ -551,6 +552,8 @@ export class TestingDecorations extends Disposable implements IEditorContributio
 
 	private clearResults() {
 		this.errorContentWidgets.clearAndDisposeAll();
+		// The editor removes the decorations itself when it has no model anymore
+		this.loggedMessageDecorations.clear();
 	}
 
 	private isMessageInvalidated(message: ITestMessage) {
@@ -637,16 +640,21 @@ export class TestingDecorations extends Disposable implements IEditorContributio
 
 			for (const [message, { id }] of this.loggedMessageDecorations) {
 				if (!seen.has(message)) {
-					accessor.removeDecoration(id);
+					if (id !== undefined) {
+						accessor.removeDecoration(id);
+					}
+					this.loggedMessageDecorations.delete(message);
 				}
 			}
 		});
 	}
 
 	private applyLoggedMessageFromResult(lastResult: ITestResult, uriStr: string, seen: Set<ITestMessage>, messageLines: Set<number>, accessor: IModelDecorationsChangeAccessor) {
-		if (!this.testService.showInlineOutput.value || !(lastResult instanceof LiveTestResult)) {
+		if (!(lastResult instanceof LiveTestResult)) {
 			return;
 		}
+
+		const showInlineOutput = this.testService.showInlineOutput.value;
 
 		const tryAdd = (resultItem: TestResultItem | undefined, m: ITestMessage, uri?: URI) => {
 			if (this.isMessageInvalidated(m) || m.location?.uri.toString() !== uriStr) {
@@ -655,7 +663,16 @@ export class TestingDecorations extends Disposable implements IEditorContributio
 
 			seen.add(m);
 			const line = m.location.range.startLineNumber;
-			if (messageLines.has(line) || this.loggedMessageDecorations.has(m)) {
+			const existingId = this.loggedMessageDecorations.get(m)?.id;
+			if (!showInlineOutput) {
+				if (existingId !== undefined) {
+					accessor.removeDecoration(existingId);
+				}
+				this.loggedMessageDecorations.set(m, { id: undefined, line, resultItem });
+				return;
+			}
+
+			if (messageLines.has(line) || existingId !== undefined) {
 				return;
 			}
 
