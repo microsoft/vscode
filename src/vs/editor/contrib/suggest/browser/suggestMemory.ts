@@ -136,9 +136,10 @@ export class LRUMemory extends Memory {
 
 	fromJSON(data: [string, MemItem][]): void {
 		this._cache.clear();
-		const seq = 0;
+		let seq = 0;
 		for (const [key, value] of data) {
-			value.touch = seq;
+			// entries are ordered from least to most recently used
+			value.touch = seq++;
 			value.type = typeof value.type === 'number' ? value.type : CompletionItemKinds.fromString(value.type);
 			this._cache.set(key, value);
 		}
