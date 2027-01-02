@@ -2299,6 +2299,35 @@ suite('AgentHostChatContribution', () => {
 				};
 			}
 
+			test('does not truncate host history before the renderer has loaded it', async () => {
+				const turns = ['turn-1', 'turn-2'].map(id => ({
+					id, message: { text: id, origin: { kind: MessageKind.User } },
+					responseParts: [], usage: undefined, state: TurnState.Complete,
+				}));
+				const context = await openWireSession({ chat: { turns } });
+				const controller = disposables.add(new AgentHostSnapshotController(context.sessionResource, context.client, 'local', undefined, new NullLogService(), disposables.add(new TestFileService()), new MockWorkingCopyService()));
+				context.chatService.setSession(context.sessionResource, upcastPartial<IChatModel>({
+					sessionResource: context.sessionResource, editingSession: controller,
+					getRequests: () => [upcastPartial<ChatRequestModel>({ id: 'replacement' })], getPendingRequests: () => [], onDidChangePendingRequests: Event.None,
+				}));
+				const registered = context.chatAgentService.registeredAgents.get('agent-host-copilot');
+				assert.ok(registered);
+				const dispatched: DispatchActionParams[] = [];
+				disposables.add(context.peer.onDispatch(sent => {
+					if (sent.action.type === ActionType.ChatTruncated || sent.action.type === ActionType.ChatTurnStarted) {
+						dispatched.push(sent);
+						context.echo(sent, 'Unexpected history change');
+					}
+				}));
+				await assert.rejects(registered.impl.invoke(makeRequest({
+					sessionResource: context.sessionResource, requestId: 'replacement',
+				}), () => { }, [], CancellationToken.None), /chat history is not fully loaded/i);
+				assert.deepStrictEqual(dispatched, []);
+				const state = context.client.getSubscriptionUnmanaged<ChatState>(StateComponents.Chat, URI.parse(context.chatUri))?.verifiedValue;
+				assert.ok(state && !(state instanceof Error));
+				assert.deepStrictEqual(state.turns.map(turn => turn.id), ['turn-1', 'turn-2']);
+			});
+
 			test('restoring the first displayed checkpoint retains turns from earlier pages', async () => {
 				const context = await openRestoredSession(false, 'previous-page');
 				const fetching = context.peer.nextRequest('fetchTurns');
