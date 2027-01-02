@@ -743,6 +743,27 @@ suite('SessionCustomizationDiscovery', () => {
 		});
 	});
 
+	test('with chat.useHooks off, keeps the agents, skills, rules and MCP servers of plugins', async () => {
+		const agent = await seed('/plugins/example/agents/reviewer.agent.md', '---\nname: reviewer\n---\n');
+		const skill = await seed('/plugins/example/skills/example/SKILL.md', '---\nname: example\n---\n');
+		const rule = await seed('/plugins/example/rules/example.instructions.md', '---\nname: example\n---\n');
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
+		configurationService.updateRootConfig({ [AgentHostHooksEnabledConfigKey]: false });
+		const client = hookDiscoveryClient(async () => ({ hooks: [{ id: 'hook', hookType: 'preToolUse', origin: 'plugin', pluginId: 'opaque-plugin', enabled: true }], warnings: [], errors: [] }));
+		client.rpc.plugins.list = async () => ({ plugins: [{ id: 'opaque-plugin', rootPath: '/plugins/example', name: 'example', enabled: true, marketplace: '' }] });
+		client.rpc.agents.discover = async () => ({ agents: [{ id: 'example:reviewer', name: 'reviewer', displayName: 'reviewer', description: '', path: agent.path, source: 'plugin', pluginId: 'opaque-plugin' }] });
+		client.rpc.instructions.discover = async () => ({ sources: [{ id: 'rule', label: 'example', content: '', sourcePath: rule.path, type: 'plugin', location: 'plugin', pluginId: 'opaque-plugin' }] });
+		client.rpc.skills.discover = async () => ({ skills: [{ name: 'example', description: '', path: skill.path, source: 'plugin', pluginId: 'opaque-plugin', enabled: true, userInvocable: true }] });
+		client.rpc.mcp.discover = async () => ({ servers: [{ name: 'server', type: 'stdio', source: 'plugin', enabled: true, effectiveSource: { kind: 'plugin', id: 'server', editability: 'read-only', plugin: { id: 'opaque-plugin' } } }] });
+
+		const result = await discovery.discover(client, CancellationToken.None);
+
+		assert.deepStrictEqual(
+			result.filter(item => item.type === CustomizationType.Plugin).map(item => item.children?.map(child => child.type)),
+			[[CustomizationType.Agent, CustomizationType.Skill, CustomizationType.Rule, CustomizationType.McpServer]],
+		);
+	});
+
 	test('reports hook load errors and warnings in their own directory instead of on the hooks that loaded', async () => {
 		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
 		const hooksFor = async (hooks: Awaited<ReturnType<CopilotClient['rpc']['hooks']['discover']>>['hooks'], errors: string[], warnings: string[]) => {
