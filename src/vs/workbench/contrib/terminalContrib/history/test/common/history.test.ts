@@ -329,6 +329,21 @@ suite('Terminal history', () => {
 				});
 			});
 		}
+
+		test('decodes metafied non-ASCII characters', async () => {
+			const testInstantiationService = store.add(new TestInstantiationService());
+			testInstantiationService.stub(IFileService, {
+				async readFile(_resource: URI) {
+					// `echo 你好` as written by zsh: the byte 0xA0 of 你 (E4 BD A0) is stored as 0x83 0x80
+					return { value: VSBuffer.concat([VSBuffer.fromString('echo '), VSBuffer.wrap(new Uint8Array([0xE4, 0xBD, 0x83, 0x80, 0xE5, 0xA5, 0xBD, 0x0A]))]) };
+				}
+			} as Pick<IFileService, 'readFile'>);
+			testInstantiationService.stub(IRemoteAgentService, {
+				async getEnvironment() { return { os: OperatingSystem.Linux, userHome: URI.file('/home/user') }; },
+				getConnection() { return null; }
+			} as Pick<IRemoteAgentService, 'getConnection' | 'getEnvironment'>);
+			deepStrictEqual((await testInstantiationService.invokeFunction(fetchZshHistory))!.commands, ['echo 你好']);
+		});
 	});
 	suite('fetchPwshHistory', () => {
 		let fileScheme: string;
