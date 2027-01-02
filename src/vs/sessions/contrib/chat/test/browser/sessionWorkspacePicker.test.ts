@@ -672,6 +672,26 @@ suite('WorkspacePicker - Workspaces', () => {
 			});
 		});
 
+		test('keeps Open Folder available when the workspace search has no matches', () => {
+			const { picker } = setupMixed({ web: 300, api: 100, product: 400, gone: 200 });
+			const items = picker.getItems();
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.set(IKeybindingService, new MockKeybindingService());
+			instantiationService.set(IHoverService, NullHoverService);
+			instantiationService.set(IOpenerService, NullOpenerService);
+			const widget = store.add(instantiationService.createInstance(ActionListWidget<IWorkspacePickerItem>, 'workspacePicker', false, items, { onHide: () => { }, onSelect: () => { } }, undefined, { ...picker.getListOptions(items), onDidChangeFilter: undefined }));
+			const wrapper = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+			wrapper.append(widget.filterContainer!, widget.domNode);
+			store.add({ dispose: () => wrapper.remove() });
+			widget.layout(400, 400);
+			const search = wrapper.querySelector<HTMLInputElement>('input.action-list-filter-input')!;
+			search.focus();
+			search.value = 'folder-not-in-recents';
+			search.dispatchEvent(new InputEvent('input', { bubbles: true }));
+
+			assert.strictEqual(widget.getFocusedElement()?.label, 'Open Folder...');
+		});
+
 		test('shows no hover on workspace or folder rows, and Tab reaches the actions of either', async () => {
 			const { picker } = setupMixed({ web: 300, api: 100, product: 400, gone: 200 });
 			const items = picker.getItems();
@@ -927,9 +947,8 @@ suite('WorkspacePicker - Workspaces', () => {
 		widget.acceptSelected();
 		await timeout(0);
 		const onRow = { selected: picker.selectedSessionWorkspace?.name, commands: editCommands() };
-		// What its Down keybinding runs, moving from the search into the list, then Tab into the row's actions
-		widget.focusNext();
-		mainWindow.document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+		// Tab from the search into the highlighted row's actions.
+		search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
 		const action = mainWindow.document.activeElement;
 		const actionLabel = action?.getAttribute('aria-label');
 		pressEnter(action);
