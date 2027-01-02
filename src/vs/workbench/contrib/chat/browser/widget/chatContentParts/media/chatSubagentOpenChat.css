@@ -13,6 +13,11 @@
 	margin-bottom: var(--vscode-spacing-size160);
 }
 
+/* It replaces a full-width routing line, so it uses the response's width rather than the subagent pill's cap. */
+.chat-model-router-decision.chat-subagent-open-chat-toolbar {
+	width: auto;
+}
+
 /* Its title is a sentence that ends with the model, so it wraps rather than truncating the model away. */
 .chat-model-router-decision.chat-subagent-open-chat-toolbar .action-item.chat-subagent-pill-widget {
 	.chat-subagent-pill-content {

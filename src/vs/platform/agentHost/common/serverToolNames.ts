@@ -30,6 +30,7 @@ export const enum SessionServerToolName {
 	GetSessionContext = 'get_session_context',
 	DeleteSession = 'delete_session',
 	MoveSession = 'move_session',
+	CheckoutPullRequestSession = 'checkout_pr_session',
 }
 
 /**
@@ -75,4 +76,9 @@ export const enum WorkPresentationServerToolName {
 /** Whether {@link toolName} (bare, or prefixed like Claude's `mcp__<server>__<name>`) refers to `present_work`. */
 export function isPresentWorkTool(toolName: string): boolean {
 	return toolName === WorkPresentationServerToolName.PresentWork || toolName.endsWith(`__${WorkPresentationServerToolName.PresentWork}`);
+}
+
+/** Name of the tool that offers the user to hand the chat off to another agent with a new prompt. */
+export const enum HandoffServerToolName {
+	Handoff = 'request_agent_handoff',
 }

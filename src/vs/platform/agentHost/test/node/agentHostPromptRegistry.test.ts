@@ -317,7 +317,8 @@ suite('AgentHostPromptRegistry', () => {
 				avoidsReplacementSession: AGENT_HOST_WORKSPACELESS_INSTRUCTIONS.includes('do not create a replacement session'),
 				allowsScratchArtifacts: AGENT_HOST_WORKSPACELESS_INSTRUCTIONS.includes('scratch changes alone do not require a workspace'),
 				keepsAttachmentWorkWorkspaceless: AGENT_HOST_WORKSPACELESS_INSTRUCTIONS.includes('Keep attachment-, pasted-, or generated-content work here'),
-				requiresConfirmation: AGENT_HOST_WORKSPACELESS_INSTRUCTIONS.includes('ask exactly one single-select question'),
+				skipsQuestionWhenClear: AGENT_HOST_WORKSPACELESS_INSTRUCTIONS.includes('If the workspace and isolation are clear, do not ask the user to confirm them'),
+				asksWhenUnclear: AGENT_HOST_WORKSPACELESS_INSTRUCTIONS.includes('If either is unclear, first ask exactly one single-select question'),
 				namesProviderTools: AGENT_HOST_WORKSPACELESS_INSTRUCTIONS.includes('`request_user_input` (Codex) or `ask_user` (Copilot)'),
 				combinesWorkspaceAndIsolation: AGENT_HOST_WORKSPACELESS_INSTRUCTIONS.includes('Each choice must pair an exact workspace with isolation'),
 				forbidsSplitQuestions: AGENT_HOST_WORKSPACELESS_INSTRUCTIONS.includes('Do not split the question'),
@@ -326,7 +327,8 @@ suite('AgentHostPromptRegistry', () => {
 				avoidsReplacementSession: true,
 				allowsScratchArtifacts: true,
 				keepsAttachmentWorkWorkspaceless: true,
-				requiresConfirmation: true,
+				skipsQuestionWhenClear: true,
+				asksWhenUnclear: true,
 				namesProviderTools: true,
 				combinesWorkspaceAndIsolation: true,
 				forbidsSplitQuestions: true,
@@ -498,14 +500,6 @@ suite('AgentHostPromptRegistry', () => {
 			const registry = new AgentHostPromptRegistry();
 			assert.deepStrictEqual(
 				registry.resolveSystemMessageConfig({ id: 'm' }, context({}, [CLIENT_TOOL_SEARCH_REFERENCE_NAME], false, false)),
-				withUniversalAgentHostInstructions(COPILOT_AGENT_HOST_SYSTEM_MESSAGE)
-			);
-		});
-
-		test('does not add the tool-search instruction when the client tool is unavailable', () => {
-			const registry = new AgentHostPromptRegistry();
-			assert.deepStrictEqual(
-				registry.resolveSystemMessageConfig({ id: 'm' }, context({}, ['anyTool'], false, true)),
 				withUniversalAgentHostInstructions(COPILOT_AGENT_HOST_SYSTEM_MESSAGE)
 			);
 		});

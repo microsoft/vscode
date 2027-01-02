@@ -38,10 +38,10 @@ import { IFocusedSessionHostService, ISessionHost } from '../../../../services/s
 import { IChat, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { ColorScheme } from '../../../../../platform/theme/common/theme.js';
-import { isEqual } from '../../../../../base/common/resources.js';
 
 suite('Folder Location in Window Title and Command Center', () => {
 
@@ -206,7 +206,8 @@ suite('Folder Location in Window Title and Command Center', () => {
 				override getWindowWorkspace() { return this.isActive ? ownWorkspace : undefined; }
 			}();
 			const chat = observableValue<IChat | undefined>('chat', undefined);
-			const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', []);
+			const workspacesService = new TestSessionWorkspacesService();
+			const workspaces = workspacesService.managedWorkspaces;
 			const themeService = new TestThemeService();
 			const host = upcastPartial<ISessionHost>({ session: constObservable(undefined), chat });
 			const instantiationService = workbenchInstantiationService({}, disposables);
@@ -219,10 +220,7 @@ suite('Folder Location in Window Title and Command Center', () => {
 			instantiationService.stub(IViewsService, new TestViewsService());
 			instantiationService.stub(IAgentsModeService, agentsModeService);
 			instantiationService.stub(IFocusedSessionHostService, upcastPartial<IFocusedSessionHostService>({ focusedHost: constObservable(host), getFocusedHost: () => host }));
-			instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
-				workspaces,
-				getWorkspace: uri => workspaces.get().find(workspace => isEqual(workspace.uri, uri)),
-			}));
+			instantiationService.stub(ISessionWorkspacesService, workspacesService);
 			instantiationService.stub(IThemeService, themeService);
 			const title = disposables.add(instantiationService.createInstance(WindowTitle, mainWindow));
 			const setActive = (active: boolean) => changes(title, () => {
@@ -308,7 +306,7 @@ suite('Folder Location in Window Title and Command Center', () => {
 
 			assert.deepStrictEqual({ colors, fallbackIcon: window.title.sessionWorkspaceTitle?.icon?.id, fallbackColor: window.title.sessionWorkspaceTitle?.color }, {
 				colors: ['#0000ff', undefined, undefined, undefined],
-				fallbackIcon: Codicon.folder.id,
+				fallbackIcon: Codicon.project.id,
 				fallbackColor: undefined,
 			});
 		});

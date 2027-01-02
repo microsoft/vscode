@@ -4,8 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { suite, test } from 'node:test';
-import { retryTransientDownload } from '../../linux/libcxx-fetcher.ts';
+import { retryTransientDownload, verifyLibcxxArtifact } from '../../linux/libcxx-fetcher.ts';
 
 function httpError(statusCode: number, message: string): Error {
 	return Object.assign(new Error(`Response code ${statusCode} (${message})`), { response: { statusCode } });
@@ -28,6 +32,21 @@ async function download(failures: Error[], delays: number): Promise<{ attempts: 
 }
 
 suite('libcxx fetcher', () => {
+	test('checks archives against the pinned digest before extraction', async t => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vscode-libcxx-'));
+		t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+		const file = path.join(dir, 'libcxx_headers.zip');
+		const contents = 'expected archive contents';
+		fs.writeFileSync(file, contents);
+		const checksum = createHash('sha256').update(contents).digest('hex');
+		const checksums = `${checksum} *libcxx_headers.zip\n`;
+
+		await verifyLibcxxArtifact(file, 'libcxx_headers.zip', checksums);
+		fs.writeFileSync(file, 'modified archive contents');
+		await assert.rejects(verifyLibcxxArtifact(file, 'libcxx_headers.zip', checksums), /Checksum mismatch for libcxx_headers\.zip/);
+		await assert.rejects(verifyLibcxxArtifact(file, 'libcxxabi_headers.zip', checksums), /No pinned SHA-256 for libcxxabi_headers\.zip/);
+	});
+
 	test('retries expired asset URLs, server errors and network errors until the download succeeds', async () => {
 		assert.deepStrictEqual(await download([
 			httpError(618, 'jwt:expired'),

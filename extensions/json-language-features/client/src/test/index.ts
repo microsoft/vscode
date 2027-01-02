@@ -8,9 +8,8 @@ import * as fs from 'node:fs';
 import { PassThrough } from 'node:stream';
 import { run } from 'node:test';
 import { spec, junit } from 'node:test/reporters';
-import * as glob from 'glob';
 
-const files = glob.sync('**/*.test.js', { cwd: __dirname }).map(file => path.join(__dirname, file));
+const files = fs.globSync('**/*.test.js', { cwd: __dirname }).map(file => path.join(__dirname, file));
 if (files.length === 0) {
 	throw new Error('No compiled JSON extension tests found.');
 }

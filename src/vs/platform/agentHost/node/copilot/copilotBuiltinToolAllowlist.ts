@@ -48,9 +48,9 @@ export const COPILOT_ENABLED_BUILTIN_TOOL_NAMES: readonly string[] = [
 ];
 
 /**
- * The runtime's client-side programmatic tool calling built-in, shown to users as Code Mode. Deliberately not in
+ * The runtime's client-side programmatic tool calling built-in. Deliberately not in
  * {@link COPILOT_ENABLED_BUILTIN_TOOL_NAMES}: the launcher adds it to the default filter
- * only while `chat.copilot.codeMode.enabled` sends the runtime flag that
+ * only while `chat.copilot.programmaticToolCalling.enabled` sends the runtime flag that
  * registers it.
  */
 export const PROGRAMMATIC_TOOL_CALLING_TOOL_NAME = 'run_program';

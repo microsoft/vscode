@@ -102,7 +102,7 @@
 	display: flex;
 	flex-direction: column;
 	align-items: center;
-	max-width: 350px;
+	max-width: 420px;
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-fontSize-body1);
 	line-height: 18px;
@@ -117,9 +117,123 @@
 	font-size: 32px;
 }
 
-.chat-plan-welcome-title {
+.chat-plan-welcome-title,
+.chat-plan-welcome-facts strong,
+.chat-seat-request-details strong {
 	color: var(--vscode-foreground);
 	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.chat-plan-welcome.chat-seat-request {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.chat-seat-request-message {
+	max-width: 100%;
+	margin: var(--vscode-spacing-size40) 0 var(--vscode-spacing-size120);
+}
+
+.chat-seat-request-viewport,
+.chat-seat-request-error {
+	box-sizing: border-box;
+	max-width: 100%;
+	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+	border-radius: var(--vscode-cornerRadius-medium);
+}
+
+.chat-seat-request-viewport {
+	width: 22em;
+	margin: var(--vscode-spacing-size80) auto 0;
+}
+
+.chat-seat-request-list {
+	max-height: 9lh;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.chat-seat-request-list li {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+}
+
+.chat-seat-request-list li + li {
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+}
+
+.chat-seat-request-details {
+	flex: 1 1 9em;
+	text-align: start;
+}
+
+.chat-seat-request-details time {
+	display: block;
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.chat-seat-request-status {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size80);
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--vscode-cornerRadius-circle);
+	background: var(--vscode-chat-statusBackground);
+	color: var(--vscode-foreground);
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.chat-seat-request-list .chat-seat-request-status span.codicon {
+	font-size: var(--vscode-codiconFontSize-compact);
+}
+
+.chat-seat-request-status[data-status='requested'] .codicon {
+	color: var(--vscode-notificationsInfoIcon-foreground);
+}
+
+.chat-seat-request-status[data-status='denied'] .codicon,
+.chat-seat-request-error .chat-seat-request-error-icon .codicon {
+	color: var(--vscode-notificationsErrorIcon-foreground);
+}
+
+.chat-seat-request-status[data-status='has_seat'] .codicon {
+	color: var(--vscode-charts-green);
+}
+
+.chat-seat-request-guide {
+	margin-top: var(--vscode-spacing-size120);
+}
+
+.chat-seat-request-error {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	justify-items: start;
+	gap: var(--vscode-spacing-size20) var(--vscode-spacing-size60);
+	margin-top: var(--vscode-spacing-size120);
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+	color: var(--vscode-foreground);
+	text-align: start;
+}
+
+.chat-seat-request-error-icon {
+	grid-row: span 2;
+}
+
+.chat-seat-request .monaco-button-dropdown {
+	max-width: 100%;
+}
+
+.chat-seat-request .monaco-text-button {
+	width: auto;
+	min-width: 0;
+	max-width: 100%;
+	padding-inline: var(--vscode-spacing-size120);
+	overflow-wrap: anywhere;
 }
 
 .chat-plan-welcome-facts {
@@ -138,13 +252,9 @@
 	gap: var(--vscode-spacing-size60);
 }
 
-.chat-plan-welcome-facts strong {
-	color: var(--vscode-foreground);
-	font-weight: var(--vscode-fontWeight-semiBold);
-}
-
-/* One line tall, so the check mark centers on the first line of a fact that wraps */
-.chat-plan-welcome-check {
+/* Align the icon to the first line of wrapping text. */
+.chat-plan-welcome-check,
+.chat-seat-request-error-icon {
 	display: flex;
 	flex-shrink: 0;
 	align-items: center;

@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { EditorModel, ListItemAstNode, StringValue, type AstNode } from '@vscode/markdown-editor';
 import { isTaskProgressMessage } from '../markdown-editor-src/taskProgress/taskProgressProtocol.ts';
@@ -33,6 +33,12 @@ async function loadTaskProgressProvider() {
 	}
 }
 
+function createModel(context: TestContext): EditorModel {
+	const model = new EditorModel();
+	context.after(() => model.dispose());
+	return model;
+}
+
 function setSource(model: EditorModel, source: string): void {
 	model.replaceSourceText(new StringValue(source));
 }
@@ -51,8 +57,8 @@ function findTask(node: AstNode): ListItemAstNode | undefined {
 }
 
 describe('built-in task progress', () => {
-	it('counts the complete parsed document, including nested, quoted and ordered tasks, but not code or ordinary items', () => {
-		const model = new EditorModel();
+	it('counts the complete parsed document, including nested, quoted and ordered tasks, but not code or ordinary items', context => {
+		const model = createModel(context);
 		setSource(model, [
 			fence,
 			'- [x] Done',
@@ -77,8 +83,8 @@ describe('built-in task progress', () => {
 		assert.deepEqual(countTasks(model.document.get()), { checked: 3, total: 5 });
 	});
 
-	it('uses an exact built-in selector and self-contained iframe descriptor', async () => {
-		const provider = createTaskProgressProvider(new EditorModel(), labels);
+	it('uses an exact built-in selector and self-contained iframe descriptor', async context => {
+		const provider = createTaskProgressProvider(createModel(context), labels);
 		assert.deepEqual({
 			id: provider.id,
 			selector: provider.selector,
@@ -90,8 +96,8 @@ describe('built-in task progress', () => {
 		});
 	});
 
-	it('publishes the latest state after ready, reacts to checkbox and source edits, and never edits the fence', () => {
-		const model = new EditorModel();
+	it('publishes the latest state after ready, reacts to checkbox and source edits, and never edits the fence', context => {
+		const model = createModel(context);
 		setSource(model, `${fence}\n- [ ] Todo`);
 		const provider = createTaskProgressProvider(model, labels);
 		const transport = provider.createHostTransport!('runtime');
@@ -120,8 +126,8 @@ describe('built-in task progress', () => {
 		}
 	});
 
-	it('isolates runtime listeners, supports zero tasks and localized labels, and releases subscriptions on disposal', () => {
-		const model = new EditorModel();
+	it('isolates runtime listeners, supports zero tasks and localized labels, and releases subscriptions on disposal', context => {
+		const model = createModel(context);
 		const provider = createTaskProgressProvider(model, { title: 'T\u00e2ches', summary: '{0} t\u00e2ches termin\u00e9es sur {1}', language: 'fr' });
 		const first = provider.createHostTransport!('first');
 		const second = provider.createHostTransport!('second');

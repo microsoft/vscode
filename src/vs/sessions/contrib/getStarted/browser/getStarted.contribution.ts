@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
 import { localize, localize2 } from '../../../../nls.js';
@@ -24,7 +25,8 @@ import { IViewsService } from '../../../../workbench/services/views/common/views
 import { SessionsCategories } from '../../../../workbench/contrib/sessions/common/categories.js';
 import { ISessionsListNoticeHost, registerSessionsListNotice } from '../../../../workbench/contrib/sessions/browser/views/sessionsListNotice.js';
 import { SessionsViewId } from '../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
-import { GET_STARTED_CHECKLIST_SETTING, GET_STARTED_DEVELOPER_MODE_ID, GET_STARTED_STATE_STORAGE_KEY, GetStartedChecklistMode } from '../common/getStartedChecklist.js';
+import { SHOW_AGENTS_GET_STARTED_TOUR_COMMAND_ID } from '../../../../workbench/contrib/chat/common/onboarding/agentsWindowTryouts.js';
+import { GET_STARTED_CHECKLIST_SETTING, GET_STARTED_DEVELOPER_MODE_ID, GET_STARTED_ITEM_IDS, GET_STARTED_STATE_STORAGE_KEY, GetStartedChecklistMode, GetStartedItemId } from '../common/getStartedChecklist.js';
 import { GetStartedChecklistService, IGetStartedChecklistService } from './getStartedChecklistService.js';
 import { getFocusedGetStartedChecklistWidget, GetStartedChecklistWidget, SessionsGetStartedFocused } from './getStartedChecklistWidget.js';
 
@@ -126,6 +128,29 @@ registerAction2(class ShowGetStartedChecklistAction extends Action2 {
 		const viewsService = accessor.get(IViewsService);
 		service.show();
 		await viewsService.openView(SessionsViewId, true);
+	}
+});
+
+function isGetStartedItemId(value: unknown): value is GetStartedItemId {
+	return (GET_STARTED_ITEM_IDS as readonly unknown[]).includes(value);
+}
+
+/** Started by tryouts, such as the one for automations in the Level Up with Copilot walkthrough of the editor window. */
+registerAction2(class ShowGetStartedTourAction extends Action2 {
+	constructor() {
+		super({
+			id: SHOW_AGENTS_GET_STARTED_TOUR_COMMAND_ID,
+			title: localize2('sessions.getStarted.showMe', "Show Getting Started Tour"),
+			category: SessionsCategories.Sessions,
+			precondition: ChatContextKeys.enabled,
+		});
+	}
+
+	run(accessor: ServicesAccessor, item: unknown): void {
+		if (!isGetStartedItemId(item)) {
+			throw new Error(`Unknown Get Started item: ${item}`);
+		}
+		accessor.get(IGetStartedChecklistService).showMe(item).catch(onUnexpectedError);
 	}
 });
 

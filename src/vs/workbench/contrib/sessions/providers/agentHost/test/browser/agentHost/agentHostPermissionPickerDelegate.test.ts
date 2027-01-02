@@ -1009,7 +1009,7 @@ suite('AgentHostPermissionPickerDelegate', () => {
 			current: ChatPermissionLevel.Assisted,
 			metadata: [
 				{ label: 'Manual permissions', detail: 'Asks when approval settings don\'t apply', hover: undefined, icon: 'key' },
-				{ label: 'Assisted permissions', detail: 'Evaluates risk before running tools', hover: 'An LLM judge evaluates each tool call. Tools it doesn\'t approve require your approval.', icon: 'sparkle' },
+				{ label: 'Assisted permissions', detail: 'Evaluates risk before running tools', hover: 'An LLM judge evaluates each tool call. If it doesn\'t approve the call, you decide whether to run it.', icon: 'sparkle' },
 				{ label: 'Allow all', detail: 'Runs tool calls without asking', hover: undefined, icon: 'warning' },
 			],
 			available: [
@@ -1168,7 +1168,7 @@ suite('AgentHostPermissionPickerDelegate', () => {
 
 		assert.strictEqual(
 			delegate.getPermissionLevelHover(ChatPermissionLevel.Assisted, getPermissionLevelMeta(ChatPermissionLevel.Assisted)),
-			'An LLM judge evaluates each tool call. Tools it doesn\'t approve require your approval.'
+			'An LLM judge evaluates each tool call. If it doesn\'t approve the call, you decide whether to run it.'
 		);
 	});
 

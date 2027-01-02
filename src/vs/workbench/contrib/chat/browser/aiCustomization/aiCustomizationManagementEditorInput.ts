@@ -10,6 +10,11 @@ import { IUntypedEditorInput, EditorInputCapabilities, GroupIdentifier, ISaveOpt
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
 import { AI_CUSTOMIZATION_MANAGEMENT_EDITOR_INPUT_ID } from './aiCustomizationManagement.js';
+import { MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { transaction } from '../../../../../base/common/observable.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
+import { IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
 
 /**
  * Editor input for the AI Customizations Management Editor.
@@ -26,6 +31,7 @@ export class AICustomizationManagementEditorInput extends EditorInput implements
 	private _harnessLabel: string | undefined;
 	private _workspaceLabel: string | undefined;
 	private _environmentLabel: string | undefined;
+	private readonly sessionBinding = this._register(new MutableDisposable());
 
 	override get capabilities(): EditorInputCapabilities {
 		return super.capabilities | EditorInputCapabilities.Singleton | EditorInputCapabilities.RequiresModal;
@@ -45,6 +51,18 @@ export class AICustomizationManagementEditorInput extends EditorInput implements
 
 	constructor() {
 		super();
+	}
+
+	bindSession(resource: URI, harnessService: ICustomizationHarnessService, workspaceService: IAICustomizationWorkspaceService): void {
+		transaction(() => {
+			this.sessionBinding.clear();
+			const binding = harnessService.bindSession(resource);
+			this.sessionBinding.value = toDisposable(() => transaction(() => {
+				binding.dispose();
+				workspaceService.setActiveSessionResource?.(undefined);
+			}));
+			workspaceService.setActiveSessionResource?.(resource);
+		});
 	}
 
 	override matches(otherInput: EditorInput | IUntypedEditorInput): boolean {

@@ -290,8 +290,9 @@ export class ExtensionEditor extends EditorPane {
 		// Such as when focus moves to what the page hides.
 		this._register(addDisposableListener(root, EventType.SCROLL, () => scrollableRoot.scanDomNode()));
 		// Scrolling down scrolls the header out of view first, rather than what is under the pointer, such as the content of
-		// a tab. Scrolling up scrolls what is under the pointer first, which lets the page scroll once it can't. The page only
-		// consumes the events that scroll it, and leaves horizontal scrolling and zooming to what is under the pointer.
+		// a tab, but not the webviews of READMEs and changelogs, whose wheel events don't reach the page. Scrolling up
+		// scrolls what is under the pointer first, which lets the page scroll once it can't. The page only consumes the
+		// events that scroll it, and leaves horizontal scrolling and zooming to what is under the pointer.
 		this._register(addDisposableListener(root, EventType.MOUSE_WHEEL, (e: IMouseWheelEvent) => {
 			if (!e.ctrlKey && !e.shiftKey && this.scrollsPageDown(e)) {
 				scrollableRoot.delegateScrollFromMouseWheelEvent(e);
@@ -777,14 +778,15 @@ export class ExtensionEditor extends EditorPane {
 
 			this.contentDisposables.add(webview.onDidFocus(() => this._onDidFocus?.fire()));
 
-			// Wheel events over the webview don't reach the page, which scrolls as it does over the rest of it.
+			// Wheel events over the webview don't reach the page. As the page can't keep the webview from scrolling its content
+			// for them, the page only scrolls for those that the webview can't scroll for: scrolling up from its start.
 			let isScrolledToStart = !webview.initialScrollProgress;
 			this.contentDisposables.add(webview.onDidScroll(({ scrollYPercentage }) => {
 				this.initialScrollProgress.set(webviewIndex, webview.initialScrollProgress);
 				isScrolledToStart = scrollYPercentage <= 0;
 			}));
 			this.contentDisposables.add(webview.onDidWheel(e => {
-				if (this.scrollsPageDown(e) || (isScrolledToStart && isVertical(e) && e.deltaY < 0)) {
+				if (isScrolledToStart && isVertical(e) && e.deltaY < 0) {
 					this.template?.scrollableRoot.delegateScrollFromMouseWheelEvent({ ...e, preventDefault: () => { }, stopPropagation: () => { } });
 				}
 			}));

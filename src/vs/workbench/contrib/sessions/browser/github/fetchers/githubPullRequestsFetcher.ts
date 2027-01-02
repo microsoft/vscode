@@ -12,9 +12,9 @@ import { GitHubApiClient } from '../../../../../services/github/browser/githubAp
 export class GitHubPullRequestsFetcher {
 	constructor(private readonly _client: GitHubApiClient) { }
 
-	getPullRequests(owner: string, repo: string, cursor?: string): Promise<IGitHubPullRequestsPage> {
+	getPullRequests(owner: string, repo: string, cursor?: string, first = 100): Promise<IGitHubPullRequestsPage> {
 		return this._client.withClient(async (client, cancellationToken) => {
-			const connection = await client.pullRequests.listConnection({ owner, repo }, cancellationToken, { caller: 'githubPullRequestsFetcher', query: { first: 100, after: cursor } });
+			const connection = await client.pullRequests.listConnection({ owner, repo }, cancellationToken, { caller: 'githubPullRequestsFetcher', query: { first, after: cursor } });
 			if (!connection) {
 				throw new GitHubRequestError(`GitHub repository not found: ${owner}/${repo}`, 'notFound');
 			}
@@ -26,17 +26,17 @@ export class GitHubPullRequestsFetcher {
 		});
 	}
 
-	getPullRequestsWaitingForReview(owner: string, repo: string): Promise<readonly IGitHubPullRequestSummary[]> {
-		return this._getPullRequestsByQuery(`repo:${owner}/${repo} is:open review-requested:@me sort:updated-desc`, true, false);
+	getPullRequestsWaitingForReview(owner: string, repo: string, first = 100): Promise<readonly IGitHubPullRequestSummary[]> {
+		return this._getPullRequestsByQuery(`repo:${owner}/${repo} is:open review-requested:@me sort:updated-desc`, first, true, false);
 	}
 
-	getPullRequestsAssignedToViewer(owner: string, repo: string): Promise<readonly IGitHubPullRequestSummary[]> {
-		return this._getPullRequestsByQuery(`repo:${owner}/${repo} is:open assignee:@me sort:updated-desc`, false, true);
+	getPullRequestsAssignedToViewer(owner: string, repo: string, first = 100): Promise<readonly IGitHubPullRequestSummary[]> {
+		return this._getPullRequestsByQuery(`repo:${owner}/${repo} is:open assignee:@me sort:updated-desc`, first, false, true);
 	}
 
-	private _getPullRequestsByQuery(query: string, reviewRequestedFromViewer: boolean, assignedToViewer: boolean): Promise<readonly IGitHubPullRequestSummary[]> {
+	private _getPullRequestsByQuery(query: string, first: number, reviewRequestedFromViewer: boolean, assignedToViewer: boolean): Promise<readonly IGitHubPullRequestSummary[]> {
 		return this._client.withClient(async (client, cancellationToken) => {
-			const connection = await client.search.pullRequests(query, cancellationToken, { caller: 'githubPullRequestsFetcher', query: { first: 100 } });
+			const connection = await client.search.pullRequests(query, cancellationToken, { caller: 'githubPullRequestsFetcher', query: { first } });
 			return (connection.nodes ?? []).filter(isDefined).map(pullRequest => mapPullRequest(pullRequest, reviewRequestedFromViewer, assignedToViewer));
 		});
 	}
@@ -57,6 +57,7 @@ function mapPullRequest(pullRequest: PullRequestListItem, reviewRequestedFromVie
 		checkoutRef: `refs/pull/${pullRequest.number}/head`,
 		isCrossRepository: pullRequest.isCrossRepository,
 		isDraft: pullRequest.isDraft,
+		createdAt: pullRequest.createdAt,
 		updatedAt: pullRequest.updatedAt,
 		additions: pullRequest.additions,
 		deletions: pullRequest.deletions,

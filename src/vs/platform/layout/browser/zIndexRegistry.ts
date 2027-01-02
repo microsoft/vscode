@@ -3,9 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { clearNode } from '../../../base/browser/dom.js';
-import { createCSSRule, createStyleSheet } from '../../../base/browser/domStylesheets.js';
-import { RunOnceScheduler } from '../../../base/common/async.js';
+import { createCSSRule, createStyleSheet, removeCSSRulesContainingSelector } from '../../../base/browser/domStylesheets.js';
 
 export enum ZIndex {
 	Base = 0,
@@ -31,14 +29,9 @@ function findBase(z: number) {
 }
 
 class ZIndexRegistry {
-	private styleSheet: HTMLStyleElement;
-	private zIndexMap: Map<string, number>;
-	private scheduler: RunOnceScheduler;
-	constructor() {
-		this.styleSheet = createStyleSheet();
-		this.zIndexMap = new Map<string, number>();
-		this.scheduler = new RunOnceScheduler(() => this.updateStyleElement(), 200);
-	}
+	private readonly styleSheet = createStyleSheet();
+	private readonly zIndexMap = new Map<string, number>();
+	private updateScheduled = false;
 
 	registerZIndex(relativeLayer: ZIndex, z: number, name: string): string {
 		if (this.zIndexMap.get(name)) {
@@ -51,7 +44,16 @@ class ZIndexRegistry {
 		}
 
 		this.zIndexMap.set(name, proposedZValue);
-		this.scheduler.schedule();
+
+		// Batch module-level registrations before the first layout rather than invalidating :root afterwards.
+		if (!this.updateScheduled) {
+			this.updateScheduled = true;
+			queueMicrotask(() => {
+				this.updateScheduled = false;
+				this.updateStyleElement();
+			});
+		}
+
 		return this.getVarName(name);
 	}
 
@@ -60,7 +62,7 @@ class ZIndexRegistry {
 	}
 
 	private updateStyleElement(): void {
-		clearNode(this.styleSheet);
+		removeCSSRulesContainingSelector(':root', this.styleSheet);
 		let ruleBuilder = '';
 		this.zIndexMap.forEach((zIndex, name) => {
 			ruleBuilder += `${this.getVarName(name)}: ${zIndex};\n`;

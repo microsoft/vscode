@@ -56,6 +56,11 @@ export type IByokEndpointModel = {
 	readonly reasoningEfforts?: readonly string[];
 	readonly defaultReasoningEffort?: string;
 	/**
+	 * For `anthropic` endpoints: the model thinks adaptively, as VS Code's provider asks a model the user set up
+	 * with `adaptiveThinking`. Absent for a model that gets no thinking settings of its own.
+	 */
+	readonly adaptiveThinking?: boolean;
+	/**
 	 * Other selection ids of the same model, such as the id it had while VS Code
 	 * served it through the agent host's BYOK bridge. An agent selects this model
 	 * in their place, so saved chats keep their model. The first names the model
@@ -179,13 +184,14 @@ export function readByokEndpointsDefinition(definition: unknown): IByokEndpoints
 }
 
 function readModel(value: unknown): IByokEndpointModel | undefined {
-	if (!isRecord(value) || !hasOnlyKeys(value, ['id', 'name', 'endpoint', 'toolCalling', 'vision', 'maxInputTokens', 'maxOutputTokens', 'maxContextWindowTokens', 'reasoningEfforts', 'defaultReasoningEffort', 'aliases'])) {
+	if (!isRecord(value) || !hasOnlyKeys(value, ['id', 'name', 'endpoint', 'toolCalling', 'vision', 'maxInputTokens', 'maxOutputTokens', 'maxContextWindowTokens', 'reasoningEfforts', 'defaultReasoningEffort', 'adaptiveThinking', 'aliases'])) {
 		return undefined;
 	}
-	const { id, name, toolCalling, vision, maxInputTokens, maxOutputTokens, maxContextWindowTokens, reasoningEfforts, defaultReasoningEffort, aliases } = value;
+	const { id, name, toolCalling, vision, maxInputTokens, maxOutputTokens, maxContextWindowTokens, reasoningEfforts, defaultReasoningEffort, adaptiveThinking, aliases } = value;
 	const endpoint = readEndpoint(value.endpoint);
 	if (!endpoint || !isString(id) || !isOptional(name, isString) || !isOptional(defaultReasoningEffort, isString)
 		|| !isOptional(toolCalling, isBoolean) || !isOptional(vision, isBoolean)
+		|| !isOptional(adaptiveThinking, isBoolean) || (adaptiveThinking !== undefined && endpoint.type !== 'anthropic')
 		|| !isOptional(maxInputTokens, isTokenCount) || !isOptional(maxOutputTokens, isTokenCount) || !isOptional(maxContextWindowTokens, isTokenCount)
 		|| !isOptional(reasoningEfforts, isReasoningEfforts) || !isOptional(aliases, isAliases)) {
 		return undefined;
@@ -201,6 +207,7 @@ function readModel(value: unknown): IByokEndpointModel | undefined {
 		...(maxContextWindowTokens !== undefined ? { maxContextWindowTokens } : {}),
 		...(reasoningEfforts !== undefined ? { reasoningEfforts: [...reasoningEfforts] } : {}),
 		...(defaultReasoningEffort !== undefined ? { defaultReasoningEffort } : {}),
+		...(adaptiveThinking !== undefined ? { adaptiveThinking } : {}),
 		...(aliases !== undefined ? { aliases: [...aliases] } : {}),
 	};
 }

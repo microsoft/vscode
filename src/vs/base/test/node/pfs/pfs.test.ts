@@ -448,6 +448,34 @@ flakySuite('PFS', function () {
 		assert.strictEqual(children.some(n => n.isFile()), true);
 	});
 
+	test('bounded readdir recovers the whole batch after a failed lstat and counts unknown entries', async () => {
+		const file = (name: string) => ({ name, isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false });
+		let closed = 0;
+		const children = await Promises.readdir(testDir, {
+			withFileTypes: true,
+			limit: 3,
+			opendir: async (path, { bufferSize }) => {
+				let index = 0;
+				return {
+					async read() {
+						switch (index++) {
+							case 0: return file('before');
+							case 1: throw Object.assign(new Error('Missing entry'), { syscall: 'lstat', code: 'ENOENT', path: join(path, 'missing') });
+							case 2: return bufferSize === 1 ? file('after') : null;
+							default: throw new Error('Read past the limit');
+						}
+					},
+					async close() { closed++; }
+				};
+			}
+		});
+
+		assert.deepStrictEqual({ closed, children: children.map(c => [c.name, c.isFile(), c.isDirectory(), c.isSymbolicLink()]) }, {
+			closed: 2,
+			children: [['before', true, false, false], ['missing', false, false, false], ['after', true, false, false]]
+		});
+	});
+
 	test('writeFile (string)', async () => {
 		const smallData = 'Hello World';
 		const bigData = (new Array(100 * 1024)).join('Large String\n');

@@ -6,13 +6,14 @@
 import assert from 'assert';
 import { realpathSync, promises } from 'fs';
 import { tmpdir } from 'os';
-import { timeout } from '../../../../base/common/async.js';
+import { RunOnceWorker, timeout } from '../../../../base/common/async.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { dirname, join } from '../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { Promises, RimRafMode } from '../../../../base/node/pfs.js';
 import { getRandomTestPath } from '../../../../base/test/node/testUtils.js';
 import { FileChangeFilter, FileChangeType, IFileChange } from '../../common/files.js';
-import { ParcelWatcher } from '../../node/watcher/parcel/parcelWatcher.js';
+import { ParcelWatcher, ParcelWatcherInstance } from '../../node/watcher/parcel/parcelWatcher.js';
 import { IRecursiveWatchRequest } from '../../common/watcher.js';
 import { getDriveLetter } from '../../../../base/common/extpath.js';
 import { ltrim } from '../../../../base/common/strings.js';
@@ -45,6 +46,10 @@ export class TestParcelWatcher extends ParcelWatcher {
 
 	async deduplicateRequests(requests: IRecursiveWatchRequest[]): Promise<IRecursiveWatchRequest[]> {
 		return this.removeDuplicateRequests(requests, false /* validate paths skipped for tests */);
+	}
+
+	testAddPredefinedExcludes(initialExcludes: string[]): string[] {
+		return this.addPredefinedExcludes(initialExcludes);
 	}
 
 	protected override getUpdateWatchersDelay(): number {
@@ -121,6 +126,94 @@ suite('File Watcher (parcel) request deduplication', () => {
 		const second: IRecursiveWatchRequest = { path: '/workspace', excludes: [], includes: ['mcp/*.mjs'], recursive: true, correlationId: 2 };
 
 		assert.deepStrictEqual(await watcher.deduplicateRequests([first, second]), [first, second]);
+	});
+
+	test('uncorrelated requests preserve explicit watches below relative literal directory excludes', async () => {
+		// realcase cannot resolve Windows short names such as RUNNER~1 in the CI temp path.
+		const root = getRandomTestPath(await promises.realpath(tmpdir()), 'vsctests', 'parcelwatcher');
+		const child = join(root, 'worktrees', 'x', '.claude');
+		await promises.mkdir(child, { recursive: true });
+		try {
+			const alias = join(root, 'alias');
+			await promises.symlink(join(root, 'worktrees'), alias, isWindows ? 'junction' : 'dir');
+			const watcher = store.add(new TestParcelWatcher());
+			const watch = async (exclude: string, path = child, parent = root) => (await watcher.deduplicateRequests([
+				{ path, excludes: [], recursive: true },
+				{ path: parent, excludes: [exclude], recursive: true }
+			])).map(request => request.path).sort();
+
+			assert.deepStrictEqual({
+				relative: await watch('worktrees'),
+				absoluteViaAlias: await watch(join(alias, 'x'), join(alias, 'x'), alias),
+				relativeViaAlias: await watch('x', join(alias, 'x'), alias),
+				prefix: await watch('work'),
+				questionMark: await watch('worktrees/?'),
+				excludeInOtherCase: await watch('Worktrees'),
+				childInOtherCase: await watch('worktrees', join(root, 'Worktrees')),
+			}, {
+				relative: [root, child],
+				absoluteViaAlias: [alias],
+				relativeViaAlias: [alias, join(alias, 'x')],
+				prefix: [root],
+				questionMark: [root],
+				excludeInOtherCase: [root],
+				childInOtherCase: isLinux ? [root] : [root, join(root, 'Worktrees')],
+			});
+		} finally {
+			await Promises.rm(root);
+		}
+	});
+
+	(!isWindows ? test.skip : test)('normalizes Windows backslash excludes while preserving glob escapes and literal bracket paths', () => {
+		const watcher = store.add(new TestParcelWatcher());
+		const excludes = watcher.testAddPredefinedExcludes([
+			'C:\\Users\\01056445\\.vscode-server\\extensions/**',
+			'\\\\server\\share\\01\\**',
+			'foo\\**\\*.js',
+			'C:\\Users\\[archive]\\dist',
+			'**/\\[generated\\]/**',
+			'.git/objects/**'
+		]);
+
+		assert.deepStrictEqual(excludes, [
+			'C:/Users/01056445/.vscode-server/extensions/**',
+			'//server/share/01/**',
+			'foo/**/*.js',
+			'C:/Users\\[archive]/dist',
+			'**/\\[generated\\]/**',
+			'.git/objects/**'
+		]);
+	});
+
+	(!isWindows ? test.skip : test)('uncorrelated same-root requests retain equivalent excludes across slash styles', async () => {
+		const watcher = store.add(new TestParcelWatcher());
+		const first: IRecursiveWatchRequest = { path: 'C:\\workspace', excludes: ['foo\\**\\*.js'], recursive: true };
+		const second: IRecursiveWatchRequest = { path: 'C:\\workspace', excludes: ['foo/**/*.js'], recursive: true };
+
+		assert.deepStrictEqual(await watcher.deduplicateRequests([first, second]), [
+			{ ...first, excludes: ['foo\\**\\*.js'] }
+		]);
+	});
+
+	(!isWindows ? test.skip : test)('ParcelWatcherInstance.exclude matches normalized backslash globs and literal directory descendants', () => {
+		const worker = store.add(new RunOnceWorker<IFileChange>(() => { }, 0));
+		const instance = store.add(new ParcelWatcherInstance(
+			Promise.resolve(),
+			{
+				path: 'C:\\Users\\01056445',
+				excludes: ['foo\\**\\*.js', 'C:\\Users\\01056445\\.vscode-server\\extensions'],
+				recursive: true
+			},
+			0,
+			CancellationToken.None,
+			worker,
+			async () => { }
+		));
+
+		assert.strictEqual(instance.exclude('C:\\Users\\01056445\\foo\\test.js'), true);
+		assert.strictEqual(instance.exclude('C:\\Users\\01056445\\foo\\test.ts'), false);
+		assert.strictEqual(instance.exclude('C:\\Users\\01056445\\.vscode-server\\extensions\\ext\\file.js'), true);
+		assert.strictEqual(instance.exclude('C:\\Users\\01056445\\.vscode-server\\other\\file.js'), false);
 	});
 });
 
@@ -611,6 +704,41 @@ suite.skip('File Watcher (parcel)', function () {
 		return testExcludes(['deep/**']);
 	});
 
+	(!isWindows ? test.skip : test)('excludes are supported (glob with Windows backslashes)', async function () {
+		const excludedDir = join(testDir, 'foo', '01056445');
+		await promises.mkdir(excludedDir, { recursive: true });
+
+		let watchFailed = false;
+		const failDisposable = watcher.onWatchFail(() => { watchFailed = true; });
+		try {
+			await watcher.watch([{
+				path: testDir,
+				excludes: ['foo\\01056445\\**', 'C:\\Users\\01056445\\.vscode-server\\extensions/**'],
+				recursive: true
+			}]);
+
+			assert.strictEqual(watchFailed, false, 'Watcher should not fail when exclude glob contains Windows backslashes followed by digits');
+
+			// File in excluded folder should not trigger event
+			const excludedFilePath = join(excludedDir, 'newFile.txt');
+			const excludedChangeFuture = awaitEvent(watcher, excludedFilePath, FileChangeType.ADDED);
+			await Promises.writeFile(excludedFilePath, 'Hello World');
+
+			const excluded = await Promise.any([
+				timeout(500).then(() => true),
+				excludedChangeFuture.then(() => false)
+			]);
+			if (!excluded) {
+				assert.fail('Unexpected change event for excluded Windows backslash glob');
+			}
+
+			// File outside excluded folder should still trigger event
+			await basicCrudTest(join(testDir, 'deep', 'newFile.txt'));
+		} finally {
+			failDisposable.dispose();
+		}
+	});
+
 	async function testExcludes(excludes: string[]) {
 		await watcher.watch([{ path: testDir, excludes, recursive: true }]);
 
@@ -733,6 +861,47 @@ suite.skip('File Watcher (parcel)', function () {
 	test('should ignore when everything excluded', async () => {
 		assert.deepStrictEqual(await watcher.testRemoveDuplicateRequests(['/foo/bar', '/bar'], ['**', 'something']), []);
 	});
+
+	test('watching a folder that an overlapping uncorrelated request excludes', async function () {
+		const excludedPath = join(testDir, 'deep');
+		await watcher.watch([
+			{ path: testDir, excludes: ['deep'], recursive: true },
+			{ path: excludedPath, excludes: [], recursive: true }
+		]);
+
+		assert.strictEqual(Array.from(watcher.watchers).length, 2);
+		await basicCrudTest(join(excludedPath, 'newFile.txt'));
+		await assertAddedOnce(join(excludedPath, 'otherNewFile.txt'));
+	});
+
+	test('watching a folder that an overlapping uncorrelated request covers reports each change once', async function () {
+		const folder = join(testDir, 'deep', 'x');
+		await promises.mkdir(folder);
+		await watcher.watch([
+			{ path: testDir, excludes: ['deep/?'], recursive: true },
+			{ path: folder, excludes: [], recursive: true }
+		]);
+
+		assert.strictEqual(Array.from(watcher.watchers).length, 1);
+		await assertAddedOnce(join(folder, 'newFile.txt'));
+	});
+
+	async function assertAddedOnce(filePath: string): Promise<void> {
+		let added = 0;
+		const listener = watcher.onDidChangeFile(events => {
+			added += events.filter(event => event.type === FileChangeType.ADDED && extUriBiasedIgnorePathCase.isEqual(event.resource, URI.file(filePath))).length;
+		});
+		try {
+			const changeFuture = awaitEvent(watcher, filePath, FileChangeType.ADDED);
+			await Promises.writeFile(filePath, 'Hello World');
+			await changeFuture;
+			await timeout(500);
+		} finally {
+			listener.dispose();
+		}
+
+		assert.strictEqual(added, 1);
+	}
 
 	test('watching same or overlapping paths supported when correlation is applied', async () => {
 		await watcher.watch([

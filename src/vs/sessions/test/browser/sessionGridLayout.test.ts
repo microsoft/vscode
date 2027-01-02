@@ -929,6 +929,22 @@ suite('Sessions - Grid Layout', () => {
 		assert.deepStrictEqual({ maximized: grid.maximized, visible: [a, b].map(entry => entry.view.visible) }, { maximized: 'b', visible: [false, true] });
 	});
 
+	test('a pane saved maximized restores unmaximized without another pane, and maximized once that pane is back', () => {
+		const { grid, a, b } = harness();
+		grid.toggleMaximized('a');
+		const state = grid.serialize()!;
+		const restored = () => ({ maximized: grid.maximized, published: grid.maximizedPane.get(), visible: [a, b].map(entry => entry.view.visible) });
+		grid.reconcile([a], 'a');
+		grid.restore(state);
+		const alone = restored();
+		grid.reconcile([a, b], 'a');
+		grid.restore(state);
+		assert.deepStrictEqual({ alone, back: restored() }, {
+			alone: { maximized: undefined, published: undefined, visible: [true, false] },
+			back: { maximized: 'a', published: 'a', visible: [true, false] },
+		});
+	});
+
 	test('state validation rejects malformed geometry before constructing a grid', () => {
 		const { grid } = harness();
 		const state: ISessionGridState = { version: 1, grid: grid.serialize()!, sessions: [{ id: 'a', resource: 'test:a', sticky: true }, { id: 'b', sticky: false }], active: 'a' };

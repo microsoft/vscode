@@ -13,7 +13,6 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { PullRequestMutationApi, PullRequestReplyAndResolveResult } from '../../../github/common/githubPullRequestMutationService.js';
 import { PullRequestSnapshot } from '../../../github/common/githubPullRequestService.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { platformSessionSchema } from '../../common/agentHostSchema.js';
 import { getWorkingDirectoryKey } from '../../common/agentHostWorkingDirectories.js';
@@ -34,6 +33,7 @@ import { getServerToolDisplay } from '../../node/shared/serverToolGroups.js';
 import { chatTurnStarted } from '../common/chatActionBuilders.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { createTestGitHubClient, createTestGitHubService } from './testGitHubService.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 suite('Agent Merge server tools', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -61,7 +61,7 @@ suite('Agent Merge server tools', () => {
 		});
 		stateManager.setSessionConfig(sessionUri, { schema: platformSessionSchema.toProtocol(), values: {} });
 		const branchReads: URI[] = [];
-		const gitService = new class extends mock<IAgentHostGitService>() {
+		const gitService = new class extends TestAgentHostGitService {
 			override async getCurrentBranchName(directory: URI): Promise<string | undefined> {
 				branchReads.push(directory);
 				return directory.toString() === workingDirectory.toString() ? 'feature' : 'feature-tools';

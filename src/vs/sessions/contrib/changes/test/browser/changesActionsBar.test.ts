@@ -113,7 +113,7 @@ suite('ChangesActionsBar', () => {
 			}),
 		};
 		const container = document.createElement('div');
-		store.add(instantiationService.createInstance(ChangesActionsBar, container, source, new Set<string>()));
+		store.add(instantiationService.createInstance(ChangesActionsBar, container, source, new Set<string>(), undefined));
 		return { menus, session, container, toolbarArgs, shownMenus, errors };
 	}
 

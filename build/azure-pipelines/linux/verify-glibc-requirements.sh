@@ -5,8 +5,6 @@ set -e
 TRIPLE="x86_64-linux-gnu"
 if [ "$VSCODE_ARCH" == "arm64" ]; then
   TRIPLE="aarch64-linux-gnu"
-elif [ "$VSCODE_ARCH" == "armhf" ]; then
-  TRIPLE="arm-rpi-linux-gnueabihf"
 fi
 
 # Get all files with .node extension from server folder

@@ -4,12 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Promises, raceTimeout } from '../../../base/common/async.js';
+import { Event } from '../../../base/common/event.js';
 import { URI } from '../../../base/common/uri.js';
 import { ILogService } from '../../log/common/log.js';
-import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
-import { type AuthenticateParams, type IAgentHostShutdownOptions, type AgentCanvasDefinitionSnapshot, type AgentProvider, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, IAgentCreateChatRequestOptions, IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentManagedPluginRetryEntry } from '../common/agent.js';
-import { IAgentHostInspectInfo, IAgentHostManagedSettingsDiagnostics, IAgentHostManagementService, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, IAgentHostProviderSessionActivity, IAgentHostSocketInfo, IAgentService, IConnectionTrackerService, type AgentHostDebugLogsArtifactKind, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, type IMissionControlOptions, type IMissionControlCredentialSealingRequest } from '../common/agentService.js';
+import { type AuthenticateParams, type IAgentHostShutdownOptions, type AgentCanvasDefinitionSnapshot, type AgentProvider, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, IAgentCreateChatRequestOptions, IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentManagedPluginRetryEntry } from '../common/agent.js';
+import { IAgentHostInspectInfo, IAgentHostManagedSettingsDiagnostics, IAgentHostManagementService, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, IAgentHostProviderSessionActivity, IAgentHostSocketInfo, IAgentService, IConnectionTrackerService, type AgentHostDebugLogsArtifactKind, type AgentHostDevTunnelResponse, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, type IAgentHostDevTunnelRequest, type IMissionControlOptions, type IMissionControlCredentialSealingRequest } from '../common/agentService.js';
+import type { IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
+import type { AgentHostDevTunnelSharing } from './agentHostDevTunnelSharing.js';
 import { sealMissionControlCredential } from './missionControl/missionControlAuthentication.js';
 import { MissionControlEnvironment } from './missionControl/missionControlEnvironment.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
@@ -27,6 +29,7 @@ const SHUTDOWN_FLUSH_TIMEOUT_MS = 2500;
 export class AgentHostManagementService implements IAgentHostManagementService {
 	declare readonly _serviceBrand: undefined;
 	private _missionControl: MissionControlEnvironment | undefined;
+	private _devTunnelSharing: AgentHostDevTunnelSharing | undefined;
 
 	private _shutdownPromise: Promise<void> | undefined;
 	private _shuttingDown = false;
@@ -77,6 +80,36 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 
 	async getMissionControlEnvironmentName(): Promise<string | undefined> {
 		return this._missionControl?.environmentName;
+	}
+
+	// A getter is not enumerable, so the IPC channel starts buffering this event only once a client listens to it.
+	get onDidChangeRemoteDeviceCount(): Event<number> {
+		return this._connectionTrackerService.onDidChangeRemoteDeviceCount;
+	}
+
+	getRemoteDeviceCount(): Promise<number> {
+		return this._connectionTrackerService.getRemoteDeviceCount();
+	}
+
+	setDevTunnelSharing(sharing: AgentHostDevTunnelSharing | undefined): void {
+		this._devTunnelSharing = sharing;
+	}
+
+	// Not enumerable either, so requests are not buffered for windows that never listen.
+	get onDidRequestDevTunnel(): Event<IAgentHostDevTunnelRequest> {
+		return this._devTunnelSharing?.onDidRequest ?? Event.None;
+	}
+
+	async claimDevTunnelRequest(id: string): Promise<boolean> {
+		return this._devTunnelSharing?.claim(id) ?? false;
+	}
+
+	async completeDevTunnelRequest(id: string, response: AgentHostDevTunnelResponse): Promise<void> {
+		this._devTunnelSharing?.complete(id, response);
+	}
+
+	async setDevTunnelStatus(status: IAgentHostDevTunnelStatus): Promise<void> {
+		this._devTunnelSharing?.setStatus(status);
 	}
 
 	createSessionWithExtensions(config: IAgentCreateSessionConfig): Promise<URI> {
@@ -224,46 +257,25 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 		return this._runMutation(() => this._agentService.retryManagedPlugins!(provider, session, chat));
 	}
 
-	searchCustomizationMarketplace(provider: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult> {
-		if (!this._agentService.searchCustomizationMarketplace) {
-			return Promise.resolve({ kind: 'unavailable', reason: 'unsupported' });
+	checkPluginUpdates(provider: AgentProvider, session: URI, chat?: URI) {
+		if (!this._agentService.checkPluginUpdates) {
+			throw new Error('Agent Host plugin update checks are unavailable');
 		}
-		return this._runMutation(() => this._agentService.searchCustomizationMarketplace!(provider, session, request));
+		return this._runMutation(() => this._agentService.checkPluginUpdates!(provider, session, chat));
 	}
 
-	listCustomizationInstallations(provider: AgentProvider, session: URI): Promise<readonly IAgentCustomizationInstallation[]> {
-		if (!this._agentService.listCustomizationInstallations) {
-			throw new Error('Agent Host customization installation inventory is unavailable');
+	updatePlugins(provider: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI) {
+		if (!this._agentService.updatePlugins) {
+			throw new Error('Agent Host plugin updates are unavailable');
 		}
-		return this._runMutation(() => this._agentService.listCustomizationInstallations!(provider, session));
+		return this._runMutation(() => this._agentService.updatePlugins!(provider, plugins, session, chat));
 	}
 
-	prepareCustomizationInstallation(provider: AgentProvider, session: URI, request: IAgentCustomizationInstallationRequest | { readonly installationId: string }): Promise<IAgentCustomizationInstallationPreparation> {
-		if (!this._agentService.prepareCustomizationInstallation) {
-			throw new Error('Agent Host customization installation preparation is unavailable');
+	setPluginMarketplaceAutoUpdate(provider: AgentProvider, name: string, enabled: boolean) {
+		if (!this._agentService.setPluginMarketplaceAutoUpdate) {
+			throw new Error('Agent Host plugin marketplace auto-update is unavailable');
 		}
-		return this._runMutation(() => this._agentService.prepareCustomizationInstallation!(provider, session, request));
-	}
-
-	applyCustomizationInstallation(provider: AgentProvider, request: IAgentCustomizationInstallationApplyRequest): Promise<IAgentCustomizationInstallationApplyResult | undefined> {
-		if (!this._agentService.applyCustomizationInstallation) {
-			throw new Error('Agent Host customization installation apply is unavailable');
-		}
-		return this._runMutation(() => this._agentService.applyCustomizationInstallation!(provider, request));
-	}
-
-	recoverCustomizationInstallations(provider: AgentProvider, session: URI): Promise<readonly IAgentCustomizationInstallation[]> {
-		if (!this._agentService.recoverCustomizationInstallations) {
-			throw new Error('Agent Host customization installation recovery is unavailable');
-		}
-		return this._runMutation(() => this._agentService.recoverCustomizationInstallations!(provider, session));
-	}
-
-	addMcpServerConfiguration(provider: AgentProvider, name: string, config: IMcpServerConfiguration): Promise<void> {
-		if (!this._agentService.addMcpServerConfiguration) {
-			throw new Error('Agent Host MCP server configuration is unavailable');
-		}
-		return this._runMutation(() => this._agentService.addMcpServerConfiguration!(provider, name, config));
+		return this._runMutation(() => this._agentService.setPluginMarketplaceAutoUpdate!(provider, name, enabled));
 	}
 
 	async setSystemFullyAwake(fullyAwake: boolean): Promise<void> {

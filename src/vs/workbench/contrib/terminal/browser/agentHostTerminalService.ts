@@ -6,6 +6,7 @@
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { IObservable, observableValue, transaction } from '../../../../base/common/observable.js';
 import { isWeb } from '../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -413,7 +414,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 	}
 
 	async createTerminal(connection: IAgentConnection, options?: IAgentHostTerminalCreateOptions): Promise<ITerminalInstance> {
-		const terminalUri = URI.from({ scheme: 'agenthost-terminal', path: `/${generateUuid()}` });
+		const terminalUri = URI.from({ scheme: Schemas.agentHostTerminal, path: `/${generateUuid()}` });
 		const name = options?.name;
 		const key = terminalUri.toString();
 		const ptyRegistration = this._createPtyRegistration(key, connection.clientId);

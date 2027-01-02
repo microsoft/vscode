@@ -13,12 +13,7 @@ import { localize } from '../../../../nls.js';
 import { CustomizationLoadStatus, CustomizationType, customizationId, type DirectoryCustomization, type HookCustomization, type RuleCustomization, type SkillCustomization } from '../../common/state/sessionState.js';
 import { readAgentComponents, readSkills, toParsedAgent, toParsedSkill, type IParsedAgent } from '../../../agentPlugins/common/pluginParsers.js';
 import type { IFileService } from '../../../files/common/files.js';
-import type { HookMetadata } from './protocol/generated/v2/HookMetadata.js';
-import type { HooksListResponse } from './protocol/generated/v2/HooksListResponse.js';
-import type { SelectedCapabilityRoot } from './protocol/generated/v2/SelectedCapabilityRoot.js';
-import type { SkillMetadata } from './protocol/generated/v2/SkillMetadata.js';
-import type { SkillScope } from './protocol/generated/v2/SkillScope.js';
-import type { SkillsListResponse } from './protocol/generated/v2/SkillsListResponse.js';
+import type { HookMetadata, HooksListResponse, SelectedCapabilityRoot, SkillMetadata, SkillScope, SkillsListResponse } from './protocol/generated/codexProtocol.js';
 
 /**
  * Codex reports its *effective* skills and hooks through the cwd-scoped

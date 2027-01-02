@@ -7,7 +7,7 @@ import assert from 'assert';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { PullRequestCheck, PullRequestMergeability, PullRequestReviewThread } from '../../../github/common/githubPullRequestService.js';
-import { arePullRequestArtifactChecksReady, getPullRequestArtifactChecks, getPullRequestArtifactCheckState, getPullRequestArtifactFailedChecks, getPullRequestArtifactMissingRequiredChecks, getPullRequestArtifactThreads, gitHubPullRequestArtifactOptions, isPullRequestArtifactCheckExcluded, isPullRequestArtifactMergeable, isPullRequestArtifactReadyForReview, parseGitHubPullRequestArtifact, readGitHubPullRequestArtifactWorkspaceSettings } from '../../common/githubPullRequestArtifact.js';
+import { arePullRequestArtifactChecksReady, getPullRequestArtifactChecks, getPullRequestArtifactCheckState, getPullRequestArtifactFailedChecks, getPullRequestArtifactMergeBlocker, getPullRequestArtifactMissingRequiredChecks, getPullRequestArtifactThreads, gitHubPullRequestArtifactOptions, isPullRequestArtifactCheckExcluded, isPullRequestArtifactMergeable, isPullRequestArtifactReadyForReview, parseGitHubPullRequestArtifact, readGitHubPullRequestArtifactWorkspaceSettings } from '../../common/githubPullRequestArtifact.js';
 import { createPullRequestArtifactSnapshot } from './githubPullRequestArtifactTestUtils.js';
 
 suite('GitHub pull request artifact rules', () => {
@@ -174,6 +174,27 @@ suite('GitHub pull request artifact rules', () => {
 			].map(overrides => ({ ...base, mergeability: { ...base.mergeability, value: { ...base.mergeability.value!, ...overrides } } })),
 		];
 		assert.deepStrictEqual([isPullRequestArtifactMergeable(base, true), ...variants.map(snapshot => isPullRequestArtifactMergeable(snapshot, true))], [true, ...variants.map(() => false)]);
+	});
+
+	test('names what blocks merging, including a queued pull request whose mergeability GitHub does not compute', () => {
+		const base = createPullRequestArtifactSnapshot();
+		const mergeability = (overrides: Partial<PullRequestMergeability>, complete = true) => ({ ...base, mergeability: { ...base.mergeability, complete, value: { ...base.mergeability.value!, ...overrides } } });
+		const feedback: PullRequestReviewThread = { id: 'thread', isResolved: false, comments: [{ id: 'comment', author: { login: 'reviewer', association: 'MEMBER' }, body: 'Fix this' }] };
+		assert.deepStrictEqual({
+			ready: getPullRequestArtifactMergeBlocker(base, true),
+			queued: getPullRequestArtifactMergeBlocker(mergeability({ mergeable: 'UNKNOWN', mergeQueueEntryId: 'MQE1', mergeQueueEntryState: 'AWAITING_CHECKS' }, false), true),
+			behind: getPullRequestArtifactMergeBlocker(mergeability({ mergeStateStatus: 'BEHIND' }), true),
+			reviewRequired: getPullRequestArtifactMergeBlocker(mergeability({ mergeStateStatus: 'BLOCKED', mergeQueueRequired: true, reviewDecision: 'REVIEW_REQUIRED' }), true),
+			feedbackManual: getPullRequestArtifactMergeBlocker({ ...base, reviewThreads: { ...base.reviewThreads, value: [feedback] } }, false),
+			feedbackAutomatic: getPullRequestArtifactMergeBlocker({ ...base, reviewThreads: { ...base.reviewThreads, value: [feedback] } }, true),
+		}, {
+			ready: undefined,
+			queued: 'already in the merge queue (AWAITING_CHECKS)',
+			behind: 'merge state is BEHIND',
+			reviewRequired: 'merge state is BLOCKED: a review is required',
+			feedbackManual: undefined,
+			feedbackAutomatic: 'unresolved review feedback threads: 1',
+		});
 	});
 
 	test('a pull request blocked only by its required merge queue can be added to it, but not one that lacks a required review, check or conversation resolution', () => {

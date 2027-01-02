@@ -16,7 +16,7 @@ import { IConfigurationChangeEvent } from '../../../../../platform/configuration
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
-import { StorageScope, StorageTarget, WillSaveStateReason } from '../../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
@@ -29,31 +29,40 @@ import { ISCMProvider, ISCMRepository, ISCMService } from '../../common/scm.js';
 suite('SCMViewService', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('active repository follows the active editor when its repository is opened after the editor', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-		const instantiationService = workbenchInstantiationService(undefined, disposables);
+	function createViewService(instantiationService: IInstantiationService): SCMViewService {
+		const scmViewService = disposables.add(instantiationService.createInstance(SCMViewService));
+		// The menus are not disposed by the view service since it is a singleton
+		const menus = disposables.add(scmViewService.menus as SCMMenus);
+		disposables.add(menus.titleMenu);
+		return scmViewService;
+	}
 
+	function setupRepositories() {
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		const repositories: ISCMRepository[] = [];
 		const onDidAddRepository = disposables.add(new Emitter<ISCMRepository>());
+		const onDidRemoveRepository = disposables.add(new Emitter<ISCMRepository>());
 		instantiationService.stub(ISCMService, new class extends mock<ISCMService>() {
 			override readonly repositories = repositories;
 			override readonly onDidAddRepository = onDidAddRepository.event;
-			override readonly onDidRemoveRepository = Event.None;
+			override readonly onDidRemoveRepository = onDidRemoveRepository.event;
 			override getRepository(idOrResource: string | URI): ISCMRepository | undefined {
 				return repositories.find(r => URI.isUri(idOrResource) && isEqualOrParent(idOrResource, r.provider.rootUri!));
 			}
 		}());
 
+		return { instantiationService, repositories, onDidAddRepository, onDidRemoveRepository };
+	}
+
+	test('active repository follows the active editor when its repository is opened after the editor', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { instantiationService, repositories, onDidAddRepository } = setupRepositories();
 		const activeEditor = disposables.add(new TestFileEditorInput(URI.file('/repositoryB/file.txt'), 'testEditor'));
 		instantiationService.stub(IEditorService, new class extends mock<IEditorService>() {
 			override readonly activeEditor = activeEditor;
 			override readonly onDidActiveEditorChange = Event.None;
 		}());
 
-		const scmViewService = disposables.add(instantiationService.createInstance(SCMViewService));
-
-		// The menus are not disposed by the view service since it is a singleton
-		const menus = disposables.add(scmViewService.menus as SCMMenus);
-		disposables.add(menus.titleMenu);
+		const scmViewService = createViewService(instantiationService);
 
 		const activeRepositories: (string | undefined)[] = [];
 		disposables.add(autorun(reader => {
@@ -82,11 +91,12 @@ suite('SCMViewService', () => {
 		assert.deepStrictEqual(activeRepositories, [undefined, 'repositoryA', 'repositoryB']);
 	}));
 
-	function createRepository(id: string): ISCMRepository {
+	function createRepository(id: string, root = id): ISCMRepository {
 		const provider = new class extends mock<ISCMProvider>() {
+			override readonly id = id;
 			override readonly providerId = 'git';
 			override readonly label = 'Git';
-			override readonly rootUri = URI.file(`/${id}`);
+			override readonly rootUri = URI.file(`/${root}`);
 		}();
 
 		return new class extends mock<ISCMRepository>() {
@@ -94,6 +104,67 @@ suite('SCMViewService', () => {
 			override readonly provider = provider;
 		}();
 	}
+
+	for (const timing of ['before', 'during', 'after']) {
+		test(`tracks a repository once when the view service is created ${timing} registration`, () => runWithFakedTimers({}, async () => {
+			const { instantiationService, repositories, onDidAddRepository } = setupRepositories();
+			const repository = createRepository('repo');
+			let view: SCMViewService | undefined;
+			if (timing === 'before') {
+				view = createViewService(instantiationService);
+			}
+
+			repositories.push(repository);
+			// SCMService updates scm.providerCount here, which can synchronously activate the Repositories pane.
+			if (timing === 'during') {
+				view = createViewService(instantiationService);
+			}
+			onDidAddRepository.fire(repository);
+
+			if (timing === 'after') {
+				view = createViewService(instantiationService);
+			}
+
+			assert.ok(view);
+			await timeout(5000);
+			const storageService = instantiationService.get(IStorageService);
+			await storageService.flush();
+			assert.deepStrictEqual({
+				repositories: view.repositories,
+				visible: view.visibleRepositories,
+				stored: storageService.getObject('scm:view:visibleRepositories', StorageScope.WORKSPACE)
+			}, {
+				repositories: [repository],
+				visible: [repository],
+				stored: { all: [`git:Git:${repository.provider.rootUri}`], visible: [0], sortKey: 'discoveryTime' }
+			});
+		}));
+	}
+
+	test('accepts a repository again after removal', () => runWithFakedTimers({}, async () => {
+		const { instantiationService, repositories, onDidAddRepository, onDidRemoveRepository } = setupRepositories();
+		const repository = createRepository('repo');
+		repositories.push(repository);
+		const view = createViewService(instantiationService);
+		onDidAddRepository.fire(repository);
+		repositories.pop();
+		onDidRemoveRepository.fire(repository);
+		const afterRemoval = view.repositories;
+
+		repositories.push(repository);
+		onDidAddRepository.fire(repository);
+
+		assert.deepStrictEqual({ afterRemoval, repositories: view.repositories, visible: view.visibleRepositories },
+			{ afterRemoval: [], repositories: [repository], visible: [repository] });
+	}));
+
+	test('keeps distinct providers at the same root visible', () => runWithFakedTimers({}, async () => {
+		const { instantiationService, repositories } = setupRepositories();
+		repositories.push(createRepository('first', 'repo'), createRepository('second', 'repo'));
+		const view = createViewService(instantiationService);
+
+		assert.deepStrictEqual(view.visibleRepositories, repositories);
+	}));
 
 	for (const flushStorage of [false, true]) {
 		test(`keeps a previously hidden repository hidden when it is added after loading finished${flushStorage ? ' and storage was flushed' : ''}`, () => runWithFakedTimers({}, async () => {
@@ -260,9 +331,7 @@ suite('SCMViewService', () => {
 			override readonly onDidActiveEditorChange = Event.None;
 		}());
 
-		const scmViewService = disposables.add(instantiationService.createInstance(SCMViewService));
-		const menus = disposables.add(scmViewService.menus as SCMMenus);
-		disposables.add(menus.titleMenu);
+		const scmViewService = createViewService(instantiationService);
 
 		assert.deepStrictEqual(scmViewService.repositories.map(r => r.provider.rootUri?.path), [
 			'/ws/a', '/ws/a/common1', '/ws/a/common1/foo', '/ws/a/common1/foo/bar', '/ws/a/x', '/ws/a/x/common2',

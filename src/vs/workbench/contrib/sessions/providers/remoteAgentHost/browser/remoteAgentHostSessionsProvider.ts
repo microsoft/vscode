@@ -3,13 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Limiter, raceTimeout, RunOnceScheduler, SequencerByKey } from '../../../../../../base/common/async.js';
+import { Limiter, raceCancellationError, raceTimeout, RunOnceScheduler, SequencerByKey } from '../../../../../../base/common/async.js';
+import { addDisposableListener, EventType, getWindows, onDidRegisterWindow, onDidUnregisterWindow } from '../../../../../../base/browser/dom.js';
+import { CodeWindow } from '../../../../../../base/browser/window.js';
 import { coalesce } from '../../../../../../base/common/arrays.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { isPassiveRelayConnection } from '../../../../../../platform/agentHost/common/meta/relayConnectionMeta.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { DisposableMap, DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import { DisposableMap, DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { autorun, constObservable, derived, IObservable, IReader, observableValue, runOnChange, transaction } from '../../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../../base/common/platform.js';
@@ -33,6 +35,7 @@ import { StateComponents, type ISessionGitState } from '../../../../../../platfo
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { observableConfigValue } from '../../../../../../platform/observable/common/platformObservableUtils.js';
 import { IDialogService, IFileDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../../platform/files/common/files.js';
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
@@ -48,13 +51,13 @@ import { IAgentHostSessionWorkingDirectoryResolver } from '../../../../chat/brow
 import { getAgentHostSessionResource } from '../../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { IRemoteAgentHostAuthenticationService } from '../../../../chat/browser/remoteAgentHost/remoteAgentHostAuthentication.js';
 import { createCloudSandboxSessionPreparation } from '../../../../chat/browser/remoteAgentHost/cloudSandboxLegacySessionPreparation.js';
-import { IChatWidgetService } from '../../../../chat/browser/chat.js';
+import { IChatWidget, IChatWidgetService } from '../../../../chat/browser/chat.js';
 import { IChatService } from '../../../../chat/common/chatService/chatService.js';
 import { IChatSessionsService } from '../../../../chat/common/chatSessionsService.js';
 import { ILanguageModelsService } from '../../../../chat/common/languageModels.js';
-import { IAgentHostAutoConnect, IAgentHostConnectProgress, IAgentHostConnectionLabels, IAgentHostGroup, IAgentHostPredecessor, IAgentHostSuccessor, LocalAgentHostRegistration } from '../../../common/agentHostSessionsProvider.js';
-import { buildAgentHostSessionWorkspace, readBranchProtectionPatterns } from '../../../common/agentHostSessionWorkspace.js';
-import { DevContainerIdleTimeoutSettingId } from '../../../common/devContainerAgentHostService.js';
+import { IAgentHostAutoConnect, IAgentHostConnectProgress, IAgentHostConnectionLabels, IAgentHostGroup, IAgentHostPredecessor, IAgentHostStoppedState, IAgentHostSuccessor, LocalAgentHostRegistration } from '../../../common/agentHostSessionsProvider.js';
+import { buildAgentHostSessionWorkspace } from '../../../common/agentHostSessionWorkspace.js';
+import { DevContainerIdleTimeoutSettingId, DevContainerStopReason, getDevContainerConfigurationUris } from '../../../common/devContainerAgentHostService.js';
 import { IGitHubInfo, IChat, isActiveSessionStatus, ISession, ISessionEnvironment, SessionStatus, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, SESSION_WORKSPACE_GROUP_REMOTE } from '../../../../../services/sessions/common/session.js';
 import { IFocusedSessionHostService, ISessionHostService } from '../../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsRecentWorkspacesService } from '../../../browser/sessionsRecentWorkspacesService.js';
@@ -63,7 +66,7 @@ import { DevContainerAgentHostSessionsProvider } from '../../agentHost/browser/d
 import type { AgentHostSessionAdapter } from '../../agentHost/browser/baseAgentHostSessionsProvider.js';
 import { mapProtocolStatus } from '../../agentHost/browser/agentHostDiffs.js';
 import { ReconnectableAgentHostAutomationStore } from '../../agentHost/browser/reconnectableAgentHostAutomationStore.js';
-import type { INestedChatFolderInfo, INestedChatWorkspace, ISendRequestOptions, ISessionsProviderAutomations, SessionResourceResolveReason, ICreateNewChatOptions } from '../../../common/sessionsProvider.js';
+import type { IFolderBranchInfo, INestedChatFolderInfo, INestedChatWorkspace, ISendRequestOptions, ISessionsProviderAutomations, SessionResourceResolveReason, ICreateNewChatOptions } from '../../../common/sessionsProvider.js';
 import { remoteAgentHostSessionTypeAuthorityPrefix, remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { readAgentDevContainerWorktreeMetadata } from '../../../../../../platform/agentHost/common/meta/agentDevContainerWorktreeMeta.js';
 import { INewSessionComposerService } from '../../../browser/newSessionComposerService.js';
@@ -90,6 +93,8 @@ export interface IRemoteAgentHostSessionsProviderConfig {
 	readonly mapSessionResource?: (backendSession: URI) => URI | undefined;
 	readonly address: string;
 	readonly name: string;
+	/** Additional client opt-in; negotiated host capabilities remain authoritative. */
+	readonly automationEnablementSetting?: string;
 	/**
 	 * Stable preference key for this host (see
 	 * {@link IAgentHostSessionsProvider.remoteLocationPreferenceKey}), when
@@ -100,6 +105,12 @@ export interface IRemoteAgentHostSessionsProviderConfig {
 	readonly preferenceKey?: string;
 	/** Optional hook to establish a connection on demand (e.g. tunnel relay). */
 	readonly connectOnDemand?: () => Promise<void>;
+	/**
+	 * Whether the user explicitly disconnected this host. Restoring the
+	 * previous active session then leaves the host disconnected; opening a
+	 * session still connects it.
+	 */
+	readonly isUserDisconnected?: () => boolean;
 	/** Optional hook to tear down the active connection on demand (e.g. tunnel relay). */
 	readonly disconnectOnDemand?: () => Promise<void>;
 	/** Optional hook to permanently remove the host from its provider inventory. */
@@ -120,6 +131,8 @@ export interface IRemoteAgentHostSessionsProviderConfig {
 	/** Optional kind-scoped policy for automatically starting the host. */
 	readonly autoConnect?: IAgentHostAutoConnect;
 	readonly connectionLabels?: IAgentHostConnectionLabels;
+	/** Why the host is not running, when it was stopped deliberately rather than lost. */
+	readonly stoppedState?: IObservable<IAgentHostStoppedState | undefined>;
 	readonly hostDescription?: IObservable<string>;
 	readonly localRegistration?: IObservable<LocalAgentHostRegistration | undefined>;
 	readonly isVisibleInEnvironmentPicker?: IObservable<boolean>;
@@ -165,8 +178,10 @@ export interface IRemoteAgentHostSessionsProviderConfig {
 	/** Controls the stopped/removed container while this runtime provider remains registered. */
 	readonly devContainerLifecycle?: {
 		connect(): Promise<void>;
-		stop(): Promise<boolean>;
-		remove(): Promise<boolean>;
+		stop(reason: DevContainerStopReason): Promise<boolean>;
+		remove(reason: DevContainerStopReason): Promise<boolean>;
+		/** Whether the container was stopped after inactivity. Opening its sessions then doesn't start it again; input does. */
+		readonly idleStopped?: IObservable<boolean>;
 	};
 	/** Resolves the source host that owns this container's detached worktree handles. Defaults to the local host. */
 	readonly resolveDevContainerWorktreeConnection?: () => Promise<IAgentConnection>;
@@ -230,6 +245,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	readonly showConnectionLog?: () => Promise<void>;
 	readonly autoConnect?: IAgentHostAutoConnect;
 	readonly connectionLabels?: IAgentHostConnectionLabels;
+	readonly stoppedState?: IObservable<IAgentHostStoppedState | undefined>;
 	readonly hostDescription?: IObservable<string>;
 	readonly isAvailableInEnvironmentPicker?: IObservable<boolean>;
 	readonly localRegistration?: IObservable<LocalAgentHostRegistration | undefined>;
@@ -274,6 +290,8 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	private readonly _onDidDisconnect = this._register(new Emitter<void>());
 	protected override get onConnectionLost(): Event<void> { return this._onDidDisconnect.event; }
 
+	protected override get usesNativeAutomationTemplateConfig(): boolean { return this._isGitHubEnvironment; }
+
 	/**
 	 * Overridable seam so tests can exercise both the web and non-web
 	 * branches of the label/description gating without depending on the
@@ -292,12 +310,14 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	private readonly _mapSessionResource: IRemoteAgentHostSessionsProviderConfig['mapSessionResource'];
 	private readonly _sessionResourceAliases = this._register(new DisposableMap<string>());
 	private readonly _connectOnDemand: (() => Promise<void>) | undefined;
+	private readonly _isUserDisconnected: (() => boolean) | undefined;
 	private readonly _disconnectOnDemand: (() => Promise<void>) | undefined;
 	private readonly _removeOnDemand: (() => Promise<void>) | undefined;
 	private readonly _retainSessionsOnDisconnect: boolean;
 	protected readonly _deleteSessionsOnDemand: IRemoteAgentHostSessionsProviderConfig['deleteSessionsOnDemand'];
 	private readonly _sessionSchemeAlias: IAgentHostSessionSchemeAlias | undefined;
 	private readonly _omitHostFromWorkspaceLabel: boolean;
+	private readonly _isGitHubEnvironment: boolean;
 	private readonly _workspaceHostLabelOverride: IObservable<string> | undefined;
 	private readonly _workspaceTypeIcon: ThemeIcon | undefined;
 	private readonly _defaultChangesetKind: IRemoteAgentHostSessionsProviderConfig['defaultChangesetKind'];
@@ -306,6 +326,8 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	private readonly _devContainerLifecycle: IRemoteAgentHostSessionsProviderConfig['devContainerLifecycle'];
 	private _devContainerIdleSince: number | undefined;
 	private _devContainerIdleCheckRunning = false;
+	/** Whether input already started the container stopped after inactivity, so a failed start isn't retried on every keystroke. */
+	private _devContainerStartedOnInput = false;
 	private _devContainerArchiveOperations = 0;
 	private readonly _devContainerArchiveLimiter = this._register(new Limiter<void>(1));
 	private readonly _devContainerIdleScheduler = this._register(new RunOnceScheduler(() => {
@@ -353,6 +375,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		@IAgentHostActiveClientService activeClientService: IAgentHostActiveClientService,
 		@IAgentHostMcpAppToolsService mcpAppToolsService: IAgentHostMcpAppToolsService,
 		@IDialogService dialogService: IDialogService,
+		@IFileService private readonly _fileService: IFileService,
 		@IWorkspaceTrustManagementService workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@ISessionsRecentWorkspacesService recentWorkspacesService: ISessionsRecentWorkspacesService,
 		@IUriIdentityService uriIdentityService: IUriIdentityService,
@@ -378,6 +401,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		this._register(this.onDidChangeSessionTypes(registerResolvers));
 		registerResolvers();
 		this._connectOnDemand = config.connectOnDemand;
+		this._isUserDisconnected = config.isUserDisconnected;
 		this._disconnectOnDemand = config.disconnectOnDemand;
 		this._removeOnDemand = config.removeOnDemand;
 		this.setDisplayName = config.setDisplayName;
@@ -385,6 +409,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		this._deleteSessionsOnDemand = config.deleteSessionsOnDemand;
 		this._sessionSchemeAlias = config.sessionSchemeAlias;
 		this._omitHostFromWorkspaceLabel = config.omitHostFromWorkspaceLabel === true;
+		this._isGitHubEnvironment = config.automationEnablementSetting !== undefined;
 		this._workspaceHostLabelOverride = config.workspaceHostLabel;
 		this._workspaceTypeIcon = config.workspaceTypeIcon;
 		this._defaultChangesetKind = config.defaultChangesetKind;
@@ -402,6 +427,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		this.showConnectionLog = config.showConnectionLog;
 		this.autoConnect = config.autoConnect;
 		this.connectionLabels = config.connectionLabels;
+		this.stoppedState = config.stoppedState;
 		this.hostDescription = config.hostDescription;
 		this.localRegistration = config.localRegistration;
 		this.successor = config.successor;
@@ -436,6 +462,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		this._register(this._onDidChangeResourceLabelHomes(() => this.updateResourceLabelHomes()));
 		if (this._devContainerLifecycle) {
 			this._register(Event.any(this._onDidChangeSessionsImmediately, this._onDidChangeDraftSessions.event)(() => this._scheduleDevContainerStopIfIdle()));
+			this._register(runOnChange(this._environmentIsConnected, () => this._scheduleDevContainerStopIfIdle()));
 		}
 		this.updateResourceLabelHomes();
 		this._defaultLabel = config.name || config.address;
@@ -461,6 +488,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				const identity = this.agentHostConnectionsService.resolveSessionResourceIdentity(resource);
 				return identity?.backendSessionIsAdvertised && identity.connectionAuthority === this._connectionAuthority ? identity.backendSession : undefined;
 			},
+			resolveSandboxSource: () => this._resolveSandboxSource(),
 			resolveBackendChat: resource => this.getBackendChatResource(resource),
 			conversationFromHost: (session, chat) => this.getAutomationConversation(session, chat),
 			onDidChangeSessionResolution: this.agentHostConnectionsService.onDidChangeSessionResolution,
@@ -469,7 +497,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				const prefix = remoteAgentHostSessionTypeAuthorityPrefix(this._connectionAuthority);
 				return scheme.startsWith(prefix) ? scheme.slice(prefix.length) : undefined;
 			},
-		}));
+		}, config.automationEnablementSetting));
 		this._browseActions = [{
 			label: localize('folders', "Folders"),
 			description: displayName,
@@ -491,9 +519,6 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			this._register(runOnChange(this._workspaceHostLabelOverride, () => this._refreshSessionWorkspaces()));
 		}
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration('git.branchProtection')) {
-				this._refreshSessionWorkspaces();
-			}
 			if (e.affectsConfiguration(DevContainerIdleTimeoutSettingId)) {
 				this._devContainerIdleScheduler.cancel();
 				this._devContainerIdleSince = undefined;
@@ -506,6 +531,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				this._newSessionComposerService.inputVersion.read(reader);
 				this._scheduleDevContainerStopIfIdle();
 			}));
+			this._registerDevContainerActivity(this._devContainerLifecycle);
 		}
 	}
 
@@ -529,6 +555,9 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		if (devContainerLifecycle) {
 			// Serialize through teardown so optimistic sibling flags cannot stop a host awaiting confirmation.
 			return this._devContainerArchiveLimiter.queue(async () => {
+				if (!this.connection && await this._trySetMissingDevContainerSessionArchived(sessionId, true)) {
+					return;
+				}
 				await this._ensureDevContainerConnection();
 				await this._setDevContainerSessionArchived(sessionId, true);
 				if (this._hasUnarchivedDevContainerSession(sessionId)) {
@@ -537,7 +566,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				}
 				this._devContainerIdleScheduler.cancel();
 				// Stop rather than remove: the container holds the archived session's Agent Host state.
-				if (await devContainerLifecycle.stop()) {
+				if (await devContainerLifecycle.stop('archive')) {
 					await this._setDetachedWorktreeArchived(sessionId, true);
 				} else {
 					this._devContainerIdleSince = undefined;
@@ -545,13 +574,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				}
 			});
 		}
-		if (!this.connection) {
-			return;
-		}
-		await this._setDetachedWorktreeArchived(sessionId, true);
-		if (!this._setSessionArchived(sessionId, true)) {
-			await this._setDetachedWorktreeArchived(sessionId, false);
-		}
+		await this._setRemoteSessionArchived(sessionId, true);
 	}
 
 	private async _unarchiveSession(sessionId: string): Promise<void> {
@@ -559,6 +582,9 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			return;
 		}
 		if (this._devContainerLifecycle) {
+			if (!this.connection && await this._trySetMissingDevContainerSessionArchived(sessionId, false)) {
+				return;
+			}
 			await this._setDetachedWorktreeArchived(sessionId, false);
 			try {
 				await this._ensureDevContainerConnection();
@@ -567,7 +593,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				// TODO: Reconcile experimental worktree rollback without removing a mount still used by another session.
 				if (!this._hasUnarchivedDevContainerSession(sessionId)) {
 					this._devContainerIdleScheduler.cancel();
-					if (await this._devContainerLifecycle.stop()) {
+					if (await this._devContainerLifecycle.stop('unarchiveFailed')) {
 						await this._setDetachedWorktreeArchived(sessionId, true);
 					}
 				}
@@ -578,12 +604,21 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			}
 			return;
 		}
-		if (!this.connection) {
+		await this._setRemoteSessionArchived(sessionId, false);
+	}
+
+	private async _setRemoteSessionArchived(sessionId: string, archived: boolean): Promise<void> {
+		// Keep the change in the cached summary until the next authoritative host listing.
+		if (!this.connection || this.connection.connectionAvailable?.get() === false) {
+			this._setSessionArchivedLocally(sessionId, archived);
 			return;
 		}
-		await this._setDetachedWorktreeArchived(sessionId, false);
-		if (!this._setSessionArchived(sessionId, false)) {
-			await this._setDetachedWorktreeArchived(sessionId, true);
+		await this._setDetachedWorktreeArchived(sessionId, archived);
+		if (!this._setSessionArchived(sessionId, archived)) {
+			await this._setDetachedWorktreeArchived(sessionId, !archived);
+			if (!this.connection) {
+				this._setSessionArchivedLocally(sessionId, archived);
+			}
 		}
 	}
 
@@ -595,6 +630,11 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	override async resolveNestedChatFolder(sessionId: string, chat: URI, folder: URI, token: CancellationToken): Promise<INestedChatFolderInfo> {
 		await this._ensureDevContainerConnection();
 		return super.resolveNestedChatFolder(sessionId, chat, folder, token);
+	}
+
+	override async resolveFolderBranches(folder: URI, sessionTypeId: string, token: CancellationToken): Promise<IFolderBranchInfo> {
+		await raceCancellationError(this._ensureDevContainerConnection(), token);
+		return super.resolveFolderBranches(folder, sessionTypeId, token);
 	}
 
 	override async getNestedChatBranches(sessionId: string, chat: URI, folder: URI, query: string, token: CancellationToken): Promise<readonly string[]> {
@@ -627,6 +667,87 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			throw new Error(localize('devContainerAgentHost.reconnectFailed', "Dev Container Agent Host '{0}' did not reconnect.", this.label));
 		}
 		this._scheduleDevContainerStopIfIdle();
+	}
+
+	/**
+	 * Treats the user's attention to this container's sessions as activity: it postpones the idle stop,
+	 * and typing starts a container stopped after inactivity, so it is ready when the message is sent.
+	 */
+	private _registerDevContainerActivity(lifecycle: NonNullable<IRemoteAgentHostSessionsProviderConfig['devContainerLifecycle']>): void {
+		if (lifecycle.idleStopped) {
+			this._register(runOnChange(lifecycle.idleStopped, idleStopped => {
+				if (idleStopped) {
+					this._devContainerStartedOnInput = false;
+				}
+			}));
+		}
+		this._register(runOnChange(this._newSessionComposerService.draftInputVersion, () =>
+			this._noteDevContainerActivity(this._newSessionComposerService.activeComposer.get()?.sessionResource?.get(), true)));
+		const chatInputListener = this._register(new MutableDisposable());
+		const watchChatInput = (widget: IChatWidget | undefined) => {
+			chatInputListener.value = widget?.onDidChangeDraft(() => this._noteDevContainerActivity(widget.viewModel?.sessionResource, true));
+		};
+		watchChatInput(this._chatWidgetService.lastFocusedWidget);
+		this._register(this._chatWidgetService.onDidChangeFocusedWidget(watchChatInput));
+		const focusedSession = derived(this, reader => this._focusedSessionHostService.focusedHost.read(reader).session.read(reader)?.resource);
+		this._register(runOnChange(focusedSession, resource => this._noteDevContainerActivity(resource, false)));
+		const windowFocusListeners = this._register(new DisposableMap<number>());
+		const watchWindowFocus = (window: CodeWindow) => windowFocusListeners.set(window.vscodeWindowId,
+			addDisposableListener(window, EventType.FOCUS, () => this._noteDevContainerActivity(focusedSession.get(), false)));
+		for (const { window } of getWindows()) {
+			watchWindowFocus(window);
+		}
+		this._register(onDidRegisterWindow(({ window }) => watchWindowFocus(window)));
+		this._register(onDidUnregisterWindow(window => windowFocusListeners.deleteAndDispose(window.vscodeWindowId)));
+	}
+
+	private _noteDevContainerActivity(resource: URI | undefined, startIfIdleStopped: boolean): void {
+		const lifecycle = this._devContainerLifecycle;
+		if (!lifecycle || !resource || this._store.isDisposed) {
+			return;
+		}
+		const start = startIfIdleStopped && !this.connection && !this._devContainerStartedOnInput && !!lifecycle.idleStopped?.get();
+		// Only moves the idle start forward; the pending idle check reschedules itself, so typing doesn't reschedule it.
+		const postpone = !!this.connection && !this._devContainerIdleCheckRunning && this._devContainerIdleSince !== undefined;
+		if ((!start && !postpone) || !this._ownsSessionResource(resource)) {
+			return;
+		}
+		if (postpone) {
+			this._devContainerIdleSince = Date.now();
+			return;
+		}
+		this._devContainerStartedOnInput = true;
+		this._logService.info(`[${this.id}] Starting the Dev Container stopped after inactivity because input was typed.`);
+		void this._ensureDevContainerConnection().catch(error =>
+			this._logService.warn(`[${this.id}] Failed to start the Dev Container stopped after inactivity.`, error));
+	}
+
+	private _ownsSessionResource(resource: URI): boolean {
+		return this.getKnownSessions().some(session => isEqual(session.resource, resource) || session.chats.get().some(chat => isEqual(chat.resource, resource)));
+	}
+
+	private async _trySetMissingDevContainerSessionArchived(sessionId: string, archived: boolean): Promise<boolean> {
+		const workspace = this._devContainerSourceWorkspaceUri;
+		// A detached worktree can be absent by design until Restore recreates it.
+		if (workspace?.scheme !== Schemas.file || this._getDetachedWorktreeHandle(sessionId)) {
+			return false;
+		}
+		for (const uri of getDevContainerConfigurationUris(workspace)) {
+			try {
+				await this._fileService.stat(uri);
+				return false;
+			} catch (error) {
+				if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+					throw error;
+				}
+			}
+		}
+		// A connection established during the file checks takes precedence over the cache.
+		if (this.connection) {
+			return false;
+		}
+		this._logService.info(`[${this.id}] Dev Container configuration missing; updating archive state locally for '${sessionId}'.`);
+		return this._setSessionArchivedLocally(sessionId, archived);
 	}
 
 	private async _setDevContainerSessionArchived(sessionId: string, archived: boolean): Promise<void> {
@@ -708,6 +829,9 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		} else {
 			this._devContainerIdleSince = undefined;
 		}
+		if (previousIdleSince === undefined && this._devContainerIdleSince !== undefined) {
+			this._logService.trace(`[${this.id}] Dev Container is idle; stopping it after ${idleTimeoutMs / 1000}s without an active session.`);
+		}
 		if (!this._devContainerIdleCheckRunning && (!this._devContainerIdleScheduler.isScheduled() || previousIdleSince !== this._devContainerIdleSince)) {
 			const delay = this._devContainerIdleSince === undefined
 				? DEV_CONTAINER_IDLE_POLL_INTERVAL_MS
@@ -718,7 +842,9 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 
 	private _isDevContainerIdle(): boolean {
 		const sessions = this.getKnownSessions();
-		return !!this.connection && this._devContainerArchiveOperations === 0 && !sessions.some(session => {
+		// Stopping needs the container's host, so idle time only counts while connected. Otherwise a lost
+		// connection to an unreachable host fails every idle stop and its reconnect, without end.
+		return !!this.connection && this._environmentIsConnected.get() && this._devContainerArchiveOperations === 0 && !sessions.some(session => {
 			const status = session.status.get();
 			return (status === SessionStatus.Untitled && !this._isEmptyDevContainerDraft(session)) || isActiveSessionStatus(status);
 		});
@@ -742,8 +868,10 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			if (this._devContainerLifecycle && idleTimeoutMs > 0 && this._isDevContainerIdle()
 				&& this._devContainerIdleSince !== undefined
 				&& Date.now() - this._devContainerIdleSince >= idleTimeoutMs) {
+				const idleSeconds = Math.round((Date.now() - this._devContainerIdleSince) / 1000);
 				this._devContainerIdleSince = undefined;
-				stopped = await this._devContainerLifecycle.stop();
+				this._logService.info(`[${this.id}] Stopping the Dev Container after ${idleSeconds}s without an active session (idle timeout ${idleTimeoutMs / 1000}s).`);
+				stopped = await this._devContainerLifecycle.stop('idle');
 			}
 		} finally {
 			this._devContainerIdleCheckRunning = false;
@@ -788,10 +916,10 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			try {
 				this._devContainerIdleScheduler.cancel();
 				if (this.getKnownSessions().every(session => this._isEmptyDevContainerDraft(session))) {
-					canDeleteDetachedWorktrees = await this._devContainerLifecycle.remove();
+					canDeleteDetachedWorktrees = await this._devContainerLifecycle.remove('delete');
 				} else {
 					// Only archived sessions remain; keep their Agent Host state in the stopped container.
-					canDeleteDetachedWorktrees = await this._devContainerLifecycle.stop();
+					canDeleteDetachedWorktrees = await this._devContainerLifecycle.stop('delete');
 					if (!canDeleteDetachedWorktrees) {
 						this._devContainerIdleSince = undefined;
 						this._scheduleDevContainerStopIfIdle();
@@ -950,8 +1078,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				const primary = workingDirectories?.[0];
 				const uriForDescription = project?.uri ?? primary;
 				const description = uriForDescription ? this._labelService.getUriLabel(dirname(uriForDescription), { relative: false }) : undefined;
-				const branchProtectionPatterns = readBranchProtectionPatterns(this._configurationService, primary ?? project?.uri);
-				return RemoteAgentHostSessionsProvider.buildWorkspace(project, workingDirectories, this._workspaceHostLabel, gitHubInfo, gitState, description, branchProtectionPatterns, typeIcon);
+				return RemoteAgentHostSessionsProvider.buildWorkspace(project, workingDirectories, this._workspaceHostLabel, gitHubInfo, gitState, description, typeIcon);
 			},
 		};
 	}
@@ -976,7 +1103,15 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		return ownsResource ? resource : undefined;
 	}
 
-	async prepareSessionForOpen(_session: ISession, _reason: SessionResourceResolveReason): Promise<void> {
+	async prepareSessionForOpen(_session: ISession, reason: SessionResourceResolveReason): Promise<void> {
+		// Connecting on demand is a user connect that clears the disconnected mark, so restoring must not override the user's disconnect.
+		if (reason === 'restore' && this._isUserDisconnected?.()) {
+			return;
+		}
+		// A Dev Container stopped after inactivity starts again on input or a request, not when its session is shown.
+		if (this._devContainerLifecycle?.idleStopped?.get()) {
+			return;
+		}
 		if (!this._connection && this._connectOnDemand) {
 			await this._connectOnDemand();
 		}
@@ -1428,8 +1563,8 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		return this._workspaceHostLabelOverride?.get() ?? this.label;
 	}
 
-	static buildWorkspace(project: IAgentSessionMetadata['project'], workingDirectories: readonly URI[] | undefined, providerLabel: string | undefined, gitHubInfo: IObservable<IGitHubInfo | undefined>, gitState: ISessionGitState | undefined, description?: string, branchProtectionPatterns?: readonly string[], typeIcon?: ThemeIcon): ISessionWorkspace | undefined {
-		return buildAgentHostSessionWorkspace(project, workingDirectories, { providerLabel, fallbackIcon: Codicon.remote, requiresWorkspaceTrust: true, description, branchProtectionPatterns, group: SESSION_WORKSPACE_GROUP_REMOTE, typeIcon }, gitHubInfo, gitState);
+	static buildWorkspace(project: IAgentSessionMetadata['project'], workingDirectories: readonly URI[] | undefined, providerLabel: string | undefined, gitHubInfo: IObservable<IGitHubInfo | undefined>, gitState: ISessionGitState | undefined, description?: string, typeIcon?: ThemeIcon): ISessionWorkspace | undefined {
+		return buildAgentHostSessionWorkspace(project, workingDirectories, { providerLabel, fallbackIcon: Codicon.remote, requiresWorkspaceTrust: true, description, group: SESSION_WORKSPACE_GROUP_REMOTE, typeIcon }, gitHubInfo, gitState);
 	}
 
 	private _buildWorkspaceFromUri(uri: URI): ISessionWorkspace {

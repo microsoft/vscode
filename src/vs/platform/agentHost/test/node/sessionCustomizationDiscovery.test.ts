@@ -5,11 +5,13 @@
 
 import assert from 'assert';
 import { CopilotClient } from '@microsoft/copilot-sdk';
+import { spy, stub } from 'sinon';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
+import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename } from '../../../../base/common/resources.js';
@@ -435,6 +437,73 @@ suite('SessionCustomizationDiscovery', () => {
 				{ uri: '/workspace/.github/hooks', name: '.github' },
 			],
 			changed: true,
+		});
+	});
+
+	test('excludes Claude Code worktrees from workspace and home watches but not custom skill roots', async () => {
+		await fileService.createFolder(inMemoryPathToUri('/workspace/.claude/worktrees/topic'));
+		await fileService.createFolder(inMemoryPathToUri('/workspace/.github/hooks'));
+		await fileService.createFolder(inMemoryPathToUri('/home/.claude'));
+		await seed('/custom/.claude/worktrees/SKILL.md', 'skill body');
+		const watch = spy(fileService, 'watch');
+		disposables.add(toDisposable(() => watch.restore()));
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
+		const client = hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] }));
+		client.rpc.skills.getDiscoveryPaths = async () => ({
+			paths: [
+				{ path: '/home/.claude', scope: 'custom', preferredForCreation: false },
+				{ path: '/custom/.claude', scope: 'custom', preferredForCreation: false },
+			]
+		});
+		await discovery.discover(client, CancellationToken.None);
+
+		const recursiveWatches = watch.args
+			.filter(([, options]) => options?.recursive)
+			.map(([uri, options]) => ({ path: uri.path, excludes: options?.excludes }))
+			.sort((a, b) => a.path.localeCompare(b.path));
+		assert.deepStrictEqual(recursiveWatches, [
+			{ path: '/custom/.claude', excludes: [] },
+			{ path: '/home/.claude', excludes: ['worktrees'] },
+			{ path: '/workspace/.claude', excludes: ['worktrees'] },
+			{ path: '/workspace/.github/hooks', excludes: [] },
+		]);
+	});
+
+	test('excludes worktrees when the SDK reports the real workspace or home Claude directory', async () => {
+		const opened = inMemoryPathToUri('/alias');
+		for (const path of ['/alias/.claude', '/workspace/.claude', '/real-home/.CLAUDE']) {
+			await fileService.createFolder(inMemoryPathToUri(path));
+		}
+		const targets = new Map([
+			['/alias/.claude', '/workspace/.claude'],
+			['/home/.claude', '/real-home/.claude'],
+		]);
+		const realpath = stub(fileService, 'realpath').callsFake(async uri => inMemoryPathToUri(targets.get(uri.path) ?? uri.path));
+		disposables.add(toDisposable(() => realpath.restore()));
+		const watch = spy(fileService, 'watch');
+		disposables.add(toDisposable(() => watch.restore()));
+		const client = hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] }));
+		client.rpc.skills.getDiscoveryPaths = async () => ({
+			paths: [
+				{ path: '/workspace/.claude', scope: 'custom', preferredForCreation: false },
+				{ path: '/real-home/.CLAUDE', scope: 'custom', preferredForCreation: false },
+			]
+		});
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [opened], userHome, inMemoryPathToUri));
+		await discovery.discover(client, CancellationToken.None);
+
+		const recursiveWatches = () => watch.args.filter(([, options]) => options?.recursive).map(([uri, options]) => [uri.path, options?.excludes]).sort();
+		const initial = recursiveWatches();
+		watch.resetHistory();
+		targets.set('/alias/.claude', '/other/.claude');
+		await discovery.discover(client, CancellationToken.None);
+		assert.deepStrictEqual({ initial, replaced: recursiveWatches() }, {
+			initial: [
+				['/alias/.claude', ['worktrees']],
+				['/real-home/.CLAUDE', ['worktrees']],
+				['/workspace/.claude', ['worktrees']],
+			],
+			replaced: [['/workspace/.claude', []]],
 		});
 	});
 
@@ -1646,6 +1715,116 @@ suite('SessionCustomizationDiscovery', () => {
 				{ uri: workspace.toString(), children: [firstFile.toString()] },
 				{ uri: secondWorkspace.toString(), children: [secondFile.toString()] },
 			].sort((a, b) => a.uri.localeCompare(b.uri)),
+		});
+	});
+
+	test('discover resolves relative instructions using the SDK repository targets', async () => {
+		const firstWorkspace = URI.from({ scheme: Schemas.inMemory, path: '/home/project' });
+		const secondWorkspace = URI.from({ scheme: Schemas.inMemory, path: '/repo/extensions' });
+		const parentRule = await seed('/home/.github/instructions/parent.instructions.md', 'parent');
+		const localRule = await seed('/home/project/.github/instructions/local.instructions.md', 'local');
+		const parentAgents = await seed('/home/AGENTS.md', 'parent agents');
+		const nestedAgents = await seed('/repo/extensions/AGENTS.md', 'nested');
+		const secondRule = await seed('/repo/.github/instructions/second.instructions.md', 'second');
+		await seed('/home/project/.github/instructions/parent.instructions.md', 'unrelated local file');
+		await seed('/home/.github/instructions/local.instructions.md', 'unrelated parent file');
+		await seed('/home/project/.github/instructions/missing.instructions.md', 'unrelated local file');
+		await seed('/repo/extensions/extensions/AGENTS.md', 'unrelated nested file');
+
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [firstWorkspace, secondWorkspace], userHome, inMemoryPathToUri));
+		const client = {
+			rpc: {
+				hooks: { discover: async () => ({ hooks: [], warnings: [], errors: [] }) },
+				mcp: { discover: async () => ({ servers: [] }) },
+				agents: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ agents: [] }) },
+				instructions: {
+					getDiscoveryPaths: async () => ({
+						paths: [
+							{ path: '/home/.github/copilot-instructions.md', kind: 'file', location: 'repository', projectPath: firstWorkspace.fsPath },
+							{ path: '/repo/.github/copilot-instructions.md', kind: 'file', location: 'repository', projectPath: secondWorkspace.fsPath },
+						]
+					}),
+					discover: async () => ({
+						sources: [
+							{ id: 'parent', label: 'parent', sourcePath: '.github/instructions/parent.instructions.md', type: 'vscode', location: 'repository', projectPath: firstWorkspace.fsPath },
+							{ id: 'local', label: 'local', sourcePath: '.github/instructions/local.instructions.md', type: 'vscode', location: 'working-directory', projectPath: firstWorkspace.fsPath },
+							{ id: 'missing', label: 'missing', sourcePath: '.github/instructions/missing.instructions.md', type: 'vscode', location: 'repository', projectPath: firstWorkspace.fsPath },
+							{ id: 'parentAgents', label: 'agents', sourcePath: 'AGENTS.md', type: 'repo', location: 'repository', projectPath: firstWorkspace.fsPath },
+							{ id: 'agents', label: 'agents', sourcePath: 'extensions/AGENTS.md', type: 'model', location: 'working-directory', projectPath: secondWorkspace.fsPath },
+							{ id: 'second', label: 'second', sourcePath: '.github/instructions/second.instructions.md', type: 'vscode', location: 'repository', projectPath: secondWorkspace.fsPath },
+						]
+					}),
+				},
+				skills: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ skills: [] }) },
+			},
+		} as unknown as CopilotClient;
+
+		const customizations = await discovery.discover(client, CancellationToken.None);
+		assert.deepStrictEqual(
+			customizations.filter(customization => customization.contents === 'rule').flatMap(customization => (customization.children ?? []).map(child => child.uri)).sort(),
+			[parentRule, localRule, inMemoryPathToUri('/home/.github/instructions/missing.instructions.md'), parentAgents, nestedAgents, secondRule].map(uri => uri.toString()).sort(),
+		);
+	});
+
+	test('discover refreshes repository targets on rediscovery and watched changes', async () => {
+		const nestedWorkspace = inMemoryPathToUri('/repo/extensions');
+		// The in-memory file system reports changes a few milliseconds after they happen. Wait for the seeded
+		// files to be reported so that discovery does not take them for changes of the files it watches.
+		const seeded = new DeferredPromise<void>();
+		const localRule = inMemoryPathToUri('/repo/extensions/.github/instructions/rule.instructions.md');
+		disposables.add(fileService.onDidFilesChange(e => {
+			if (e.contains(localRule)) {
+				seeded.complete();
+			}
+		}));
+		await seed('/repo/.github/instructions/rule.instructions.md', 'parent');
+		await seed(localRule.path, 'local');
+		await seeded.p;
+		let repositoryRoot = '/repo';
+		let agentPathRequests = 0;
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [nestedWorkspace], userHome, inMemoryPathToUri));
+		const client = {
+			rpc: {
+				hooks: { discover: async () => ({ hooks: [], warnings: [], errors: [] }) },
+				mcp: { discover: async () => ({ servers: [] }) },
+				agents: { getDiscoveryPaths: async () => { agentPathRequests++; return { paths: [] }; }, discover: async () => ({ agents: [] }) },
+				instructions: {
+					getDiscoveryPaths: async () => ({
+						paths: [
+							{ path: `${repositoryRoot}/.github/copilot-instructions.md`, kind: 'file', location: 'repository', projectPath: nestedWorkspace.fsPath },
+							{ path: '/repo/extensions/.github/instructions', kind: 'directory' },
+						]
+					}),
+					discover: async () => ({
+						sources: [
+							{ id: 'rule', label: 'rule', sourcePath: '.github/instructions/rule.instructions.md', type: 'vscode', location: 'repository', projectPath: nestedWorkspace.fsPath },
+						]
+					}),
+				},
+				skills: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ skills: [] }) },
+			},
+		} as unknown as CopilotClient;
+		const ruleUri = async () => (await discovery.discover(client, CancellationToken.None))
+			.filter(customization => customization.contents === 'rule')
+			.flatMap(customization => (customization.children ?? []).map(child => URI.parse(child.uri).path));
+
+		const before = await ruleUri();
+		repositoryRoot = '/repo/extensions';
+		const rediscovered = await ruleUri();
+		const cachedRequests = agentPathRequests;
+		await timeout(50);
+		const changed = new DeferredPromise<boolean>();
+		disposables.add(discovery.onDidChange(() => changed.complete(true)));
+		repositoryRoot = '/repo';
+		await seed('/repo/extensions/.github/instructions/rule.instructions.md', 'changed');
+		const changeReported = await raceTimeout(changed.p, 1000);
+		assert.deepStrictEqual({ before, rediscovered, cachedRequests, changeReported, afterChange: await ruleUri(), agentPathRequests }, {
+			before: ['/repo/.github/instructions/rule.instructions.md'],
+			rediscovered: ['/repo/extensions/.github/instructions/rule.instructions.md'],
+			cachedRequests: 1,
+			changeReported: true,
+			afterChange: ['/repo/.github/instructions/rule.instructions.md'],
+			agentPathRequests: 2,
 		});
 	});
 

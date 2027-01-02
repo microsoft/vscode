@@ -938,10 +938,11 @@ export class SessionTypePicker extends Disposable {
 			return;
 		}
 
-		this._triggerSlot?.toggleAttribute('hidden', this._folderSessionTypes.length === 0);
+		const hidden = this._folderSessionTypes.length === 0 || this._isHiddenPeerChatPicker();
+		this._triggerSlot?.toggleAttribute('hidden', hidden);
 		dom.clearNode(this._triggerElement);
 
-		if (this._folderSessionTypes.length === 0 || this._isHiddenPeerChatPicker()) {
+		if (hidden) {
 			this._triggerElement.classList.add('hidden');
 			this._triggerSlot?.classList.remove('disabled');
 			this._isVisible.set(false, undefined);

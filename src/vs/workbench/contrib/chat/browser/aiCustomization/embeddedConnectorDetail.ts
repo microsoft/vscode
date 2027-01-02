@@ -164,6 +164,18 @@ export class EmbeddedConnectorDetail extends Disposable {
 		this.renderItem();
 	}
 
+	/** Connects the shown connector, as its Connect button does, unless it is connected or busy. */
+	connect(): void {
+		const connector = this.current;
+		if (!connector || this.pendingAction) {
+			return;
+		}
+		const presentation = getConnectorRowPresentation(connector);
+		if (isConnectorConnectAction(presentation.action)) {
+			void this.runAction(connector, presentation.action, presentation.actionLabel ?? getConnectorActionLabel('connect'));
+		}
+	}
+
 	clearInput(): void {
 		this.actionCancellation.value?.cancel();
 		this.actionCancellation.clear();

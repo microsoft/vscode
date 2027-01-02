@@ -18,16 +18,15 @@ function makeRandomHexString(length: number): string {
 	return result;
 }
 
-const rootTempDir = new Lazy(() => {
-	const filename = `vscode-typescript${process.platform !== 'win32' && process.getuid ? process.getuid() : ''}`;
-	return path.join(os.tmpdir(), filename);
-});
-
+/**
+ * A private directory that is unique to this extension instance.
+ *
+ * `mkdtemp` atomically creates a new directory that is only accessible by the current user, so another local user on a
+ * host with a shared temp directory cannot pre-create it or redirect paths inside it.
+ */
 export const instanceTempDir = new Lazy(() => {
-	const dir = path.join(rootTempDir.value, makeRandomHexString(20));
-	// eslint-disable-next-line local/code-no-sync-fs -- getTempFile callers immediately pass paths to tsserver; publishing the Lazy directory before mkdir completes would race its first use.
-	fs.mkdirSync(dir, { recursive: true });
-	return dir;
+	// eslint-disable-next-line local/code-no-sync-fs -- getTempFile callers immediately pass paths to tsserver; publishing the Lazy directory before mkdtemp completes would race its first use.
+	return fs.mkdtempSync(path.join(os.tmpdir(), 'vscode-typescript-'));
 });
 
 export function getTempFile(prefix: string): string {

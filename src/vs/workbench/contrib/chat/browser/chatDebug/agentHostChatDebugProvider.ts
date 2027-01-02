@@ -540,13 +540,7 @@ export class AgentHostChatDebugContribution extends Disposable implements IWorkb
 					return undefined;
 				}
 				const combined = cache.pendingBytes.byteLength ? VSBuffer.concat([cache.pendingBytes, content.value]) : content.value;
-				const lastNewline = lastIndexOfNewline(combined);
-				if (lastNewline >= 0) {
-					appendJsonlRecords(combined.slice(0, lastNewline + 1).toString(), cache.records);
-					cache.pendingBytes = combined.slice(lastNewline + 1);
-				} else {
-					cache.pendingBytes = combined;
-				}
+				cache.pendingBytes = appendCompleteJsonlRecords(combined, cache.records);
 				cache.consumedBytes = size;
 				this._capRecordsInMemory(cache.records);
 				return cache.records;
@@ -567,16 +561,13 @@ export class AgentHostChatDebugContribution extends Disposable implements IWorkb
 		if (token.isCancellationRequested) {
 			return undefined;
 		}
-		const lastNewline = lastIndexOfNewline(buffer);
 		const records: IAgentHostEventRecord[] = [];
-		if (lastNewline >= 0) {
-			appendJsonlRecords(buffer.slice(0, lastNewline + 1).toString(), records);
-		}
+		const pendingBytes = appendCompleteJsonlRecords(buffer, records);
 		this._capRecordsInMemory(records);
 		this._liveRead = {
 			key,
 			consumedBytes: buffer.byteLength,
-			pendingBytes: lastNewline >= 0 ? buffer.slice(lastNewline + 1) : buffer,
+			pendingBytes,
 			records,
 		};
 		return records;
@@ -1594,15 +1585,17 @@ function appendJsonlRecords(text: string, records: IAgentHostEventRecord[]): voi
 	}
 }
 
-/** Byte index of the last `\n` in `buffer`, or -1 if none (safe UTF-8 split point). */
-function lastIndexOfNewline(buffer: VSBuffer): number {
-	const bytes = buffer.buffer;
-	for (let i = bytes.length - 1; i >= 0; i--) {
-		if (bytes[i] === 0x0A /* \n */) {
-			return i;
-		}
+/** Appends complete lines and returns the unfinished UTF-8 bytes for the next read. */
+function appendCompleteJsonlRecords(buffer: VSBuffer, records: IAgentHostEventRecord[]): VSBuffer {
+	const lastNewline = buffer.buffer.lastIndexOf(0x0A /* \n */);
+	if (lastNewline === -1) {
+		return buffer;
 	}
-	return -1;
+
+	const end = lastNewline + 1;
+	appendJsonlRecords(buffer.slice(0, end).toString(), records);
+	// Even an empty VSBuffer.slice would keep the entire log read alive in the cache.
+	return end === buffer.byteLength ? VSBuffer.alloc(0) : buffer.slice(end).clone();
 }
 
 /**

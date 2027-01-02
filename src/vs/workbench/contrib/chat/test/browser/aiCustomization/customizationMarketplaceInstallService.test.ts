@@ -585,6 +585,32 @@ suite('CustomizationMarketplaceInstallService', () => {
 		assert.deepStrictEqual(changes, ['plugins', 'mcp', 'entitlement', 'configuration']);
 	});
 
+	test('queues only one follow-up when provider installations change during a refresh', async () => {
+		const changes = store.add(new Emitter<void>());
+		const initialRead = new DeferredPromise<void>();
+		const nextRead = new DeferredPromise<void>();
+		let reads = 0;
+		const provider = new class extends mock<ICustomizationMarketplaceInstallProvider>() {
+			override readonly onDidChange = changes.event;
+			override async getInstallations() {
+				if (++reads === 1) {
+					await initialRead.p;
+				} else {
+					await nextRead.complete();
+				}
+				return [];
+			}
+		}();
+		await createFixture({ enabled: true, installProvider: provider });
+		for (let i = 0; i < 5; i++) {
+			changes.fire();
+		}
+		const readsWhilePending = reads;
+		await initialRead.complete();
+		await nextRead.p;
+		assert.deepStrictEqual([readsWhilePending, reads], [1, 2]);
+	});
+
 	test('uses provider inventory as authority and enriches it with observed catalog icons without persistence', async () => {
 		const providerChanges = store.add(new Emitter<void>());
 		const candidate = resource({ version: '1.0.0', icon: URI.parse('https://example.com/skill.png') });

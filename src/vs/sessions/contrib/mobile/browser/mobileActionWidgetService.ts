@@ -141,7 +141,7 @@ export class MobileActionWidgetService extends Disposable implements IActionWidg
 		};
 		this._shown = shown;
 		const ariaLabel = accessibilityProvider?.getWidgetAriaLabel?.();
-		const title = typeof ariaLabel === 'string' ? ariaLabel : (ariaLabel?.get() ?? localize('mobileActionWidget.title', "Options"));
+		const title = listOptions?.title ?? (typeof ariaLabel === 'string' ? ariaLabel : (ariaLabel?.get() ?? localize('mobileActionWidget.title', "Options")));
 		const onFilter = delegate.onFilter;
 		const search = onFilter && listOptions?.showFilter
 			? {
@@ -165,6 +165,7 @@ export class MobileActionWidgetService extends Disposable implements IActionWidg
 
 		showMobilePickerSheet(this.layoutService.mainContainer, title, rows, {
 			doneLabel: localize('mobileActionWidget.cancel', "Cancel"),
+			caption: listOptions?.description,
 			search,
 			dismissToken: shown.dismiss.token,
 			onDidCreateHasFocus: hasFocus => shown.hasFocus = hasFocus,

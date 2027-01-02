@@ -27,10 +27,11 @@ import { readRuntimePluginEnablement, withRuntimePluginEnablement } from '../../
 import { IAgentHostMcpOAuthMetadataService } from '../../../../../../platform/agentHost/common/agentHostMcpOAuthMetadataService.js';
 import { withMcpServerConnectorNameMeta, withMcpServerControllingSettingMeta, withMcpServerDisplayNameMeta, withMcpServerSourceMeta, withMcpServerSourcePluginMeta } from '../../../../../../platform/agentHost/common/meta/mcpCustomizationMeta.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
+import { PROTOCOL_VERSION } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, type ActionEnvelope } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpAuthRequiredReason, McpServerCustomization, McpServerStatus, type Customization, type CustomizationEnablement, type PluginCustomization } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { createAgentHostResourceUriMapper, identityAgentHostResourceUriMapper, IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
-import { createSessionState, RootState, SessionState, SessionStatus, StateComponents } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ComponentToState, createSessionState, RootState, SessionState, SessionStatus, StateComponents } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IOutputService } from '../../../../../services/output/common/output.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { AbstractMessageLogger, ILogService, ILoggerService, LogLevel, NullLogService, NullLoggerService } from '../../../../../../platform/log/common/log.js';
@@ -54,7 +55,6 @@ import { AbstractAgentHostCustomizationService, IAgentHostCustomizationTarget, W
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
-import { ContributionEnablementState } from '../../../common/enablement.js';
 import { IAgentHostActiveClientService } from '../../../browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { assertCodexSkillItems, createCodexSkillCustomizations } from './agentHostSkillDiscoveryTestUtils.js';
 import { createInstalledMcpServerDetailInput } from '../../../browser/aiCustomization/mcpListWidget.js';
@@ -114,6 +114,21 @@ class FakeTarget implements IAgentHostCustomizationTarget {
 		return Promise.resolve();
 	}
 	setRootConfigValue(): void { /* no-op */ }
+}
+
+function confirmEnablementChanges(target: FakeTarget): void {
+	target.connection = upcastPartial<IAgentConnection>({
+		initializeResult: observableValue('initialize', { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [] }),
+		rootState: upcastPartial<IAgentSubscription<RootState>>({ value: undefined }),
+		getSubscription: <T extends StateComponents>() => ({ object: upcastPartial<IAgentSubscription<ComponentToState[T]>>({}), dispose: () => { } }),
+		dispatchConfirmed: async (_channel, _subscription, action) => {
+			if (action.type !== ActionType.SessionCustomizationToggled) {
+				assert.fail(`Unexpected action: ${action.type}`);
+			}
+			target.enablementChanges.push({ rawId: action.id, enablement: action.enablement });
+			return upcastPartial<ActionEnvelope>({});
+		},
+	});
 }
 
 function mcpServer(id: string, name: string): McpServerCustomization {
@@ -500,14 +515,15 @@ suite('AbstractAgentHostCustomizationService', () => {
 		assert.deepStrictEqual({ missingSessionRoots, emptyRoots: sut.getClientWorkingDirectoryUris(session) }, { missingSessionRoots: [], emptyRoots: [] });
 	});
 
-	test('dispatches complete enablement decisions', () => {
+	test('dispatches complete enablement decisions and waits for host confirmation', async () => {
 		const sut = createSut();
 		const session = URI.parse('vscode-agent-session:///session-1');
 		const target = new FakeTarget([mcpServer('server-1', 'Server One')]);
+		confirmEnablementChanges(target);
 		sut.setTarget(session, target);
 
 		const [server] = sut.getMcpServers(session);
-		server.setEnabled(false);
+		await server.setEnabled(false);
 		sut.setCustomizationEnablement(session, server.id, undefined, CustomizationEnablementKind.Global, true);
 
 		assert.deepStrictEqual(target.enablementChanges, [
@@ -560,7 +576,7 @@ suite('AbstractAgentHostCustomizationService', () => {
 		});
 	}
 
-	test('uses conforming host plugin and child targets verbatim without client identity hints', () => {
+	test('uses conforming host plugin and child targets verbatim without client identity hints', async () => {
 		const sut = createSut();
 		const session = URI.parse('vscode-agent-session:///session-1');
 		const pluginId = 'peer plugin opaque target';
@@ -573,10 +589,11 @@ suite('AbstractAgentHostCustomizationService', () => {
 			type: CustomizationType.Plugin, id: pluginId, uri: 'urn:peer:content:unrelated-root', name: 'Plugin', children: [child],
 		};
 		const target = new FakeTarget([plugin]);
+		confirmEnablementChanges(target);
 		sut.setTarget(session, target);
 		sut.setCustomizationEnablement(session, plugin.id, undefined, CustomizationEnablementKind.Session, false);
 		const [server] = sut.getMcpServers(session);
-		server.setEnabled(false);
+		await server.setEnabled(false);
 
 		assert.deepStrictEqual({
 			plugin: sut.getCustomizations(session).map(customization => ({ id: customization.id, uri: customization.uri })),
@@ -811,7 +828,7 @@ suite('AbstractAgentHostCustomizationService', () => {
 		assert.strictEqual(second.logOutputChannelId, first.logOutputChannelId);
 	});
 
-	function createMcpLogsSut(level: LogLevel) {
+	function createMcpLogsSut(level: LogLevel, session = URI.parse('client-session://selection/opaque')) {
 		const records: { level: LogLevel; message: string }[] = [];
 		const loggerService = store.add(new class extends NullLoggerService {
 			protected override doCreateLogger() {
@@ -838,7 +855,6 @@ suite('AbstractAgentHostCustomizationService', () => {
 				operations.push(`unsubscribe:${resource.toString()}`);
 			}
 		}();
-		const session = URI.parse('client-session://selection/opaque');
 		const servers = ['first', 'second'].map(id => ({
 			...mcpServer(id, id),
 			_meta: { [MCP_SERVER_LOGS_META_KEY]: `other-logs://tenant/${id}%20diagnostics/{level}?opaque=value` },
@@ -952,6 +968,20 @@ suite('AbstractAgentHostCustomizationService', () => {
 		sut.updateTarget(target, [{ ...plugin, load: { kind: CustomizationLoadStatus.Loading }, children: undefined }]);
 		sut.updateTarget(target, [plugin]);
 		assert.deepStrictEqual(operations, ['subscribe:other-logs://tenant/declared/info']);
+	});
+
+	test('Show Output retains the runtime error reported before the server recovered', async () => {
+		const { sut, session, target, records } = createMcpLogsSut(LogLevel.Info, URI.parse('agent-host-copilotcli:///session'));
+		const server = mcpServer('opaque/server', 'context7');
+		const message = 'The server returned HTTP 503.';
+		target.customizations = [{ ...server, state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message } } }];
+		const [failed] = sut.getMcpServers(session);
+		sut.updateTarget(target, [{ ...server, state: { kind: McpServerStatus.Ready } }]);
+		await sut.showMcpServerLog(session, failed.id);
+		assert.deepStrictEqual(records, [
+			{ level: LogLevel.Error, message: `Server 'context7' failed: ${message}` },
+			{ level: LogLevel.Info, message: `Server 'context7' is running` },
+		]);
 	});
 
 	test('MCP diagnostics without advertised logs retain state-only output', async () => {
@@ -1869,7 +1899,8 @@ suite('WorkbenchAgentHostCustomizationService', () => {
 				};
 			}
 		}();
-		const enablementChanges: Array<[string, ContributionEnablementState]> = [];
+		const enablementChanges: Array<[string, boolean]> = [];
+		const globalEnablement = new Map<string, boolean>();
 		const mcpService = {
 			servers: {
 				get: () => [{
@@ -1880,7 +1911,12 @@ suite('WorkbenchAgentHostCustomizationService', () => {
 				}],
 			},
 			enablementModel: {
-				setEnabled: (id: string, state: ContributionEnablementState) => enablementChanges.push([id, state]),
+				readProfileEnabled: (id: string) => globalEnablement.get(id) ?? true,
+				setGlobalEnabled: (id: string, enabled: boolean) => {
+					globalEnablement.set(id, enabled);
+					enablementChanges.push([id, enabled]);
+				},
+				setEnabled: () => assert.fail('Synchronization must only change the global level.'),
 			},
 		} as unknown as IMcpService;
 		const instantiationService = store.add(new TestInstantiationService());
@@ -1924,11 +1960,22 @@ suite('WorkbenchAgentHostCustomizationService', () => {
 			serverSeq: 1,
 			origin: undefined,
 		});
+		// A workspace change carries the unchanged global decision, which must not be mirrored again.
+		actions.fire({
+			channel: backendSession.toString(),
+			action: {
+				type: ActionType.SessionCustomizationToggled,
+				id: server.id,
+				enablement: [{ kind: CustomizationEnablementKind.Global, enabled: false }, { kind: CustomizationEnablementKind.Workspace, uri: 'file:///workspace', enabled: true }],
+			},
+			serverSeq: 2,
+			origin: undefined,
+		});
 
 		assert.deepStrictEqual({ visibleCustomizations, changes, enablementChanges }, {
 			visibleCustomizations: [server.id],
-			changes: 1,
-			enablementChanges: [['component-explorer', ContributionEnablementState.DisabledProfile]],
+			changes: 2,
+			enablementChanges: [['component-explorer', false]],
 		});
 	});
 

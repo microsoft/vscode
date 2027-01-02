@@ -15,7 +15,6 @@
 
 export {
 	ActionType,
-	type ActionEnvelope,
 	type ActionOrigin,
 	type RootAgentsChangedAction,
 	type RootActiveSessionsChangedAction,
@@ -83,8 +82,65 @@ export {
 	type AutomationRunSessionRemovedAction,
 	type AutomationRunPrimarySessionChangedAction,
 	type AutomationRunCancelRequestedAction,
-	type StateAction,
 } from './protocol/actions.js';
+
+// Adopted extension actions (`ext-model-responses`)
+export {
+	ModelResponseActionType,
+	type ModelResponseAction,
+	type ModelResponsePartAction,
+	type ModelResponseDeltaAction,
+	type ModelResponseReasoningAction,
+	type ModelResponseLifecycleChangedAction,
+} from './protocol/extensions/ext-model-responses/actions.js';
+
+import {
+	ActionType,
+	type ActionEnvelope as ProtocolActionEnvelope,
+	type StateAction,
+	type RootAgentsChangedAction,
+	type RootActiveSessionsChangedAction,
+	type ChatDeltaAction,
+	type ChatReasoningAction,
+	type ChatResponsePartAction,
+	type ChatToolCallApprovedAction,
+	type ChatToolCallCompleteAction,
+	type ChatToolCallConfirmedAction,
+	type ChatToolCallDeniedAction,
+	type ChatToolCallDeltaAction,
+	type ChatToolCallReadyAction,
+	type ChatToolCallResultConfirmedAction,
+	type ChatToolCallStartAction,
+	type SessionTitleChangedAction,
+	type ChatTurnCancelledAction,
+	type ChatTurnCompleteAction,
+	type ChatTurnStartedAction,
+	type ChatErrorAction,
+	type ChatUsageAction,
+	type ChatToolCallContentChangedAction,
+	type ChatPendingMessageSetAction,
+	type ChatPendingMessageRemovedAction,
+	type ChatQueuedMessagesReorderedAction,
+	type SessionIsReadChangedAction,
+	type SessionIsArchivedChangedAction,
+	type SessionWorkingDirectorySetAction,
+	type SessionWorkingDirectoryRemovedAction,
+	type SessionWorkingDirectoryReplacedAction,
+	type RootConfigChangedAction,
+	type RootModelSourceRegisterRequestedAction,
+	type RootModelSourceRemovedAction,
+} from './protocol/actions.js';
+import type { ModelResponseAction } from './protocol/extensions/ext-model-responses/actions.js';
+
+export type { ProtocolActionEnvelope, StateAction };
+
+/** Union of core AHP state actions and adopted extension actions carried in {@link ActionEnvelope}. */
+export type WireStateAction = StateAction | ModelResponseAction;
+
+/** Action envelope widened to carry adopted extension actions alongside core AHP actions. */
+export type ActionEnvelope = Omit<ProtocolActionEnvelope, 'action'> & {
+	readonly action: WireStateAction;
+};
 
 export {
 	AuthRequiredReason,
@@ -111,42 +167,6 @@ export type NotificationType = typeof NotificationType[keyof typeof Notification
 
 // ---- Local aliases for short names ------------------------------------------
 // Consumers use these shorter names; they're type-only aliases.
-
-import {
-	ActionType,
-	type RootAgentsChangedAction,
-	type RootActiveSessionsChangedAction,
-	type ChatDeltaAction,
-	type ChatReasoningAction,
-	type ChatResponsePartAction,
-	type ChatToolCallApprovedAction,
-	type ChatToolCallCompleteAction,
-	type ChatToolCallConfirmedAction,
-	type ChatToolCallDeniedAction,
-	type ChatToolCallDeltaAction,
-	type ChatToolCallReadyAction,
-	type ChatToolCallResultConfirmedAction,
-	type ChatToolCallStartAction,
-	type SessionTitleChangedAction,
-	type ChatTurnCancelledAction,
-	type ChatTurnCompleteAction,
-	type ChatTurnStartedAction,
-	type ChatErrorAction,
-	type ChatUsageAction,
-	type ChatToolCallContentChangedAction,
-	type StateAction,
-	type ChatPendingMessageSetAction,
-	type ChatPendingMessageRemovedAction,
-	type ChatQueuedMessagesReorderedAction,
-	type SessionIsReadChangedAction,
-	type SessionIsArchivedChangedAction,
-	type SessionWorkingDirectorySetAction,
-	type SessionWorkingDirectoryRemovedAction,
-	type SessionWorkingDirectoryReplacedAction,
-	type RootConfigChangedAction,
-	type RootModelSourceRegisterRequestedAction,
-	type RootModelSourceRemovedAction,
-} from './protocol/actions.js';
 
 import type { SessionSummary } from './protocol/state.js';
 import type { SessionAddedParams, SessionRemovedParams, SessionSummaryChangedParams as ProtocolSessionSummaryChangedParams, ProgressParams, AuthRequiredParams } from './protocol/notifications.js';
@@ -244,35 +264,35 @@ export type INotification = ProtocolNotification;
 
 // ---- Type guards ------------------------------------------------------------
 
-export function isRootAction(action: StateAction): action is RootAction {
+export function isRootAction(action: WireStateAction): action is RootAction {
 	return action.type.startsWith('root/');
 }
 
-export function isSessionAction(action: StateAction): action is SessionAction {
+export function isSessionAction(action: WireStateAction): action is SessionAction {
 	return action.type.startsWith('session/');
 }
 
-export function isChatAction(action: StateAction): action is ChatAction {
+export function isChatAction(action: WireStateAction): action is ChatAction {
 	return action.type.startsWith('chat/');
 }
 
-export function isTerminalAction(action: StateAction): action is TerminalAction {
+export function isTerminalAction(action: WireStateAction): action is TerminalAction {
 	return action.type.startsWith('terminal/');
 }
 
-export function isChangesetAction(action: StateAction): action is ChangesetAction {
+export function isChangesetAction(action: WireStateAction): action is ChangesetAction {
 	return action.type.startsWith('changeset/');
 }
 
-export function isAnnotationsAction(action: StateAction): action is AnnotationsAction {
+export function isAnnotationsAction(action: WireStateAction): action is AnnotationsAction {
 	return action.type.startsWith('annotations/');
 }
 
-export function isAutomationAction(action: StateAction): action is AutomationAction {
+export function isAutomationAction(action: WireStateAction): action is AutomationAction {
 	return action.type.startsWith('automation/');
 }
 
-export function isAutomationRunAction(action: StateAction): action is AutomationRunAction {
+export function isAutomationRunAction(action: WireStateAction): action is AutomationRunAction {
 	return action.type.startsWith('automationRun/');
 }
 
@@ -281,7 +301,7 @@ export function isAutomationRunAction(action: StateAction): action is Automation
  * rather than mutating the conversation. These carry no intent to open a
  * session, so the host applies them without materializing it.
  */
-export function isPassiveSessionMetadataAction(action: StateAction): action is SessionIsArchivedChangedAction | SessionIsReadChangedAction {
+export function isPassiveSessionMetadataAction(action: WireStateAction): action is SessionIsArchivedChangedAction | SessionIsReadChangedAction {
 	return action.type === ActionType.SessionIsArchivedChanged
 		|| action.type === ActionType.SessionIsReadChanged;
 }

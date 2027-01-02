@@ -65,10 +65,7 @@ function toNodePlatformArch(platform: string, arch: string): { nodePlatform: str
 	let nodePlatform = platform === 'alpine' ? 'linux' : platform;
 	let nodeArch = arch;
 
-	if (arch === 'armhf') {
-		// VS Code build uses 'armhf'; Node reports process.arch === 'arm'
-		nodeArch = 'arm';
-	} else if (arch === 'alpine') {
+	if (arch === 'alpine') {
 		// Legacy: { platform: 'linux', arch: 'alpine' } means alpine-x64
 		nodePlatform = 'linux';
 		nodeArch = 'x64';
@@ -173,8 +170,8 @@ export function getCopilotTgrepExcludeFilter(platform: string, arch: string): st
  *
  * Alpine uses the linuxmusl-* packages. Other platform package names follow
  * Node's `${process.platform}-${process.arch}` naming. If Copilot does not
- * ship the computed platform package (for example linux-arm for armhf builds),
- * this strips every known @github/copilot-* platform package.
+ * ship the computed platform package, this strips every known
+ * `@github/copilot-*` platform package.
  */
 export function getCopilotExcludeFilter(platform: string, arch: string): string[] {
 	const targetPlatformArch = toCopilotPackagePlatformArch(platform, arch);

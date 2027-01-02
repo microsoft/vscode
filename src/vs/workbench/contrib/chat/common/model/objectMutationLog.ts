@@ -49,8 +49,8 @@ export type SchemaEntries = [string, Transform<unknown, unknown>][];
 
 interface TransformBase<TFrom, TTo> {
 	readonly kind: TransformKind;
-	/** Extracts the serializable value from the source object */
-	extract(from: TFrom): TTo;
+	/** Extracts the full value, or a value for incremental comparison when given a previous baseline. */
+	extract(from: TFrom, previous?: TTo): TTo;
 }
 
 /** Transform for primitive values (keys and values) that can be compared for equality */
@@ -119,13 +119,18 @@ export function value<T, R>(comparator?: (a: R, b: R) => boolean): TransformValu
 	};
 }
 
-/** An array that will use the schema to compare items positionally. */
-export function array<T, R>(schema: TransformObject<T, R> | TransformValue<T, R>): TransformArray<readonly T[], R[]> {
+/** During incremental writes, a prefix of sealed items with matching keys can reuse the previous baseline. */
+export function array<T, R>(schema: TransformObject<T, R> | TransformValue<T, R>, canReuseSealed?: (item: T, previous: R) => boolean): TransformArray<readonly T[], R[]> {
 	return {
 		kind: TransformKind.Array,
 		itemSchema: schema,
-		extract: from => from?.map((item, i) => {
+		extract: (from, previous) => from?.map((item, i) => {
 			try {
+				if (previous && i < previous.length && canReuseSealed?.(item, previous[i])) {
+					return previous[i];
+				}
+				// A key change rewrites the entire suffix, including any sealed items in it.
+				previous = undefined;
 				return schema.extract(item);
 			} catch (e) {
 				rethrowWithPathSegment(e, i);
@@ -146,12 +151,12 @@ export interface ObjectOptions<R> {
 /** An object schema. */
 export function object<T, R extends object>(schema: Schema<T, R>, options?: ObjectOptions<R>): TransformObject<T, R> {
 	// Sort entries with key properties first for fast key checking
-	const entries = (Object.entries(schema) as [string, Transform<T, R[keyof R]>][]).sort(([, a], [, b]) => a.kind - b.kind);
+	const entries = (Object.entries(schema) as [keyof R & string, Transform<T, R[keyof R]>][]).sort(([, a], [, b]) => a.kind - b.kind);
 	return {
 		kind: TransformKind.Object,
 		children: entries as SchemaEntries,
 		sealed: options?.sealed,
-		extract: (from: T) => {
+		extract: (from: T, previous?: R) => {
 			if (isUndefinedOrNull(from)) {
 				return from as unknown as R;
 			}
@@ -159,7 +164,7 @@ export function object<T, R extends object>(schema: Schema<T, R>, options?: Obje
 			const result: Record<string, unknown> = Object.create(null);
 			for (const [key, transform] of entries) {
 				try {
-					result[key] = transform.extract(from);
+					result[key] = transform.extract(from, previous?.[key]);
 				} catch (e) {
 					rethrowWithPathSegment(e, key);
 				}
@@ -176,7 +181,7 @@ export function object<T, R extends object>(schema: Schema<T, R>, options?: Obje
 export function t<T, O, R>(getter: (obj: T) => O, schema: Transform<O, R>): Transform<T, R> {
 	return {
 		...schema,
-		extract: (from: T) => schema.extract(getter(from)),
+		extract: (from: T, previous?: R) => schema.extract(getter(from), previous),
 	};
 }
 
@@ -315,6 +320,11 @@ export class ObjectMutationLog<TFrom, TTo> {
 		private readonly _compactAfterEntries = 512,
 	) { }
 
+	/** Keep only what the next diff needs, without modifying the value being saved or restored. */
+	protected getDiffBaseline(value: TTo): TTo {
+		return value;
+	}
+
 	/**
 	 * Creates an initial log file from the given object.
 	 */
@@ -332,7 +342,7 @@ export class ObjectMutationLog<TFrom, TTo> {
 	 * incremental entries can be appended to a non-existent file.
 	 */
 	createInitialFromSerialized(value: TTo): VSBuffer {
-		this._previous = value;
+		this._previous = this.getDiffBaseline(value);
 		this._entryCount = 1;
 		this._clearPending();
 		const entry: Entry = { kind: EntryKind.Initial, v: value };
@@ -393,7 +403,7 @@ export class ObjectMutationLog<TFrom, TTo> {
 			throw new Error('Empty log file');
 		}
 
-		this._previous = state as TTo;
+		this._previous = this.getDiffBaseline(state as TTo);
 		this._entryCount = lineCount;
 		this._clearPending();
 		return state as TTo;
@@ -408,12 +418,12 @@ export class ObjectMutationLog<TFrom, TTo> {
 	 * corrupted log files when a write fails.
 	 */
 	write(current: TFrom): { op: 'append' | 'replace'; data: VSBuffer } {
-		const currentValue = this._transform.extract(current);
-
-		if (!this._previous || this._entryCount > this._compactAfterEntries) {
+		const previous = this._entryCount > this._compactAfterEntries ? undefined : this._previous;
+		const currentValue = this._transform.extract(current, previous);
+		if (!previous) {
 			// No previous state, create initial
 			this._hasPendingWrite = true;
-			this._pendingPrevious = currentValue;
+			this._pendingPrevious = this.getDiffBaseline(currentValue);
 			this._pendingEntryCount = 1;
 			const entry: Entry = { kind: EntryKind.Initial, v: currentValue };
 			return { op: 'replace', data: VSBuffer.fromString(stringifyEntryWithFallback(entry) + '\n') };
@@ -423,7 +433,7 @@ export class ObjectMutationLog<TFrom, TTo> {
 		const entries: Entry[] = [];
 		const path: ObjectPath = [];
 		try {
-			this._diff(this._transform, path, this._previous, currentValue, entries);
+			this._diff(this._transform, path, previous, currentValue, entries);
 		} catch (e) {
 			if (e instanceof Error) {
 				const pathStr = path.map(s => typeof s === 'number' ? `[${s}]` : `.${s}`).join('') || '<root>';
@@ -440,7 +450,7 @@ export class ObjectMutationLog<TFrom, TTo> {
 
 		this._hasPendingWrite = true;
 		this._pendingEntryCount = this._entryCount + entries.length;
-		this._pendingPrevious = currentValue;
+		this._pendingPrevious = this.getDiffBaseline(currentValue);
 
 		// Append entries - build string directly
 		let data = '';
@@ -603,9 +613,13 @@ export class ObjectMutationLog<TFrom, TTo> {
 					return;
 				}
 
-				// Keys match, recurse into the object
 				path.push(i);
-				this._diffObject(childEntries, path, prevItem, currItem, entries, itemSchema.sealed);
+				// A sealed array item may have a compact baseline. Replace it in full if it becomes mutable again.
+				if (itemSchema.sealed?.(prevItem, true) && !itemSchema.sealed(currItem, false)) {
+					entries.push({ kind: EntryKind.Set, k: path.slice(), v: currItem });
+				} else {
+					this._diffObject(childEntries, path, prevItem, currItem, entries, itemSchema.sealed);
+				}
 				path.pop();
 			}
 

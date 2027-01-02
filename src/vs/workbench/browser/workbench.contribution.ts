@@ -18,6 +18,7 @@ import { MOUSE_BACK_FORWARD_NAVIGATION_SETTING } from '../services/history/commo
 import { ActivityBarPosition, EditorActionsLocation, EditorTabsMode, LayoutSettings, ModernUIDensity, ModernUIEditorTabStyle, ModernUIFrostedGlassOpacity } from '../services/layout/browser/layoutService.js';
 import { defaultWindowTitle, defaultWindowTitleSeparator } from './parts/titlebar/windowTitle.js';
 import { NEW_TAB_BUTTON_SETTING } from './parts/editor/newTabButton.js';
+import { AppearanceCustomizationSettings } from './appearanceCustomization/appearanceCustomizationModel.js';
 
 const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
 
@@ -70,7 +71,8 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 					localize('workbench.editor.showTabs.none', "The editor title area is not displayed."),
 				],
 				'description': localize('showEditorTabs', "Controls whether opened editors should show as individual tabs, one single large tab or if the title area should not be shown."),
-				'default': 'multiple'
+				'default': 'multiple',
+				layoutOverridable: true
 			},
 			[LayoutSettings.EDITOR_ACTIONS_LOCATION]: {
 				'type': 'string',
@@ -83,6 +85,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'markdownDescription': localize('editorActionsLocation', "Controls where the editor actions are shown."),
 				'default': 'default',
 				agentsWindow: { default: 'default', readOnly: true },
+				layoutOverridable: true
 			},
 			'workbench.editor.alwaysShowEditorActions': {
 				'type': 'boolean',
@@ -256,7 +259,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'enum': ['fit', 'shrink', 'fixed'],
 				'default': 'fit',
 				'enumDescriptions': [
-					localize('workbench.editor.tabSizing.fit', "Always keep tabs large enough to show the full editor label."),
+					localize('workbench.editor.tabSizing.fit', "Size tabs to fit their editor labels, up to a maximum width of 400 pixels."),
 					localize('workbench.editor.tabSizing.shrink', "Allow tabs to get smaller when the available space is not enough to show all tabs at once."),
 					localize('workbench.editor.tabSizing.fixed', "Make all tabs the same size, while allowing them to get smaller when the available space is not enough to show all tabs at once.")
 				],
@@ -289,6 +292,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				],
 				'default': ModernUIDensity.Default,
 				'markdownDescription': localize({ key: 'windowDensityLayout', comment: ['{0} is a placeholder for a setting identifier.'] }, "Controls the spacing density of the workbench layout. Applies in the Agents window and when {0} is enabled in the editor window.", '`#workbench.experimental.modernUI#`'),
+				layoutOverridable: true
 			},
 			'workbench.editor.pinnedTabSizing': {
 				'type': 'string',
@@ -340,6 +344,17 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'type': 'boolean',
 				'default': true,
 				'markdownDescription': localize('dragToOpenWindowModifier', "Controls if editors can be dragged out of the window to open them in a new window. Press and hold the `{0}` key while dragging to toggle this dynamically.", isMacintosh ? 'Option' : 'Alt')
+			},
+			'workbench.editor.newWindowDimensions': {
+				'type': 'string',
+				'enum': ['default', 'maximized'],
+				'enumDescriptions': [
+					localize('workbench.editor.newWindowDimensions.default', "Open new editor windows at a default size in the center of the active window."),
+					localize('workbench.editor.newWindowDimensions.maximized', "Open new editor windows maximized.")
+				],
+				'default': 'default',
+				'included': isNative,
+				'markdownDescription': localize({ key: 'editorNewWindowDimensions', comment: ['{0} is a placeholder for a setting identifier.'] }, "Controls the dimensions of editor windows opened with commands such as **Move Editor into New Window**. Editors dragged out of the window open where they are dropped. Use {0} to control the dimensions of new VS Code windows.", '`#window.newWindowDimensions#`')
 			},
 			'workbench.editor.focusRecentEditorAfterClose': {
 				'type': 'boolean',
@@ -409,6 +424,11 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				experiment: {
 					mode: 'startup'
 				}
+			},
+			'workbench.editor.openLinksInModalOnMiddleClick': {
+				'type': 'boolean',
+				'description': localize('openLinksInModalOnMiddleClick', "Controls whether middle-clicking a link in chat or the Markdown editor opens the target in a modal editor overlay."),
+				'default': false
 			},
 			'workbench.editor.swipeToNavigate': {
 				'type': 'boolean',
@@ -480,6 +500,11 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 					localize('workbench.editor.doubleClickTabToToggleEditorGroupSizes.off', "No editor group is resized when double clicking on a tab.")
 				],
 				agentsWindow: { default: 'maximize', readOnly: true },
+			},
+			'workbench.editor.autoExpandMinimizedGroups': {
+				'type': 'boolean',
+				'default': true,
+				'description': localize('autoExpandMinimizedGroups', "Controls whether an editor group that is at its minimum size automatically expands when it becomes active or an editor is opened in it, for example when clicking into it. When disabled, the group keeps its size.")
 			},
 			'workbench.editor.limit.enabled': {
 				'type': 'boolean',
@@ -613,6 +638,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'default': 'left',
 				'description': localize('sideBarLocation', "Controls the location of the primary side bar and activity bar. They can either show on the left or right of the workbench. The secondary side bar will show on the opposite side of the workbench."),
 				agentsWindow: { default: 'left', readOnly: true },
+				layoutOverridable: true
 			},
 			'workbench.panel.showLabels': {
 				'type': 'boolean',
@@ -670,6 +696,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'default': true,
 				'description': localize('statusBarVisibility', "Controls the visibility of the status bar at the bottom of the workbench."),
 				agentsWindow: { default: false, readOnly: true },
+				layoutOverridable: true
 			},
 			[NotificationsSettings.NOTIFICATIONS_POSITION]: {
 				'type': 'string',
@@ -708,6 +735,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 					localize('workbench.activityBar.location.hide', "Hide the Activity Bar in the Primary and Secondary Side Bars.")
 				],
 				agentsWindow: { default: 'default', readOnly: true },
+				layoutOverridable: true
 			},
 			[LayoutSettings.ACTIVITY_BAR_AUTO_HIDE]: {
 				'type': 'boolean',
@@ -850,6 +878,13 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'default': true,
 				'description': localize('tips.enabled', "When enabled, will show the watermark tips when no editor is open."),
 				agentsWindow: { default: false },
+			},
+			[AppearanceCustomizationSettings.ENABLED]: {
+				type: 'boolean',
+				default: false,
+				tags: ['experimental'],
+				experiment: { mode: 'auto' },
+				description: localize('appearanceCustomization.enabled', "Controls whether session groups and terminals use combined color and icon customization controls, in place of their separate color and icon pickers."),
 			},
 			[LayoutSettings.SHADOWS]: {
 				'type': 'boolean',

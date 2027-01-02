@@ -34,6 +34,7 @@ import { ITestService } from '../common/testService.js';
 import { TestService } from '../common/testServiceImpl.js';
 import { ITestItem, ITestRunProfileReference, TestRunProfileBitset } from '../common/testTypes.js';
 import { TestingChatAgentToolContribution } from '../common/testingChatAgentTool.js';
+import { TestingChatContextContribution } from './testingChatIntegration.js';
 import { TestingContentProvider } from '../common/testingContentProvider.js';
 import { TestingContextKeys } from '../common/testingContextKeys.js';
 import { ITestingContinuousRunService, TestingContinuousRunService } from '../common/testingContinuousRunService.js';
@@ -145,6 +146,7 @@ registerWorkbenchContribution2(TestingUnattendedRestartParticipant.ID, TestingUn
 registerWorkbenchContribution2(TestingPeekOpener.ID, TestingPeekOpener, WorkbenchPhase.Eventually);
 registerWorkbenchContribution2(TestingProgressTrigger.ID, TestingProgressTrigger, WorkbenchPhase.Eventually);
 registerWorkbenchContribution2(TestingChatAgentToolContribution.ID, TestingChatAgentToolContribution, WorkbenchPhase.Eventually);
+registerWorkbenchContribution2(TestingChatContextContribution.ID, TestingChatContextContribution, WorkbenchPhase.Eventually);
 
 registerEditorContribution(Testing.OutputPeekContributionId, TestingOutputPeekController, EditorContributionInstantiation.AfterFirstRender);
 registerEditorContribution(Testing.DecorationsContributionId, TestingDecorations, EditorContributionInstantiation.AfterFirstRender);

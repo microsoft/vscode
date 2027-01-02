@@ -34,6 +34,7 @@ import { Extensions as ThemeServiceExtensions, IThemingRegistry } from '../../..
 import { EDITOR_BORDER, EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND, EDITOR_GROUP_HEADER_TABS_BACKGROUND, MODERN_ACTIVITY_BAR_BACKGROUND, MODERN_ACTIVITY_BAR_BORDER, MODERN_ACTIVITY_BAR_INACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_EDITOR_TAB_ACTIVE_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_FOREGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_BACKGROUND, MODERN_EDITOR_TAB_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_HOVER_BACKGROUND, MODERN_EDITOR_TAB_HOVER_FOREGROUND, MODERN_EDITOR_TAB_INACTIVE_BACKGROUND, MODERN_EDITOR_TAB_SELECTED_ACTION_BACKGROUND, MODERN_PANEL_BORDER, MODERN_SASH_GRIP_FOREGROUND, MODERN_SIDE_BAR_BACKGROUND, MODERN_SIDE_BAR_BORDER, MODERN_SIDE_BAR_FOREGROUND, MODERN_TAB_ACTIVE_BACKGROUND, MODERN_TAB_ACTIVE_FOREGROUND, MODERN_TAB_HOVER_BACKGROUND, MODERN_TAB_HOVER_FOREGROUND, MODERN_UI_INACTIVE_SHELL_BACKGROUND, MODERN_UI_SHELL_BACKGROUND, PANEL_SECTION_BORDER, PANEL_SECTION_HEADER_BORDER, PANEL_TITLE_CONNECTED_TABS_BORDER, SIDE_BAR_SECTION_HEADER_BORDER, SURFACE_BORDER, TAB_ACTIVE_BACKGROUND, TAB_ACTIVE_BORDER, TAB_ACTIVE_BORDER_TOP, TAB_ACTIVE_FOREGROUND, TAB_BORDER, TAB_DIVIDER, TAB_HOVER_BACKGROUND, TAB_HOVER_BORDER, TAB_HOVER_FOREGROUND, TAB_INACTIVE_BACKGROUND, TAB_INACTIVE_FOREGROUND, TAB_LAST_PINNED_BORDER, TAB_SELECTED_BACKGROUND, TAB_UNFOCUSED_ACTIVE_BACKGROUND, TAB_UNFOCUSED_HOVER_BACKGROUND, TAB_UNFOCUSED_INACTIVE_BACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND } from '../../../../common/theme.js';
 import { TestEnvironmentService, TestLayoutService, TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ActivityBarPosition, LayoutSettings, ModernUIDensity, ModernUIEditorTabStyle } from '../../../../services/layout/browser/layoutService.js';
+import { TitleBarVisibleContext } from '../../../../common/contextkeys.js';
 import { MainStatusbarPart } from '../../../../browser/parts/statusbar/statusbarPart.js';
 import { StatusbarAlignment } from '../../../../services/statusbar/browser/statusbar.js';
 import { PRESERVE_MERGED_WORKSPACE_NAME_CASE_CLASS, PRESERVE_WORKSPACE_NAME_CASE_CLASS, shouldPreserveWorkspaceNameCase } from '../../../files/browser/views/explorerView.js';
@@ -186,16 +187,19 @@ suite('ModernUIContribution', () => {
 	const colorRegistry = Registry.as<IColorRegistry>(ColorRegistryExtensions.ColorContribution);
 	const themingRegistry = Registry.as<IThemingRegistry>(ThemeServiceExtensions.ThemingContribution);
 
-	test('shows layout density options in the Settings menu only when Modern UI is enabled', () => {
+	test('shows layout density options in the Settings menu only when Modern UI is enabled, and while named layouts are enabled only without the layout control in the title bar, whose layouts menu has them', () => {
 		const parent = MenuRegistry.getMenuItems(MenuId.GlobalActivity)
 			.filter(isISubmenuItem)
 			.find(item => (typeof item.title === 'string' ? item.title : item.title.value) === 'Layout Density');
 		const options = parent ? MenuRegistry.getMenuItems(parent.submenu).filter(isIMenuItem) : [];
-		const context = (modernUI: boolean, density: ModernUIDensity) => ({
+		const context = (modernUI: boolean, density: ModernUIDensity, namedLayouts = false, layoutControl = true, titleBarVisible = true) => ({
 			getValue: <T extends ContextKeyValue = ContextKeyValue>(key: string) => (
 				key === `config.${LayoutSettings.MODERN_UI}` ? modernUI
 					: key === `config.${LayoutSettings.MODERN_UI_DENSITY}` ? density
-						: undefined
+						: key === `config.${LayoutSettings.NAMED_LAYOUTS}` ? namedLayouts
+							: key === `config.${LayoutSettings.LAYOUT_ACTIONS}` ? layoutControl
+								: key === TitleBarVisibleContext.key ? titleBarVisible
+									: undefined
 			) as T,
 		});
 
@@ -205,6 +209,9 @@ suite('ModernUIContribution', () => {
 				order: parent.order,
 				visibleWhenEnabled: parent.when?.evaluate(context(true, ModernUIDensity.Default)),
 				visibleWhenDisabled: parent.when?.evaluate(context(false, ModernUIDensity.Default)),
+				visibleWithNamedLayouts: parent.when?.evaluate(context(true, ModernUIDensity.Default, true)),
+				visibleWithNamedLayoutsWithoutLayoutControl: parent.when?.evaluate(context(true, ModernUIDensity.Default, true, false)),
+				visibleWithNamedLayoutsWithoutTitleBar: parent.when?.evaluate(context(true, ModernUIDensity.Default, true, true, false)),
 			},
 			options: options.map(item => ({
 				title: typeof item.command.title === 'string' ? item.command.title : item.command.title.value,
@@ -217,6 +224,9 @@ suite('ModernUIContribution', () => {
 				order: 8,
 				visibleWhenEnabled: true,
 				visibleWhenDisabled: false,
+				visibleWithNamedLayouts: false,
+				visibleWithNamedLayoutsWithoutLayoutControl: true,
+				visibleWithNamedLayoutsWithoutTitleBar: true,
 			},
 			options: [
 				{ title: 'Default', checkedForDefault: true, checkedForCompact: false },
@@ -3790,11 +3800,12 @@ suite('ModernUIContribution', () => {
 			document.body.appendChild(root);
 			store.add(toDisposable(() => root.remove()));
 
-			const leftPrimarySideBarSash = appendElement(root, 'monaco-sash vertical minimum primary-sidebar-sash');
-			const rightPrimarySideBarSash = appendElement(root, 'monaco-sash vertical maximum primary-sidebar-sash');
-			const minimumAuxiliaryBarSash = appendElement(root, 'monaco-sash vertical minimum');
-			const maximumAuxiliaryBarSash = appendElement(root, 'monaco-sash vertical maximum');
-			const panelSash = appendElement(root, 'monaco-sash horizontal maximum');
+			const grid = appendElement(root, 'monaco-grid-view');
+			const leftPrimarySideBarSash = appendElement(grid, 'monaco-sash vertical minimum primary-sidebar-sash');
+			const rightPrimarySideBarSash = appendElement(grid, 'monaco-sash vertical maximum primary-sidebar-sash');
+			const minimumAuxiliaryBarSash = appendElement(grid, 'monaco-sash vertical minimum');
+			const maximumAuxiliaryBarSash = appendElement(grid, 'monaco-sash vertical maximum');
+			const panelSash = appendElement(grid, 'monaco-sash horizontal maximum');
 			const targetWindow = getWindow(root);
 
 			return {
@@ -3895,7 +3906,7 @@ suite('ModernUIContribution', () => {
 		document.body.appendChild(root);
 		store.add(toDisposable(() => root.remove()));
 
-		const workbenchSash = appendElement(root, 'monaco-sash vertical');
+		const workbenchSash = appendElement(appendElement(root, 'monaco-grid-view'), 'monaco-sash vertical');
 		const modal = appendElement(root, 'monaco-modal-editor-block');
 		const resizable = appendElement(modal, 'modal-editor-resizable');
 		const verticalSash = appendElement(resizable, 'monaco-sash vertical');
@@ -3924,14 +3935,72 @@ suite('ModernUIContribution', () => {
 		});
 	});
 
+	test('only the sashes between top-level parts are styled as card boundaries', () => {
+		const sashStyles = (layoutState: string) => {
+			const root = appendElement(document.body, `monaco-workbench modern-ui floating-panels ${layoutState}`);
+			root.style.cssText = '--vscode-spacing-size40: 4px; --vscode-spacing-sizeNone: 0px; --vscode-sash-size: 4px; --vscode-sash-hover-size: 4px;';
+			store.add(toDisposable(() => root.remove()));
+
+			const grid = appendElement(root, 'monaco-grid-view');
+			const widget = appendElement(root, 'widget-above-the-grid');
+			const gridOfWidget = appendElement(widget, 'monaco-grid-view');
+			const targetWindow = getWindow(root);
+			const styles = (sashes: Record<string, HTMLElement>) => Object.entries(sashes).map(([name, sash]) => {
+				const highlight = targetWindow.getComputedStyle(sash, '::before');
+				return {
+					name,
+					grip: targetWindow.getComputedStyle(sash, '::after').content !== 'none',
+					offset: targetWindow.getComputedStyle(sash).transform !== 'none',
+					highlightInsets: [highlight.top, highlight.right, highlight.bottom, highlight.left].join(' '),
+				};
+			});
+
+			return {
+				betweenParts: styles({
+					vertical: appendElement(grid, 'monaco-sash vertical'),
+					horizontal: appendElement(grid, 'monaco-sash horizontal maximum'),
+				}),
+				elsewhere: styles({
+					withinPart: appendElement(appendElement(grid, 'part'), 'monaco-sash vertical'),
+					withinPartOutsideGrid: appendElement(appendElement(root, 'part'), 'monaco-sash vertical'),
+					verticalInWidget: appendElement(widget, 'monaco-sash vertical'),
+					horizontalInWidget: appendElement(widget, 'monaco-sash horizontal maximum'),
+					verticalInGridOfWidget: appendElement(gridOfWidget, 'monaco-sash vertical'),
+					horizontalInGridOfWidget: appendElement(gridOfWidget, 'monaco-sash horizontal maximum'),
+				}),
+			};
+		};
+		const layoutStates = ['', 'top-window-edge', 'nostatusbar', 'floating-panel-outer-left', 'floating-panel-outer-right', 'nopanel'];
+		const unstyled = (name: string) => ({ name, grip: false, offset: false, highlightInsets: '0px 0px 0px 0px' });
+
+		assert.deepStrictEqual({
+			betweenParts: sashStyles('').betweenParts,
+			elsewhere: layoutStates.map(layoutState => sashStyles(layoutState).elsewhere),
+		}, {
+			betweenParts: [
+				{ name: 'vertical', grip: true, offset: true, highlightInsets: '0px 0px 4px 0px' },
+				{ name: 'horizontal', grip: true, offset: true, highlightInsets: '0px -2px 0px 2px' },
+			],
+			elsewhere: layoutStates.map(() => [
+				unstyled('withinPart'),
+				unstyled('withinPartOutsideGrid'),
+				unstyled('verticalInWidget'),
+				unstyled('horizontalInWidget'),
+				unstyled('verticalInGridOfWidget'),
+				unstyled('horizontalInGridOfWidget'),
+			]),
+		});
+	});
+
 	test('compact density hides sash grips', () => {
 		const root = document.createElement('div');
 		root.className = 'monaco-workbench modern-ui modern-ui-compact';
 		document.body.appendChild(root);
 		store.add(toDisposable(() => root.remove()));
 
-		const verticalSash = appendElement(root, 'monaco-sash vertical');
-		const horizontalSash = appendElement(root, 'monaco-sash horizontal');
+		const grid = appendElement(root, 'monaco-grid-view');
+		const verticalSash = appendElement(grid, 'monaco-sash vertical');
+		const horizontalSash = appendElement(grid, 'monaco-sash horizontal');
 		const targetWindow = getWindow(root);
 
 		assert.deepStrictEqual({
@@ -3950,8 +4019,9 @@ suite('ModernUIContribution', () => {
 		document.body.appendChild(root);
 		store.add(toDisposable(() => root.remove()));
 
-		const verticalSash = appendElement(root, 'monaco-sash vertical');
-		const horizontalSash = appendElement(root, 'monaco-sash horizontal');
+		const grid = appendElement(root, 'monaco-grid-view');
+		const verticalSash = appendElement(grid, 'monaco-sash vertical');
+		const horizontalSash = appendElement(grid, 'monaco-sash horizontal');
 		const targetWindow = getWindow(root);
 		const verticalStyle = targetWindow.getComputedStyle(verticalSash, '::after');
 		const horizontalStyle = targetWindow.getComputedStyle(horizontalSash, '::after');
@@ -3986,7 +4056,7 @@ suite('ModernUIContribution', () => {
 		document.body.appendChild(root);
 		store.add(toDisposable(() => root.remove()));
 
-		const verticalSash = appendElement(root, 'monaco-sash vertical');
+		const verticalSash = appendElement(appendElement(root, 'monaco-grid-view'), 'monaco-sash vertical');
 		const targetWindow = getWindow(root);
 		const attachedStyle = targetWindow.getComputedStyle(verticalSash, '::before');
 		const attachedInsets = [attachedStyle.top, attachedStyle.bottom];

@@ -33,7 +33,13 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			azureApiKeyHeaderWithOthers: { url: 'https://r.openai.azure.com/openai/v1/chat/completions', requestHeaders: { 'api-key': '${apiKey}', 'X-Org': 'acme' } },
 			emptyHeaders: { url: 'https://api.example.test/v1/chat/completions', requestHeaders: {} },
 			emptyModelOptions: { url: 'https://api.example.test/v1/chat/completions', modelOptions: {} },
+			// The provider applies only `temperature` and `top_p` of the model's options.
+			modelOptionsWithoutSampling: { url: 'https://api.example.test/v1/chat/completions', modelOptions: { seed: 7 } },
 			matchingEffortFormat: { url: 'https://api.example.test/v1/chat/completions', reasoningEffortFormat: 'chat-completions' },
+			// The provider sends no effort to a model that declares none.
+			otherEffortFormatWithoutEfforts: { url: 'https://api.example.test/v1/chat/completions', reasoningEffortFormat: 'responses', supportsReasoningEffort: [] },
+			// The runtime sends the adaptive thinking the provider asks for, which wins over budgets.
+			messagesWithAdaptiveThinking: { url: 'https://api.anthropic.example.test/v1/messages', thinking: true, adaptiveThinking: true, minThinkingBudget: 1024, maxThinkingBudget: 32000 },
 			// Each of these would send a different request through the runtime, so it keeps using the bridge.
 			unknownApiType: { url: 'https://api.example.test/v1', apiType: 'completions' },
 			streamingOff: { url: 'https://api.example.test/v1', streaming: false },
@@ -58,7 +64,8 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			responsesWithoutThinking: { url: 'https://api.example.test/v1/responses' },
 			messagesWithThinking: { url: 'https://api.anthropic.example.test/v1/messages', thinking: true },
 			messagesWithThinkingBudget: { url: 'https://api.anthropic.example.test/v1/messages', maxThinkingBudget: 8000 },
-			otherEffortFormat: { url: 'https://api.example.test/v1/chat/completions', reasoningEffortFormat: 'responses' },
+			messagesWithThinkingBudgets: { url: 'https://api.anthropic.example.test/v1/messages', minThinkingBudget: 1024, maxThinkingBudget: 8000 },
+			otherEffortFormat: { url: 'https://api.example.test/v1/chat/completions', reasoningEffortFormat: 'responses', supportsReasoningEffort: ['low', 'high'] },
 		};
 
 		assert.deepStrictEqual(Object.fromEntries(Object.entries(cases).map(([name, settings]) => [name, resolveCustomEndpointRuntimeEndpoint(settings)])), {
@@ -81,7 +88,10 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			azureApiKeyHeaderWithOthers: { endpoint: { type: 'azure', wireApi: 'completions', baseUrl: 'https://r.openai.azure.com/openai/v1', headers: { 'X-Org': 'acme' } } },
 			emptyHeaders: { endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://api.example.test/v1' } },
 			emptyModelOptions: { endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://api.example.test/v1' } },
+			modelOptionsWithoutSampling: { endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://api.example.test/v1' } },
 			matchingEffortFormat: { endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://api.example.test/v1' } },
+			otherEffortFormatWithoutEfforts: { endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://api.example.test/v1' } },
+			messagesWithAdaptiveThinking: { endpoint: { type: 'anthropic', baseUrl: 'https://api.anthropic.example.test' }, adaptiveThinking: true },
 			unknownApiType: { bridgeReason: 'apiType' },
 			streamingOff: { bridgeReason: 'streaming' },
 			modelOptions: { bridgeReason: 'modelOptions' },
@@ -99,9 +109,10 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			azureWithoutOpenAiPath: { bridgeReason: 'apiPath' },
 			azureVersionedWithoutDeployment: { bridgeReason: 'apiPath' },
 			azureExtraQuery: { bridgeReason: 'query' },
-			responsesWithoutThinking: { bridgeReason: 'thinking' },
+			responsesWithoutThinking: { bridgeReason: 'responsesReasoning' },
 			messagesWithThinking: { bridgeReason: 'thinking' },
 			messagesWithThinkingBudget: { bridgeReason: 'thinking' },
+			messagesWithThinkingBudgets: { bridgeReason: 'thinkingBudget' },
 			otherEffortFormat: { bridgeReason: 'reasoningEffortFormat' },
 		});
 	});
@@ -111,7 +122,7 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			name: 'Work',
 			apiType: 'responses',
 			models: [
-				{ id: 'gpt-x', url: 'https://api.example.test/v1', toolCalling: true, thinking: true, reasoningEffortFormat: 'responses' },
+				{ id: 'gpt-x', url: 'https://api.example.test/v1', toolCalling: true, thinking: true, reasoningEffortFormat: 'responses', supportsReasoningEffort: ['low', 'high'] },
 				{ id: 'claude', url: 'https://api.example.test/v1', apiType: 'messages', vision: true, streaming: true, requestHeaders: { 'x-api-key': '${apiKey}' }, modelOptions: { temperature: 0 }, adaptiveThinking: true, minThinkingBudget: 1024, maxThinkingBudget: 4096 },
 				{ id: 'no-url' },
 			],
@@ -126,8 +137,8 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			// The extension discovers a group's models at its `url` and ignores the URLs in `models`.
 			discoveredGroupWithModels: findCustomEndpointModelSettings({ ...group, url: 'https://discovery.example.test/v1' }, 'gpt-x'),
 		}, {
-			inheritsGroupApiType: { url: 'https://api.example.test/v1', apiType: 'responses', requestHeaders: undefined, streaming: undefined, toolCalling: true, vision: undefined, modelOptions: undefined, thinking: true, adaptiveThinking: undefined, minThinkingBudget: undefined, maxThinkingBudget: undefined, reasoningEffortFormat: 'responses' },
-			overridesGroupApiType: { url: 'https://api.example.test/v1', apiType: 'messages', requestHeaders: { 'x-api-key': '${apiKey}' }, streaming: true, toolCalling: undefined, vision: true, modelOptions: { temperature: 0 }, thinking: undefined, adaptiveThinking: true, minThinkingBudget: 1024, maxThinkingBudget: 4096, reasoningEffortFormat: undefined },
+			inheritsGroupApiType: { url: 'https://api.example.test/v1', apiType: 'responses', requestHeaders: undefined, streaming: undefined, toolCalling: true, vision: undefined, modelOptions: undefined, thinking: true, adaptiveThinking: undefined, minThinkingBudget: undefined, maxThinkingBudget: undefined, reasoningEffortFormat: 'responses', supportsReasoningEffort: ['low', 'high'] },
+			overridesGroupApiType: { url: 'https://api.example.test/v1', apiType: 'messages', requestHeaders: { 'x-api-key': '${apiKey}' }, streaming: true, toolCalling: undefined, vision: true, modelOptions: { temperature: 0 }, thinking: undefined, adaptiveThinking: true, minThinkingBudget: 1024, maxThinkingBudget: 4096, reasoningEffortFormat: undefined, supportsReasoningEffort: undefined },
 			withoutUrl: undefined,
 			undeclared: undefined,
 			discoveredGroup: undefined,
@@ -153,6 +164,9 @@ suite('BYOK vendor endpoints', () => {
 			customOAIBase: resolveCustomOAIRuntimeEndpoint({ url: 'https://api.example.test/v2' }),
 			customOAIResponses: resolveCustomOAIRuntimeEndpoint({ url: 'https://api.example.test/v1/responses', thinking: true }),
 			customOAIExtraHeaders: resolveCustomOAIRuntimeEndpoint({ url: 'https://api.example.test/v1', requestHeaders: { 'X-Org': 'acme' } }),
+			// Neither provider applies `modelOptions`.
+			customOAIModelOptions: resolveCustomOAIRuntimeEndpoint({ url: 'https://api.example.test/v1', modelOptions: { temperature: 0.2 } }),
+			azureModelOptions: resolveAzureRuntimeEndpoint('gpt-4o', { url: 'https://r.openai.azure.com/openai/v1/chat/completions', modelOptions: { temperature: 0.2 } }, false),
 			// The provider doesn't substitute the key into headers, and has no `/messages` API path.
 			customOAIHeaders: resolveCustomOAIRuntimeEndpoint({ url: 'https://api.example.test/v1', requestHeaders: { Authorization: 'Bearer ${apiKey}' } }),
 			customOAIMessages: resolveCustomOAIRuntimeEndpoint({ url: 'https://api.example.test/v1/messages' }),
@@ -169,6 +183,8 @@ suite('BYOK vendor endpoints', () => {
 			customOAIBase: { endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://api.example.test/v2' } },
 			customOAIResponses: { endpoint: { type: 'openai', wireApi: 'responses', baseUrl: 'https://api.example.test/v1' } },
 			customOAIExtraHeaders: { endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://api.example.test/v1', headers: { 'X-Org': 'acme' } } },
+			customOAIModelOptions: { endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://api.example.test/v1' } },
+			azureModelOptions: { endpoint: { type: 'azure', wireApi: 'completions', baseUrl: 'https://r.openai.azure.com/openai/v1' } },
 			customOAIHeaders: { bridgeReason: 'requestHeaders' },
 			customOAIMessages: { bridgeReason: 'apiPath' },
 			ollama: { type: 'openai', wireApi: 'completions', baseUrl: 'http://localhost:11434/v1' },

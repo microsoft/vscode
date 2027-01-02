@@ -101,7 +101,7 @@ const jsonSchema = languageStatus({
 	name: 'JSON Schema',
 	source: 'JSON Language Features',
 	label: 'Schema validated',
-	detail: new LinkedText([{ label: 'package.json', href: 'https://json.schemastore.org/package' }]),
+	detail: new LinkedText([{ label: 'package.json', href: 'https://www.schemastore.org/package' }]),
 });
 
 const eslint = languageStatus({

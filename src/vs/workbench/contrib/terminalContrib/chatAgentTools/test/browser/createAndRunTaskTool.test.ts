@@ -204,4 +204,26 @@ suite('CreateAndRunTaskTool', () => {
 			message: `Task&nbsp;'\\[build\\]\\(command:workbench.action.closeWindow\\)'&nbsp;will&nbsp;be&nbsp;created&nbsp;in&nbsp;'${escapedWorkspaceFolder}'&nbsp;and&nbsp;run&nbsp;with&nbsp;this&nbsp;command:\n\`\`\`shell\necho \`\`\` run build\n\`\`\`\n`,
 		});
 	});
+
+	for (const taskState of ['tasks', 'activeTasks'] as const) {
+		test(`requires confirmation when ${taskState} contains a matching label`, async () => {
+			const collidingTask = { _label: parameters.task.label } as Task;
+			const { tool, fileOperations, getRunCount } = createTool({ [taskState]: [collidingTask] });
+
+			const prepared = await tool.prepareToolInvocation(preparationContext(), CancellationToken.None);
+			const escapedWorkspaceFolder = new MarkdownString().appendText(workspaceFolder.fsPath).value;
+
+			assert.deepStrictEqual({
+				allowAutoConfirm: prepared?.confirmationMessages?.allowAutoConfirm,
+				message: typeof prepared?.confirmationMessages?.message === 'string' ? prepared.confirmationMessages.message : prepared?.confirmationMessages?.message?.value,
+				fileOperations,
+				runCount: getRunCount(),
+			}, {
+				allowAutoConfirm: false,
+				message: `Task&nbsp;'build'&nbsp;will&nbsp;be&nbsp;created&nbsp;in&nbsp;'${escapedWorkspaceFolder}'&nbsp;and&nbsp;run&nbsp;with&nbsp;this&nbsp;command:\n\`\`\`shell\nnpm run build\n\`\`\`\n`,
+				fileOperations: [],
+				runCount: 0,
+			});
+		});
+	}
 });

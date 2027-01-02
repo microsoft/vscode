@@ -432,7 +432,11 @@ export class TestResultsViewContent extends Disposable {
 					const width = this.splitView.getViewSize(this.diffViewIndex);
 					if (this.dimension && !this.isDoingLayoutUpdate && width !== -1) {
 						this.isDoingLayoutUpdate = true;
-						topFrame.height.set(provider.layout({ width, height: this.dimension.height }, hasMultipleFrames)!, undefined);
+						const height = provider.layout({ width, height: this.dimension.height }, hasMultipleFrames);
+						// The height is 0 if the message is not in the DOM, e.g. when its frame is collapsed.
+						if (height) {
+							topFrame.height.set(height, undefined);
+						}
 						this.isDoingLayoutUpdate = false;
 					}
 				}));

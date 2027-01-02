@@ -172,7 +172,7 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 				store.add(token.onCancellationRequested(() => {
 					store.dispose();
 				}));
-				const elem = ChatStatusDashboard.instantiateInContents(this.instantiationService, store, undefined);
+				const elem = ChatStatusDashboard.instantiateInContents(this.instantiationService, store, { showLevelUp: true });
 
 				// todo@connor4312/@benibenj: workaround for #257923
 				store.add(disposableWindowInterval(mainWindow, () => {

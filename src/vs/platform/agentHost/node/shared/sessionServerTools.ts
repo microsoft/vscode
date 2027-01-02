@@ -3,12 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { stat } from 'fs/promises';
 import type { Mutable } from '../../../../base/common/types.js';
 import { SequencerByKey } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
-import { Schemas } from '../../../../base/common/network.js';
+import { hasWorkspaceFileExtension } from '../../../workspace/common/workspace.js';
+import { isLocalFolderUri } from '../../common/agentHostWorkingDirectories.js';
 import { findAgentSessionMessage, getPendingSteeringMessages, readOwnedAgentSessionMessage } from '../../common/agentSessionMessage.js';
 import { toAgentMessageDelegationMeta, type IAgentMessageDelegationMeta, type IAgentMessageSessionDelegationMeta } from '../../common/meta/agentMessageDelegationMeta.js';
 import { localize } from '../../../../nls.js';
@@ -35,6 +38,7 @@ import type { AgentHostStateManager } from '../agentHostStateManager.js';
 import type { AutomaticTitleGenerationStrategy } from '../agentHostSessionTitleController.js';
 import type { IServerToolDisplay, IServerToolDisplayResult, IServerToolGroup } from './agentServerToolHost.js';
 import { OrchestrationLimitGate, OrchestrationLimitKind, type IOrchestrationLimitAdmission } from './orchestrationLimitGate.js';
+import { matchServerToolModels } from './serverToolModelMatching.js';
 
 /**
  * Maximum `create_session` recursion depth. A user/top-level session is depth 0;
@@ -220,7 +224,7 @@ const setWorkspaceInputSchema: ToolDefinition['inputSchema'] = {
 		},
 		isolation: {
 			type: 'boolean',
-			description: 'Whether to create an isolated Git worktree and use it as the workspace. Include this choice in the required user confirmation immediately before calling this tool.',
+			description: 'Whether to create an isolated Git worktree and use it as the workspace.',
 		},
 	},
 	required: ['workspaceFolder', 'isolation'],
@@ -308,7 +312,7 @@ export const sessionServerToolDefinitions: IAgentServerToolDefinition[] = [
 	{
 		name: SessionServerToolName.SetWorkspace,
 		title: 'Set Workspace',
-		description: 'Set the current chat\'s workspace while preserving its identity and history. If a workspace is already attached, use this tool only when the user explicitly asks to change this chat\'s workspace. Do not infer a workspace change from a file path, a request to inspect another repository, or ordinary work in the current workspace. If `isolation` is false and the requested folder is already this chat\'s effective working directory, skip this tool and the confirmation question; tell the user the chat already uses that workspace and continue normally. Compare against this chat\'s working directory, not its session\'s project root. Creating a new worktree from the same folder is a real change, not a no-op. For a workspace-less quick chat, attach a workspace only to modify its files or run commands requiring its project environment; not for self-contained scratch work on attachments, pasted/generated content, or throwaway/exportable artifacts. Other chats keep their workspaces. Set `isolation` to true for a new managed Git worktree or false to use the selected folder directly; files are not moved or copied to the selected folder. Immediately before every call, use the available user-input tool to ask one question confirming both workspace and isolation, even if already specified; tool approval is not confirmation. Make this the turn\'s final tool call and end the turn; the host changes the workspace and continues the original task automatically. Do not repeat the request.',
+		description: 'Set the current chat\'s workspace while preserving its identity and history. If a workspace is already attached, use this tool only when the user explicitly asks to change this chat\'s workspace. Do not infer a workspace change from a file path, a request to inspect another repository, or ordinary work in the current workspace. If `isolation` is false and the requested folder is already this chat\'s effective working directory, skip this tool; tell the user the chat already uses that workspace and continue normally. Compare against this chat\'s working directory, not its session\'s project root. Creating a new worktree from the same folder is a real change, not a no-op. For a workspace-less quick chat, attach a workspace only to modify its files or run commands requiring its project environment; not for self-contained scratch work on attachments, pasted/generated content, or throwaway/exportable artifacts. Other chats keep their workspaces. Set `isolation` to true for a new managed Git worktree or false to use the selected folder directly; files are not moved or copied to the selected folder. If the workspace or isolation choice is unclear, first use the available user-input tool to ask one question covering what is unclear; if both are clear, call this tool without asking. Make this the turn\'s final tool call and end the turn; the host changes the workspace and continues the original task automatically. Do not repeat the request.',
 		inputSchema: setWorkspaceInputSchema,
 		annotations: { readOnlyHint: false },
 		deferLoading: true,
@@ -427,6 +431,8 @@ export type IAddSessionWorkingDirectoryOptions = ({
 	readonly forceNewWorktree?: boolean;
 	/** Branch the new worktree starts from; defaults to the repository's default branch. */
 	readonly baseBranch?: string;
+	/** Pull request a new worktree checks out instead of a new branch from {@link baseBranch}. */
+	readonly pullRequestUrl?: string;
 }) & { readonly credentialSource?: IAgentHostCredentialSource };
 
 /** A folder prepared for a new chat and added to its session. */
@@ -472,7 +478,8 @@ export interface IAgentServiceSessionServerToolAccessor {
 	readonly getCreationDefaults: (source: URI, sourceTurnId?: string) => ISessionCreationDefaults | undefined;
 	/** Restores the target session and chat before deciding whether a message must be queued. */
 	readonly restoreChat: (session: URI, chat: URI, credentials?: IAgentHostCredentialSource) => Promise<void>;
-	readonly startPrompt: (session: URI, chat: URI, prompt: string, delegation?: IAgentMessageDelegationMeta, credentials?: IAgentHostCredentialSource) => Promise<void>;
+	/** @param model The model the prompt is sent with, recorded on its turn; omitted keeps the chat's current model. */
+	readonly startPrompt: (session: URI, chat: URI, prompt: string, delegation?: IAgentMessageDelegationMeta, credentials?: IAgentHostCredentialSource, model?: ModelSelection) => Promise<void>;
 	readonly createChat: (session: URI, chat: URI, options?: { title?: string; model?: ModelSelection; workingDirectories?: readonly URI[]; provider?: AgentProvider }, credentials?: IAgentHostCredentialSource) => Promise<void>;
 	/**
 	 * The agents a new chat of `session` may use (`create_session`'s `harness`): `undefined` unless chats of one session
@@ -781,11 +788,6 @@ function parseWorkspaceUri(workspace: string): URI | undefined {
 	}
 }
 
-/** Whether `folder` names a local folder by its path alone: an absolute `file` URI without a query or fragment. */
-function isLocalFolderUri(folder: URI): boolean {
-	return folder.scheme === Schemas.file && folder.path.startsWith('/') && !folder.query && !folder.fragment;
-}
-
 /** Validates and resolves the workspace requested by `set_workspace`. */
 export function getSetWorkspaceArgs(rawArgs: unknown): { readonly workspaceFolder: URI; readonly isolation: boolean } {
 	const args = (rawArgs ?? {}) as { readonly workspaceFolder?: unknown; readonly isolation?: unknown };
@@ -857,8 +859,7 @@ function resolveModel(modelName: string | undefined, models: readonly IAgentMode
 		return undefined;
 	}
 	const availableModels = provider === undefined ? models : models.filter(candidate => candidate.provider === provider);
-	const idMatches = availableModels.filter(candidate => candidate.id === modelName);
-	const matches = idMatches.length > 0 ? idMatches : availableModels.filter(candidate => candidate.name === modelName);
+	const matches = matchServerToolModels(modelName, availableModels);
 	if (matches.length === 0) {
 		const providerSuffix = provider === undefined ? '' : ` for provider "${provider}"`;
 		const ids = listAvailable ? getSelectableModels(availableModels).map(model => model.id) : [];
@@ -1389,6 +1390,9 @@ export async function applyCreateSessionTool(accessor: ISessionServerToolAccesso
 	}
 
 	let workspace = args.workspace;
+	if (workspace?.scheme === Schemas.file && hasWorkspaceFileExtension(workspace) && (await stat(workspace.fsPath)).isFile()) {
+		throw new Error(`Invalid ${SessionServerToolName.CreateSession} input: saved .code-workspace files are not supported by this tool. Pass a folder path or URI instead.`);
+	}
 	if (workspace !== undefined && args.worktree === false) {
 		const [primaryRoot, ...linkedRoots] = await accessor.getWorktreeRoots(workspace);
 		if (primaryRoot && linkedRoots.some(root => isEqual(root, workspace))) {
@@ -1444,7 +1448,7 @@ export async function applyCreateSessionTool(accessor: ISessionServerToolAccesso
 		sourceSession: currentSession.toString(),
 		sourceChat: source?.toString(),
 		...(sourceTurnId !== undefined ? { sourceTurnId } : {}),
-	} : undefined, credentials);
+	} : undefined, credentials, routerSelection(model));
 	return { relationship: args.relationship, session: session.toString(), chat: chat.toString(), openLink: buildOpenSessionLinkUri(session) };
 }
 
@@ -1586,8 +1590,16 @@ async function createChat(accessor: ISessionServerToolAccessor, args: ICreateCha
 		sourceSession: currentSession.toString(),
 		sourceChat: source?.toString(),
 		...(sourceTurnId !== undefined ? { sourceTurnId } : {}),
-	} : undefined, credentials);
+	} : undefined, credentials, routerSelection(args.model));
 	return { session: args.session.toString(), chat: chat.toString(), openLink: buildOpenSessionLinkUri(args.session, getAgentHostChatId(chat)) };
+}
+
+/**
+ * The model router a new chat was requested with. The host creates the chat on its provider's default and routes per
+ * turn, so the first prompt has to carry the router for it to pick a model and remain the chat's selection.
+ */
+function routerSelection(model: ModelSelection | undefined): ModelSelection | undefined {
+	return isModelRouterModelId(model?.id) ? model : undefined;
 }
 
 /** Executes the retired `create_chat` contract for sessions that advertised it previously. */
@@ -2107,7 +2119,9 @@ interface ISerializedSessionContext {
 /** Builds the compacted, model-facing session-context payload from a snapshot. */
 export function serializeSessionContext(session: URI, chatId: string | undefined, snapshot: IChatContextSnapshot, detail: SessionContextDetail, transcriptLimit: number, sourceChat?: URI, harness?: string): string {
 	const caps = contextCaps[detail];
-	let truncated = false;
+	const { turns, activeTurn } = snapshot;
+	const windowStart = Math.max(0, turns.length + (activeTurn ? 1 : 0) - transcriptLimit);
+	let truncated = windowStart > 0;
 	const trunc = (text: string, max: number): string | undefined => {
 		if (max <= 0 || !text) {
 			return undefined;
@@ -2118,17 +2132,12 @@ export function serializeSessionContext(session: URI, chatId: string | undefined
 	};
 
 	const entries: { id?: string; message: Message; parts: readonly ResponsePart[]; state: TurnState | 'inProgress' }[] =
-		snapshot.turns.map(t => ({ id: t.id, message: t.message, parts: t.responseParts, state: t.state }));
-	if (snapshot.activeTurn) {
-		entries.push({ message: snapshot.activeTurn.message, parts: snapshot.activeTurn.responseParts, state: 'inProgress' });
+		turns.slice(windowStart).map(t => ({ id: t.id, message: t.message, parts: t.responseParts, state: t.state }));
+	if (activeTurn) {
+		entries.push({ message: activeTurn.message, parts: activeTurn.responseParts, state: 'inProgress' });
 	}
-	if (entries.length > transcriptLimit) {
-		truncated = true;
-	}
-	const windowStart = Math.max(0, entries.length - transcriptLimit);
-	const windowed = entries.slice(windowStart);
 
-	const transcript: ISerializedContextTurn[] = windowed.map((entry, index): ISerializedContextTurn => {
+	const transcript: ISerializedContextTurn[] = entries.map((entry, index): ISerializedContextTurn => {
 		const user = trunc(entry.message.text, caps.user);
 		const assistantText = assistantTextOf(entry.parts);
 		const assistant = trunc(assistantText, caps.assistant);

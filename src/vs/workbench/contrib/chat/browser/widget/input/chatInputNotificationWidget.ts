@@ -229,7 +229,7 @@ export class ChatInputNotificationWidget extends Disposable implements IChatInpu
 		this._contentDisposables.clear();
 		this._rendered = undefined;
 		dom.clearNode(this.domNode);
-		this.domNode.classList.remove(...Object.values(severityToClass), 'plain');
+		this.domNode.classList.remove(...Object.values(severityToClass));
 
 		this._currentNotification = body ? notification : undefined;
 		this._setVisible(!!notification && !!body);
@@ -295,7 +295,6 @@ export class ChatInputNotificationWidget extends Disposable implements IChatInpu
 		return JSON.stringify([
 			notification.severity,
 			notification.icon?.id,
-			notification.plain === true,
 			notification.busy === true,
 			notification.dismissible,
 			notification.mute ? [notification.mute.commandId, notification.mute.tooltip] : undefined,
@@ -415,7 +414,6 @@ export class ChatInputNotificationWidget extends Disposable implements IChatInpu
 	private _renderNotification(notification: IChatInputNotification, body: IChatInputNotificationBody): void {
 		const container = this.domNode;
 		container.classList.add(severityToClass[notification.severity]);
-		container.classList.toggle('plain', notification.plain === true);
 		const actions = body.actions.filter(action => this._supportsAction(action));
 
 		// Header row: icon + title + mute + dismiss

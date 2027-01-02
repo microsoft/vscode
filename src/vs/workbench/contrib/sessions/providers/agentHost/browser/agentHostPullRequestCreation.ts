@@ -7,12 +7,14 @@ import { renderAsPlaintext } from '../../../../../../base/browser/markdownRender
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { isAuthRequiredError, readAuthRequiredResources } from '../../../../../../platform/agentHost/common/agentHostCredentials.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { createPullRequestChatMeta, createPullRequestConversationMeta, createPullRequestOperationMeta, createPullRequestValidationMeta, PREPARE_PULL_REQUEST_OPERATION_ID, readPullRequestDetailsResult } from '../../../../../../platform/agentHost/common/meta/agentPullRequestOperationMeta.js';
 import { InvokeChangesetOperationResult } from '../../../../../../platform/agentHost/common/state/protocol/channels-changeset/commands.js';
+import type { ProtectedResourceMetadata } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ISessionChangesetOperation } from '../../../../../services/sessions/common/session.js';
 import { ISendRequestOptions } from '../../../common/sessionsProvider.js';
-import { ISessionPullRequestChatOptions, ISessionPullRequestCreation, ISessionPullRequestDetails, ISessionPullRequestOperation, ISessionPullRequestOptions } from '../../../common/pullRequestCreation.js';
+import { ISessionPullRequestChatOptions, ISessionPullRequestCreation, ISessionPullRequestDetails, ISessionPullRequestOperation, ISessionPullRequestOptions, SessionPullRequestSignInRequiredError } from '../../../common/pullRequestCreation.js';
 
 export class AgentHostPullRequestCreation implements ISessionPullRequestCreation {
 	readonly operationId = 'create-pr';
@@ -22,6 +24,8 @@ export class AgentHostPullRequestCreation implements ISessionPullRequestCreation
 		private readonly _getChannel: () => URI | undefined,
 		private readonly _invokeOperation: (operationId: string, metadata: Record<string, unknown>) => Promise<InvokeChangesetOperationResult | undefined>,
 		private readonly _getBackendChatResource: (chat: URI) => URI | undefined = () => undefined,
+		/** Signs in to the resources the host requires, such as repository access; without it, the host's error is reported as is. */
+		private readonly _signIn?: (resources: readonly ProtectedResourceMetadata[]) => Promise<void>,
 	) { }
 
 	mapOperations(operations: readonly ISessionChangesetOperation[]): readonly ISessionChangesetOperation[] {
@@ -53,11 +57,16 @@ export class AgentHostPullRequestCreation implements ISessionPullRequestCreation
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
-		const result = await connection.invokeChangesetOperation({
-			operationId: PREPARE_PULL_REQUEST_OPERATION_ID,
-			channel: channel.toString(),
-			...(metadata ? { _meta: metadata } : {}),
-		});
+		let result: InvokeChangesetOperationResult;
+		try {
+			result = await connection.invokeChangesetOperation({
+				operationId: PREPARE_PULL_REQUEST_OPERATION_ID,
+				channel: channel.toString(),
+				...(metadata ? { _meta: metadata } : {}),
+			});
+		} catch (error) {
+			throw this._toSignInRequired(error);
+		}
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
@@ -65,12 +74,27 @@ export class AgentHostPullRequestCreation implements ISessionPullRequestCreation
 	}
 
 	async create(options: ISessionPullRequestOptions, chat?: URI): Promise<string | void> {
-		const result = await this._invokeOperation(this.operationId, { ...createPullRequestOperationMeta(options), ...this._conversationMeta(chat) });
+		let result: InvokeChangesetOperationResult | undefined;
+		try {
+			result = await this._invokeOperation(this.operationId, { ...createPullRequestOperationMeta(options), ...this._conversationMeta(chat) });
+		} catch (error) {
+			throw this._toSignInRequired(error);
+		}
 		if (!result) {
 			throw new CancellationError();
 		}
 		return typeof result.message === 'string' ? result.message
 			: result.message ? renderAsPlaintext({ value: result.message.markdown }) : undefined;
+	}
+
+	/** Lets the form offer a sign-in when the host names the resources it requires, instead of only reporting the error. */
+	private _toSignInRequired(error: unknown): unknown {
+		const signIn = this._signIn;
+		if (!signIn || !isAuthRequiredError(error)) {
+			return error;
+		}
+		const resources = readAuthRequiredResources(error.data);
+		return resources.length > 0 ? new SessionPullRequestSignInRequiredError(error.message, () => signIn(resources)) : error;
 	}
 
 	/** Names the host chat whose conversation the details describe; omitted when the chat has no host counterpart. */

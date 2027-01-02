@@ -440,9 +440,22 @@ suite('AgentsBanner graphic', () => {
 				menus.push(delegate);
 			}
 		}();
+		/** The calls that record that the user saw the banner and opened the Agents window, in order. */
+		const marks: string[] = [];
 		const banner = createAgentsBanner(
-			{ cssClass: 'agents-banner', graphic: { element: graphic.element, design: graphic.design, shownDesign: graphic.shownDesign, signedIn: graphic.signedIn, isExposed: exposed, bannerCopyResolved: graphic.bannerCopyResolved, hide: () => graphic.hide() } },
-			new class extends mock<ICommandService>() { }(),
+			{
+				cssClass: 'agents-banner',
+				graphic: {
+					element: graphic.element, design: graphic.design, shownDesign: graphic.shownDesign, signedIn: graphic.signedIn, isExposed: exposed, bannerCopyResolved: graphic.bannerCopyResolved, hide: () => graphic.hide(),
+					markBannerSeen: () => { marks.push('seen'); graphic.markBannerSeen(); },
+					markAgentsWindowOpened: () => { marks.push('opened'); graphic.markAgentsWindowOpened(); },
+				},
+			},
+			new class extends mock<ICommandService>() {
+				override async executeCommand<R>(): Promise<R | undefined> {
+					return undefined;
+				}
+			}(),
 			telemetryService,
 			configurationService,
 			chatEntitlementService,
@@ -470,6 +483,8 @@ suite('AgentsBanner graphic', () => {
 			graphicElement: graphic.element,
 			shownDesign: () => graphic.shownDesign.get(),
 			title: () => banner.element.querySelector('.agents-window-banner-title')?.textContent,
+			newBadge: () => banner.element.querySelector('.agents-window-graphic-badge')?.textContent,
+			marks,
 			hide: () => graphic.hide(),
 			rightClick: () => openMenu(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })),
 			pressShiftF10: () => openMenu(new KeyboardEvent('keydown', { key: 'F10', code: 'F10', keyCode: 121, shiftKey: true, bubbles: true, cancelable: true })),
@@ -502,7 +517,7 @@ suite('AgentsBanner graphic', () => {
 		await banner.setAgentEnabled(false);
 		states.push(banner.layout());
 
-		const children = ['agents-window-graphic-container', 'agents-banner-button'];
+		const children = ['agents-window-graphic-container', 'agents-banner-button', 'agents-banner-close'];
 		assert.deepStrictEqual(states, [
 			{ visible: true, display: '', children },
 			{ visible: false, display: 'none', children },
@@ -661,13 +676,73 @@ suite('AgentsBanner graphic', () => {
 			menus: { rightClick: { actions: ['Hide'], autoSelectItem: false }, keyboard: { actions: ['Hide'], autoSelectItem: true } },
 			afterHide: {
 				shown: undefined,
-				children: ['agents-window-graphic-container', 'agents-banner-button'],
+				children: ['agents-window-graphic-container', 'agents-banner-button', 'agents-banner-close'],
 				buttonFocused: true,
 				button: { label: 'Try out the new Agents window', title: 'Try out the new Agents window', classes: 'agents-banner-button', icon: '' },
 				events: [{ name: 'agentsBanner.clicked', data: { source: 'welcomePage', action: 'hideGraphic' } }],
 				menus: { rightClick: undefined, keyboard: undefined },
 			},
 		});
+	});
+
+	test('shows a close action only with the banner, which hides the banner, keeps the button and moves focus to it', async () => {
+		const telemetryService = new RecordingTelemetryService();
+		const banner = createBannerWithGraphic(AgentsWindowGraphicVariant.WindowComparison, telemetryService);
+		mainWindow.document.body.append(banner.element);
+		store.add(toDisposable(() => banner.element.remove()));
+		const close = banner.element.querySelector<HTMLElement>('.agents-banner-close')!;
+		const closeLabel = close.querySelector<HTMLElement>('.action-label')!;
+		const shown = [close.style.display];
+		await banner.setVariant(AgentsWindowGraphicVariant.Banner);
+		shown.push(close.style.display);
+		closeLabel.focus();
+		closeLabel.click();
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			shown,
+			label: closeLabel.getAttribute('aria-label'),
+			afterHide: {
+				shown: banner.shownDesign(),
+				close: close.style.display,
+				buttonFocused: mainWindow.document.activeElement === banner.element.querySelector('.agents-banner-button'),
+				button: banner.button().label,
+				events: telemetryService.events,
+			},
+		}, {
+			shown: ['none', ''],
+			label: 'Hide',
+			afterHide: {
+				shown: undefined,
+				close: 'none',
+				buttonFocused: true,
+				button: 'Try out the new Agents window',
+				events: [{ name: 'agentsBanner.clicked', data: { source: 'welcomePage', action: 'hideGraphic' } }],
+			},
+		});
+	});
+
+	test('records that the banner was seen while the page is shown, and removes its New badge once the button opens the Agents window', async () => {
+		const banner = createBannerWithGraphic(AgentsWindowGraphicVariant.WindowComparison, new TestExperimentTriggerTelemetryService(), { exposed: false });
+		const steps = [{ marks: [...banner.marks], badge: banner.newBadge() }];
+		// The window comparison isn't the banner.
+		banner.setExposed(true);
+		steps.push({ marks: [...banner.marks], badge: banner.newBadge() });
+		banner.setExposed(false);
+		await banner.setVariant(AgentsWindowGraphicVariant.Banner);
+		steps.push({ marks: [...banner.marks], badge: banner.newBadge() });
+		banner.setExposed(true);
+		steps.push({ marks: [...banner.marks], badge: banner.newBadge() });
+		banner.element.querySelector<HTMLButtonElement>('.agents-banner-button')!.click();
+		steps.push({ marks: [...banner.marks], badge: banner.newBadge() });
+
+		assert.deepStrictEqual(steps, [
+			{ marks: [], badge: 'New' },
+			{ marks: [], badge: 'New' },
+			{ marks: [], badge: 'New' },
+			{ marks: ['seen'], badge: 'New' },
+			{ marks: ['seen', 'opened'], badge: undefined },
+		]);
 	});
 
 	test('offers no context menu while the page drops the graphic or no graphic is selected', async () => {
@@ -794,7 +869,7 @@ suite('AgentsBanner sign-in card', () => {
 
 	test('shows signed-out users the card of the selected style, and logs the triggers in every arm once the page is shown', async () => {
 		const states = [];
-		for (const style of [WelcomeSignInStyle.Button, WelcomeSignInStyle.CopilotCard, WelcomeSignInStyle.GitHubCard, WelcomeSignInStyle.CompactCard, 'unknown']) {
+		for (const style of [WelcomeSignInStyle.Button, WelcomeSignInStyle.CopilotCard, WelcomeSignInStyle.GitHubCard, WelcomeSignInStyle.CompactCard, WelcomeSignInStyle.ModelsCard, WelcomeSignInStyle.GitHubModelsCard, WelcomeSignInStyle.CopilotModelsCard, WelcomeSignInStyle.CompactModelsCard, 'unknown']) {
 			const banner = createBannerWithSignInCard(style, { exposed: false });
 			const beforeExposure = (await banner.state()).triggers;
 			banner.setExposed(true);
@@ -809,6 +884,10 @@ suite('AgentsBanner sign-in card', () => {
 			{ style: 'copilotCard', card: 'copilotCard', text: 'Build software with GitHub Copilot agentsTry the free GitHub Copilot featuresHand off tasks to powerful agents that plan, code and testRun several agents at once in the new Agents window', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
 			{ style: 'githubCard', card: 'githubCard', text: 'Connect VS Code to GitHubWork with your pull requests and issuesClone and publish your repositoriesUse GitHub Copilot to chat, edit and run agents', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
 			{ style: 'compactCard', card: 'compactCard', text: 'Sign in with GitHub to use GitHub Copilot and work with your pull requests, issues and repositories.', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'modelsCard', card: 'modelsCard', text: 'Use leading AI models with GitHub CopilotChat with GPT\u00a0Astra, Claude\u00a0Opus, Gemini\u00a0Neon and moreHand off tasks to powerful agents that plan, code and testWork with your pull requests, issues and repositories', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'githubModelsCard', card: 'githubModelsCard', text: 'Connect VS Code to GitHubWork with your pull requests and issuesClone and publish your repositoriesChat with GPT\u00a0Astra, Claude\u00a0Opus, Gemini\u00a0Neon and more', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'copilotModelsCard', card: 'copilotModelsCard', text: 'Build software with GitHub Copilot agentsPick from GPT\u00a0Astra, Claude\u00a0Opus, Gemini\u00a0Neon and moreHand off tasks to powerful agents that plan, code and testRun several agents at once in the new Agents window', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'compactModelsCard', card: 'compactModelsCard', text: 'Sign in with GitHub to use GitHub Copilot with GPT\u00a0Astra, Claude\u00a0Opus, Gemini\u00a0Neon and more.', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
 			// Values that are no longer supported show the button.
 			{ style: 'unknown', ...button },
 		]);

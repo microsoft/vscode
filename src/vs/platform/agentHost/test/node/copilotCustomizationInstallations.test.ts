@@ -1818,9 +1818,10 @@ suite('CopilotCustomizationInstallations', () => {
 		const { service, request, added, requests, planSources, response } = createLocalMcpCardFixture();
 		const review = await prepareReview(service, request);
 		assert.deepStrictEqual(added, []);
-		await applyReview(service, review);
+		const result = await applyReview(service, review);
 		await assert.rejects(applyReview(service, review), /review expired/);
-		assert.deepStrictEqual({ review, added, requests, planSources }, {
+		assert.deepStrictEqual({ result, review, added, requests, planSources }, {
+			result: { kind: 'receipt', installationId: 'mcp-config:microsoft%2Fmarkitdown' },
 			review: {
 				operationId: review.operationId, action: 'install', kind: 'mcp', displayName: 'Markitdown',
 				serverName: 'microsoft/markitdown', target: 'microsoft/markitdown',
@@ -1907,6 +1908,21 @@ suite('CopilotCustomizationInstallations', () => {
 			redirect: 'Could not read the MCP server card (HTTP 302).',
 			json: 'The MCP server card contains invalid JSON.',
 			oversize: 'The MCP server card is too large to install.',
+		});
+	});
+
+	test('input-free MCP receipts use the written configuration alias rather than the server name', async () => {
+		const { service, request, plan, added } = createLocalMcpCardFixture();
+		plan.target.configKey = 'local-alias/docs';
+		plan.configurationChanges[0].configKey = plan.target.configKey;
+		const review = await prepareReview(service, request);
+		assert.ok(review.kind === 'mcp');
+		const result = await applyReview(service, review);
+		assert.deepStrictEqual({ serverName: review.serverName, target: review.target, writtenKeys: added.map(entry => entry.name), result }, {
+			serverName: 'microsoft/markitdown',
+			target: 'local-alias/docs',
+			writtenKeys: ['local-alias/docs'],
+			result: { kind: 'receipt', installationId: 'mcp-config:local-alias%2Fdocs' },
 		});
 	});
 
@@ -2509,8 +2525,9 @@ suite('CopilotCustomizationInstallations', () => {
 			const { service, request, added, requests } = createPackageFixture({ requiredValues: declaredValues });
 			const configuration = await service.prepare({ ...request, installation: { kind: 'mcp', source: { kind: 'url', mediaType: 'application/mcp-server+json', url: cardUrl } } });
 			assert.strictEqual(configuration.kind, 'configuration');
-			await service.apply({ hostGeneration: configuration.hostGeneration, ownershipToken: configuration.ownershipToken, operationId: configuration.operationId, answers: { choiceId: 'package:0', inputs: submitted, secrets: [] } });
-			assert.deepStrictEqual({ configs: added.map(entry => entry.config), requests: requests.length }, {
+			const result = await service.apply({ hostGeneration: configuration.hostGeneration, ownershipToken: configuration.ownershipToken, operationId: configuration.operationId, answers: { choiceId: 'package:0', inputs: submitted, secrets: [] } });
+			assert.deepStrictEqual({ result, configs: added.map(entry => entry.config), requests: requests.length }, {
+				result: { kind: 'receipt', installationId: 'mcp-config:io.github.example%2Flocal' },
 				configs: [{ type: 'stdio', command: 'npx', args: ['@example/local@1.2.3', 'C:\\work', '--port', '3000', '--headless'], env: { LOG_LEVEL: 'debug' }, tools: ['*'] }],
 				requests: 1,
 			});

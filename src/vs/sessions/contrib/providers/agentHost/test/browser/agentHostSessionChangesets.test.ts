@@ -27,11 +27,12 @@ import { AGENT_MERGE_CHANGESET_ID, buildCompareTurnsChangesetUriTemplate, buildT
 import { createBaseBranchCandidatesResult, createSetBaseBranchMeta, LIST_BASE_BRANCHES_OPERATION_ID, SET_BASE_BRANCH_OPERATION_ID } from '../../../../../../platform/agentHost/common/meta/agentBaseBranchOperationMeta.js';
 import { toAgentMergeMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { createPullRequestDetailsResult, createPullRequestOperationMeta, IPullRequestDetails, PREPARE_PULL_REQUEST_OPERATION_ID } from '../../../../../../platform/agentHost/common/meta/agentPullRequestOperationMeta.js';
-import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
+import { ChatStateSubscription, IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../../../../../../platform/agentHost/common/state/protocol/channels-changeset/commands.js';
 import { ChangesetOperationScope, ChangesetOperationStatus, type ChangesetFile } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
-import { buildChatUri, buildDefaultChatUri, createChatState, ChangesetStatus, MessageKind, SessionLifecycle, SessionStatus, StateComponents, TurnState, type Changeset, type ChangesetState, type ChatState, type ChatSummary, type ComponentToState, type SessionState, type Turn } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ActionType, type ChatAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
+import { buildChatUri, buildDefaultChatUri, createChatState, ChangesetStatus, MessageKind, ResponsePartKind, SessionLifecycle, SessionStatus, StateComponents, ToolResultContentType, TurnState, type Changeset, type ChangesetState, type ChatState, type ChatSummary, type ComponentToState, type SessionState, type Turn } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -49,7 +50,8 @@ import { ITestSessionWithChat, testGridPanes } from '../../../../../../workbench
 import { ISessionsManagementService } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { SessionSyncChangesActionViewItem, SessionSyncChangesContribution } from '../../../../changes/browser/sessionSyncChanges.js';
 import { isSessionPullRequestOperation } from '../../../../../../workbench/contrib/sessions/common/pullRequestCreation.js';
-import { createChangesets, createChatChangesets, filterChangesToPrimaryWorkingDirectory, IAgentHostChangeset } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostSessionChangesets.js';
+import { createChangesets, createChatChangesets, createChatCurrentTurnChangesObservable, filterChangesToPrimaryWorkingDirectory, IAgentHostChangeset } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostSessionChangesets.js';
+import { createSessionOutputObs } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostSessionFiles.js';
 import { IAgentHostAdapterOptions } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/baseAgentHostSessionsProvider.js';
 import { changesetFileToChange } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostDiffs.js';
 import { requireMintedTestChatOwner } from '../../../../../../platform/agentHost/test/common/mintedChatUri.js';
@@ -1945,4 +1947,280 @@ suite('AgentHostSessionChangesets', () => {
 			});
 		});
 	}
+
+	suite('createChatCurrentTurnChangesObservable', () => {
+		test('suppresses streaming ChatDelta and outside-workspace churn while propagating turn edits, renames, and turn-id changes', () => {
+			const sessionUri = URI.parse('ahp-session:/streaming-turn-changes');
+			const chatUri = URI.parse(buildDefaultChatUri(sessionUri));
+			const sessionChangesetUri = `${chatUri.toString()}/changeset/session`;
+			const turnChangesetUriTemplate = `${chatUri.toString()}/changeset/turn/{turnId}`;
+			const isActiveSession = observableValue('isActiveSession', true);
+
+			const chatSummary: ChatSummary = {
+				resource: chatUri.toString(),
+				title: 'Main',
+				status: SessionStatus.Idle,
+				modifiedAt: new Date(0).toISOString(),
+			};
+			const chatChangesets: Changeset[] = [
+				{ label: 'Session Changes', uriTemplate: sessionChangesetUri, changeKind: ChangesetKind.Session },
+				{ label: 'Last Turn Changes', uriTemplate: turnChangesetUriTemplate, changeKind: ChangesetKind.Turn },
+			];
+			const chatSub = disposables.add(new ChatStateSubscription(chatUri.toString(), 'client', () => 1, () => { }));
+			chatSub.handleSnapshot({ ...chatSummary, turns: [], changesets: chatChangesets }, 1);
+			const sessionSub = createMutableSubscription<SessionState>({
+				provider: 'copilotcli',
+				title: 'Streaming Turn Changes',
+				status: SessionStatus.Idle,
+				lifecycle: SessionLifecycle.Ready,
+				activeClients: [],
+				chats: [chatSummary],
+				defaultChat: chatUri.toString(),
+			});
+			const baseFile: ChangesetFile = {
+				id: 'file:///repo/base.ts',
+				edit: {
+					before: { uri: 'file:///repo/base.ts', content: { uri: 'session-db://baseline/base.ts' } },
+					after: { uri: 'file:///repo/base.ts', content: { uri: 'session-db://previous/base.ts' } },
+					diff: { added: 3, removed: 1 },
+				},
+			};
+			const sessionChangesetSub = createMutableSubscription<ChangesetState>({ status: ChangesetStatus.Ready, files: [baseFile] });
+			const turnChangesetSub = createMutableSubscription<ChangesetState>({ status: ChangesetStatus.Ready, files: [] });
+
+			const connection = new class extends mock<IAgentConnection>() {
+				override getSubscription<T extends StateComponents>(component: T, resource: URI): IReference<IAgentSubscription<ComponentToState[T]>> {
+					const sub = component === StateComponents.Chat
+						? chatSub
+						: component === StateComponents.Session
+							? sessionSub.object
+							: resource.toString() === sessionChangesetUri
+								? sessionChangesetSub.object
+								: turnChangesetSub.object;
+					return { object: sub as IAgentSubscription<ComponentToState[T]>, dispose: () => { } };
+				}
+			}();
+
+			const instantiationService = disposables.add(new TestInstantiationService());
+			instantiationService.stub(IDialogService, { confirm: async () => ({ confirmed: true }) });
+			const options: IAgentHostAdapterOptions = {
+				icon: Codicon.copilot,
+				environment: 'local',
+				loading: constObservable(false),
+				buildWorkspace: () => undefined,
+				instantiationService,
+				getConnection: () => connection,
+				agentCapabilities: constObservable(undefined),
+				mapBackendSessionResource: resource => resource,
+				getBackendDefaultChat: session => buildDefaultChatUri(session),
+				mapDiffUri: (resource, opts) => opts?.contentRef ? resource.with({ scheme: 'readonly-content' }) : resource,
+			};
+			const workspaceObs = constObservable<ISessionWorkspace | undefined>(upcastPartial<ISessionWorkspace>({
+				folders: [upcastPartial<ISessionFolder>({ root: URI.file('/repo') })],
+			}));
+			const sessionOutput = createSessionOutputObs(sessionUri, options, isActiveSession, constObservable(false), workspaceObs, new Map());
+
+			let lastTurnReads = 0;
+			const currentTurnChanges = createChatCurrentTurnChangesObservable(
+				options,
+				isActiveSession,
+				constObservable(chatUri),
+				uri => {
+					lastTurnReads++;
+					return sessionOutput.getLastTurnChanges(uri);
+				},
+			);
+			const changesetsObs = createChatChangesets(sessionUri, constObservable(chatUri), options, isActiveSession, currentTurnChanges);
+
+			let currentTurnEmissions = 0;
+			disposables.add(autorun(reader => {
+				currentTurnChanges.read(reader);
+				currentTurnEmissions++;
+			}));
+			let sessionChangeset: ISessionChangeset | undefined;
+			let turnChangeset: ISessionChangeset | undefined;
+			disposables.add(autorun(reader => {
+				const list = changesetsObs.read(reader);
+				sessionChangeset = list?.find(candidate => candidate.id === ChangesetKind.Session);
+				turnChangeset = list?.find(candidate => candidate.id === ChangesetKind.Turn);
+				sessionChangeset?.changes.read(reader);
+				turnChangeset?.changes.read(reader);
+			}));
+
+			let seq = 2;
+			const send = (action: ChatAction) => chatSub.receiveEnvelope({ channel: chatUri.toString(), action, serverSeq: seq++, origin: undefined });
+			const measure = (action: () => void) => {
+				const before = { currentTurnEmissions, lastTurnReads };
+				action();
+				return {
+					currentTurnEmissions: currentTurnEmissions - before.currentTurnEmissions,
+					lastTurnReads: lastTurnReads - before.lastTurnReads,
+				};
+			};
+			const describeChanges = (changeset: ISessionChangeset | undefined) => changeset?.changes.get().map(change => ({
+				uri: isIChatSessionFileChange2(change) ? change.uri.toString() : change.modifiedUri.toString(),
+				original: change.originalUri?.toString(),
+				insertions: change.insertions,
+				deletions: change.deletions,
+			}));
+
+			// 1. Turn starts with no edits, followed by streaming text deltas.
+			const turnStart = measure(() => send(chatTurnStarted('t1', 'Edit files')));
+			const deltasBeforeEdit = measure(() => {
+				send({ type: ActionType.ChatResponsePart, turnId: 't1', part: { kind: ResponsePartKind.Markdown, id: 'p1', content: '' } });
+				for (let i = 0; i < 5; i++) {
+					send({ type: ActionType.ChatDelta, turnId: 't1', partId: 'p1', content: `chunk-${i} ` });
+				}
+			});
+
+			// 2. First in-workspace file edit propagates, then further streaming deltas do not churn.
+			const firstEdit = measure(() => {
+				send(chatToolCallStart('t1', 'tc-1', 'edit', 'Edit File'));
+				send(chatToolCallReady('t1', 'tc-1', 'Editing live.ts'));
+				send(chatToolCallComplete('t1', 'tc-1', {
+					success: true,
+					pastTenseMessage: 'Edited live.ts',
+					content: [{
+						type: ToolResultContentType.FileEdit,
+						after: { uri: 'file:///repo/live.ts', content: { uri: 'session-db://live/1' } },
+						diff: { added: 2, removed: 0 },
+					}],
+				}));
+			});
+			const afterFirstEdit = {
+				session: describeChanges(sessionChangeset),
+				turn: describeChanges(turnChangeset),
+			};
+			const deltasAfterEdit = measure(() => {
+				for (let i = 0; i < 5; i++) {
+					send({ type: ActionType.ChatDelta, turnId: 't1', partId: 'p1', content: `more-${i} ` });
+				}
+			});
+
+			// 3. Outside-workspace-only edit does not emit downstream because filtered changes are unchanged.
+			const outsideWorkspaceEdit = measure(() => {
+				send(chatToolCallStart('t1', 'tc-outside', 'edit', 'Edit File'));
+				send(chatToolCallReady('t1', 'tc-outside', 'Editing scratch.ts'));
+				send(chatToolCallComplete('t1', 'tc-outside', {
+					success: true,
+					pastTenseMessage: 'Edited scratch.ts',
+					content: [{
+						type: ToolResultContentType.FileEdit,
+						after: { uri: 'file:///outside/scratch.ts', content: { uri: 'session-db://outside/1' } },
+						diff: { added: 4, removed: 0 },
+					}],
+				}));
+			});
+
+			// 4. Subsequent edit update and rename (renamedFromUri) propagate to streaming-change merging.
+			const editUpdate = measure(() => {
+				send(chatToolCallStart('t1', 'tc-2', 'edit', 'Edit File'));
+				send(chatToolCallReady('t1', 'tc-2', 'Editing live.ts again'));
+				send(chatToolCallComplete('t1', 'tc-2', {
+					success: true,
+					pastTenseMessage: 'Edited live.ts',
+					content: [{
+						type: ToolResultContentType.FileEdit,
+						after: { uri: 'file:///repo/live.ts', content: { uri: 'session-db://live/2' } },
+						diff: { added: 5, removed: 1 },
+					}],
+				}));
+			});
+			const renameEdit = measure(() => {
+				send(chatToolCallStart('t1', 'tc-3', 'rename', 'Rename File'));
+				send(chatToolCallReady('t1', 'tc-3', 'Renaming base.ts'));
+				send(chatToolCallComplete('t1', 'tc-3', {
+					success: true,
+					pastTenseMessage: 'Renamed base.ts',
+					content: [{
+						type: ToolResultContentType.FileEdit,
+						before: { uri: 'file:///repo/base.ts', content: { uri: 'session-db://turn-before/base.ts' } },
+						after: { uri: 'file:///repo/renamed.ts', content: { uri: 'session-db://turn-after/renamed.ts' } },
+						diff: { added: 1, removed: 1 },
+					}],
+				}));
+			});
+			const afterUpdateAndRename = {
+				session: describeChanges(sessionChangeset),
+				turn: describeChanges(turnChangeset),
+			};
+
+			// 5. Turn completion emits undefined and retains live changes until authoritative snapshot arrives;
+			//    new turn IDs (even with empty changes) still emit.
+			const turnComplete = measure(() => send(chatTurnComplete('t1', 10)));
+			const retainedAfterComplete = describeChanges(sessionChangeset);
+			sessionChangesetSub.set({ status: ChangesetStatus.Ready, files: [baseFile] });
+			const afterAuthoritativeReady = describeChanges(sessionChangeset);
+
+			const nextTurnStart = measure(() => send(chatTurnStarted('t2', 'Second turn')));
+			const directTurnIdSwitch = measure(() => {
+				chatSub.handleSnapshot({
+					...chatSub.verifiedValue!,
+					activeTurn: {
+						id: 't3',
+						startedAt: new Date(0).toISOString(),
+						message: { text: 'Third turn', origin: { kind: MessageKind.User } },
+						responseParts: [],
+						usage: undefined,
+					},
+				}, seq++);
+			});
+
+			assert.deepStrictEqual({
+				turnStart,
+				deltasBeforeEdit,
+				firstEdit,
+				afterFirstEdit,
+				deltasAfterEdit,
+				outsideWorkspaceEdit: outsideWorkspaceEdit.currentTurnEmissions,
+				editUpdate,
+				renameEdit,
+				afterUpdateAndRename,
+				turnComplete,
+				retainedAfterComplete,
+				afterAuthoritativeReady,
+				nextTurnStart,
+				directTurnIdSwitch,
+				finalTurnId: currentTurnChanges.get()?.id,
+			}, {
+				turnStart: { currentTurnEmissions: 1, lastTurnReads: 1 },
+				deltasBeforeEdit: { currentTurnEmissions: 0, lastTurnReads: 0 },
+				firstEdit: { currentTurnEmissions: 1, lastTurnReads: 1 },
+				afterFirstEdit: {
+					session: [
+						{ uri: 'file:///repo/base.ts', original: 'readonly-content://baseline/base.ts', insertions: 3, deletions: 1 },
+						{ uri: 'file:///repo/live.ts', original: undefined, insertions: 2, deletions: 0 },
+					],
+					turn: [
+						{ uri: 'file:///repo/live.ts', original: undefined, insertions: 2, deletions: 0 },
+					],
+				},
+				deltasAfterEdit: { currentTurnEmissions: 0, lastTurnReads: 0 },
+				outsideWorkspaceEdit: 0,
+				editUpdate: { currentTurnEmissions: 1, lastTurnReads: 1 },
+				renameEdit: { currentTurnEmissions: 1, lastTurnReads: 1 },
+				afterUpdateAndRename: {
+					session: [
+						{ uri: 'file:///repo/renamed.ts', original: 'readonly-content://baseline/base.ts', insertions: 3, deletions: 1 },
+						{ uri: 'file:///repo/live.ts', original: undefined, insertions: 7, deletions: 1 },
+					],
+					turn: [
+						{ uri: 'file:///repo/live.ts', original: undefined, insertions: 7, deletions: 1 },
+						{ uri: 'file:///repo/renamed.ts', original: 'readonly-content://turn-before/base.ts', insertions: 1, deletions: 1 },
+					],
+				},
+				turnComplete: { currentTurnEmissions: 1, lastTurnReads: 0 },
+				retainedAfterComplete: [
+					{ uri: 'file:///repo/renamed.ts', original: 'readonly-content://baseline/base.ts', insertions: 3, deletions: 1 },
+					{ uri: 'file:///repo/live.ts', original: undefined, insertions: 7, deletions: 1 },
+				],
+				afterAuthoritativeReady: [
+					{ uri: 'file:///repo/base.ts', original: 'readonly-content://baseline/base.ts', insertions: 3, deletions: 1 },
+				],
+				nextTurnStart: { currentTurnEmissions: 1, lastTurnReads: 1 },
+				directTurnIdSwitch: { currentTurnEmissions: 1, lastTurnReads: 1 },
+				finalTurnId: 't3',
+			});
+		});
+	});
 });

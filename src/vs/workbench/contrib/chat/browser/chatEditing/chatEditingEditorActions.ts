@@ -138,6 +138,7 @@ abstract class NavigateAction extends ChatEditingEditorAction {
 async function openNextOrPreviousChange(accessor: ServicesAccessor, session: IChatEditReviewSession, entry: IModifiedFileEntry, next: boolean, previousEntries = session.entries.get()) {
 
 	const editorService = accessor.get(IEditorService);
+	const configurationService = accessor.get(IConfigurationService);
 
 	const entries = session.entries.get();
 	const candidates = previousEntries.map(previous => entries.find(current => isEqual(current.modifiedURI, previous.modifiedURI)) ?? previous);
@@ -156,13 +157,14 @@ async function openNextOrPreviousChange(accessor: ServicesAccessor, session: ICh
 		return false;
 	}
 
-	const pane = await editorService.openEditor({
-		resource: newEntry.modifiedURI,
-		options: {
-			revealIfOpened: false,
-			revealIfVisible: false,
-		}
-	}, ACTIVE_GROUP);
+	const options = {
+		revealIfOpened: false,
+		revealIfVisible: false,
+	};
+	const input = configurationService.getValue<boolean>(ChatConfiguration.ReviewInDiffEditor)
+		? { original: { resource: newEntry.originalURI }, modified: { resource: newEntry.modifiedURI }, options }
+		: { resource: newEntry.modifiedURI, options };
+	const pane = await editorService.openEditor(input, ACTIVE_GROUP);
 
 	if (!pane) {
 		return false;

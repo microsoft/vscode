@@ -14,6 +14,9 @@ import { ThemeIcon } from '../../../base/common/themables.js';
 
 export interface IEditorCloseHandler {
 
+	/** Only another group holding the same input instance can preserve the changes managed by this handler. */
+	readonly isInputSpecific?: boolean;
+
 	/**
 	 * If `true`, will call into the `confirm` method to ask for confirmation
 	 * before closing the editor.
@@ -223,6 +226,11 @@ export abstract class EditorInput extends AbstractEditorInput {
 	 */
 	isSaving(): boolean {
 		return false;
+	}
+
+	/** Joins an actual save in progress, unlike `isSaving` which can also indicate a scheduled auto save. */
+	joinPendingSave(): Promise<void> | undefined {
+		return undefined;
 	}
 
 	/**

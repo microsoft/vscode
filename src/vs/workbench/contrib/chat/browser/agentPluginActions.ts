@@ -5,6 +5,7 @@
 
 import { Action, IAction, IActionChangeEvent } from '../../../../base/common/actions.js';
 import { Emitter } from '../../../../base/common/event.js';
+import { getErrorMessage, isCancellationError } from '../../../../base/common/errors.js';
 import { ActionViewItem, IActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { ActionWithDropdownActionViewItem, IActionWithDropdownActionViewItemOptions } from '../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
 import { IContextMenuProvider } from '../../../../base/browser/contextmenu.js';
@@ -37,19 +38,29 @@ export class InstallPluginAction extends Action {
 	constructor(
 		item: IMarketplacePluginItem,
 		@IPluginInstallService pluginInstallService: IPluginInstallService,
+		@INotificationService notificationService: INotificationService,
 	) {
 		super('agentPlugin.install', localize('install', "Install"), 'extension-action label filled-label prominent install', true,
-			() => pluginInstallService.installPlugin({
-				name: item.name,
-				description: item.description,
-				version: item.version ?? '',
-				source: item.source,
-				sourceDescriptor: item.sourceDescriptor,
-				marketplace: item.marketplace,
-				marketplaceReference: item.marketplaceReference,
-				marketplaceType: item.marketplaceType,
-				readmeUri: item.readmeUri,
-			}));
+			async () => {
+				try {
+					await pluginInstallService.installPlugin({
+						name: item.name,
+						description: item.description,
+						version: item.version ?? '',
+						source: item.source,
+						sourceDescriptor: item.sourceDescriptor,
+						marketplace: item.marketplace,
+						marketplaceReference: item.marketplaceReference,
+						marketplaceType: item.marketplaceType,
+						readmeUri: item.readmeUri,
+					});
+				} catch (error) {
+					// Action bars swallow rejected runs, so report the failure here.
+					if (!isCancellationError(error)) {
+						notificationService.error(localize('pluginInstallFailed', "Unable to install plugin: {0}", getErrorMessage(error)));
+					}
+				}
+			});
 	}
 }
 
@@ -139,16 +150,16 @@ export async function removePluginWithMarketplaceOwnership(
 
 export class OpenPluginFolderAction extends Action {
 	constructor(
-		plugin: IAgentPlugin,
+		pluginUri: URI,
 		@ICommandService commandService: ICommandService,
 		@IOpenerService openerService: IOpenerService,
 	) {
 		super('agentPlugin.openFolder', localize('openPluginFolder', "Open Plugin Folder"), undefined, true,
 			async () => {
 				try {
-					await commandService.executeCommand('revealFileInOS', plugin.uri);
+					await commandService.executeCommand('revealFileInOS', pluginUri);
 				} catch {
-					await openerService.open(dirname(plugin.uri));
+					await openerService.open(dirname(pluginUri));
 				}
 			});
 	}
@@ -224,7 +235,7 @@ export function createPolicyManagedEnablementAction(plugin: IAgentPlugin, notifi
 /**
  * Builds the standard context menu action groups for an installed plugin.
  */
-export function getInstalledPluginContextMenuActions(plugin: IAgentPlugin, instantiationService: IInstantiationService, removePlugin?: () => Promise<boolean>, runtimeEnablementActions?: IAction[]): IAction[][] {
+export function getInstalledPluginContextMenuActions(plugin: IAgentPlugin, instantiationService: IInstantiationService, removePlugin?: () => Promise<boolean>, runtimeEnablementActions?: IAction[], managementActions: IAction[] = []): IAction[][] {
 	return instantiationService.invokeFunction(accessor => {
 		const agentPluginService = accessor.get(IAgentPluginService);
 		const workspaceService = accessor.get(IWorkspaceContextService);
@@ -248,12 +259,14 @@ export function getInstalledPluginContextMenuActions(plugin: IAgentPlugin, insta
 		}
 
 		groups.push([
-			instantiationService.createInstance(OpenPluginFolderAction, plugin),
+			instantiationService.createInstance(OpenPluginFolderAction, plugin.uri),
 			instantiationService.createInstance(OpenPluginReadmeAction, joinPath(plugin.uri, 'README.md')),
 		]);
 		const uninstallAction = createUninstallPluginAction(plugin, removePlugin);
 		if (uninstallAction) {
-			groups.push([uninstallAction]);
+			groups.push([...managementActions, uninstallAction]);
+		} else if (managementActions.length) {
+			groups.push(managementActions);
 		}
 		return groups;
 	});

@@ -24,12 +24,8 @@ import { isRetryableMissionControlError, MissionControlErrorMetadata } from '../
 import { CLOUD_SANDBOX_TASK_SCHEME } from './agentHostSessionType.js';
 export { CLOUD_SANDBOX_TASK_SCHEME } from './agentHostSessionType.js';
 
-/** Configuration key gating the cloud-sandbox connection path. Disabled by default. */
-export const CloudSandboxEnabledSettingId = 'chat.agentHost.cloudSandbox.enabled';
-
 export const CloudSandboxAutoConnectOnOpenSettingId = 'chat.agentHost.cloudSandbox.autoConnectOnOpen';
 
-export const CloudSandboxEarlyPreparationSettingId = 'chat.agentHost.cloudSandbox.earlyPreparation';
 export const CloudSandboxSessionFeedEnabledSettingId = 'chat.agentHost.cloudSandbox.sessionFeed.enabled';
 
 /**
@@ -43,8 +39,7 @@ export const CloudSandboxPortForwardingEnabledSettingId = 'chat.agentHost.cloudS
  * remote-agent-host relay, so it needs that setting too.
  */
 export function isCloudSandboxEnabled(configurationService: IConfigurationService): boolean {
-	return configurationService.getValue<boolean>(CloudSandboxEnabledSettingId) === true
-		&& configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId) === true;
+	return configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId) === true;
 }
 
 /** Prefix for the synthesized display address of a cloud sandbox connection. */
@@ -358,6 +353,7 @@ export interface ICloudSandboxEnvironment {
 	readonly capabilities?: {
 		/** The copilotd **host** version (e.g. `0.6.3`), not the AHP wire protocol version. */
 		readonly ahp_version?: string;
+		readonly features?: readonly string[];
 	};
 	/** Public recipient keys obtained through authenticated MC HTTPS, not through the relay. */
 	readonly encryption_keys?: readonly IHostEncryptionKey[];
@@ -366,7 +362,7 @@ export interface ICloudSandboxEnvironment {
 /** A sandbox environment port forwarded to a private preview URL. */
 export interface ICloudSandboxForwardedPort {
 	readonly port: number;
-	/** Preview URL that requires the user's own GitHub sign-in; never attach credentials to it. */
+	/** Private preview address. Browser links must not include credentials. */
 	readonly url: string;
 }
 
@@ -502,6 +498,8 @@ export interface ICloudSandboxApiService {
 	forwardPort(environmentId: string, port: number, token: CancellationToken): Promise<ICloudSandboxForwardedPort>;
 	/** Stop forwarding an environment port without stopping the server listening on it. */
 	stopForwardingPort(environmentId: string, port: number, token: CancellationToken): Promise<void>;
+	/** Returns a credential only if this exact private forward is still listed for the environment and account. */
+	getForwardedPortAccessToken(environmentId: string, forwarded: ICloudSandboxForwardedPort, token: CancellationToken): Promise<string | undefined>;
 	/** Returns fresh credential-free inventory for the current account without issuing a request. */
 	getCachedEnvironments(): readonly IMissionControlEnvironment[] | undefined;
 

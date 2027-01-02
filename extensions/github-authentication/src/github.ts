@@ -956,9 +956,9 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	 * `accountLabel` names the Microsoft account to sign in with, or a GitHub account linked through it.
 	 */
 	private async createMicrosoftSession(scopes: string[], accountLabel: string | undefined, authorizationServer?: vscode.Uri): Promise<vscode.AuthenticationSession> {
-		const microsoftAccount = await this.rememberedMicrosoftAccount(accountLabel)
-			?? (accountLabel ? (await this._microsoft.getAccounts()).find(account => account.label === accountLabel) : undefined);
-		const exchanged = await this._githubServer.loginWithMicrosoft(scopes, { microsoftAccount });
+		const linked = await this.rememberedMicrosoftAccount(accountLabel);
+		const named = linked || !accountLabel ? undefined : (await this._microsoft.getAccounts()).find(account => account.label === accountLabel);
+		const exchanged = await this._githubServer.loginWithMicrosoft(scopes, { microsoftAccount: linked ?? named, keepMicrosoftAccount: !!named });
 		this.checkAuthorizationServer(exchanged, authorizationServer);
 		const session = this.storeTransientSession(this.sessionFor(exchanged.account, exchanged, scopes), exchanged.expiresAfter);
 		this.afterSessionLoad(session);

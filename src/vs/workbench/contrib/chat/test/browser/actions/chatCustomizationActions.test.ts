@@ -34,10 +34,12 @@ suite('Chat customization actions', () => {
 	function setup(sessionResource: URI | undefined, available = true) {
 		const calls: { commandId: string; options: IChatViewOpenOptions }[] = [];
 		const attachments: IChatRequestVariableEntry[] = [];
+		const steps: string[] = [];
 		const instantiation = store.add(new TestInstantiationService());
 		const widget = new class extends mock<IChatWidget>() {
 			override readonly attachmentModel = new class extends mock<ChatAttachmentModel>() {
 				override addContext(...entries: IChatRequestVariableEntry[]): void {
+					steps.push('attach');
 					attachments.push(...entries);
 				}
 			}();
@@ -52,12 +54,20 @@ suite('Chat customization actions', () => {
 		}());
 		instantiation.stub(ICommandService, new class extends mock<ICommandService>() {
 			override async executeCommand<T>(commandId: string, options: IChatViewOpenOptions): Promise<T | undefined> {
+				steps.push(options.isPartialQuery ? 'prefill' : 'submit');
 				calls.push({ commandId, options });
 				return undefined;
 			}
 		}());
-		return { instantiation, calls, attachments };
+		return { instantiation, calls, attachments, steps };
 	}
+
+	test('attaches documentation to the new prompt, not the draft it replaces', async () => {
+		const { instantiation, steps } = setup(URI.parse('agent-host-copilotcli:///session'));
+		await instantiation.invokeFunction(openCustomizationChat, PromptsType.skill);
+		await instantiation.invokeFunction(openCustomizationChat, 'init');
+		assert.deepStrictEqual(steps, ['prefill', 'attach', 'attach', 'submit']);
+	});
 
 	test('preserves Local creation skills, submission behavior, and workspace attachments', async () => {
 		const { instantiation, calls, attachments } = setup(LocalChatSessionUri.forSession('local-session'));

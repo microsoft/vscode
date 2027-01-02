@@ -588,6 +588,24 @@ suite('AgentPluginRepositoryService', () => {
 		});
 	});
 
+	test('cancelling an update during a source clone skips its checkout', async () => {
+		const source = store.add(new CancellationTokenSource());
+		const calls: string[] = [];
+		const service = createService(async () => false, undefined, {
+			cloneRepository: async (_url, _directory, _ref, token) => {
+				source.cancel();
+				calls.push(token?.isCancellationRequested ? 'cancelled' : 'cloned');
+			},
+			checkout: async () => { calls.push('checkout'); },
+		});
+		const plugin: IMarketplacePlugin = {
+			...createPlugin('microsoft/marketplace', ''),
+			sourceDescriptor: { kind: PluginSourceKind.GitHub, repo: 'owner/repo', ref: 'main' },
+		};
+		await assert.rejects(service.ensurePluginSource(plugin, { token: source.token }), CancellationError);
+		assert.deepStrictEqual(calls, ['cancelled']);
+	});
+
 	test('refreshes an existing repository without a recorded refresh timestamp', async () => {
 		let pullCount = 0;
 		const service = createService(async () => true, undefined, {
@@ -687,20 +705,22 @@ suite('AgentPluginRepositoryService', () => {
 		assert.strictEqual(pullCount, 0);
 	});
 
-	test('does not refresh a repository pinned to a commit SHA', async () => {
-		let pullCount = 0;
-		const service = createService(async () => true, undefined, {
-			pull: async () => {
-				pullCount++;
-				return false;
-			},
+	for (const sha of ['a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0', 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2']) {
+		test(`does not refresh a repository pinned to a ${sha.length} character commit SHA`, async () => {
+			let pullCount = 0;
+			const service = createService(async () => true, undefined, {
+				pull: async () => {
+					pullCount++;
+					return false;
+				},
+			});
+			const plugin = createPlugin(`microsoft/vscode#${sha}`, 'plugins/myPlugin');
+
+			await service.ensureRepository(plugin.marketplaceReference, { refreshIfOlderThanMs: 0 });
+
+			assert.strictEqual(pullCount, 0);
 		});
-		const plugin = createPlugin('microsoft/vscode#a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0', 'plugins/myPlugin');
-
-		await service.ensureRepository(plugin.marketplaceReference, { refreshIfOlderThanMs: 0 });
-
-		assert.strictEqual(pullCount, 0);
-	});
+	}
 
 	test('does not refresh again after an explicit pull already updated the repository', async () => {
 		let pullCount = 0;
@@ -738,6 +758,34 @@ suite('AgentPluginRepositoryService', () => {
 			first: '/cache/agentPlugins/github.com/microsoft/vscode',
 			second: '/cache/agentPlugins/github.com/microsoft/vscode',
 		});
+	});
+
+	test('a cancelled marketplace check cannot start queued Git operations', async () => {
+		const source = store.add(new CancellationTokenSource());
+		const started = new DeferredPromise<void>();
+		const pending = new DeferredPromise<void>();
+		const calls: string[] = [];
+		const service = createService(undefined, undefined, {
+			fetchRepository: async (_uri, token) => {
+				calls.push('fetch');
+				void started.complete();
+				await pending.p;
+				if (token?.isCancellationRequested) {
+					calls.push('cancelled');
+				}
+			},
+			pull: async () => { calls.push('pull'); return true; },
+			revListCount: async () => { calls.push('rev-list'); return 1; },
+		});
+		const ref = createPlugin('microsoft/vscode', 'plugins/myPlugin').marketplaceReference;
+		const active = assert.rejects(service.fetchRepository(ref, source.token), CancellationError);
+		await started.p;
+		const queued = assert.rejects(service.fetchRepository(ref, source.token), CancellationError);
+		const pull = assert.rejects(service.pullRepository(ref, { silent: true, token: source.token }), CancellationError);
+		source.cancel();
+		await pending.complete();
+		await Promise.all([active, queued, pull]);
+		assert.deepStrictEqual(calls, ['fetch', 'cancelled']);
 	});
 
 	test('cancels a first-time clone when the caller token is cancelled', async () => {

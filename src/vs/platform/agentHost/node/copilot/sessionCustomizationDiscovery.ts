@@ -33,12 +33,14 @@ import { withMcpServerSourceMeta, withMcpServerSourcePluginMeta } from '../../co
 import { AgentHostHooksEnabledConfigKey, AgentHostWorkspaceTrustConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
 import { isAgentHostWorkspaceTrusted } from '../../common/agentHostWorkspaceTrust.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
+import { CLAUDE_WORKTREES_DIRECTORY } from '../shared/customizationWatcher.js';
 import { ICopilotHomeService } from '../../../environment/common/copilotHome.js';
 import { Promises } from '../../../../base/node/pfs.js';
 
 type AgentsDiscoverRequest = Parameters<CopilotClient['rpc']['agents']['discover']>[0];
 type HooksDiscoveryResult = Awaited<ReturnType<CopilotClient['rpc']['hooks']['discover']>>;
 type InstructionSource = Awaited<ReturnType<CopilotClient['rpc']['instructions']['discover']>>['sources'][number];
+type InstructionDiscoveryPaths = Awaited<ReturnType<CopilotClient['rpc']['instructions']['getDiscoveryPaths']>>;
 type SessionPlugin = Awaited<ReturnType<CopilotSession['rpc']['plugins']['list']>>['plugins'][number];
 /** Reads the plugin inventory of the session that discovery serves, or `undefined` while that session is not ready. */
 export type SessionPluginInventory = () => Promise<readonly SessionPlugin[] | undefined>;
@@ -74,6 +76,11 @@ interface IDiscoveredDirectory {
 	readonly name: string;
 	readonly writable: boolean;
 	readonly files: readonly IDiscoveredFile[];
+}
+
+interface IDiscoveryPaths {
+	readonly directories: readonly IDiscoveredDirectory[];
+	readonly repositoryRoots: ResourceMap<URI>;
 }
 
 interface IDiscoveredFile {
@@ -173,6 +180,7 @@ const enum WatchTrigger {
 interface IWatchSpec {
 	readonly recursive: boolean;
 	readonly resourcesToWatch: ResourceMap<WatchTrigger>;
+	excludeWorktrees?: boolean;
 }
 
 /**
@@ -224,7 +232,7 @@ export class SessionCustomizationDiscovery extends Disposable {
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	readonly onDidChange: Event<void> = this._onDidChange.event;
 
-	private _discoveredDirectories: readonly IDiscoveredDirectory[] | undefined = undefined;
+	private _discoveryPaths: IDiscoveryPaths | undefined = undefined;
 	/** Whether a watched file changed since the runtime's process-wide instruction cache was last cleared. */
 	private _instructionCacheStale = false;
 
@@ -264,7 +272,7 @@ export class SessionCustomizationDiscovery extends Disposable {
 					if (isTriggered(e, uri, trigger)) {
 						// Recompute the discovered locations on the next discover() so that
 						// added or removed customization locations are picked up.
-						this._discoveredDirectories = undefined;
+						this._discoveryPaths = undefined;
 						this._instructionCacheStale = true;
 						this._scheduleRefresh();
 						return;
@@ -379,11 +387,12 @@ export class SessionCustomizationDiscovery extends Disposable {
 		}
 	}
 
-	private async getDiscoveredDirectories(client: CopilotClient, token: CancellationToken): Promise<readonly IDiscoveredDirectory[]> {
+	private async getDiscoveryPaths(client: CopilotClient, token: CancellationToken): Promise<IDiscoveryPaths> {
 		throwIfCancelled(token);
 
 		const p: AgentsDiscoverRequest = { projectPaths: this._workingDirectories.map(uri => uri.fsPath) };
 		const result = this.getHooksDiscoveryPaths();
+		let repositoryRoots = new ResourceMap<URI>();
 		const workspaceAgentInstructionFilesByRoot = new ResourceMap<IDiscoveredFile[]>();
 		const userAgentInstructionFiles: IDiscoveredFile[] = [];
 
@@ -393,6 +402,7 @@ export class SessionCustomizationDiscovery extends Disposable {
 				raceCancellationError(client.rpc.instructions.getDiscoveryPaths(p), token),
 				raceCancellationError(client.rpc.skills.getDiscoveryPaths(p), token)
 			]);
+			repositoryRoots = this._repositoryRoots(instructionDiscovery);
 
 			// Process agent discovery paths
 			for (const agentPath of agentDiscovery?.paths ?? []) {
@@ -471,7 +481,23 @@ export class SessionCustomizationDiscovery extends Disposable {
 			this._logService.debug(`[SessionCustomizationDiscovery] Error getting discovery paths: ${err instanceof Error ? err.message : String(err)}`);
 		}
 
-		return result.sort(compareDiscoveredDirectory);
+		return { directories: result.sort(compareDiscoveredDirectory), repositoryRoots };
+	}
+
+	private _repositoryRoots(discovery: InstructionDiscoveryPaths): ResourceMap<URI> {
+		const roots = new ResourceMap<URI>();
+		for (const target of discovery.paths) {
+			// The canonical repository file identifies the SDK's origin even when the file is absent.
+			if (target.location === 'repository' && target.kind === 'file' && target.projectPath) {
+				const project = this._rootForProjectPath(target.projectPath);
+				const file = this._pathToUri(target.path);
+				const github = uriDirname(file);
+				if (project && basename(file.path) === 'copilot-instructions.md' && basename(github.path) === '.github') {
+					roots.set(project, uriDirname(github));
+				}
+			}
+		}
+		return roots;
 	}
 
 	private getHooksDiscoveryPaths(): IDiscoveredDirectory[] {
@@ -605,7 +631,41 @@ export class SessionCustomizationDiscovery extends Disposable {
 			}
 		}
 
-		this._reconcileWatchers(nextWatchRootUris);
+		await this._setClaudeWatchExcludes(nextWatchRootUris);
+		throwIfCancelled(token);
+		if (!this._store.isDisposed) {
+			this._reconcileWatchers(nextWatchRootUris);
+		}
+	}
+
+	private async _setClaudeWatchExcludes(watches: ResourceMap<IWatchSpec>): Promise<void> {
+		const roots = [...this._workingDirectories, this._osUserHome].map(root => joinPath(root, '.claude'));
+		let realRoots: Promise<URI[]> | undefined;
+		await Promise.all([...watches].map(async ([uri, watch]) => {
+			if (!watch.recursive) {
+				return;
+			}
+			if (roots.some(root => extUriBiasedIgnorePathCase.isEqual(uri, root))) {
+				watch.excludeWorktrees = true;
+				return;
+			}
+
+			// The SDK can return the real path of a linked folder, or an unrelated skill root named `.claude`.
+			realRoots ??= Promise.all(roots.map(root => this._watchDirectoryIdentity(root)));
+			const real = await this._watchDirectoryIdentity(uri);
+			watch.excludeWorktrees = (await realRoots).some(root => extUriBiasedIgnorePathCase.isEqual(real, root));
+		}));
+	}
+
+	private async _watchDirectoryIdentity(uri: URI): Promise<URI> {
+		try {
+			return await this._fileService.realpath(uri, { strict: true }) ?? uri;
+		} catch (error) {
+			if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+				this._logService.warn(`[SessionCustomizationDiscovery] Failed to resolve watch directory '${uri.toString()}'`, error);
+			}
+			return uri;
+		}
 	}
 
 
@@ -624,19 +684,30 @@ export class SessionCustomizationDiscovery extends Disposable {
 				throw err;
 			}
 		}
-		let discoveredDirectories = this._discoveredDirectories;
-		if (!discoveredDirectories) {
-			discoveredDirectories = this._discoveredDirectories = await this.getDiscoveredDirectories(client, token);
+		const p: AgentsDiscoverRequest = { projectPaths: this._workingDirectories.map(uri => uri.fsPath) };
+		let discoveryPaths = this._discoveryPaths;
+		if (!discoveryPaths) {
+			discoveryPaths = this._discoveryPaths = await this.getDiscoveryPaths(client, token);
+		} else {
+			try {
+				const instructions = await raceCancellationError(client.rpc.instructions.getDiscoveryPaths(p), token);
+				discoveryPaths = { ...discoveryPaths, repositoryRoots: this._repositoryRoots(instructions) };
+			} catch (error) {
+				if (error instanceof CancellationError) {
+					throw error;
+				}
+				this._logService.warn(`[SessionCustomizationDiscovery] Error getting instruction discovery paths: ${error instanceof Error ? error.message : String(error)}`);
+				discoveryPaths = { ...discoveryPaths, repositoryRoots: new ResourceMap<URI>() };
+			}
 		}
+		const discoveredDirectories = discoveryPaths.directories;
 
 		throwIfCancelled(token);
-
-		const p: AgentsDiscoverRequest = { projectPaths: this._workingDirectories.map(uri => uri.fsPath) };
 
 		try {
 			const [agents, rules, skills, hooks, mcpDiscovery] = await Promise.all([
 				this.discoverAgents(p, client, token),
-				this.discoverRules(p, client, discoveredDirectories, token),
+				this.discoverRules(p, client, discoveryPaths, token),
 				this.discoverSkills(p, client, token),
 				this.discoverHooks(client, token),
 				this.discoverMcpServers(client, token),
@@ -731,7 +802,7 @@ export class SessionCustomizationDiscovery extends Disposable {
 		return agents;
 	}
 
-	private async discoverRules(discoveryRequest: AgentsDiscoverRequest, client: CopilotClient, discoveredDirectories: readonly IDiscoveredDirectory[], token: CancellationToken): Promise<RuleCustomization[]> {
+	private async discoverRules(discoveryRequest: AgentsDiscoverRequest, client: CopilotClient, discoveryPaths: IDiscoveryPaths, token: CancellationToken): Promise<RuleCustomization[]> {
 		const rules: RuleCustomization[] = [];
 		const seenRuleUris = new Set<string>();
 
@@ -752,11 +823,12 @@ export class SessionCustomizationDiscovery extends Disposable {
 			if (isAbsolute(instruction.sourcePath)) {
 				uri = this._pathToUri(instruction.sourcePath);
 			} else {
-				// Resolve the relative source against the workspace root the SDK attributed
-				// it to (`projectPath` disambiguates same-named files across multiple roots).
-				// Fall back to the primary root for sources without an attributed project.
 				const anchor = this._rootForProjectPath(instruction.projectPath) ?? this._workingDirectories[0] ?? this._userHome;
-				uri = joinPath(anchor, instruction.sourcePath);
+				// The SDK reports working-directory VS Code rules relative to the workspace, unlike other repository sources.
+				const root = instruction.location === 'working-directory' && instruction.type === 'vscode'
+					? anchor
+					: discoveryPaths.repositoryRoots.get(anchor) ?? anchor;
+				uri = joinPath(root, instruction.sourcePath);
 			}
 			const isPlugin = instruction.type === 'plugin' || instruction.location === 'plugin';
 			const uriString = uri.toString();
@@ -773,7 +845,7 @@ export class SessionCustomizationDiscovery extends Disposable {
 			seenRuleUris.add(uriString);
 		}
 
-		for (const directory of discoveredDirectories) {
+		for (const directory of discoveryPaths.directories) {
 			if (directory.type !== DiscoveredType.AgentInstruction) {
 				continue;
 			}
@@ -1359,10 +1431,10 @@ export class SessionCustomizationDiscovery extends Disposable {
 
 
 	private _reconcileWatchers(nextWatchRootUris: ResourceMap<IWatchSpec>): void {
-		// Dispose watchers that are gone or whose recursive flag changed.
+		// A link can change targets without changing the requested watch path.
 		for (const [rootUri, watcher] of this._watchers.entries()) {
 			const next = nextWatchRootUris.get(rootUri);
-			if (!next || next.recursive !== watcher.recursive) {
+			if (!next || next.recursive !== watcher.recursive || next.excludeWorktrees !== watcher.excludeWorktrees) {
 				watcher.disposable.dispose();
 				this._watchers.delete(rootUri);
 			}
@@ -1379,8 +1451,9 @@ export class SessionCustomizationDiscovery extends Disposable {
 				continue;
 			}
 			try {
-				const disposable = this._fileService.watch(rootUri, { recursive: next.recursive, excludes: [] });
-				this._watchers.set(rootUri, { recursive: next.recursive, resourcesToWatch: next.resourcesToWatch, disposable });
+				const excludes = next.excludeWorktrees ? [CLAUDE_WORKTREES_DIRECTORY] : [];
+				const disposable = this._fileService.watch(rootUri, { recursive: next.recursive, excludes });
+				this._watchers.set(rootUri, { ...next, disposable });
 			} catch (err) {
 				this._logService.warn(`[SessionCustomizationDiscovery] Failed to watch '${rootUri.toString()}': ${err instanceof Error ? err.message : String(err)}`);
 			}

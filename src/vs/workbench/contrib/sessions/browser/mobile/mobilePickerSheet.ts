@@ -13,6 +13,7 @@ import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/
 import { Event } from '../../../../../base/common/event.js';
 import { localize } from '../../../../../nls.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
+import { generateUuid } from '../../../../../base/common/uuid.js';
 import { getBaseLayerHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegate2.js';
 import { createInstantHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { trackMobileSheetNavigation } from './mobileSheetNavigation.js';
@@ -947,7 +948,9 @@ function buildMobileSheetShell(
 
 	if (options.caption) {
 		const caption = DOM.append(sheet, $('div.mobile-picker-sheet-caption'));
+		caption.id = `mobile-picker-sheet-caption-${generateUuid()}`;
 		caption.textContent = options.caption;
+		sheet.setAttribute('aria-describedby', caption.id);
 	}
 
 	// -- Dismissal: backdrop + Escape ------------------------------

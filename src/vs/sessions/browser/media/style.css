@@ -120,6 +120,7 @@
 }
 
 .agent-sessions-workbench .action-widget {
+	--action-widget-focus-border: var(--vscode-agentsActionPicker-focusBorder);
 	--vscode-menu-background: var(--vscode-agentsPanel-background);
 	background-color: var(--vscode-menu-background);
 }

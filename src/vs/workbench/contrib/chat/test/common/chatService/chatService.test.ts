@@ -689,6 +689,21 @@ suite('ChatService', () => {
 		]);
 	});
 
+	test('a direct submission has added its request, of the sent words, by the time it is accepted', async () => {
+		// Next Action Prediction links a composer send to its turn by this request.
+		const service = createChatService();
+		const model = startSessionModel(service).object;
+		const atAccept: { readonly text?: string; readonly lastRequest?: string; readonly id?: string }[] = [];
+		testDisposables.add(service.onDidAcceptRequest(event => {
+			const lastRequest = service.getSession(event.chatSessionResource)?.lastRequest;
+			atAccept.push({ text: event.text, lastRequest: lastRequest?.message.text, id: lastRequest?.id });
+		}));
+		const sent = await service.sendRequest(model.sessionResource, 'Run the tests', { fromInput: true });
+		ChatSendResult.assertSent(sent);
+		await sent.data.responseCompletePromise;
+		assert.deepStrictEqual(atAccept, [{ text: 'Run the tests', lastRequest: 'Run the tests', id: model.getRequests()[0].id }]);
+	});
+
 	test('acceptance exposes the Agent Host origin of delegated submissions', async () => {
 		const service = createChatService();
 		const model = startSessionModel(service).object;
@@ -7007,6 +7022,41 @@ suite('ChatService', () => {
 				selected: undefined,
 			});
 		});
+
+		const providerConfiguration = { thinkingLevel: 'high' };
+		for (const [description, draftModelId, expectedId, expectedConfiguration] of [
+			['retains the provider model while the catalog is cold', undefined, 'provider-model', providerConfiguration],
+			['keeps the provider settings for the same model', 'provider-model', 'provider-model', providerConfiguration],
+			['does not apply the provider settings to a different model', 'draft-model', 'draft-model', undefined],
+		] as const) {
+			test(`a committed draft ${description}`, async () => {
+				const { resource, provided } = setupRemoteProvider({
+					transferredState: { editingSession: undefined, inputState: undefined, selectedModelId: 'provider-model', selectedModelConfiguration: providerConfiguration },
+				});
+				const service = createChatService();
+				const draft = startSessionModel(service).object;
+				draft.inputModel.setState({
+					inputText: 'unsent follow-up',
+					selectedModel: draftModelId ? { identifier: draftModelId, metadata: upcastPartial<ILanguageModelChatMetadata>({ id: draftModelId }) } : undefined,
+				});
+				service.setSessionCommitState(provided, { editingSession: undefined, inputState: draft.inputModel.toJSON() });
+
+				const model = await getOrRestoreModel(service, resource);
+				assert.deepStrictEqual({
+					text: model?.inputModel.state.get()?.inputText,
+					selected: model?.inputModel.state.get()?.selectedModel?.identifier,
+					configuration: model?.inputModel.state.get()?.modelConfiguration,
+					intended: model?.inputModel.intendedModel?.modelId,
+					intendedConfiguration: model?.inputModel.intendedModel?.configuration,
+				}, {
+					text: 'unsent follow-up',
+					selected: draftModelId,
+					configuration: draftModelId ? expectedConfiguration : undefined,
+					intended: expectedId,
+					intendedConfiguration: expectedConfiguration,
+				});
+			});
+		}
 
 		test('stamps the display time when a streamed remote turn finishes while watched', async () => {
 			const before = Date.now();

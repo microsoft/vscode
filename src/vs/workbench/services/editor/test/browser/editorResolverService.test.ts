@@ -1854,4 +1854,71 @@ suite('EditorResolverService', () => {
 
 		registeredEditor.dispose();
 	});
+
+	test('getEditors with untitledResource filters out editors that cannot open the untitled resource', async () => {
+		const [, service] = await createEditorResolverService();
+		const untitledFactory = (id: string): EditorInputFactoryObject => ({
+			createEditorInput: ({ resource }) => ({ editor: constructDisposableFileEditorInput(resource, id, disposables) }),
+			createUntitledEditorInput: ({ resource }) => ({ editor: constructDisposableFileEditorInput(resource ?? URI.from({ scheme: Schemas.untitled }), id, disposables) }),
+		});
+		const fileOnlyFactory = (id: string): EditorInputFactoryObject => ({
+			createEditorInput: ({ resource }) => ({ editor: constructDisposableFileEditorInput(resource, id, disposables) }),
+		});
+		const diffOnlyFactory = (id: string): EditorInputFactoryObject => ({
+			createEditorInput: ({ resource }) => ({ editor: constructDisposableFileEditorInput(resource, id, disposables) }),
+			createDiffEditorInput: ({ modified }) => ({ editor: constructDisposableFileEditorInput(modified.resource!, id, disposables) }),
+		});
+
+		disposables.add(service.registerEditor('*', { id: 'test.text', label: 'Text', priority: RegisteredEditorPriority.builtin }, {}, untitledFactory('test.text')));
+		disposables.add(service.registerEditor('*.md', { id: 'test.markdown', label: 'Markdown', priority: RegisteredEditorPriority.default }, {}, untitledFactory('test.markdown')));
+		disposables.add(service.registerEditor('*.ipynb', { id: 'test.notebook', label: 'Notebook', priority: RegisteredEditorPriority.default }, { canSupportResource: resource => resource.scheme === Schemas.untitled || resource.scheme === Schemas.file }, untitledFactory('test.notebook')));
+		disposables.add(service.registerEditor('untitled:/**', { id: 'test.untitledOnly', label: 'Untitled Only', priority: RegisteredEditorPriority.option }, {}, untitledFactory('test.untitledOnly')));
+		disposables.add(service.registerEditor({ base: '/workspace', pattern: '*.txt' }, { id: 'test.relative', label: 'Relative', priority: RegisteredEditorPriority.option }, {}, untitledFactory('test.relative')));
+
+		// Should be excluded for non-diff: no createUntitledEditorInput
+		disposables.add(service.registerEditor('*.png', { id: 'test.imagePreview', label: 'Image Preview', priority: RegisteredEditorPriority.builtin }, {}, fileOnlyFactory('test.imagePreview')));
+		// Diff-capable without createUntitledEditorInput: excluded for non-diff, included for diff
+		disposables.add(service.registerEditor('*.diff', { id: 'test.diffOnly', label: 'Diff Only', priority: RegisteredEditorPriority.option }, {}, diffOnlyFactory('test.diffOnly')));
+		// Should be excluded: empty or whitespace-only glob
+		disposables.add(service.registerEditor('', { id: 'test.emptyGlob', label: 'Empty Glob', priority: RegisteredEditorPriority.option }, {}, untitledFactory('test.emptyGlob')));
+		disposables.add(service.registerEditor(' ', { id: 'test.whitespaceGlob', label: 'Whitespace Glob', priority: RegisteredEditorPriority.option }, {}, untitledFactory('test.whitespaceGlob')));
+		disposables.add(service.registerEditor({ base: '/workspace', pattern: '  ' }, { id: 'test.emptyRelative', label: 'Empty Relative', priority: RegisteredEditorPriority.option }, {}, untitledFactory('test.emptyRelative')));
+		// Should be excluded: non-untitled scheme-specific glob
+		disposables.add(service.registerEditor('custom-scheme:/**', { id: 'test.customScheme', label: 'Custom Scheme', priority: RegisteredEditorPriority.default }, {}, untitledFactory('test.customScheme')));
+		disposables.add(service.registerEditor('vscode-chat:**/**', { id: 'test.chatScheme', label: 'Chat Scheme', priority: RegisteredEditorPriority.default }, {}, untitledFactory('test.chatScheme')));
+		// Should be excluded: canSupportResource rejects untitled
+		disposables.add(service.registerEditor('*.foo', { id: 'test.fileOnlySupport', label: 'File Only Support', priority: RegisteredEditorPriority.option }, { canSupportResource: resource => resource.scheme === Schemas.file }, untitledFactory('test.fileOnlySupport')));
+		// Filename-sensitive canSupportResource: depends on the actual untitled URI
+		disposables.add(service.registerEditor('*.foo', { id: 'test.fooExtensionSupport', label: 'Foo Support', priority: RegisteredEditorPriority.option }, { canSupportResource: resource => extname(resource) === '.foo' }, untitledFactory('test.fooExtensionSupport')));
+
+		// Multi-registration: scheme-only + filename pattern should still be included via the filename pattern
+		disposables.add(service.registerEditor('vscode-notebook-cell:/**/*.nb', { id: 'test.multiReg', label: 'Multi Reg', priority: RegisteredEditorPriority.option }, {}, untitledFactory('test.multiReg')));
+		disposables.add(service.registerEditor('*.nb', { id: 'test.multiReg', label: 'Multi Reg', priority: RegisteredEditorPriority.option }, {}, untitledFactory('test.multiReg')));
+
+		const genericUntitled = URI.from({ scheme: Schemas.untitled, path: 'Untitled-1' });
+		const untitledEditorIds = service.getEditors({ excludeExclusiveEditors: true, untitledResource: genericUntitled }).map(editor => editor.id);
+		assert.deepStrictEqual(untitledEditorIds, [
+			'test.text',
+			'test.markdown',
+			'test.notebook',
+			'test.untitledOnly',
+			'test.relative',
+			'test.multiReg',
+		]);
+
+		// Filename-sensitive canSupportResource is evaluated against the actual untitled URI
+		const fooUntitled = URI.from({ scheme: Schemas.untitled, path: '/workspace/example.foo' });
+		const fooUntitledEditorIds = service.getEditors({ excludeExclusiveEditors: true, untitledResource: fooUntitled }).map(editor => editor.id);
+		assert.ok(fooUntitledEditorIds.includes('test.fooExtensionSupport'));
+
+		// Diff mode allows diff-capable editors even without createUntitledEditorInput
+		const diffUntitledEditorIds = service.getEditors({ excludeExclusiveEditors: true, isDiffEditor: true, untitledResource: genericUntitled }).map(editor => editor.id);
+		assert.deepStrictEqual(diffUntitledEditorIds, ['test.diffOnly']);
+
+		// Without untitledResource, all non-exclusive editors are still returned
+		const allEditorIds = service.getEditors({ excludeExclusiveEditors: true }).map(editor => editor.id);
+		assert.ok(allEditorIds.includes('test.imagePreview'));
+		assert.ok(allEditorIds.includes('test.emptyGlob'));
+		assert.ok(allEditorIds.includes('test.customScheme'));
+	});
 });

@@ -273,6 +273,25 @@ export interface IPartsSplash {
 			editor: IPartsSplashPartBounds | undefined;
 		} | undefined;
 	} | undefined;
+	/**
+	 * Whether to keep the layout info that was stored before and to ignore
+	 * `layoutInfo`, because the layout of the window that saves the splash
+	 * does not match the layout that the splash draws, as in the Agents window.
+	 */
+	preserveLayoutInfo?: boolean;
+}
+
+/**
+ * Returns the splash to store when `splash` is saved: if it asks to preserve
+ * the layout info, the layout info of the `stored` splash is kept.
+ */
+export function getPartsSplashToStore(splash: IPartsSplash, stored: IPartsSplash | undefined): IPartsSplash {
+	const { preserveLayoutInfo, ...splashToStore } = splash;
+	if (preserveLayoutInfo) {
+		splashToStore.layoutInfo = stored?.layoutInfo;
+	}
+
+	return splashToStore;
 }
 
 export interface IPartsSplashPartBounds {

@@ -53,7 +53,7 @@ export interface IWebviewWorkbenchService {
 	): WebviewInput;
 
 	/**
-	 * Open a webview that is being restored from serialization.
+	 * Open a webview that is being restored from serialization. With `resourceId`, it keeps the resource that it had.
 	 */
 	openRevivedWebview(options: {
 		webviewInitInfo: WebviewInitInfo;
@@ -62,6 +62,7 @@ export interface IWebviewWorkbenchService {
 		iconPath: WebviewIconPath | undefined;
 		state: any;
 		group: number | undefined;
+		resourceId?: string;
 	}): WebviewInput;
 
 	/**
@@ -332,6 +333,7 @@ export class WebviewEditorService extends Disposable implements IWebviewWorkbenc
 		iconPath: WebviewIconPath | undefined;
 		state: any;
 		group: number | undefined;
+		resourceId?: string;
 	}): WebviewInput {
 		const webview = this._webviewService.createWebviewOverlay(options.webviewInitInfo);
 		webview.state = options.state;
@@ -340,7 +342,8 @@ export class WebviewEditorService extends Disposable implements IWebviewWorkbenc
 			viewType: options.viewType,
 			providedId: options.webviewInitInfo.providedViewType,
 			name: options.title,
-			iconPath: options.iconPath
+			iconPath: options.iconPath,
+			resourceId: options.resourceId,
 		}, webview);
 		webviewInput.iconPath = options.iconPath;
 
@@ -372,19 +375,14 @@ export class WebviewEditorService extends Disposable implements IWebviewWorkbenc
 		return Iterable.some(this._revivers.values(), reviver => canRevive(reviver, webview));
 	}
 
-	private async tryRevive(webview: WebviewInput, token: CancellationToken): Promise<boolean> {
-		for (const reviver of this._revivers.values()) {
-			if (canRevive(reviver, webview)) {
-				await reviver.resolveWebview(webview, token);
-				return true;
-			}
-		}
-		return false;
-	}
-
 	public async resolveWebview(webview: WebviewInput, token: CancellationToken): Promise<void> {
-		const didRevive = await this.tryRevive(webview, token);
-		if (!didRevive && !token.isCancellationRequested) {
+		// Finds a reviver and otherwise enqueues the webview synchronously, so that a reviver registered meanwhile,
+		// such as right after the capabilities of its custom editor, revives it
+		const reviver = Iterable.find(this._revivers.values(), reviver => canRevive(reviver, webview));
+		if (reviver) {
+			return reviver.resolveWebview(webview, token);
+		}
+		if (!token.isCancellationRequested) {
 			// A reviver may not be registered yet. Put into pool and resolve promise when we can revive
 			return this._revivalPool.enqueueForRestoration(webview, token);
 		}

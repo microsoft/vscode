@@ -33,6 +33,8 @@ import { IRemoteAgentService } from '../../../services/remote/common/remoteAgent
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { isWeb } from '../../../../base/common/platform.js';
+import { editorBackground } from '../../../../platform/theme/common/colorRegistry.js';
+import { registerThemingParticipant } from '../../../../platform/theme/common/themeService.js';
 
 const DEBUG_FLAGS_PATTERN = /\s--inspect(?:-brk|port)?=(?<port>\d+)?/;
 const DEBUG_PORT_PATTERN = /\s--inspect-port=(?<port>\d+)/;
@@ -598,3 +600,11 @@ export class BrowserProcessExplorerControl extends ProcessExplorerControl {
 		return { pidToNames: [], processes };
 	}
 }
+
+registerThemingParticipant((theme, collector) => {
+	const background = theme.getColor(editorBackground);
+	// Enable LCD text on the scrolling layer without painting translucent editor backgrounds twice.
+	if (background?.isOpaque()) {
+		collector.addRule(`.monaco-workbench .process-explorer .monaco-list-rows { background-color: ${background}; }`);
+	}
+});

@@ -101,4 +101,26 @@ suite('CompactionTurnCorrelation', () => {
 			[true, true, false, false],
 		);
 	});
+
+	test('preserves recorded chat identity for in-turn, between-turn, waited, and owner-only compactions', async () => {
+		const correlation = new CompactionTurnCorrelation();
+		correlation.record('in-turn', 'turn-1', { agentSessionId: 'owner-1', chatSessionId: 'chat-main' });
+		correlation.record('between-turns', undefined, { agentSessionId: 'owner-1', chatSessionId: 'chat-main' });
+		correlation.record('subagent', 'turn-1', { agentSessionId: 'owner-1' });
+		const pending = correlation.resolve('waited');
+		correlation.record('waited', 'turn-2', { agentSessionId: 'owner-1', chatSessionId: 'chat-main' });
+		const waited = await pending;
+
+		assert.deepStrictEqual([
+			await correlation.resolve('in-turn'),
+			await correlation.resolve('between-turns'),
+			await correlation.resolve('subagent'),
+			{ turnId: waited.turnId, outcome: waited.outcome, chatIdentity: waited.chatIdentity },
+		], [
+			{ turnId: 'turn-1', outcome: 'mappingAvailable', chatIdentity: { agentSessionId: 'owner-1', chatSessionId: 'chat-main' } },
+			{ turnId: undefined, outcome: 'noOwningTurn', chatIdentity: { agentSessionId: 'owner-1', chatSessionId: 'chat-main' } },
+			{ turnId: 'turn-1', outcome: 'mappingAvailable', chatIdentity: { agentSessionId: 'owner-1' } },
+			{ turnId: 'turn-2', outcome: 'mappingWaited', chatIdentity: { agentSessionId: 'owner-1', chatSessionId: 'chat-main' } },
+		]);
+	});
 });

@@ -3417,6 +3417,11 @@ declare namespace monaco.editor {
 		 */
 		cursorStyle?: 'line' | 'block' | 'underline' | 'line-thin' | 'block-outline' | 'underline-thin';
 		/**
+		 * Control whether line cursors have square or rounded corners.
+		 * Defaults to 'square'.
+		 */
+		cursorShape?: 'square' | 'rounded';
+		/**
 		 * Control the cursor style in overtype mode.
 		 * Defaults to 'block'.
 		 */
@@ -5308,7 +5313,8 @@ declare namespace monaco.editor {
 		effectiveAllowVariableFonts = 176,
 		doubleClickSelectsBlock = 177,
 		fullwidthCharacterWidth = 178,
-		effectiveFullwidthCharacterWidth = 179
+		effectiveFullwidthCharacterWidth = 179,
+		cursorShape = 180
 	}
 
 	export const EditorOptions: {
@@ -5349,6 +5355,7 @@ declare namespace monaco.editor {
 		cursorBlinking: IEditorOption<EditorOption.cursorBlinking, TextEditorCursorBlinkingStyle>;
 		cursorSmoothCaretAnimation: IEditorOption<EditorOption.cursorSmoothCaretAnimation, 'off' | 'on' | 'explicit'>;
 		cursorStyle: IEditorOption<EditorOption.cursorStyle, TextEditorCursorStyle>;
+		cursorShape: IEditorOption<EditorOption.cursorShape, 'square' | 'rounded'>;
 		overtypeCursorStyle: IEditorOption<EditorOption.overtypeCursorStyle, TextEditorCursorStyle>;
 		cursorSurroundingLines: IEditorOption<EditorOption.cursorSurroundingLines, number>;
 		cursorSurroundingLinesStyle: IEditorOption<EditorOption.cursorSurroundingLinesStyle, 'default' | 'all'>;

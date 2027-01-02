@@ -34,7 +34,7 @@ import { shouldPauseSSHReconnectAfterFailure, SSHAgentHostContribution } from '.
 suite('SSHAgentHostContribution reconnect ownership', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createHarness(autoConnect: boolean, connect: () => Promise<void>) {
+	function createHarness(autoConnect: boolean, connect: () => Promise<void>, options?: { readonly disconnectedAtStartup?: boolean }) {
 		const connectionsChanged = store.add(new Emitter<void>());
 		const entriesChanged = store.add(new Emitter<void>());
 		const configuration = new TestConfigurationService({
@@ -42,12 +42,13 @@ suite('SSHAgentHostContribution reconnect ownership', () => {
 			[RemoteAgentHostAutoConnectSettingId]: autoConnect,
 		});
 		store.add(configuration.onDidChangeConfigurationEmitter);
-		let entries: IRemoteAgentHostEntry[] = [{
+		const machine: IRemoteAgentHostEntry = {
 			name: 'Machine',
 			connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:machine', sshConfigHost: 'machine', hostName: 'machine.example' },
-		}];
+		};
+		let entries: IRemoteAgentHostEntry[] = options?.disconnectedAtStartup ? [] : [machine];
 		const calls: { address: string; userInitiated: boolean | undefined }[] = [];
-		const disconnectedEntries = observableValue<readonly IRemoteAgentHostEntry[]>('disconnectedEntries', []);
+		const disconnectedEntries = observableValue<readonly IRemoteAgentHostEntry[]>('disconnectedEntries', options?.disconnectedAtStartup ? [machine] : []);
 		const remote = new class extends mock<IRemoteAgentHostService>() {
 			override readonly onDidChangeConfiguredEntries = entriesChanged.event;
 			override readonly onDidChangeConnections = connectionsChanged.event;
@@ -120,12 +121,13 @@ suite('SSHAgentHostContribution reconnect ownership', () => {
 			}
 		}));
 		const provider = providers.get('ssh:machine');
-		assert.ok(provider?.connectOnDemand && provider.disconnectOnDemand && provider.removeOnDemand);
+		assert.ok(provider?.connectOnDemand && provider.disconnectOnDemand && provider.removeOnDemand && provider.isUserDisconnected);
 		return {
 			calls, connectionsChanged, entriesChanged, configuration, contribution, remote, disconnectedEntries, providerStates,
 			connect: provider.connectOnDemand,
 			disconnect: provider.disconnectOnDemand,
 			remove: provider.removeOnDemand,
+			isUserDisconnected: provider.isUserDisconnected,
 			getReconciliations: () => reconciliations,
 			fireConfigurationChange: (key: string) => configuration.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
 				override affectsConfiguration(section: string): boolean { return section === key; }
@@ -229,6 +231,39 @@ suite('SSHAgentHostContribution reconnect ownership', () => {
 			afterConnect: {
 				calls: [{ address: 'ssh:machine', userInitiated: true }, { address: 'ssh:machine', userInitiated: true }],
 				entries: ['ssh:machine'],
+			},
+		});
+	}));
+
+	test('a host disconnected before startup reports the disconnect to restore and is dialed only by an explicit connect', () => runWithFakedTimers({}, async () => {
+		const harness = createHarness(true, async () => { }, { disconnectedAtStartup: true });
+		harness.connectionsChanged.fire();
+		harness.fireConfigurationChange(RemoteAgentHostAutoConnectSettingId);
+		await timeout(180_000);
+		const afterStartup = {
+			calls: harness.calls.slice(),
+			userDisconnected: harness.isUserDisconnected(),
+			disconnected: harness.disconnectedEntries.get().map(getEntryAddress),
+			provider: { ...harness.providerStates.get('ssh:machine') },
+		};
+
+		await harness.connect();
+		harness.contribution.dispose();
+
+		assert.deepStrictEqual({
+			afterStartup,
+			afterConnect: { calls: harness.calls, userDisconnected: harness.isUserDisconnected(), disconnected: harness.disconnectedEntries.get().map(getEntryAddress) },
+		}, {
+			afterStartup: {
+				calls: [],
+				userDisconnected: true,
+				disconnected: ['ssh:machine'],
+				provider: { status: RemoteAgentHostConnectionStatus.disconnected, unpublished: true },
+			},
+			afterConnect: {
+				calls: [{ address: 'ssh:machine', userInitiated: true }],
+				userDisconnected: false,
+				disconnected: [],
 			},
 		});
 	}));

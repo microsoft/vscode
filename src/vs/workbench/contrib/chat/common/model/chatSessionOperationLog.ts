@@ -129,6 +129,10 @@ const chatVariableSchema = Adapt.object<IChatRequestVariableData, IChatRequestVa
 	variables: Adapt.t(v => v.variables.map(IChatRequestVariableEntry.toExport), Adapt.array(Adapt.value((a, b) => a.name === b.name))),
 });
 
+function isSealed(state: ResponseModelState | undefined): boolean {
+	return state === ResponseModelState.Cancelled || state === ResponseModelState.Failed || state === ResponseModelState.Complete;
+}
+
 const requestSchema = Adapt.object<IChatRequestModel, ISerializableChatRequestData>({
 	// request parts
 	requestId: Adapt.t(m => m.id, Adapt.key()),
@@ -183,7 +187,7 @@ const requestSchema = Adapt.object<IChatRequestModel, ISerializableChatRequestDa
 	terminalExecutionId: Adapt.v(m => m.terminalExecutionId),
 	origin: Adapt.v(m => m.origin ? serializeChatRequestOrigin(m.origin) : undefined, objectsEqual),
 }, {
-	sealed: (o) => o.modelState?.value === ResponseModelState.Cancelled || o.modelState?.value === ResponseModelState.Failed || o.modelState?.value === ResponseModelState.Complete,
+	sealed: o => isSealed(o.modelState?.value),
 });
 
 const inputStateSchema = Adapt.object<ISerializableChatModelInputState, ISerializableChatModelInputState>({
@@ -211,7 +215,8 @@ export const storageSchema = Adapt.object<IChatModel, ISerializableChatData>({
 	inputState: Adapt.t(m => m.inputModel.toJSON(), inputStateSchema),
 	responderUsername: Adapt.v(m => m.responderUsername),
 	sessionId: Adapt.v(m => m.sessionId),
-	requests: Adapt.t(m => m.getRequests(), Adapt.array(requestSchema)),
+	requests: Adapt.t(m => m.getRequests(), Adapt.array(requestSchema, (item, previous) =>
+		item.id === previous.requestId && isSealed(previous.modelState?.value) && isSealed(item.response?.stateT.value))),
 	hasPendingEdits: Adapt.v(m => m.editingSession?.entries.get().some(e => e.state.get() === ModifiedFileEntryState.Modified)),
 	repoData: Adapt.v(m => m.repoData, objectsEqual),
 	pendingRequests: Adapt.t(m => m.getPendingRequests(), Adapt.array(pendingRequestSchema)),
@@ -222,5 +227,25 @@ export const storageSchema = Adapt.object<IChatModel, ISerializableChatData>({
 export class ChatSessionOperationLog extends Adapt.ObjectMutationLog<IChatModel, ISerializableChatData> implements IChatDataSerializerLog {
 	constructor() {
 		super(storageSchema, 1024);
+	}
+
+	protected override getDiffBaseline(value: ISerializableChatData): ISerializableChatData {
+		return {
+			...value,
+			requests: value.requests.map(request => {
+				if (!isSealed(request.modelState?.value)) {
+					return request;
+				}
+
+				// Only the key and terminal state participate in future diffs. Keep payloads out of this comparison-only copy.
+				return {
+					requestId: request.requestId,
+					modelState: request.modelState,
+					message: '',
+					variableData: { variables: [] },
+					response: undefined,
+				};
+			})
+		};
 	}
 }

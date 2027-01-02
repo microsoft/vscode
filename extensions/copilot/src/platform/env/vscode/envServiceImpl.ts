@@ -28,6 +28,9 @@ export class EnvServiceImpl implements IEnvService {
 	public get vscodeVersion(): string {
 		return vscode.version;
 	}
+	public get isUsageTelemetryEnabled(): boolean {
+		return vscode.env.isTelemetryEnabled;
+	}
 	public get remoteName(): string | undefined {
 		return vscode.env.remoteName;
 	}

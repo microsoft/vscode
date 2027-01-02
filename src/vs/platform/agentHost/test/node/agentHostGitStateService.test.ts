@@ -724,6 +724,20 @@ suite('AgentHostGitStateService', () => {
 		});
 	});
 
+	test('rejects a GitHub state that must be persisted when its write fails, and only logs the failure otherwise', async () => {
+		const h = createHarness();
+		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY });
+		const writeMetadata = h.stateStore.writeMetadata;
+		h.stateStore.writeMetadata = async () => { throw new Error('disk full'); };
+		try {
+			const required = await h.service.setSessionGitHubState(SESSION, { pullRequestState: 'merged' }, { requirePersisted: true }).then(() => 'resolved', (error: Error) => error.message);
+			const optional = await h.service.setSessionGitHubState(SESSION, { pullRequestState: 'closed' }).then(() => 'resolved', (error: Error) => error.message);
+			assert.deepStrictEqual({ required, optional }, { required: `The GitHub state of ${SESSION} was not persisted`, optional: 'resolved' });
+		} finally {
+			h.stateStore.writeMetadata = writeMetadata;
+		}
+	});
+
 	test('preserves merge provenance when a later pull request becomes the latest outcome', async () => {
 		const h = createHarness();
 		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY });
@@ -917,6 +931,8 @@ suite('AgentHostGitStateService', () => {
 	test('chats of one folder refreshing together share one read of its Git state; forced refreshes share a read only with each other', async () => {
 		const h = createHarness();
 		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY });
+		// The base branch of a loaded session is read from memory, so refreshes that start together also reach their Git read together.
+		await h.stateStore.load(URI.parse(SESSION));
 		const addChats = (prefix: string) => Array.from({ length: 12 }, (_, index) => {
 			const chat = buildChatUri(SESSION, `${prefix}-${index}`);
 			h.stateManager.addChat(SESSION, chat, creationTimeChatStorageResource(SESSION, chat, buildDefaultChatUri(SESSION)), { workingDirectories: ['file:///shared'] });
@@ -924,24 +940,19 @@ suite('AgentHostGitStateService', () => {
 		});
 		const overlapping = addChats('overlapping');
 		const forced = addChats('forced');
-		// Reading Git takes a while, so the chats' refreshes overlap. Each refresh resolves once its read published, without waiting out the cooldown that follows.
-		const realTimeout = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 		const read = new DeferredPromise<ISessionGitState | undefined>();
 		h.setGitResultPromise(read.p);
 
 		const refreshes = overlapping.map(chat => h.service.refreshSessionGitState(chat));
-		await realTimeout(50);
-		await read.complete({ branchName: 'feature', baseBranchName: 'main' });
-		await realTimeout(50);
+		await timeout(0);
 		const sharedReads = h.gitCalls.length;
-		h.setGitResultPromise(undefined);
-		h.setGitResult({ branchName: 'feature', baseBranchName: 'main' });
+		// The shared read is still running, but started before the change that the forced refreshes know about.
 		refreshes.push(...forced.map(chat => h.service.refreshSessionGitState(chat, undefined, { force: true })));
-		await realTimeout(50);
-		const forcedReads = h.gitCalls.length - sharedReads;
-
+		await timeout(0);
+		await read.complete({ branchName: 'feature', baseBranchName: 'main' });
 		await Promise.all(refreshes);
-		assert.deepStrictEqual({ sharedReads, forcedReads }, { sharedReads: 1, forcedReads: 1 });
+
+		assert.deepStrictEqual({ sharedReads, forcedReads: h.gitCalls.length - sharedReads }, { sharedReads: 1, forcedReads: 1 });
 	});
 
 	/**
