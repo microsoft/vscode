@@ -11,6 +11,7 @@ export interface LanguageRange extends Range {
 }
 
 export interface HTMLDocumentRegions {
+	getEmbeddedRegions(languageId: string): { start: number; end: number; prefix: string; content: string; suffix: string }[];
 	getEmbeddedDocument(languageId: string, ignoreAttributeValues?: boolean): TextDocument;
 	getEmbeddedDocuments(languageId: string, ignoreAttributeValues?: boolean): TextDocument[];
 	getLanguageRanges(range: Range): LanguageRange[];
@@ -90,6 +91,13 @@ export function getDocumentRegions(languageService: LanguageService, document: T
 		token = scanner.scan();
 	}
 	return {
+		getEmbeddedRegions: languageId => regions.filter(region => region.languageId === languageId).map(region => ({
+			start: region.start,
+			end: region.end,
+			prefix: getPrefix(region),
+			content: updateContent(region, document.getText().slice(region.start, region.end)),
+			suffix: getSuffix(region)
+		})),
 		getLanguageRanges: (range: Range) => getLanguageRanges(document, regions, range),
 		getEmbeddedDocument: (languageId: string, ignoreAttributeValues: boolean) => getEmbeddedDocument(document, regions, languageId, ignoreAttributeValues),
 		getEmbeddedDocuments: (languageId: string, ignoreAttributeValues: boolean) => getEmbeddedDocuments(document, regions, languageId, ignoreAttributeValues),

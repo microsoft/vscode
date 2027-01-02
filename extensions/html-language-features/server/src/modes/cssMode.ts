@@ -4,9 +4,43 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { LanguageModelCache, getLanguageModelCache } from '../languageModelCache.js';
-import { Stylesheet, LanguageService as CSSLanguageService } from 'vscode-css-languageservice';
+import { DocumentSymbol, Stylesheet, LanguageService as CSSLanguageService } from 'vscode-css-languageservice';
 import { LanguageMode, Workspace, Color, TextDocument, Position, Range, CompletionList, DocumentContext, Diagnostic } from './languageModes.js';
 import { HTMLDocumentRegions, CSS_STYLE_RULE } from './embeddedSupport.js';
+import { isEOL } from '../utils/strings.js';
+
+/** Skip blank lines and closing tag indentation, preserving significant spaces on the last CSS line. */
+function getStyleContentEnd(content: string): number {
+	let end = content.length;
+	for (let i = end - 1; i >= 0; i--) {
+		if (isEOL(content, i)) {
+			end = i;
+		} else if (content[i] !== ' ' && content[i] !== '\t') {
+			break;
+		}
+	}
+	return end;
+}
+
+/** Collect only parsed keyframe headers, including those nested in at-rules such as @media. */
+function collectKeyframes(css: TextDocument, symbols: DocumentSymbol[], start: number, keyframes: Map<number, string>) {
+	for (const symbol of symbols) {
+		const offset = css.offsetAt(symbol.range.start);
+		if (css.getText()[offset] === '@') {
+			const header = css.getText(Range.create(symbol.range.start, symbol.selectionRange.end));
+			if (/^@(?:-\w+-)?keyframes\b/i.test(header)) {
+				keyframes.set(start + offset, header);
+			}
+		}
+		if (symbol.children) {
+			collectKeyframes(css, symbol.children, start, keyframes);
+		}
+	}
+}
+
+function isPrefixDiagnostic(diagnostic: Diagnostic) {
+	return diagnostic.code === 'vendorPrefix' || diagnostic.code === 'compatibleVendorPrefixes';
+}
 
 export function getCSSMode(cssLanguageService: CSSLanguageService, documentRegions: LanguageModelCache<HTMLDocumentRegions>, workspace: Workspace): LanguageMode {
 	const embeddedCSSDocuments = getLanguageModelCache<TextDocument>(10, 60, document => documentRegions.get(document).getEmbeddedDocument('css'));
@@ -17,8 +51,51 @@ export function getCSSMode(cssLanguageService: CSSLanguageService, documentRegio
 			return 'css';
 		},
 		async doValidation(document: TextDocument, settings = workspace.settings) {
-			const embedded = embeddedCSSDocuments.get(document);
-			return (cssLanguageService.doValidation(embedded, cssStylesheets.get(embedded), settings && settings.css) as Diagnostic[]);
+			// Parse each region separately so a missing brace cannot consume later styles or the HTML padding.
+			const diagnostics: Diagnostic[] = [];
+			const regions = documentRegions.get(document).getEmbeddedRegions('css');
+			const keyframes = new Map<number, string>();
+			for (const region of regions) {
+				const { prefix, content, suffix } = region;
+				const css = TextDocument.create(document.uri, 'css', document.version, prefix + content + suffix);
+				const stylesheet = cssLanguageService.parseStylesheet(css);
+				const contentEnd = !suffix && region.end < document.getText().length ? getStyleContentEnd(content) : content.length;
+				if (regions.length > 1 && !prefix && /keyframes/i.test(content)) {
+					collectKeyframes(css, cssLanguageService.findDocumentSymbols2(css, stylesheet), region.start, keyframes);
+				}
+				const positionInHTML = (position: Position) => {
+					// The selector and braces added for style attributes have no corresponding HTML text.
+					const offset = css.offsetAt(position) - prefix.length;
+					return document.positionAt(region.start + Math.max(0, Math.min(offset, contentEnd)));
+				};
+				for (const diagnostic of cssLanguageService.doValidation(css, stylesheet, settings?.css)) {
+					const { start, end } = diagnostic.range;
+					diagnostics.push({ ...diagnostic, range: Range.create(positionInHTML(start), positionInHTML(end)) });
+				}
+			}
+			// Only keyframe prefix checks span style elements. Lint the parsed headers together
+			// without letting a broken rule or comment in one region swallow the next.
+			const isKeyframePrefix = (d: Diagnostic) => isPrefixDiagnostic(d) && keyframes.has(document.offsetAt(d.range.start));
+			if (keyframes.size > 1 && diagnostics.some(isKeyframePrefix)) {
+				const offsets = new Map<number, number>();
+				let text = '';
+				for (const [offset, header] of keyframes) {
+					offsets.set(text.length, offset);
+					text += header + ' {}\n';
+				}
+				const css = TextDocument.create(document.uri, 'css', document.version, text);
+				const result = diagnostics.filter(d => !isKeyframePrefix(d));
+				for (const diagnostic of cssLanguageService.doValidation(css, cssLanguageService.parseStylesheet(css), settings?.css)) {
+					const start = css.offsetAt(diagnostic.range.start);
+					const offset = offsets.get(start);
+					if (offset !== undefined && isPrefixDiagnostic(diagnostic)) {
+						const end = offset + css.offsetAt(diagnostic.range.end) - start;
+						result.push({ ...diagnostic, range: Range.create(document.positionAt(offset), document.positionAt(end)) });
+					}
+				}
+				return result;
+			}
+			return diagnostics;
 		},
 		async doComplete(document: TextDocument, position: Position, documentContext: DocumentContext, _settings = workspace.settings) {
 			const embedded = embeddedCSSDocuments.get(document);
