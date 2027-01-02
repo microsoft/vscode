@@ -5,7 +5,7 @@
 
 import { workspace, Disposable, EventEmitter, Memento, window, MessageItem, ConfigurationTarget, Uri, ConfigurationChangeEvent, l10n, env } from 'vscode';
 import { Repository } from './repository';
-import { eventToPromise, filterEvent, onceEvent } from './util';
+import { eventOrTimeout, filterEvent, onceEvent } from './util';
 import { GitErrorCodes } from './api/git.constants';
 
 export class AutoFetcher {
@@ -140,10 +140,7 @@ export class AutoFetcher {
 			}
 
 			const period = workspace.getConfiguration('git', Uri.file(this.repository.root)).get<number>('autofetchPeriod', 180) * 1000;
-			const timeout = new Promise(c => setTimeout(c, period));
-			const whenDisabled = eventToPromise(filterEvent(this.onDidChange, enabled => !enabled));
-
-			await Promise.race([timeout, whenDisabled]);
+			await eventOrTimeout(filterEvent(this.onDidChange, enabled => !enabled), period);
 		}
 	}
 
