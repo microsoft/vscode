@@ -79,6 +79,9 @@ describe('Notebook math', () => {
 		'<div><script type="application/json">{"label":"<!--<script></script>$x$-->"}</script></div>',
 		'Before $a<b>c$<i>note</i>\n\nstill bold</b> after',
 		'Before $a<b>c$\n\n<svg> `code` </b>',
+		'Before <a href="outer">[link](inner) $x<a>y$\n\nend</a>',
+		'Before <a href="outer"><https://example.com> $x<a>y$ end</a>',
+		'Before $a<x-y>b$</x-y> and $a<custom-tag>c$</custom-tag>',
 	].map(source => ({ source, expected: plain.render(source), preview: previewParser.render(source) }));
 	const afterHtml = '<ul><li>one</ul>\n\n$\\text{\\&lt;}$\n\n<p>one<p>two</p>\n\n$\\text{\\&gt;}$\n\nBefore $$a<br>b$$ then $$z$$';
 	const previewAfterHtml = previewParser.render(afterHtml);
@@ -114,6 +117,15 @@ describe('Notebook math', () => {
 		{ source: '<div><pre>\n\n$$\nliteral\n</div>\n\n# After\n\n$z$', text: ['z'], heading: 'After' },
 		{ source: 'What is $ x $? Next $ y $.', text: ['x', 'y'] },
 		{ source: 'What is $(2)(3)$?', text: ['(2)(3)'] },
+		{ source: '$(x) y $, $(x), y $ and $(x), (y) $ then $ z $', text: ['(x)y', '(x),y', '(x),(y)', 'z'] },
+		{ source: '$(x) / $(y) Next $ z $', text: ['z'] },
+		{ source: '$("#id") Next $ z $', text: ['z'] },
+		{ source: 'Before $a<x-y>b$ and $a<x-2>b$', text: ['a<x\u2212y>b', 'a<x\u22122>b'] },
+		{ source: '<div>$a<x-y>b$</div>', text: ['a<x\u2212y>b'] },
+		{ source: `<p><code>x\n\n</code> ${probe}`, text: ['&amp;lt;'] },
+		{ source: `Before <p><code>x<div></code>text</div> ${probe}`, text: ['&amp;lt;'] },
+		{ source: `<div></div><![cDaTa[>\n\n${probe}`, text: ['&amp;lt;'] },
+		{ source: '<div><svg><desc><![CDATA[a></desc></svg>$x$]]></desc></svg></div>\n\n$z$', text: ['z'] },
 	].map(test => ({ ...test, preview: previewParser.render(test.source) }));
 
 	for (const trusted of [true, false]) {
@@ -166,6 +178,7 @@ describe('Notebook math', () => {
 			const actual = await renderer.evaluate((render, transitions) => transitions.map(({ source, preview }) => {
 				const read = (root: HTMLElement) => ({
 					text: Array.from(root.querySelectorAll('.katex-html'), node => node.textContent),
+					customElement: !!root.querySelector('x-y, x-2'),
 					inForeignContent: !!root.querySelector('svg .katex, math .katex'),
 					heading: root.querySelector('h1')?.textContent,
 				});
@@ -175,7 +188,7 @@ describe('Notebook math', () => {
 				};
 			}), transitions);
 			assert.deepStrictEqual(actual, transitions.map(({ text, heading }) => {
-				const expected = { text, heading, inForeignContent: false };
+				const expected = { text, heading, inForeignContent: false, customElement: false };
 				return { preview: expected, notebook: expected };
 			}));
 		});
@@ -277,12 +290,13 @@ describe('Notebook math', () => {
 				const display = root.querySelector('p > span.katex-block');
 				const matrix = '\\begin{bmatrix}1\\end{bmatrix}';
 				return {
-					continuations: ['\\operatorname*{rank}(A)', '\\verb|x|'].map(command => {
+					continuations: ['\\operatorname*{rank}(A)', '\\verb|x|', '\\textcolor{red}xy', '\\overline{x}', '\\fcolorbox{red}{blue}xy'].map(command => {
 						const tex = `${matrix} + ${command}`;
 						const displayHtml = (source: string) => render(source, 'text/markdown').querySelector('.katex-display .katex-html')?.innerHTML;
 						const bare = displayHtml(tex);
 						return !!bare && bare === displayHtml(`$$${tex}$$`);
 					}),
+					incomplete: render(`${matrix} + \\overline after $z$`, 'text/markdown').querySelector('.katex-block')?.nextSibling?.textContent,
 					alt: Array.from(images.querySelectorAll('img'), img => img.alt),
 					paragraphs: root.querySelectorAll('p').length,
 					before: display?.previousSibling?.textContent,
@@ -291,7 +305,8 @@ describe('Notebook math', () => {
 				};
 			});
 			assert.deepStrictEqual(actual, {
-				continuations: [true, true],
+				continuations: [true, true, true, true, true],
+				incomplete: ' + \\overline after ',
 				alt: ['\\begin{equation}x\\end{equation}', 'caption\n\\begin{equation}x\\end{equation}'],
 				paragraphs: 1, before: 'Before', after: ' after ', formulas: ['x', 'y'],
 			});
