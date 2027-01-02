@@ -3,11 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { getActiveElement, isHTMLElement } from '../../../../base/browser/dom.js';
+import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
 import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType } from '../../../../platform/accessibility/browser/accessibleView.js';
 import { IAccessibleViewImplementation } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { inQuickInputContext } from '../../../../platform/quickinput/browser/quickInput.js';
-import { IQuickInputService, QuickInputCommandId } from '../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputService, QuickInputCommandId, QuickInputType } from '../../../../platform/quickinput/common/quickInput.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
 
@@ -21,11 +23,14 @@ export class QuickInputAccessibilityHelp implements IAccessibleViewImplementatio
 	getProvider(accessor: ServicesAccessor): AccessibleContentProvider | undefined {
 		const quickInputService = accessor.get(IQuickInputService);
 		const quickInput = quickInputService.currentQuickInput;
-		if (!quickInput) {
+		// A quick widget hosts other content, such as Quick Chat, which has its own help.
+		if (!quickInput || quickInput.type === QuickInputType.QuickWidget) {
 			return undefined;
 		}
 
 		const previousIgnoreFocusOut = quickInput.ignoreFocusOut;
+		// The input box or the list has focus, whichever the user was in.
+		const previousFocus = getActiveElement();
 		return new AccessibleContentProvider(
 			AccessibleViewProviderId.QuickInputHelp,
 			{ type: AccessibleViewType.Help },
@@ -51,10 +56,19 @@ export class QuickInputAccessibilityHelp implements IAccessibleViewImplementatio
 			},
 			() => {
 				quickInput.ignoreFocusOut = previousIgnoreFocusOut;
-				quickInputService.focus();
+				if (isHTMLElement(previousFocus) && previousFocus.isConnected) {
+					previousFocus.focus();
+				}
+				if (getActiveElement() !== previousFocus) {
+					quickInputService.focus();
+				}
 			},
 			AccessibilityVerbositySettingId.QuickInput,
-			() => { quickInput.ignoreFocusOut = true; }
+			() => {
+				quickInput.ignoreFocusOut = true;
+				// Another view can replace the help without closing it, so restore this on every teardown.
+				return toDisposable(() => { quickInput.ignoreFocusOut = previousIgnoreFocusOut; });
+			}
 		);
 	}
 }

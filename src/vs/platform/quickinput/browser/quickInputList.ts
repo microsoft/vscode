@@ -1395,7 +1395,8 @@ export class QuickInputList extends Disposable {
 		this._tree.getHTMLElement().style.maxHeight = maxHeight !== undefined ? `${
 			// Snap to the standard quick-input row-height grid. Detailed items and
 			// separators have variable heights, so this may not end at an item boundary.
-			Math.max(QUICK_INPUT_ITEM_HEIGHT, Math.floor(maxHeight / QUICK_INPUT_ITEM_HEIGHT) * QUICK_INPUT_ITEM_HEIGHT)
+			// Show at least one row, unless there is room for less than that.
+			Math.max(Math.min(QUICK_INPUT_ITEM_HEIGHT, maxHeight), Math.floor(maxHeight / QUICK_INPUT_ITEM_HEIGHT) * QUICK_INPUT_ITEM_HEIGHT)
 			// Add some extra height so that it's clear there's more to scroll.
 			+ QUICK_INPUT_LIST_SCROLL_INDICATOR_HEIGHT
 			}px` : '';
